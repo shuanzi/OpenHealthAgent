@@ -1,0 +1,8 @@
+.env
+*.env
+**/*.key
+**/*.pem
+**/secrets*
+openclaw-health/reports/
+openclaw-health/data/
+openclaw-health/*.db
