@@ -1,0 +1,151 @@
+{
+  "module": "openclaw-health",
+  "version": "0.2.0",
+  "base_url_env": "OPENCLAW_HEALTH_API_BASE",
+  "auth": {
+    "type": "header",
+    "header": "X-OpenClaw-Health-Key",
+    "value_env": "OPENCLAW_HEALTH_API_KEY"
+  },
+  "tools": [
+    {
+      "name": "health_get_context",
+      "description": "Get compressed multi-day health context for the openclaw-health-agent.",
+      "method": "GET",
+      "path": "/api/v1/openclaw/context",
+      "query_schema": {
+        "days": {
+          "type": "integer",
+          "default": 7,
+          "minimum": 1,
+          "maximum": 60
+        }
+      },
+      "required": []
+    },
+    {
+      "name": "health_get_daily_summary",
+      "description": "Get one day's aggregated health and fitness summary.",
+      "method": "GET",
+      "path": "/api/v1/daily/{date}",
+      "path_schema": {
+        "date": {
+          "type": "string",
+          "format": "date"
+        }
+      },
+      "required": [
+        "date"
+      ]
+    },
+    {
+      "name": "health_get_trend",
+      "description": "Get time-series trend for one metric.",
+      "method": "GET",
+      "path": "/api/v1/trend",
+      "query_schema": {
+        "metric": {
+          "type": "string"
+        },
+        "start": {
+          "type": "string",
+          "format": "date"
+        },
+        "end": {
+          "type": "string",
+          "format": "date"
+        }
+      },
+      "required": [
+        "metric",
+        "start",
+        "end"
+      ]
+    },
+    {
+      "name": "health_get_recent_workouts",
+      "description": "Get recent workouts.",
+      "method": "GET",
+      "path": "/api/v1/workouts",
+      "query_schema": {
+        "days": {
+          "type": "integer",
+          "default": 7,
+          "minimum": 1,
+          "maximum": 90
+        }
+      },
+      "required": []
+    },
+    {
+      "name": "health_get_sync_status",
+      "description": "Check HealthKit bridge/server sync status and data quality.",
+      "method": "GET",
+      "path": "/api/v1/sync/status",
+      "required": []
+    },
+    {
+      "name": "health_aggregate_day",
+      "description": "Aggregate raw health records into daily metrics for one date.",
+      "method": "POST",
+      "path": "/api/v1/aggregate/{date}",
+      "path_schema": {
+        "date": {
+          "type": "string",
+          "format": "date"
+        }
+      },
+      "required": [
+        "date"
+      ]
+    },
+    {
+      "name": "health_aggregate_recent",
+      "description": "Aggregate recent N days.",
+      "method": "POST",
+      "path": "/api/v1/aggregate/recent",
+      "body_schema": {
+        "days": {
+          "type": "integer",
+          "default": 14,
+          "minimum": 1,
+          "maximum": 90
+        }
+      },
+      "required": []
+    },
+    {
+      "name": "health_get_goals",
+      "description": "Get current health goals.",
+      "method": "GET",
+      "path": "/api/v1/goals",
+      "required": []
+    },
+    {
+      "name": "health_update_goals",
+      "description": "Patch health goals. Long-term changes should be confirmed by the user.",
+      "method": "PATCH",
+      "path": "/api/v1/goals",
+      "body_schema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "required": []
+    },
+    {
+      "name": "health_generate_daily_report",
+      "description": "Generate local markdown daily health report.",
+      "method": "POST",
+      "path": "/api/v1/report/daily/{date}",
+      "path_schema": {
+        "date": {
+          "type": "string",
+          "format": "date"
+        }
+      },
+      "required": [
+        "date"
+      ]
+    }
+  ]
+}
