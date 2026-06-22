@@ -1,0 +1,87 @@
+version: 0.1
+project: health-assistant-mvp
+source_decision_version: v0.7_confirmed
+scope: first_mvp_only
+phases:
+  - id: P0
+    title: Repository and contract bootstrap
+    doc: phases/P0_repository_and_contract_bootstrap.md
+    depends_on: []
+    exit_tests:
+      - openapi_parse
+      - schema_smoke
+      - fixture_json_parse
+      - docs_exist
+  - id: P1
+    title: health-server core and local store
+    doc: phases/P1_health_server_core_store.md
+    depends_on: [P0]
+    exit_tests:
+      - healthz_contract
+      - diagnostics_contract
+      - migration_idempotency
+      - hmac_security
+      - audit_write
+  - id: P2
+    title: ingest API and event_outbox
+    doc: phases/P2_ingest_api_and_outbox.md
+    depends_on: [P1]
+    exit_tests:
+      - ingest_contract
+      - idempotency
+      - dedup
+      - tombstone
+      - event_outbox_created
+      - log_redaction
+  - id: P3
+    title: summary context and file output
+    doc: phases/P3_summary_context_and_files.md
+    depends_on: [P2]
+    exit_tests:
+      - aggregation_golden
+      - baseline_window
+      - context_redaction
+      - file_snapshot
+      - audit_context_query
+  - id: P4
+    title: OpenClaw health package
+    doc: phases/P4_openclaw_health_package.md
+    depends_on: [P3]
+    exit_tests:
+      - tool_contract
+      - event_ack
+      - forbidden_capabilities
+      - report_snapshot
+      - audit_tool_call
+  - id: P5
+    title: iOS HealthBridge App
+    doc: phases/P5_ios_healthbridge_app.md
+    depends_on: [P2]
+    exit_tests:
+      - healthkit_mapping
+      - outbox_state_machine
+      - mock_upload
+      - sync_status_ui_smoke
+      - no_healthkit_write_static_check
+  - id: P6
+    title: E2E hardening and release gate
+    doc: phases/P6_e2e_hardening_and_release_gate.md
+    depends_on: [P3, P4, P5]
+    exit_tests:
+      - e2e_happy_path
+      - openclaw_offline_recovery
+      - duplicate_delete_partial_auth
+      - privacy_checklist
+      - release_gate
+forbidden_scope:
+  - commercial_strategy
+  - cloud_saas
+  - backups_restore
+  - event_bus_redis_nats_mqtt
+  - multi_user
+  - medical_diagnosis
+  - medication_advice
+  - emergency_alerting
+  - raw_export
+  - openclaw_direct_db_read
+  - default_external_model_context

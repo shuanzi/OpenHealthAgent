@@ -1,0 +1,85 @@
+--- snapshots/product_plan_v0.7_proposed.md
++++ snapshots/product_plan_v0.7.md
+@@ -1,7 +1,7 @@
+ # 健康助手产品方案
+ 
+-版本：v0.7-proposed  
+-状态：已确认第 0 阶段、第 1 阶段、第 2 阶段、第 3 阶段、第 4 阶段、第 5 阶段；第 6 阶段待确认  
++版本：v0.7  
++状态：已确认第 0 阶段、第 1 阶段、第 2 阶段、第 3 阶段、第 4 阶段、第 5 阶段、第 6 阶段；第 7 阶段本轮不进入  
+ 项目：Apple Health 数据采集层 + 本地健康仓库 + OpenClaw 智能层
+ 
+ ---
+@@ -1380,7 +1380,7 @@
+ 
+ ## 8. 第 6 阶段：生产工程与发布架构
+ 
+-状态：Proposed，等待确认
++状态：Confirmed，已确认
+ 
+ ### 8.1 本阶段目标
+ 
+@@ -1625,7 +1625,7 @@
+ 临床记录或医生协作
+ ```
+ 
+-### 8.10 第 6 阶段建议决策
++### 8.10 第 6 阶段已确认决策
+ 
+ | 编号 | 决策 | 推荐 |
+ |---|---|---|
+@@ -1671,3 +1671,14 @@
+ - OpenClaw security: https://docs.openclaw.ai/gateway/security
+ - OpenClaw GitHub: https://github.com/openclaw/openclaw
+ - Third-party skill ecosystem risk reference: https://www.theverge.com/news/874011/openclaw-ai-skill-clawhub-extensions-security-nightmare
++
++
++---
++
++## 10. 本轮冻结说明
++
++用户已确认第 6 阶段 8 条生产工程与发布架构决策，并明确本轮不进入第 7 阶段“商业化、路线图与 MVP 范围冻结”。
++
++因此，后续 Codex 实现任务只覆盖第一个 MVP 的工程落地：iOS HealthBridge App、Mac health-server、OpenClaw health package、测试、诊断和 Internal Alpha / Private Beta / Limited MVP 交付准备。
++
++以下内容不在当前实现范围内：商业化、定价、增长、公开 App Store 发布策略、家庭版、多用户、云端 SaaS、备份 / 恢复、Event Bus、NAS 路线、临床记录、医生协作、保险 / 雇主场景。
+
+--- snapshots/decision_log_v0.7_proposed.md
++++ snapshots/decision_log_v0.7.md
+@@ -1,7 +1,7 @@
+ # 健康助手产品方案决策日志
+ 
+-版本：v0.7-proposed  
+-状态：已确认第 0 阶段、第 1 阶段、第 2 阶段、第 3 阶段、第 4 阶段、第 5 阶段；第 6 阶段待确认
++版本：v0.7  
++状态：已确认第 0 阶段、第 1 阶段、第 2 阶段、第 3 阶段、第 4 阶段、第 5 阶段、第 6 阶段；第 7 阶段本轮不进入
+ 
+ ---
+ 
+@@ -105,11 +105,18 @@
+ 
+ | ID | 状态 | 决策 | 说明 |
+ |---|---|---|---|
+-| 6.1 | Proposed | MVP 拆为 iOS HealthBridge App、Mac health-server、OpenClaw health package | 保持三层职责清晰，避免 iOS 或 OpenClaw 过度膨胀 |
+-| 6.2 | Proposed | 采用 Webhook + Outbox + OpenClaw 拉取 context，不在 MVP 引入 Redis / NATS | 兼顾实现速度、可靠性和边界控制 |
+-| 6.3 | Proposed | Internal Alpha 用 LAN，Private Beta 用 LAN / Tailscale，Mac 侧先支持 Docker Compose / 本地服务 | 控制部署复杂度，避免公网暴露 |
+-| 6.4 | Proposed | 数据质量门槛包括幂等、去重、单位 / 时区标准化、删除 tombstone、summary 可重建、insight 可追溯 | 先保证数据可信，再生成洞察 |
+-| 6.5 | Proposed | fixture、contract、migration、aggregation、OpenClaw tool、隐私安全、端到端测试进入发布门槛 | 把生产风险前置到测试阶段 |
+-| 6.6 | Proposed | 提供本地诊断面板和审计日志；默认不上传外部 telemetry 或健康 payload | 兼顾可诊断和隐私边界 |
+-| 6.7 | Proposed | 发布节奏为 Internal Alpha → Private Beta → Limited MVP；公开 App Store 发布放在隐私和审核材料稳定之后 | 降低一次性公开发布风险 |
+-| 6.8 | Proposed | Event Bus、NAS、备份 / 恢复、cloud mode、多用户均作为 MVP 后独立阶段决策 | 防止 MVP 工程范围失控 |
++| 6.1 | Confirmed | MVP 拆为 iOS HealthBridge App、Mac health-server、OpenClaw health package | 保持三层职责清晰，避免 iOS 或 OpenClaw 过度膨胀 |
++| 6.2 | Confirmed | 采用 Webhook + Outbox + OpenClaw 拉取 context，不在 MVP 引入 Redis / NATS | 兼顾实现速度、可靠性和边界控制 |
++| 6.3 | Confirmed | Internal Alpha 用 LAN，Private Beta 用 LAN / Tailscale，Mac 侧先支持 Docker Compose / 本地服务 | 控制部署复杂度，避免公网暴露 |
++| 6.4 | Confirmed | 数据质量门槛包括幂等、去重、单位 / 时区标准化、删除 tombstone、summary 可重建、insight 可追溯 | 先保证数据可信，再生成洞察 |
++| 6.5 | Confirmed | fixture、contract、migration、aggregation、OpenClaw tool、隐私安全、端到端测试进入发布门槛 | 把生产风险前置到测试阶段 |
++| 6.6 | Confirmed | 提供本地诊断面板和审计日志；默认不上传外部 telemetry 或健康 payload | 兼顾可诊断和隐私边界 |
++| 6.7 | Confirmed | 发布节奏为 Internal Alpha → Private Beta → Limited MVP；公开 App Store 发布放在隐私和审核材料稳定之后 | 降低一次性公开发布风险 |
++| 6.8 | Confirmed | Event Bus、NAS、备份 / 恢复、cloud mode、多用户均作为 MVP 后独立阶段决策 | 防止 MVP 工程范围失控 |
++
++
++---
++
++## 本轮明确不进入的阶段
++
++第 7 阶段“商业化、路线图与 MVP 范围冻结”不进入本轮讨论与实现。第一个 MVP 的任务包仅服务工程实现，不新增商业化、增长或长期路线图决策。
