@@ -1,86 +1,91 @@
-# openclaw-health v3
+# 健康助手 MVP Codex 任务包
 
-v3 修正了 v2 的安装边界：OpenClaw 的 `AGENTS.md`、`IDENTITY.md`、`TOOLS.md`、`SOUL.md`、`USER.md`、`HEARTBEAT.md`、`MEMORY.md` 等 bootstrap 文件必须位于目标 agent 的 **workspace 根目录**，而不是 `~/.openclaw/modules/openclaw-health/`。
+版本：v0.1  
+基于产品方案：v0.7 confirmed  
+范围：第一个 MVP 工程实现，不进入第 7 阶段商业化与长期路线图。
 
-本包按 OpenClaw 当前 workspace / agentId / cron 规范改为：
+## 任务包使用方式
+
+建议每次只给 Codex 一个阶段文档和总 prompt：
 
 ```text
-OpenClaw agent workspace
-├─ AGENTS.md                 # agent 工作规则，session 启动时加载
-├─ SOUL.md                   # persona / tone / boundaries
-├─ IDENTITY.md               # agent 可见身份，可被 set-identity 读取
-├─ TOOLS.md                  # 本地工具使用约定；不注册真实工具
-├─ USER.md                   # 用户长期上下文，默认最小化
-├─ HEARTBEAT.md              # heartbeat 小检查清单
-├─ MEMORY.md                 # curated long-term memory
-├─ skills/openclaw-health/   # workspace skill，教 agent 使用 healthctl
-├─ bin/healthctl.py          # 无依赖本地 API client
-└─ openclaw-health/          # 模块文档、模板、参考 tool spec、routine 文案
+1. 先提供 prompts/CODEX_MASTER_PROMPT.md
+2. 再提供当前阶段 phases/P*.md
+3. 要求 Codex 按该阶段验收条件实现
+4. 阶段完成后运行测试并更新 checklists/PHASE_ACCEPTANCE.md
+5. 通过后再进入下一阶段
 ```
 
-## 主要变化
+不要一次性要求 Codex 完成所有阶段。该 MVP 涉及 HealthKit、本地仓库、OpenClaw 和隐私边界，必须逐阶段收敛。
 
-1. 安装脚本必须指定或推断 `--workspace`。
-2. 安装脚本支持 `--agent-id`，默认 `main`。
-3. bootstrap 文件只安装到 workspace 根目录。
-4. `~/.openclaw/modules` 不再作为激活路径，只可作为归档/包缓存。
-5. `health_tools.json` 改成 reference，不再声称可以自动注册工具。
-6. 真正可执行路径是 workspace skill + `bin/healthctl.py` + OpenClaw 内置 `exec` 工具。
-7. routine 通过 `openclaw cron add ... --agent <agentId>` 注册，不再假设 workflow YAML 会被自动加载。
+## 包内结构
 
-## 快速安装：补丁安装到现有 main workspace
+```text
+source_decisions/
+  product_plan_v0.7_confirmed.md
+  decision_log_v0.7_confirmed.md
+  0011_confirm_stage_6_no_stage_7.patch
 
-```bash
-cd openclaw-health-v3
-cp .env.example .env
-# 编辑 .env 里的 OPENCLAW_HEALTH_API_KEY
-make install
+mvp_task_package/
+  README.md
+  00_mvp_execution_plan.md
+  01_mvp_scope_freeze.md
+  02_architecture_contract.md
+  phases/
+    P0_repository_and_contract_bootstrap.md
+    P1_health_server_core_store.md
+    P2_ingest_api_and_outbox.md
+    P3_summary_context_and_files.md
+    P4_openclaw_health_package.md
+    P5_ios_healthbridge_app.md
+    P6_e2e_hardening_and_release_gate.md
+  contracts/
+    openapi_mvp.yaml
+    schema_contract_v1.sql
+    data_mapping_mvp.md
+    insight_contract.md
+    security_guardrails.md
+    test_fixtures_spec.md
+  prompts/
+    CODEX_MASTER_PROMPT.md
+    CODEX_PHASE_PROMPTS.md
+  tasks/
+    task_manifest.yaml
+    codex_task_board.md
+  fixtures/
+    ingest_batch_sample.json
+    openclaw_event_sample.json
+    context_sample.json
+  checklists/
+    PHASE_ACCEPTANCE.md
+    RELEASE_GATE.md
 ```
 
-等价于：
+## 当前冻结边界
 
-```bash
-scripts/install-openclaw-health.sh \
-  --agent-id main \
-  --workspace "$HOME/.openclaw/workspace" \
-  --mode patch
+MVP 只做：
+
+```text
+iOS HealthBridge App
+Mac / 本地主机 health-server
+SQLite / SQLCipher 本地健康仓库
+Webhook + Outbox + OpenClaw 拉取 context
+OpenClaw health-assistant agent / local-health-warehouse skill
+Today Brief / Weekly Review / Workout Review / Sleep Review / Trend Q&A / Insight Inbox 的最小闭环
+本地诊断面板与审计日志
 ```
 
-## 快速安装：创建专用 health agent workspace
+MVP 不做：
 
-```bash
-scripts/install-openclaw-health.sh \
-  --agent-id health \
-  --workspace "$HOME/.openclaw/workspace-health" \
-  --mode dedicated \
-  --create-agent
-```
-
-## 注册 cron routine
-
-```bash
-scripts/register-openclaw-health-cron.sh \
-  --agent-id main \
-  --tz Asia/Singapore \
-  --announce \
-  --channel telegram \
-  --to "<target>"
-```
-
-先 dry-run：
-
-```bash
-scripts/register-openclaw-health-cron.sh --agent-id main --tz Asia/Singapore --dry-run
-```
-
-## 校验
-
-```bash
-make validate
-```
-
-或指定 workspace：
-
-```bash
-scripts/validate-openclaw-health.py --workspace "$HOME/.openclaw/workspace" --agent-id main
+```text
+商业化
+云端 SaaS
+多用户 / 家庭版
+备份 / 恢复
+Redis / NATS / MQTT Event Bus
+NAS / home server 安装包
+临床记录 / 药物 / 检验 / 血糖 / 血压 / ECG 深度分析
+医疗诊断 / 用药建议 / 紧急判断
+自动分享 / 自动通知第三方
+默认外部模型或外部 telemetry
 ```
