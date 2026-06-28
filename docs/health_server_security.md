@@ -9,7 +9,7 @@ Storage policy:
 
 Device authentication:
 - HMAC uses `X-Device-Id`, `X-Timestamp`, and `X-Signature`.
-- Canonical string is `METHOD`, `PATH`, `TIMESTAMP`, `SHA256_HEX_BODY` separated by newlines.
+- Canonical string is `METHOD`, full request target (`PATH` plus the raw query string when present), `TIMESTAMP`, `SHA256_HEX_BODY` separated by newlines.
 - Timestamp skew defaults to 300 seconds.
 - An in-memory replay guard rejects repeated `(device_id, timestamp, signature)` tuples in the same process.
 
