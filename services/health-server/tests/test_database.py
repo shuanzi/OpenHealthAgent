@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import sqlite3
 
-from health_server.config import HealthServerConfig
+import pytest
+
+from health_server.config import ConfigError, HealthServerConfig
 from health_server.database import get_schema_version, initialize_database
 
 
@@ -33,3 +35,17 @@ def test_database_initialization_is_idempotent_and_registers_device_metadata(tmp
     assert {"schema_version", "registered_devices", "event_outbox", "audit_log"} <= tables
     assert get_schema_version(config.db_path) == "schema_contract_v1"
     assert device_row == ("iphone-1", "env:iphone-1", "active")
+
+
+def test_sqlcipher_mode_fails_closed_without_encrypted_store(tmp_path):
+    config = HealthServerConfig(
+        db_path=tmp_path / "prod.db",
+        environment="prod",
+        encryption_mode="sqlcipher",
+        allow_plaintext_storage=False,
+    )
+
+    with pytest.raises(ConfigError, match="encrypted storage"):
+        initialize_database(config)
+
+    assert not config.db_path.exists()

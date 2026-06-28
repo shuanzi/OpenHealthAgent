@@ -5,7 +5,7 @@ P1 keeps the health-server local-first and does not implement ingest business lo
 Storage policy:
 - `plaintext` is rejected in production.
 - `plaintext` in `dev` or `test` requires `allow_plaintext_storage=true`.
-- `sqlcipher` is represented as an encryption-mode abstraction in P1; this stage does not claim a SQLCipher driver is active.
+- `sqlcipher` is represented as an encryption-mode abstraction in P1; this stage does not claim a SQLCipher driver is active, so initialization fails closed before creating a plaintext SQLite database.
 
 Device authentication:
 - HMAC uses `X-Device-Id`, `X-Timestamp`, and `X-Signature`.

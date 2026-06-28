@@ -1,6 +1,8 @@
 # 范围护栏
 
-本文档用于在 P0 后续阶段开始前提醒 Codex 保持 v0.7 confirmed 决策和 MVP boundaries，不扩大实现范围。
+本文档记录阶段范围护栏，提醒 Codex 保持 v0.7 confirmed 决策和 MVP boundaries，不扩大实现范围。
+
+P0 约束是仓库启动阶段的历史边界；进入 P1 后，允许在 `services/health-server` 内实现 P1 phase 明确列出的 core store skeleton，但仍不得越界到 P2+ 能力。
 
 ## P0 允许
 
@@ -15,6 +17,12 @@
 - 不实现 SwiftUI、HealthKit 采集、iOS Outbox、sync flow 或 UI。
 - 不实现 OpenClaw agent、skill、tool wrapper、webhook、event pull worker 或 report generation。
 - 不改变 MVP 范围、隐私默认值、OpenClaw 只读策略或 API 核心语义。
+
+## P1 当前允许
+
+- 在 `services/health-server` 内实现 `GET /healthz`、`GET /api/v1/admin/diagnostics`、配置、DB 初始化、迁移入口、device registry、HMAC / timestamp 防重放、audit repository 和日志脱敏。
+- 实现 SQLCipher / 加密存储抽象的 fail-closed guard；未接入真正加密 store driver 前不得创建 production 明文数据库。
+- 不实现 ingest/outbox API handler、summary builder、OpenClaw package、iOS HealthBridge 采集或 P2+ 业务流。
 
 ## MVP 禁止范围
 

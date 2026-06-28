@@ -7,7 +7,7 @@ P1 添加本地 health-server core store skeleton：
 - FastAPI app factory with `GET /healthz` and `GET /api/v1/admin/diagnostics`.
 - SQLite schema initialization from `contracts/schema_contract_v1.sql`.
 - Idempotent schema version write for `schema_contract_v1`.
-- Explicit storage guard: production plaintext fails closed; dev/test plaintext requires an explicit allow flag.
+- Explicit storage guard: production plaintext fails closed; dev/test plaintext requires an explicit allow flag; `sqlcipher` fails closed until an encrypted store driver is wired.
 - Device HMAC verification helper with timestamp and replay checks.
 - Audit repository with raw payload redaction.
 
