@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import threading
 from dataclasses import dataclass
 from typing import Dict, Mapping, Tuple
 
@@ -18,6 +19,7 @@ class AuthenticatedDevice:
 class ReplayGuard:
     def __init__(self) -> None:
         self._seen: Dict[Tuple[str, int, str], int] = {}
+        self._lock = threading.Lock()
 
     def check_and_record(
         self,
@@ -27,11 +29,14 @@ class ReplayGuard:
         now: int,
         timestamp_window_seconds: int,
     ) -> None:
-        self._prune_expired(now=now, timestamp_window_seconds=timestamp_window_seconds)
-        key = (device_id, timestamp, signature)
-        if key in self._seen:
-            raise AuthenticationError("replay detected")
-        self._seen[key] = timestamp
+        with self._lock:
+            self._prune_expired(
+                now=now, timestamp_window_seconds=timestamp_window_seconds
+            )
+            key = (device_id, timestamp, signature)
+            if key in self._seen:
+                raise AuthenticationError("replay detected")
+            self._seen[key] = timestamp
 
     def _prune_expired(self, now: int, timestamp_window_seconds: int) -> None:
         oldest_acceptable_timestamp = now - timestamp_window_seconds

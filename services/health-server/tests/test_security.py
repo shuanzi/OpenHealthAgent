@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+
 import pytest
 
 from health_server.security import (
@@ -95,6 +97,38 @@ def test_hmac_verifier_rejects_replay_in_same_process():
     verifier_instance.verify(method="POST", path=PATH, body=BODY, headers=headers, now=NOW)
     with pytest.raises(AuthenticationError, match="replay"):
         verifier_instance.verify(method="POST", path=PATH, body=BODY, headers=headers, now=NOW)
+
+
+def test_replay_guard_records_duplicate_requests_atomically():
+    guard = ReplayGuard()
+    start = threading.Barrier(8)
+    accepted = []
+    rejected = []
+
+    def record_duplicate() -> None:
+        start.wait()
+        try:
+            guard.check_and_record(
+                device_id="iphone-1",
+                timestamp=NOW,
+                signature="duplicate-signature",
+                now=NOW,
+                timestamp_window_seconds=300,
+            )
+        except AuthenticationError:
+            rejected.append(True)
+        else:
+            accepted.append(True)
+
+    threads = [threading.Thread(target=record_duplicate) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert len(accepted) == 1
+    assert len(rejected) == 7
+    assert len(guard._seen) == 1
 
 
 def test_replay_guard_prunes_entries_older_than_hmac_window():
