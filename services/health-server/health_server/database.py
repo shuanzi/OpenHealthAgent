@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
-from .config import HealthServerConfig
+from .config import ConfigError, HealthServerConfig
 
 
 SCHEMA_VERSION = "schema_contract_v1"
@@ -25,6 +25,8 @@ def connect(db_path: Path) -> sqlite3.Connection:
 
 def initialize_database(config: HealthServerConfig) -> None:
     config.validate()
+    if config.encryption_mode == "sqlcipher":
+        raise ConfigError("encrypted storage is not available in P1; refusing plaintext SQLite")
     config.db_path.parent.mkdir(parents=True, exist_ok=True)
     schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
     with connect(config.db_path) as connection:

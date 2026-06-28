@@ -9,6 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import yaml
 from fastapi.testclient import TestClient
 
 
@@ -41,6 +42,20 @@ def test_storage_guard(tmp_path: Path) -> None:
         pass
     else:
         raise AssertionError("production plaintext storage must fail closed")
+
+    encrypted = HealthServerConfig(
+        db_path=tmp_path / "encrypted.db",
+        environment="prod",
+        encryption_mode="sqlcipher",
+        allow_plaintext_storage=False,
+    )
+    try:
+        initialize_database(encrypted)
+    except ConfigError as exc:
+        require("encrypted storage" in str(exc), "sqlcipher failed for wrong reason")
+    else:
+        raise AssertionError("sqlcipher mode must fail closed until encrypted storage is wired")
+    require(not encrypted.db_path.exists(), "sqlcipher mode created a plaintext sqlite database")
 
 
 def test_database_and_audit(tmp_path: Path) -> HealthServerConfig:
@@ -95,6 +110,37 @@ def test_hmac(config: HealthServerConfig) -> None:
         raise AssertionError("replay HMAC accepted")
 
 
+def test_openapi_hmac_contract() -> None:
+    contract = yaml.safe_load(
+        (ROOT / "contracts" / "openapi_mvp.yaml").read_text(encoding="utf-8")
+    )
+    required_schemes = {
+        "DeviceIdHeader": "X-Device-Id",
+        "DeviceTimestampHeader": "X-Timestamp",
+        "DeviceHmac": "X-Signature",
+    }
+    schemes = contract["components"]["securitySchemes"]
+    for scheme_name, header_name in required_schemes.items():
+        scheme = schemes.get(scheme_name)
+        require(scheme is not None, "OpenAPI missing %s security scheme" % scheme_name)
+        require(scheme.get("type") == "apiKey", "%s must be apiKey" % scheme_name)
+        require(scheme.get("in") == "header", "%s must be a header" % scheme_name)
+        require(scheme.get("name") == header_name, "%s header mismatch" % scheme_name)
+
+    for path, method in [
+        ("/api/v1/mobile/ingest-batch", "post"),
+        ("/api/v1/mobile/sync-status", "get"),
+    ]:
+        security = contract["paths"][path][method]["security"]
+        require(
+            any(
+                all(scheme in requirement for scheme in required_schemes)
+                for requirement in security
+            ),
+            "%s %s must require full HMAC header set" % (method.upper(), path),
+        )
+
+
 def test_http(config: HealthServerConfig) -> None:
     client = TestClient(create_app(config))
     healthz = client.get("/healthz")
@@ -131,6 +177,7 @@ def main() -> None:
         test_storage_guard(tmp_path)
         config = test_database_and_audit(tmp_path)
         test_hmac(config)
+        test_openapi_hmac_contract()
         test_http(config)
         test_log_redaction()
     print("P1 acceptance passed")
