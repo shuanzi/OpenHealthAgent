@@ -72,7 +72,7 @@ class HMACVerifier:
         expected = sign_request(
             secret=self.allowed_devices[device_id],
             method=method,
-            path=path,
+            request_target=path,
             timestamp=timestamp,
             body=body,
         )
@@ -83,10 +83,25 @@ class HMACVerifier:
         return AuthenticatedDevice(device_id=device_id)
 
 
-def sign_request(secret: str, method: str, path: str, timestamp: int, body: bytes) -> str:
+def sign_request(
+    secret: str, method: str, request_target: str, timestamp: int, body: bytes
+) -> str:
+    """Sign the raw HTTP request target, including any query string.
+
+    Callers must pass the exact path-and-query target used on the wire, for
+    example ``/api/v1/mobile/sync-status?device_id=iphone-1``. Signing only
+    the path would leave HMAC-protected GET query parameters mutable.
+    """
     body_hash = hashlib.sha256(body).hexdigest()
-    canonical = "%s\n%s\n%s\n%s" % (method.upper(), path, timestamp, body_hash)
-    return hmac.new(secret.encode("utf-8"), canonical.encode("utf-8"), hashlib.sha256).hexdigest()
+    canonical = "%s\n%s\n%s\n%s" % (
+        method.upper(),
+        request_target,
+        timestamp,
+        body_hash,
+    )
+    return hmac.new(
+        secret.encode("utf-8"), canonical.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
 
 
 def _normalize_headers(headers: Mapping[str, str]) -> Dict[str, str]:

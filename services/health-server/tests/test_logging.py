@@ -14,6 +14,10 @@ def test_log_redaction_removes_raw_payload_and_sensitive_values():
                 "token": "secret-token",
                 "external_uuid": "another-raw-id",
                 "safe_count": 2,
+                "headers": {
+                    "X-Signature": "replayable-hmac",
+                    "Webhook-Signature": "webhook-hmac",
+                },
             },
         }
     )
@@ -24,5 +28,9 @@ def test_log_redaction_removes_raw_payload_and_sensitive_values():
     assert "raw-sample-uuid" not in serialized
     assert "another-raw-id" not in serialized
     assert "secret-token" not in serialized
+    assert "replayable-hmac" not in serialized
+    assert "webhook-hmac" not in serialized
     assert redacted["samples"] == "[REDACTED]"
     assert redacted["metadata"]["token"] == "[REDACTED]"
+    assert redacted["metadata"]["headers"]["X-Signature"] == "[REDACTED]"
+    assert redacted["metadata"]["headers"]["Webhook-Signature"] == "[REDACTED]"
