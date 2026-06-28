@@ -19,7 +19,16 @@ SENSITIVE_KEYS = {
     "secret",
     "signature",
     "token",
+    "x-signature",
 }
+
+
+def _is_sensitive_key(normalized_key: str) -> bool:
+    return (
+        normalized_key in SENSITIVE_KEYS
+        or normalized_key.endswith("-signature")
+        or normalized_key.endswith("_signature")
+    )
 
 
 def redact_for_log(value: Any) -> Any:
@@ -27,7 +36,7 @@ def redact_for_log(value: Any) -> Any:
         redacted = {}
         for key, item in value.items():
             normalized = str(key).lower()
-            if normalized in RAW_PAYLOAD_KEYS or normalized in SENSITIVE_KEYS:
+            if normalized in RAW_PAYLOAD_KEYS or _is_sensitive_key(normalized):
                 redacted[key] = "[REDACTED]"
             else:
                 redacted[key] = redact_for_log(item)

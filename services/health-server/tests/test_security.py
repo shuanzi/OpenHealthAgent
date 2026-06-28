@@ -1,14 +1,12 @@
 from __future__ import annotations
 
-import hashlib
-import hmac
-
 import pytest
 
 from health_server.security import (
     AuthenticationError,
     HMACVerifier,
     ReplayGuard,
+    sign_request,
 )
 
 
@@ -17,10 +15,15 @@ NOW = 1_700_000_000
 PATH = "/api/v1/mobile/ingest-batch"
 
 
-def signed_headers(secret: str, timestamp: int = NOW, device_id: str = "iphone-1"):
-    body_hash = hashlib.sha256(BODY).hexdigest()
-    canonical = f"POST\n{PATH}\n{timestamp}\n{body_hash}"
-    signature = hmac.new(secret.encode(), canonical.encode(), hashlib.sha256).hexdigest()
+def signed_headers(
+    secret: str,
+    timestamp: int = NOW,
+    device_id: str = "iphone-1",
+    method: str = "POST",
+    request_target: str = PATH,
+    body: bytes = BODY,
+):
+    signature = sign_request(secret, method, request_target, timestamp, body)
     return {
         "X-Device-Id": device_id,
         "X-Timestamp": str(timestamp),
@@ -92,3 +95,29 @@ def test_hmac_verifier_rejects_replay_in_same_process():
     verifier_instance.verify(method="POST", path=PATH, body=BODY, headers=headers, now=NOW)
     with pytest.raises(AuthenticationError, match="replay"):
         verifier_instance.verify(method="POST", path=PATH, body=BODY, headers=headers, now=NOW)
+
+
+def test_hmac_verifier_signs_query_string_for_get_requests():
+    target = "/api/v1/mobile/sync-status?device_id=iphone-1"
+    tampered_target = "/api/v1/mobile/sync-status?device_id=attacker"
+    headers = signed_headers(
+        "device-secret", method="GET", request_target=target, body=b""
+    )
+
+    authenticated = verifier().verify(
+        method="GET",
+        path=target,
+        body=b"",
+        headers=headers,
+        now=NOW,
+    )
+    assert authenticated.device_id == "iphone-1"
+
+    with pytest.raises(AuthenticationError, match="invalid signature"):
+        verifier().verify(
+            method="GET",
+            path=tampered_target,
+            body=b"",
+            headers=headers,
+            now=NOW,
+        )
