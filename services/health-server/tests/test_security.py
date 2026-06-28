@@ -1,0 +1,94 @@
+from __future__ import annotations
+
+import hashlib
+import hmac
+
+import pytest
+
+from health_server.security import (
+    AuthenticationError,
+    HMACVerifier,
+    ReplayGuard,
+)
+
+
+BODY = b'{"samples":[{"external_uuid":"raw-id","value":72}]}'
+NOW = 1_700_000_000
+PATH = "/api/v1/mobile/ingest-batch"
+
+
+def signed_headers(secret: str, timestamp: int = NOW, device_id: str = "iphone-1"):
+    body_hash = hashlib.sha256(BODY).hexdigest()
+    canonical = f"POST\n{PATH}\n{timestamp}\n{body_hash}"
+    signature = hmac.new(secret.encode(), canonical.encode(), hashlib.sha256).hexdigest()
+    return {
+        "X-Device-Id": device_id,
+        "X-Timestamp": str(timestamp),
+        "X-Signature": signature,
+    }
+
+
+def verifier():
+    return HMACVerifier(
+        allowed_devices={"iphone-1": "device-secret"},
+        replay_guard=ReplayGuard(),
+        timestamp_window_seconds=300,
+    )
+
+
+def test_hmac_verifier_accepts_valid_signature():
+    authenticated = verifier().verify(
+        method="POST",
+        path=PATH,
+        body=BODY,
+        headers=signed_headers("device-secret"),
+        now=NOW,
+    )
+
+    assert authenticated.device_id == "iphone-1"
+
+
+@pytest.mark.parametrize(
+    "allowed_devices",
+    [{"iphone-1": ""}, {"": "device-secret"}, {"iphone-1": None}, {None: "device-secret"}],
+)
+def test_hmac_verifier_rejects_empty_device_ids_and_secrets(allowed_devices):
+    with pytest.raises(AuthenticationError, match="allowed device"):
+        HMACVerifier(
+            allowed_devices=allowed_devices,
+            replay_guard=ReplayGuard(),
+            timestamp_window_seconds=300,
+        )
+
+
+@pytest.mark.parametrize(
+    ("headers", "message"),
+    [
+        (signed_headers("wrong-secret"), "invalid signature"),
+        (signed_headers("device-secret", timestamp=NOW - 301), "stale timestamp"),
+        (signed_headers("device-secret", device_id="unknown"), "unknown device"),
+    ],
+)
+def test_hmac_verifier_rejects_invalid_stale_and_unknown_devices(headers, message):
+    with pytest.raises(AuthenticationError, match=message):
+        verifier().verify(
+            method="POST",
+            path=PATH,
+            body=BODY,
+            headers=headers,
+            now=NOW,
+        )
+
+
+def test_hmac_verifier_rejects_replay_in_same_process():
+    guard = ReplayGuard()
+    verifier_instance = HMACVerifier(
+        allowed_devices={"iphone-1": "device-secret"},
+        replay_guard=guard,
+        timestamp_window_seconds=300,
+    )
+    headers = signed_headers("device-secret")
+
+    verifier_instance.verify(method="POST", path=PATH, body=BODY, headers=headers, now=NOW)
+    with pytest.raises(AuthenticationError, match="replay"):
+        verifier_instance.verify(method="POST", path=PATH, body=BODY, headers=headers, now=NOW)

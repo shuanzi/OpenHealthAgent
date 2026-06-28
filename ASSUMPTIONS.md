@@ -7,3 +7,9 @@
 - 测试环境允许用普通内存 SQLite 执行 schema smoke；生产存储仍遵循 SQLite / SQLCipher 本地加密路线。
 - 三个实现目录在 P0 只放 README 占位，后续阶段再加入业务代码。
 - `make test` 当前只代表 P0 acceptance smoke，不代表完整单元测试、集成测试或发布门槛。
+
+## P1 health-server core store
+
+- `sqlcipher` 在 P1 中仅表示配置层面的加密模式抽象；本阶段不声明已启用 SQLCipher driver。
+- device secret 来自配置或环境变量，`registered_devices` 只保存 `secret_ref` 元数据。
+- P1 diagnostics 只报告本地状态字段，不暴露 raw health payload。
