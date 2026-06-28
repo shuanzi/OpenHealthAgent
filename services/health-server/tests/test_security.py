@@ -97,6 +97,29 @@ def test_hmac_verifier_rejects_replay_in_same_process():
         verifier_instance.verify(method="POST", path=PATH, body=BODY, headers=headers, now=NOW)
 
 
+def test_replay_guard_prunes_entries_older_than_hmac_window():
+    guard = ReplayGuard()
+    verifier_instance = HMACVerifier(
+        allowed_devices={"iphone-1": "device-secret"},
+        replay_guard=guard,
+        timestamp_window_seconds=300,
+    )
+    first_headers = signed_headers("device-secret", timestamp=NOW)
+    second_headers = signed_headers("device-secret", timestamp=NOW + 301)
+
+    verifier_instance.verify(
+        method="POST", path=PATH, body=BODY, headers=first_headers, now=NOW
+    )
+    assert len(guard._seen) == 1
+
+    verifier_instance.verify(
+        method="POST", path=PATH, body=BODY, headers=second_headers, now=NOW + 301
+    )
+
+    assert len(guard._seen) == 1
+    assert next(iter(guard._seen.values())) == NOW + 301
+
+
 def test_hmac_verifier_signs_query_string_for_get_requests():
     target = "/api/v1/mobile/sync-status?device_id=iphone-1"
     tampered_target = "/api/v1/mobile/sync-status?device_id=attacker"

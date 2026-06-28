@@ -17,13 +17,29 @@ class AuthenticatedDevice:
 
 class ReplayGuard:
     def __init__(self) -> None:
-        self._seen = set()
+        self._seen: Dict[Tuple[str, int, str], int] = {}
 
-    def check_and_record(self, device_id: str, timestamp: int, signature: str) -> None:
+    def check_and_record(
+        self,
+        device_id: str,
+        timestamp: int,
+        signature: str,
+        now: int,
+        timestamp_window_seconds: int,
+    ) -> None:
+        self._prune_expired(now=now, timestamp_window_seconds=timestamp_window_seconds)
         key = (device_id, timestamp, signature)
         if key in self._seen:
             raise AuthenticationError("replay detected")
-        self._seen.add(key)
+        self._seen[key] = timestamp
+
+    def _prune_expired(self, now: int, timestamp_window_seconds: int) -> None:
+        oldest_acceptable_timestamp = now - timestamp_window_seconds
+        self._seen = {
+            key: seen_timestamp
+            for key, seen_timestamp in self._seen.items()
+            if seen_timestamp >= oldest_acceptable_timestamp
+        }
 
 
 class HMACVerifier:
@@ -79,7 +95,13 @@ class HMACVerifier:
         if not hmac.compare_digest(expected, signature):
             raise AuthenticationError("invalid signature")
 
-        self.replay_guard.check_and_record(device_id, timestamp, signature)
+        self.replay_guard.check_and_record(
+            device_id=device_id,
+            timestamp=timestamp,
+            signature=signature,
+            now=now,
+            timestamp_window_seconds=self.timestamp_window_seconds,
+        )
         return AuthenticatedDevice(device_id=device_id)
 
 
