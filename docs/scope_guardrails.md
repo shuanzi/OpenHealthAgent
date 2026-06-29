@@ -1,0 +1,36 @@
+# 范围护栏
+
+本文档记录阶段范围护栏，提醒 Codex 保持 v0.7 confirmed 决策和 MVP boundaries，不扩大实现范围。
+
+P0 约束是仓库启动阶段的历史边界；进入 P1 后，允许在 `services/health-server` 内实现 P1 phase 明确列出的 core store skeleton，但仍不得越界到 P2+ 能力。
+
+## P0 允许
+
+- 创建 monorepo 目录结构。
+- 复制并暴露 `contracts/` 和 `fixtures/` 入口。
+- 新增 `make test` 与 P0 acceptance smoke。
+- 新增仓库入口文档、实现假设、决策链接、范围护栏和 P0 验收清单。
+
+## P0 不允许
+
+- 不实现 FastAPI service、API handler、HMAC validation、ingest logic、database repository、migration、summary builder 或 baseline builder。
+- 不实现 SwiftUI、HealthKit 采集、iOS Outbox、sync flow 或 UI。
+- 不实现 OpenClaw agent、skill、tool wrapper、webhook、event pull worker 或 report generation。
+- 不改变 MVP 范围、隐私默认值、OpenClaw 只读策略或 API 核心语义。
+
+## P1 当前允许
+
+- 在 `services/health-server` 内实现 `GET /healthz`、`GET /api/v1/admin/diagnostics`、配置、DB 初始化、迁移入口、device registry、HMAC / timestamp 防重放、audit repository 和日志脱敏。
+- 实现 SQLCipher / 加密存储抽象的 fail-closed guard；未接入真正加密 store driver 前不得创建 production 明文数据库。
+- 不实现 ingest/outbox API handler、summary builder、OpenClaw package、iOS HealthBridge 采集或 P2+ 业务流。
+
+## MVP 禁止范围
+
+- 不做云端 SaaS、默认外部模型、外部 telemetry 或健康 payload 上传。
+- 不做 Redis / NATS / MQTT Event Bus。
+- 不做多用户、家庭版、组织版、NAS / home server 安装包。
+- 不做备份 / 恢复。
+- 不做临床记录、药物、检验、血糖、血压、ECG 深度分析。
+- 不做医疗诊断、用药建议、治疗方案、紧急判断。
+- 不自动分享，不自动通知第三方。
+- OpenClaw 不直接读 DB、不接收 raw samples、不写 HealthKit、不写健康仓库。

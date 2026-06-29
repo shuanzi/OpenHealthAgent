@@ -15,7 +15,7 @@ local-first
 
 ```text
 已注册 device_id
-HMAC 签名
+HMAC 签名覆盖 method、完整 request target（path + raw query string）、timestamp、body hash
 timestamp 防重放
 LAN / Tailscale 优先
 HTTPS 或受控本地网络
