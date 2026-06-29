@@ -1,0 +1,40 @@
+{
+  "generated_at": "2026-06-22T21:30:00+08:00",
+  "period": {
+    "days": 7
+  },
+  "allowed_scope": "summary",
+  "data_quality": {
+    "partial_authorization": false,
+    "missing_days": 0,
+    "notes": []
+  },
+  "daily_metrics": [
+    {
+      "date": "2026-06-22",
+      "steps": 10320,
+      "active_energy_kcal": 612,
+      "exercise_minutes": 48,
+      "sleep_duration_h": 7.2,
+      "resting_hr": 58,
+      "hrv_ms": 48
+    }
+  ],
+  "recent_workouts": [
+    {
+      "date": "2026-06-22",
+      "type": "running",
+      "duration_min": 42,
+      "distance_km": 6.2,
+      "avg_heart_rate": 148
+    }
+  ],
+  "insights": [
+    {
+      "kind": "training",
+      "severity": "info",
+      "title": "今日活动量较充足",
+      "detail": "基于最近 7 天活动摘要生成，非医疗诊断。"
+    }
+  ]
+}

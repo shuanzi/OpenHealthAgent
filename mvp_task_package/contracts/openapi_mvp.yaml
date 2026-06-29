@@ -16,7 +16,9 @@ paths:
     post:
       summary: Accept a HealthKit batch from iOS HealthBridge
       security:
-        - DeviceHmac: []
+        - DeviceIdHeader: []
+          DeviceTimestampHeader: []
+          DeviceHmac: []
       requestBody:
         required: true
         content:
@@ -37,7 +39,9 @@ paths:
     get:
       summary: Return sync status for a device
       security:
-        - DeviceHmac: []
+        - DeviceIdHeader: []
+          DeviceTimestampHeader: []
+          DeviceHmac: []
       parameters:
         - in: query
           name: device_id
@@ -111,6 +115,14 @@ paths:
                 $ref: '#/components/schemas/Diagnostics'
 components:
   securitySchemes:
+    DeviceIdHeader:
+      type: apiKey
+      in: header
+      name: X-Device-Id
+    DeviceTimestampHeader:
+      type: apiKey
+      in: header
+      name: X-Timestamp
     DeviceHmac:
       type: apiKey
       in: header

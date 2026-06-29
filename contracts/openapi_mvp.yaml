@@ -1,0 +1,246 @@
+openapi: 3.0.3
+info:
+  title: Health Assistant MVP API
+  version: 0.1.0
+  description: Local-first API contract for iOS HealthBridge, health-server, and OpenClaw health package.
+servers:
+  - url: http://127.0.0.1:8787
+paths:
+  /healthz:
+    get:
+      summary: Health check
+      responses:
+        '200':
+          description: OK
+  /api/v1/mobile/ingest-batch:
+    post:
+      summary: Accept a HealthKit batch from iOS HealthBridge
+      security:
+        - DeviceIdHeader: []
+          DeviceTimestampHeader: []
+          DeviceHmac: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IngestBatch'
+      responses:
+        '202':
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngestAccepted'
+        '400': { description: Invalid payload }
+        '401': { description: Invalid device signature }
+        '409': { description: Conflicting batch state }
+  /api/v1/mobile/sync-status:
+    get:
+      summary: Return sync status for a device
+      security:
+        - DeviceIdHeader: []
+          DeviceTimestampHeader: []
+          DeviceHmac: []
+      parameters:
+        - in: query
+          name: device_id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Sync status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncStatus'
+  /api/v1/openclaw/context:
+    get:
+      summary: Return scoped aggregated context for OpenClaw
+      parameters:
+        - in: query
+          name: days
+          schema: { type: integer, default: 7, minimum: 1, maximum: 90 }
+        - in: query
+          name: scope
+          schema: { type: string, default: summary }
+      responses:
+        '200':
+          description: Aggregated context only; no raw sample dump.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenClawContext'
+  /api/v1/openclaw/events:
+    get:
+      summary: Pull pending events for OpenClaw
+      parameters:
+        - in: query
+          name: consumer
+          required: true
+          schema: { type: string }
+        - in: query
+          name: limit
+          schema: { type: integer, default: 10, maximum: 100 }
+      responses:
+        '200':
+          description: Pending events
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  events:
+                    type: array
+                    items: { $ref: '#/components/schemas/OpenClawEvent' }
+  /api/v1/openclaw/events/{event_id}/ack:
+    post:
+      summary: Acknowledge an OpenClaw event
+      parameters:
+        - in: path
+          name: event_id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Acked }
+  /api/v1/admin/diagnostics:
+    get:
+      summary: Local diagnostics without raw health payload
+      responses:
+        '200':
+          description: Diagnostics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Diagnostics'
+components:
+  securitySchemes:
+    DeviceIdHeader:
+      type: apiKey
+      in: header
+      name: X-Device-Id
+    DeviceTimestampHeader:
+      type: apiKey
+      in: header
+      name: X-Timestamp
+    DeviceHmac:
+      type: apiKey
+      in: header
+      name: X-Signature
+  schemas:
+    IngestBatch:
+      type: object
+      required: [device_id, batch_id, sent_at, source]
+      properties:
+        device_id: { type: string }
+        batch_id: { type: string }
+        sent_at: { type: string, format: date-time }
+        source: { type: string, enum: [healthkit] }
+        samples:
+          type: array
+          items: { $ref: '#/components/schemas/HealthSample' }
+        workouts:
+          type: array
+          items: { $ref: '#/components/schemas/Workout' }
+        sleep_segments:
+          type: array
+          items: { $ref: '#/components/schemas/SleepSegment' }
+    HealthSample:
+      type: object
+      required: [external_uuid, metric_type, original_type, operation, start_time, end_time]
+      properties:
+        external_uuid: { type: string }
+        metric_type: { type: string }
+        original_type: { type: string }
+        operation: { type: string, enum: [upsert, delete], default: upsert }
+        value: { type: number, nullable: true }
+        unit: { type: string, nullable: true }
+        start_time: { type: string, format: date-time }
+        end_time: { type: string, format: date-time }
+        source_name: { type: string, nullable: true }
+        source_device: { type: string, nullable: true }
+        metadata: { type: object, additionalProperties: true }
+    Workout:
+      type: object
+      required: [external_uuid, workout_type, operation, start_time, end_time]
+      properties:
+        external_uuid: { type: string }
+        workout_type: { type: string }
+        operation: { type: string, enum: [upsert, delete], default: upsert }
+        start_time: { type: string, format: date-time }
+        end_time: { type: string, format: date-time }
+        duration_sec: { type: integer, nullable: true }
+        total_energy_kcal: { type: number, nullable: true }
+        distance_m: { type: number, nullable: true }
+        avg_heart_rate: { type: number, nullable: true }
+        max_heart_rate: { type: number, nullable: true }
+    SleepSegment:
+      type: object
+      required: [external_uuid, stage, operation, start_time, end_time]
+      properties:
+        external_uuid: { type: string }
+        stage: { type: string }
+        operation: { type: string, enum: [upsert, delete], default: upsert }
+        start_time: { type: string, format: date-time }
+        end_time: { type: string, format: date-time }
+        source_name: { type: string, nullable: true }
+    IngestAccepted:
+      type: object
+      properties:
+        status: { type: string, example: accepted }
+        batch_id: { type: string }
+        affected_dates:
+          type: array
+          items: { type: string, format: date }
+        server_time: { type: string, format: date-time }
+    SyncStatus:
+      type: object
+      properties:
+        device_id: { type: string }
+        last_batch_at: { type: string, nullable: true }
+        last_success_at: { type: string, nullable: true }
+        pending_outbox_count: { type: integer }
+        server_status: { type: string }
+    OpenClawContext:
+      type: object
+      properties:
+        generated_at: { type: string, format: date-time }
+        period:
+          type: object
+          properties:
+            days: { type: integer }
+        allowed_scope: { type: string }
+        data_quality:
+          type: object
+          additionalProperties: true
+        daily_metrics:
+          type: array
+          items: { type: object, additionalProperties: true }
+        recent_workouts:
+          type: array
+          items: { type: object, additionalProperties: true }
+        insights:
+          type: array
+          items: { type: object, additionalProperties: true }
+    OpenClawEvent:
+      type: object
+      properties:
+        event_id: { type: string }
+        event_type: { type: string }
+        affected_dates:
+          type: array
+          items: { type: string, format: date }
+        changed_metrics:
+          type: array
+          items: { type: string }
+        context_url: { type: string }
+        created_at: { type: string, format: date-time }
+    Diagnostics:
+      type: object
+      properties:
+        server_status: { type: string }
+        schema_version: { type: string }
+        db_status: { type: string }
+        event_outbox_backlog: { type: integer }
+        last_summary_run_at: { type: string, nullable: true }
+        openclaw_status: { type: string }
