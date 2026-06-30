@@ -233,6 +233,31 @@ def test_duplicate_samples_upsert_and_delete_creates_tombstone(tmp_path):
     ]
 
 
+def test_ingest_rejects_out_of_scope_sample_metric_type(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-out-of-scope-metric"
+    payload["samples"] = [
+        dict(
+            payload["samples"][0],
+            external_uuid="sample-blood-pressure-1",
+            metric_type="blood_pressure",
+        )
+    ]
+    payload["workouts"] = []
+    payload["sleep_segments"] = []
+
+    response = post_ingest(client, payload, timestamp=NOW)
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "metric_type is outside MVP wellness scope"
+    assert "sample-blood-pressure-1" not in response.text
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_samples") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
+
+
 def test_workout_and_sleep_delete_create_tombstones(tmp_path):
     config = make_config(tmp_path)
     client = TestClient(create_app(config))

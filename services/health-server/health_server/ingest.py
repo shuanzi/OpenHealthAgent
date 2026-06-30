@@ -23,6 +23,25 @@ class IngestConflictError(IngestError):
     """Raised when a batch id is reused for a different device/source."""
 
 
+ALLOWED_SAMPLE_METRIC_TYPES = frozenset(
+    {
+        "steps",
+        "walking_running_distance_m",
+        "active_energy_kcal",
+        "exercise_minutes",
+        "stand_hours",
+        "heart_rate_bpm",
+        "resting_heart_rate_bpm",
+        "hrv_ms",
+        "vo2_max_ml_kg_min",
+        "walking_heart_rate_avg_bpm",
+        "body_mass_kg",
+        "bmi",
+        "body_fat_percentage",
+    }
+)
+
+
 @dataclass(frozen=True)
 class NormalizedTimeRange:
     start_time_utc: str
@@ -245,6 +264,8 @@ class IngestRepository:
     ) -> None:
         external_uuid = _required_text(item, "external_uuid")
         metric_type = _required_text(item, "metric_type")
+        if metric_type not in ALLOWED_SAMPLE_METRIC_TYPES:
+            raise IngestValidationError("metric_type is outside MVP wellness scope")
         original_type = _required_text(item, "original_type")
         operation = _operation(item)
         time_range = normalize_time_range(
