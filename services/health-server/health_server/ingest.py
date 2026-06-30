@@ -1,0 +1,678 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Set
+
+from .database import connect, utc_now_iso
+
+
+class IngestError(ValueError):
+    """Base class for ingest failures that can be mapped to HTTP errors."""
+
+
+class IngestValidationError(IngestError):
+    """Raised when an ingest payload does not match the MVP contract."""
+
+
+class IngestConflictError(IngestError):
+    """Raised when a batch id is reused for a different device/source."""
+
+
+@dataclass(frozen=True)
+class NormalizedTimeRange:
+    start_time_utc: str
+    end_time_utc: str
+    local_date: str
+    timezone: str
+
+
+@dataclass(frozen=True)
+class IngestResult:
+    batch_id: str
+    affected_dates: List[str]
+    server_time: str
+
+    def as_response(self) -> Dict[str, Any]:
+        return {
+            "status": "accepted",
+            "batch_id": self.batch_id,
+            "affected_dates": self.affected_dates,
+            "server_time": self.server_time,
+        }
+
+
+def normalize_unit(unit: Optional[str], metric_type: str) -> Optional[str]:
+    if unit is None:
+        return None
+    normalized = unit.strip()
+    heart_rate_metrics = {
+        "heart_rate_bpm",
+        "resting_heart_rate_bpm",
+        "walking_heart_rate_avg_bpm",
+    }
+    if metric_type in heart_rate_metrics and normalized in {"count/min", "counts/min"}:
+        return "bpm"
+    if normalized in {"meter", "meters"}:
+        return "m"
+    if normalized in {"kilocalorie", "kilocalories"}:
+        return "kcal"
+    return normalized
+
+
+def normalize_time_range(start_time: str, end_time: str) -> NormalizedTimeRange:
+    start = _parse_datetime(start_time)
+    end = _parse_datetime(end_time)
+    if end < start:
+        raise IngestValidationError("end_time must be greater than or equal to start_time")
+    return NormalizedTimeRange(
+        start_time_utc=_to_utc_iso(start),
+        end_time_utc=_to_utc_iso(end),
+        local_date=start.date().isoformat(),
+        timezone=_timezone_label(start),
+    )
+
+
+def affected_local_dates(start_time: str, end_time: str) -> List[str]:
+    start = _parse_datetime(start_time)
+    end = _parse_datetime(end_time)
+    if end < start:
+        raise IngestValidationError("end_time must be greater than or equal to start_time")
+    current = start.date()
+    final = end.date()
+    dates: List[str] = []
+    while current <= final:
+        dates.append(current.isoformat())
+        current += timedelta(days=1)
+    return dates
+
+
+class IngestRepository:
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = Path(db_path)
+
+    def ingest_batch(self, payload: Dict[str, Any]) -> IngestResult:
+        payload_hash = _payload_hash(payload)
+        batch_id = _required_text(payload, "batch_id")
+        device_id = _required_text(payload, "device_id")
+        source = _required_text(payload, "source")
+        sent_at = _required_text(payload, "sent_at")
+        if source != "healthkit":
+            raise IngestValidationError("source must be healthkit")
+
+        samples = _optional_list(payload, "samples")
+        workouts = _optional_list(payload, "workouts")
+        sleep_segments = _optional_list(payload, "sleep_segments")
+        server_time = utc_now_iso()
+        sent_at_utc = _to_utc_iso(_parse_datetime(sent_at))
+
+        with connect(self.db_path) as connection:
+            existing = connection.execute(
+                """
+                SELECT device_id, source, status, affected_dates_json, received_at
+                     , payload_hash
+                FROM ingest_batches
+                WHERE id = ?
+                """,
+                (batch_id,),
+            ).fetchone()
+            if existing:
+                if existing[0] != device_id or existing[1] != source:
+                    raise IngestConflictError("batch_id already belongs to another source")
+                if existing[5] is None:
+                    raise IngestConflictError("batch payload hash is unavailable")
+                if existing[5] != payload_hash:
+                    raise IngestConflictError("batch_id already belongs to another payload")
+                return IngestResult(
+                    batch_id=batch_id,
+                    affected_dates=json.loads(existing[3]),
+                    server_time=existing[4],
+                )
+
+            affected_dates_set: Set[str] = set()
+            changed_metrics: Set[str] = set()
+            for sample in samples:
+                self._upsert_sample(
+                    connection,
+                    sample,
+                    batch_id=batch_id,
+                    device_id=device_id,
+                    now=server_time,
+                    affected_dates=affected_dates_set,
+                    changed_metrics=changed_metrics,
+                )
+            for workout in workouts:
+                self._upsert_workout(
+                    connection,
+                    workout,
+                    batch_id=batch_id,
+                    device_id=device_id,
+                    now=server_time,
+                    affected_dates=affected_dates_set,
+                    changed_metrics=changed_metrics,
+                )
+            for sleep_segment in sleep_segments:
+                self._upsert_sleep_segment(
+                    connection,
+                    sleep_segment,
+                    batch_id=batch_id,
+                    device_id=device_id,
+                    now=server_time,
+                    affected_dates=affected_dates_set,
+                    changed_metrics=changed_metrics,
+                )
+
+            affected_dates = sorted(affected_dates_set)
+            connection.execute(
+                """
+                INSERT INTO ingest_batches(
+                  id, device_id, source, received_at, sent_at,
+                  sample_count, workout_count, sleep_segment_count,
+                  status, affected_dates_json, payload_hash
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'accepted', ?, ?)
+                """,
+                (
+                    batch_id,
+                    device_id,
+                    source,
+                    server_time,
+                    sent_at_utc,
+                    len(samples),
+                    len(workouts),
+                    len(sleep_segments),
+                    json.dumps(affected_dates),
+                    payload_hash,
+                ),
+            )
+            self._write_outbox_events(
+                connection,
+                batch_id=batch_id,
+                device_id=device_id,
+                source=source,
+                counts={
+                    "samples": len(samples),
+                    "workouts": len(workouts),
+                    "sleep_segments": len(sleep_segments),
+                },
+                affected_dates=affected_dates,
+                changed_metrics=sorted(changed_metrics),
+                now=server_time,
+            )
+
+        return IngestResult(
+            batch_id=batch_id,
+            affected_dates=affected_dates,
+            server_time=server_time,
+        )
+
+    def sync_status(self, device_id: str) -> Dict[str, Any]:
+        with connect(self.db_path) as connection:
+            batch_row = connection.execute(
+                """
+                SELECT sent_at, received_at
+                FROM ingest_batches
+                WHERE device_id = ? AND status = 'accepted'
+                ORDER BY received_at DESC
+                LIMIT 1
+                """,
+                (device_id,),
+            ).fetchone()
+            pending_rows = connection.execute(
+                "SELECT payload_json FROM event_outbox WHERE status = 'pending'"
+            ).fetchall()
+        return {
+            "device_id": device_id,
+            "last_batch_at": batch_row[0] if batch_row else None,
+            "last_success_at": batch_row[1] if batch_row else None,
+            "pending_outbox_count": _count_device_outbox(pending_rows, device_id),
+            "server_status": "ok",
+        }
+
+    def _upsert_sample(
+        self,
+        connection,
+        item: Dict[str, Any],
+        batch_id: str,
+        device_id: str,
+        now: str,
+        affected_dates: Set[str],
+        changed_metrics: Set[str],
+    ) -> None:
+        external_uuid = _required_text(item, "external_uuid")
+        metric_type = _required_text(item, "metric_type")
+        original_type = _required_text(item, "original_type")
+        operation = _operation(item)
+        time_range = normalize_time_range(
+            _required_text(item, "start_time"), _required_text(item, "end_time")
+        )
+        affected_dates.update(affected_local_dates(item["start_time"], item["end_time"]))
+        changed_metrics.add(metric_type)
+        source_id = self._source_id(
+            connection,
+            item.get("source_name"),
+            item.get("source_device"),
+            item.get("source_bundle_id"),
+            now,
+        )
+        row_id = self._find_existing_sample(
+            connection,
+            external_uuid=external_uuid,
+            metric_type=metric_type,
+            device_id=device_id,
+            source_id=source_id,
+            time_range=time_range,
+        )
+        values = (
+            external_uuid,
+            metric_type,
+            original_type,
+            item.get("value"),
+            normalize_unit(item.get("unit"), metric_type),
+            time_range.start_time_utc,
+            time_range.end_time_utc,
+            time_range.local_date,
+            time_range.timezone,
+            source_id,
+            device_id,
+            operation,
+            1 if operation == "delete" else 0,
+            json.dumps(item.get("metadata") or {}, sort_keys=True),
+            batch_id,
+            now,
+        )
+        if row_id:
+            connection.execute(
+                """
+                UPDATE health_samples
+                SET external_uuid = ?, metric_type = ?, original_type = ?, value = ?,
+                    unit = ?, start_time_utc = ?, end_time_utc = ?, local_date = ?,
+                    timezone = ?, source_id = ?, device_id = ?, operation = ?,
+                    is_deleted = ?, metadata_json = ?, last_seen_batch_id = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                values + (row_id,),
+            )
+            return
+        connection.execute(
+            """
+            INSERT INTO health_samples(
+              id, external_uuid, metric_type, original_type, value, unit,
+              start_time_utc, end_time_utc, local_date, timezone, source_id,
+              device_id, operation, is_deleted, metadata_json,
+              first_seen_batch_id, last_seen_batch_id, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (str(uuid.uuid4()),) + values[:14] + (batch_id, batch_id, now, now),
+        )
+
+    def _upsert_workout(
+        self,
+        connection,
+        item: Dict[str, Any],
+        batch_id: str,
+        device_id: str,
+        now: str,
+        affected_dates: Set[str],
+        changed_metrics: Set[str],
+    ) -> None:
+        external_uuid = _required_text(item, "external_uuid")
+        workout_type = _required_text(item, "workout_type")
+        operation = _operation(item)
+        time_range = normalize_time_range(
+            _required_text(item, "start_time"), _required_text(item, "end_time")
+        )
+        affected_dates.update(affected_local_dates(item["start_time"], item["end_time"]))
+        changed_metrics.add("workout:%s" % workout_type)
+        source_id = self._source_id(
+            connection,
+            item.get("source_name"),
+            item.get("source_device"),
+            item.get("source_bundle_id"),
+            now,
+        )
+        row_id = self._find_existing_by_external_or_time(
+            connection,
+            table="health_workouts",
+            external_uuid=external_uuid,
+            device_id=device_id,
+            source_id=source_id,
+            start_time_utc=time_range.start_time_utc,
+            end_time_utc=time_range.end_time_utc,
+            discriminator_column="workout_type",
+            discriminator_value=workout_type,
+        )
+        values = (
+            external_uuid,
+            workout_type,
+            time_range.start_time_utc,
+            time_range.end_time_utc,
+            time_range.local_date,
+            item.get("duration_sec"),
+            item.get("total_energy_kcal"),
+            item.get("distance_m"),
+            item.get("avg_heart_rate"),
+            item.get("max_heart_rate"),
+            source_id,
+            device_id,
+            operation,
+            1 if operation == "delete" else 0,
+            json.dumps(item.get("metadata") or {}, sort_keys=True),
+            batch_id,
+            now,
+        )
+        if row_id:
+            connection.execute(
+                """
+                UPDATE health_workouts
+                SET external_uuid = ?, workout_type = ?, start_time_utc = ?,
+                    end_time_utc = ?, local_date = ?, duration_sec = ?,
+                    total_energy_kcal = ?, distance_m = ?, avg_heart_rate = ?,
+                    max_heart_rate = ?, source_id = ?, device_id = ?,
+                    operation = ?, is_deleted = ?, metadata_json = ?,
+                    last_seen_batch_id = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                values + (row_id,),
+            )
+            return
+        connection.execute(
+            """
+            INSERT INTO health_workouts(
+              id, external_uuid, workout_type, start_time_utc, end_time_utc,
+              local_date, duration_sec, total_energy_kcal, distance_m,
+              avg_heart_rate, max_heart_rate, source_id, device_id,
+              operation, is_deleted, metadata_json, first_seen_batch_id,
+              last_seen_batch_id, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (str(uuid.uuid4()),) + values[:15] + (batch_id, batch_id, now, now),
+        )
+
+    def _upsert_sleep_segment(
+        self,
+        connection,
+        item: Dict[str, Any],
+        batch_id: str,
+        device_id: str,
+        now: str,
+        affected_dates: Set[str],
+        changed_metrics: Set[str],
+    ) -> None:
+        external_uuid = _required_text(item, "external_uuid")
+        stage = _required_text(item, "stage")
+        operation = _operation(item)
+        time_range = normalize_time_range(
+            _required_text(item, "start_time"), _required_text(item, "end_time")
+        )
+        affected_dates.update(affected_local_dates(item["start_time"], item["end_time"]))
+        changed_metrics.add("sleep:%s" % stage)
+        source_id = self._source_id(
+            connection,
+            item.get("source_name"),
+            item.get("source_device"),
+            item.get("source_bundle_id"),
+            now,
+        )
+        row_id = self._find_existing_by_external_or_time(
+            connection,
+            table="health_sleep_segments",
+            external_uuid=external_uuid,
+            device_id=device_id,
+            source_id=source_id,
+            start_time_utc=time_range.start_time_utc,
+            end_time_utc=time_range.end_time_utc,
+            discriminator_column="stage",
+            discriminator_value=stage,
+        )
+        values = (
+            external_uuid,
+            stage,
+            time_range.start_time_utc,
+            time_range.end_time_utc,
+            time_range.local_date,
+            source_id,
+            device_id,
+            operation,
+            1 if operation == "delete" else 0,
+            json.dumps(item.get("metadata") or {}, sort_keys=True),
+            batch_id,
+            now,
+        )
+        if row_id:
+            connection.execute(
+                """
+                UPDATE health_sleep_segments
+                SET external_uuid = ?, stage = ?, start_time_utc = ?,
+                    end_time_utc = ?, local_date = ?, source_id = ?,
+                    device_id = ?, operation = ?, is_deleted = ?,
+                    metadata_json = ?, last_seen_batch_id = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                values + (row_id,),
+            )
+            return
+        connection.execute(
+            """
+            INSERT INTO health_sleep_segments(
+              id, external_uuid, stage, start_time_utc, end_time_utc,
+              local_date, source_id, device_id, operation, is_deleted,
+              metadata_json, first_seen_batch_id, last_seen_batch_id,
+              created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (str(uuid.uuid4()),) + values[:10] + (batch_id, batch_id, now, now),
+        )
+
+    def _source_id(
+        self,
+        connection,
+        source_name: Optional[str],
+        source_device: Optional[str],
+        source_bundle_id: Optional[str],
+        now: str,
+    ) -> Optional[str]:
+        if not source_name and not source_device and not source_bundle_id:
+            return None
+        source_id = str(
+            uuid.uuid5(
+                uuid.NAMESPACE_URL,
+                "|".join(
+                    [
+                        str(source_name or ""),
+                        str(source_device or ""),
+                        str(source_bundle_id or ""),
+                    ]
+                ),
+            )
+        )
+        connection.execute(
+            """
+            INSERT INTO health_sources(id, source_name, source_device, source_bundle_id, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO NOTHING
+            """,
+            (source_id, source_name, source_device, source_bundle_id, now),
+        )
+        return source_id
+
+    def _find_existing_sample(
+        self,
+        connection,
+        external_uuid: str,
+        metric_type: str,
+        device_id: str,
+        source_id: Optional[str],
+        time_range: NormalizedTimeRange,
+    ) -> Optional[str]:
+        row = connection.execute(
+            """
+            SELECT id FROM health_samples
+            WHERE external_uuid = ? AND metric_type = ? AND device_id = ?
+            """,
+            (external_uuid, metric_type, device_id),
+        ).fetchone()
+        if row:
+            return row[0]
+        return self._find_existing_by_external_or_time(
+            connection,
+            table="health_samples",
+            external_uuid=external_uuid,
+            device_id=device_id,
+            source_id=source_id,
+            start_time_utc=time_range.start_time_utc,
+            end_time_utc=time_range.end_time_utc,
+            discriminator_column="metric_type",
+            discriminator_value=metric_type,
+        )
+
+    def _find_existing_by_external_or_time(
+        self,
+        connection,
+        table: str,
+        external_uuid: str,
+        device_id: str,
+        source_id: Optional[str],
+        start_time_utc: str,
+        end_time_utc: str,
+        discriminator_column: str,
+        discriminator_value: str,
+    ) -> Optional[str]:
+        row = connection.execute(
+            """
+            SELECT id FROM %s
+            WHERE external_uuid = ? AND device_id = ?
+            """
+            % table,
+            (external_uuid, device_id),
+        ).fetchone()
+        if row:
+            return row[0]
+        row = connection.execute(
+            """
+            SELECT id FROM %s
+            WHERE device_id = ? AND %s = ? AND source_id IS ?
+              AND start_time_utc = ? AND end_time_utc = ?
+            """
+            % (table, discriminator_column),
+            (device_id, discriminator_value, source_id, start_time_utc, end_time_utc),
+        ).fetchone()
+        return row[0] if row else None
+
+    def _write_outbox_events(
+        self,
+        connection,
+        batch_id: str,
+        device_id: str,
+        source: str,
+        counts: Dict[str, int],
+        affected_dates: Sequence[str],
+        changed_metrics: Sequence[str],
+        now: str,
+    ) -> None:
+        base_payload = {
+            "batch_id": batch_id,
+            "device_id": device_id,
+            "source": source,
+            "affected_dates": list(affected_dates),
+            "counts": counts,
+            "changed_metrics": list(changed_metrics),
+        }
+        for event_type in ["health.raw.ingested", "health.daily.updated"]:
+            connection.execute(
+                """
+                INSERT INTO event_outbox(
+                  id, event_type, payload_json, status, attempts,
+                  next_retry_at, created_at
+                )
+                VALUES (?, ?, ?, 'pending', 0, ?, ?)
+                """,
+                (
+                    str(uuid.uuid4()),
+                    event_type,
+                    json.dumps(base_payload, sort_keys=True),
+                    now,
+                    now,
+                ),
+            )
+
+
+def _count_device_outbox(rows, device_id: str) -> int:
+    count = 0
+    for row in rows:
+        try:
+            payload = json.loads(row[0])
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if payload.get("device_id") == device_id:
+            count += 1
+    return count
+
+
+def _parse_datetime(value: str) -> datetime:
+    if not isinstance(value, str) or not value.strip():
+        raise IngestValidationError("datetime fields must be non-empty strings")
+    normalized = value.replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError as exc:
+        raise IngestValidationError("invalid datetime") from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _payload_hash(payload: Dict[str, Any]) -> str:
+    serialized = json.dumps(
+        payload,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def _to_utc_iso(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat()
+
+
+def _timezone_label(value: datetime) -> str:
+    offset = value.utcoffset()
+    if offset is None:
+        return "+00:00"
+    total_minutes = int(offset.total_seconds() // 60)
+    sign = "+" if total_minutes >= 0 else "-"
+    total_minutes = abs(total_minutes)
+    hours, minutes = divmod(total_minutes, 60)
+    return "%s%02d:%02d" % (sign, hours, minutes)
+
+
+def _required_text(payload: Dict[str, Any], key: str) -> str:
+    value = payload.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise IngestValidationError("%s must be a non-empty string" % key)
+    return value
+
+
+def _optional_list(payload: Dict[str, Any], key: str) -> List[Dict[str, Any]]:
+    value = payload.get(key, [])
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        raise IngestValidationError("%s must be an array of objects" % key)
+    return value
+
+
+def _operation(item: Dict[str, Any]) -> str:
+    operation = item.get("operation", "upsert")
+    if operation not in {"upsert", "delete"}:
+        raise IngestValidationError("operation must be upsert or delete")
+    return operation

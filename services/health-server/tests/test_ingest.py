@@ -1,0 +1,383 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from health_server.app import create_app
+from health_server.config import HealthServerConfig
+from health_server.security import sign_request
+
+
+NOW = 1_700_000_000
+DEVICE_ID = "iphone-15-pro-main"
+DEVICE_SECRET = "device-secret"
+INGEST_TARGET = "/api/v1/mobile/ingest-batch"
+SYNC_TARGET = "/api/v1/mobile/sync-status?device_id=%s" % DEVICE_ID
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def make_config(tmp_path):
+    return HealthServerConfig(
+        db_path=tmp_path / "health.db",
+        environment="test",
+        encryption_mode="plaintext",
+        allow_plaintext_storage=True,
+        allowed_devices={DEVICE_ID: DEVICE_SECRET},
+        hmac_window_seconds=999_999_999,
+    )
+
+
+def make_config_for_devices(tmp_path, allowed_devices):
+    return HealthServerConfig(
+        db_path=tmp_path / "health.db",
+        environment="test",
+        encryption_mode="plaintext",
+        allow_plaintext_storage=True,
+        allowed_devices=allowed_devices,
+        hmac_window_seconds=999_999_999,
+    )
+
+
+def load_fixture():
+    return json.loads((ROOT / "fixtures" / "ingest_batch_sample.json").read_text())
+
+
+def encode_payload(payload):
+    return json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
+
+
+def signed_headers(method, target, body, timestamp=NOW, device_id=DEVICE_ID):
+    return {
+        "Content-Type": "application/json",
+        "X-Device-Id": device_id,
+        "X-Timestamp": str(timestamp),
+        "X-Signature": sign_request(DEVICE_SECRET, method, target, timestamp, body),
+    }
+
+
+def post_ingest(client, payload, timestamp=NOW):
+    body = encode_payload(payload)
+    return client.post(
+        INGEST_TARGET,
+        content=body,
+        headers=signed_headers("POST", INGEST_TARGET, body, timestamp),
+    )
+
+
+def fetch_all(db_path, query, params=()):
+    with sqlite3.connect(db_path) as connection:
+        return connection.execute(query, params).fetchall()
+
+
+def test_ingest_fixture_persists_payload_and_light_outbox(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+
+    response = post_ingest(client, load_fixture())
+
+    assert response.status_code == 202
+    assert response.json()["status"] == "accepted"
+    assert response.json()["batch_id"] == "batch_20260622_001"
+    assert response.json()["affected_dates"] == ["2026-06-21", "2026-06-22"]
+    assert response.json()["server_time"]
+
+    sample_rows = fetch_all(
+        config.db_path,
+        """
+        SELECT metric_type, value, unit, start_time_utc, end_time_utc, local_date, timezone
+        FROM health_samples
+        ORDER BY metric_type
+        """,
+    )
+    assert len(sample_rows) == 2
+    assert (
+        "resting_heart_rate_bpm",
+        58.0,
+        "bpm",
+        "2026-06-21T22:00:00+00:00",
+        "2026-06-21T22:05:00+00:00",
+        "2026-06-22",
+        "+08:00",
+    ) in sample_rows
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_workouts") == [(1,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_sleep_segments") == [(1,)]
+
+    outbox_rows = fetch_all(
+        config.db_path,
+        "SELECT event_type, payload_json, status, attempts, next_retry_at FROM event_outbox",
+    )
+    assert {row[0] for row in outbox_rows} == {
+        "health.raw.ingested",
+        "health.daily.updated",
+    }
+    for _, payload_json, status, attempts, next_retry_at in outbox_rows:
+        serialized = payload_json.lower()
+        assert status == "pending"
+        assert attempts == 0
+        assert next_retry_at is not None
+        assert "external_uuid" not in serialized
+        assert "sample_steps_001" not in serialized
+        assert "sleep_001" not in serialized
+
+
+def test_replaying_same_batch_is_idempotent(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+
+    first = post_ingest(client, payload, timestamp=NOW)
+    second = post_ingest(client, payload, timestamp=NOW + 1)
+
+    assert first.status_code == 202
+    assert second.status_code == 202
+    assert second.json()["status"] == "accepted"
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(1,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_samples") == [(2,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_workouts") == [(1,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_sleep_segments") == [(1,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(2,)]
+
+
+def test_reusing_batch_id_with_different_payload_returns_conflict(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    conflicting_payload = load_fixture()
+    conflicting_payload["samples"][0]["external_uuid"] = "sample_conflict"
+    conflicting_payload["samples"][0]["value"] = 999
+
+    first = post_ingest(client, payload, timestamp=NOW)
+    conflict = post_ingest(client, conflicting_payload, timestamp=NOW + 1)
+
+    assert first.status_code == 202
+    assert conflict.status_code == 409
+    assert "sample_conflict" not in conflict.text
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(1,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_samples") == [(2,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(2,)]
+
+
+def test_reusing_legacy_batch_without_payload_hash_returns_conflict(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    with sqlite3.connect(config.db_path) as connection:
+        connection.execute(
+            """
+            INSERT INTO ingest_batches(
+              id, device_id, source, received_at, sent_at, status, affected_dates_json
+            )
+            VALUES (?, ?, 'healthkit', ?, ?, 'accepted', ?)
+            """,
+            (
+                payload["batch_id"],
+                DEVICE_ID,
+                "2026-06-22T00:10:00+00:00",
+                "2026-06-22T00:10:00+00:00",
+                '["2026-06-22"]',
+            ),
+        )
+
+    response = post_ingest(client, payload, timestamp=NOW)
+
+    assert response.status_code == 409
+    assert "sample_steps_001" not in response.text
+
+
+def test_duplicate_samples_upsert_and_delete_creates_tombstone(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    batch = {
+        "device_id": DEVICE_ID,
+        "batch_id": "batch-upsert-1",
+        "sent_at": "2026-06-22T08:10:00+08:00",
+        "source": "healthkit",
+        "samples": [
+            {
+                "external_uuid": "sample-dup-1",
+                "metric_type": "steps",
+                "original_type": "HKQuantityTypeIdentifierStepCount",
+                "operation": "upsert",
+                "value": 100,
+                "unit": "count",
+                "start_time": "2026-06-22T07:00:00+08:00",
+                "end_time": "2026-06-22T08:00:00+08:00",
+                "source_name": "Apple Watch",
+                "source_device": "Apple Watch",
+            }
+        ],
+    }
+    updated = dict(batch, batch_id="batch-upsert-2")
+    updated["samples"] = [dict(batch["samples"][0], external_uuid="sample-dup-2", value=150)]
+    deleted = dict(batch, batch_id="batch-delete-1")
+    deleted["samples"] = [
+        dict(updated["samples"][0], operation="delete", value=None, unit=None)
+    ]
+
+    assert post_ingest(client, batch, timestamp=NOW).status_code == 202
+    assert post_ingest(client, updated, timestamp=NOW + 1).status_code == 202
+    assert post_ingest(client, deleted, timestamp=NOW + 2).status_code == 202
+
+    rows = fetch_all(
+        config.db_path,
+        """
+        SELECT external_uuid, value, operation, is_deleted, first_seen_batch_id, last_seen_batch_id
+        FROM health_samples
+        """,
+    )
+    assert rows == [
+        ("sample-dup-2", None, "delete", 1, "batch-upsert-1", "batch-delete-1")
+    ]
+
+
+def test_workout_and_sleep_delete_create_tombstones(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    batch = {
+        "device_id": DEVICE_ID,
+        "batch_id": "batch-mixed-upsert",
+        "sent_at": "2026-06-22T08:10:00+08:00",
+        "source": "healthkit",
+        "workouts": [
+            {
+                "external_uuid": "workout-tombstone-1",
+                "workout_type": "running",
+                "operation": "upsert",
+                "start_time": "2026-06-22T18:00:00+08:00",
+                "end_time": "2026-06-22T18:42:00+08:00",
+                "duration_sec": 2520,
+            }
+        ],
+        "sleep_segments": [
+            {
+                "external_uuid": "sleep-tombstone-1",
+                "stage": "asleep",
+                "operation": "upsert",
+                "start_time": "2026-06-21T23:40:00+08:00",
+                "end_time": "2026-06-22T06:50:00+08:00",
+                "source_name": "Apple Watch",
+            }
+        ],
+    }
+    deleted = dict(batch, batch_id="batch-mixed-delete")
+    deleted["workouts"] = [dict(batch["workouts"][0], operation="delete")]
+    deleted["sleep_segments"] = [dict(batch["sleep_segments"][0], operation="delete")]
+
+    assert post_ingest(client, batch, timestamp=NOW).status_code == 202
+    assert post_ingest(client, deleted, timestamp=NOW + 1).status_code == 202
+
+    assert fetch_all(
+        config.db_path,
+        "SELECT COUNT(*), operation, is_deleted FROM health_workouts",
+    ) == [(1, "delete", 1)]
+    assert fetch_all(
+        config.db_path,
+        "SELECT COUNT(*), operation, is_deleted FROM health_sleep_segments",
+    ) == [(1, "delete", 1)]
+
+
+def test_sync_status_requires_hmac_and_reports_progress(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    assert post_ingest(client, load_fixture()).status_code == 202
+
+    unsigned = client.get(SYNC_TARGET)
+    assert unsigned.status_code == 401
+
+    headers = signed_headers("GET", SYNC_TARGET, b"", timestamp=NOW + 1)
+    response = client.get(SYNC_TARGET, headers=headers)
+
+    assert response.status_code == 200
+    assert response.json()["device_id"] == DEVICE_ID
+    assert response.json()["pending_outbox_count"] == 2
+    assert response.json()["last_batch_at"] == "2026-06-22T00:10:00+00:00"
+    assert response.json()["last_success_at"] is not None
+    assert response.json()["server_status"] == "ok"
+
+
+def test_sync_status_counts_only_requested_device_outbox(tmp_path):
+    config = make_config_for_devices(
+        tmp_path,
+        {
+            DEVICE_ID: DEVICE_SECRET,
+            "ipad-secondary": "second-secret",
+        },
+    )
+    client = TestClient(create_app(config))
+    first_payload = load_fixture()
+    second_payload = dict(load_fixture(), device_id="ipad-secondary", batch_id="batch-ipad-1")
+    second_payload["samples"] = [
+        dict(first_payload["samples"][0], external_uuid="ipad-sample-1")
+    ]
+    assert post_ingest(client, first_payload, timestamp=NOW).status_code == 202
+    second_body = encode_payload(second_payload)
+    second_headers = {
+        "Content-Type": "application/json",
+        "X-Device-Id": "ipad-secondary",
+        "X-Timestamp": str(NOW + 1),
+        "X-Signature": sign_request(
+            "second-secret", "POST", INGEST_TARGET, NOW + 1, second_body
+        ),
+    }
+    assert client.post(INGEST_TARGET, content=second_body, headers=second_headers).status_code == 202
+
+    headers = signed_headers("GET", SYNC_TARGET, b"", timestamp=NOW + 2)
+    response = client.get(SYNC_TARGET, headers=headers)
+
+    assert response.status_code == 200
+    assert response.json()["pending_outbox_count"] == 2
+
+
+def test_sync_status_rejects_tampered_signed_query(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    target = "/api/v1/mobile/sync-status?device_id=%s" % DEVICE_ID
+    tampered = "/api/v1/mobile/sync-status?device_id=attacker"
+    headers = signed_headers("GET", target, b"", timestamp=NOW)
+
+    response = client.get(tampered, headers=headers)
+
+    assert response.status_code == 401
+
+
+def test_ingest_rejects_invalid_replay_and_unknown_device_hmac(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    body = encode_payload(payload)
+    headers = signed_headers("POST", INGEST_TARGET, body, timestamp=NOW)
+
+    invalid_headers = dict(headers, **{"X-Signature": "bad-signature"})
+    invalid_response = client.post(INGEST_TARGET, content=body, headers=invalid_headers)
+    assert invalid_response.status_code == 401
+    assert "sample_steps_001" not in invalid_response.text
+
+    first = client.post(INGEST_TARGET, content=body, headers=headers)
+    replay = client.post(INGEST_TARGET, content=body, headers=headers)
+    assert first.status_code == 202
+    assert replay.status_code == 401
+
+    unknown_headers = signed_headers(
+        "POST",
+        INGEST_TARGET,
+        body,
+        timestamp=NOW + 1,
+        device_id="unknown-device",
+    )
+    unknown_response = client.post(INGEST_TARGET, content=body, headers=unknown_headers)
+    assert unknown_response.status_code == 401
+
+
+def test_ingest_rejects_non_object_json_without_echoing_payload(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    body = encode_payload([{"external_uuid": "raw-list-id"}])
+    headers = signed_headers("POST", INGEST_TARGET, body, timestamp=NOW)
+
+    response = client.post(INGEST_TARGET, content=body, headers=headers)
+
+    assert response.status_code == 400
+    assert "raw-list-id" not in response.text
