@@ -258,6 +258,54 @@ def test_ingest_rejects_out_of_scope_sample_metric_type(tmp_path):
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
 
 
+def test_ingest_rejects_sample_value_that_is_not_number_or_null(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-invalid-sample-value"
+    payload["samples"] = [
+        dict(
+            payload["samples"][0],
+            external_uuid="sample-invalid-value-1",
+            value={"not": "a-json-number"},
+        )
+    ]
+    payload["workouts"] = []
+    payload["sleep_segments"] = []
+
+    response = post_ingest(client, payload, timestamp=NOW)
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "value must be a JSON number or null"
+    assert "sample-invalid-value-1" not in response.text
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_samples") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
+
+
+def test_ingest_rejects_sample_value_string_before_sqlite_binding(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-string-sample-value"
+    payload["samples"] = [
+        dict(
+            payload["samples"][0],
+            external_uuid="sample-string-value-1",
+            value="58",
+        )
+    ]
+    payload["workouts"] = []
+    payload["sleep_segments"] = []
+
+    response = post_ingest(client, payload, timestamp=NOW)
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "value must be a JSON number or null"
+    assert "sample-string-value-1" not in response.text
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_samples") == [(0,)]
+
+
 def test_workout_and_sleep_delete_create_tombstones(tmp_path):
     config = make_config(tmp_path)
     client = TestClient(create_app(config))

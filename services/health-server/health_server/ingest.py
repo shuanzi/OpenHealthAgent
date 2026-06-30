@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -292,7 +293,7 @@ class IngestRepository:
             external_uuid,
             metric_type,
             original_type,
-            item.get("value"),
+            _optional_number(item, "value"),
             normalize_unit(item.get("unit"), metric_type),
             time_range.start_time_utc,
             time_range.end_time_utc,
@@ -681,6 +682,17 @@ def _required_text(payload: Dict[str, Any], key: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise IngestValidationError("%s must be a non-empty string" % key)
     return value
+
+
+def _optional_number(payload: Dict[str, Any], key: str) -> Optional[float]:
+    value = payload.get(key)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise IngestValidationError("%s must be a JSON number or null" % key)
+    if not math.isfinite(value):
+        raise IngestValidationError("%s must be a finite JSON number or null" % key)
+    return float(value)
 
 
 def _optional_list(payload: Dict[str, Any], key: str) -> List[Dict[str, Any]]:
