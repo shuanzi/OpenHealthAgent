@@ -8,4 +8,4 @@
 - Device HMAC accepts valid signatures and rejects invalid, stale, replayed, and unknown-device requests.
 - Audit writes metadata to `audit_log` after redacting raw payload-like fields.
 - Log redaction removes raw health payload and obvious sensitive values.
-- `make test` runs P0 acceptance, P1 pytest checks, and P1 acceptance.
+- `make test` runs P0 acceptance, health-server pytest checks, P1 acceptance, and P2 acceptance.
