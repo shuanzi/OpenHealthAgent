@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import sqlite3
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -159,11 +160,23 @@ class IngestRepository:
                     raise IngestConflictError("batch payload hash is unavailable")
                 if existing[5] != payload_hash:
                     raise IngestConflictError("batch_id already belongs to another payload")
+                if existing[2] != "accepted":
+                    raise IngestConflictError("batch_id is already being processed")
                 return IngestResult(
                     batch_id=batch_id,
                     affected_dates=json.loads(existing[3]),
                     server_time=existing[4],
                 )
+
+            self._claim_batch(
+                connection,
+                batch_id=batch_id,
+                device_id=device_id,
+                source=source,
+                server_time=server_time,
+                sent_at_utc=sent_at_utc,
+                payload_hash=payload_hash,
+            )
 
             affected_dates_set: Set[str] = set()
             changed_metrics: Set[str] = set()
@@ -201,24 +214,17 @@ class IngestRepository:
             affected_dates = sorted(affected_dates_set)
             connection.execute(
                 """
-                INSERT INTO ingest_batches(
-                  id, device_id, source, received_at, sent_at,
-                  sample_count, workout_count, sleep_segment_count,
-                  status, affected_dates_json, payload_hash
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'accepted', ?, ?)
+                UPDATE ingest_batches
+                SET sample_count = ?, workout_count = ?, sleep_segment_count = ?,
+                    status = 'accepted', affected_dates_json = ?
+                WHERE id = ?
                 """,
                 (
-                    batch_id,
-                    device_id,
-                    source,
-                    server_time,
-                    sent_at_utc,
                     len(samples),
                     len(workouts),
                     len(sleep_segments),
                     json.dumps(affected_dates),
-                    payload_hash,
+                    batch_id,
                 ),
             )
             self._write_outbox_events(
@@ -264,6 +270,48 @@ class IngestRepository:
             "pending_outbox_count": _count_device_outbox(pending_rows, device_id),
             "server_status": "ok",
         }
+
+
+    def _claim_batch(
+        self,
+        connection,
+        batch_id: str,
+        device_id: str,
+        source: str,
+        server_time: str,
+        sent_at_utc: str,
+        payload_hash: str,
+    ) -> None:
+        try:
+            connection.execute(
+                """
+                INSERT INTO ingest_batches(
+                  id, device_id, source, received_at, sent_at,
+                  sample_count, workout_count, sleep_segment_count,
+                  status, affected_dates_json, payload_hash
+                )
+                VALUES (?, ?, ?, ?, ?, 0, 0, 0, 'processing', '[]', ?)
+                """,
+                (batch_id, device_id, source, server_time, sent_at_utc, payload_hash),
+            )
+        except sqlite3.IntegrityError as exc:
+            existing = connection.execute(
+                """
+                SELECT device_id, source, status, payload_hash
+                FROM ingest_batches
+                WHERE id = ?
+                """,
+                (batch_id,),
+            ).fetchone()
+            if existing is None:
+                raise
+            if existing[0] != device_id or existing[1] != source:
+                raise IngestConflictError("batch_id already belongs to another source") from exc
+            if existing[3] is None:
+                raise IngestConflictError("batch payload hash is unavailable") from exc
+            if existing[3] != payload_hash:
+                raise IngestConflictError("batch_id already belongs to another payload") from exc
+            raise IngestConflictError("batch_id is already being processed") from exc
 
     def _upsert_sample(
         self,
@@ -388,7 +436,7 @@ class IngestRepository:
             time_range.start_time_utc,
             time_range.end_time_utc,
             time_range.local_date,
-            _optional_number(item, "duration_sec"),
+            _optional_integer(item, "duration_sec"),
             _optional_number(item, "total_energy_kcal"),
             _optional_number(item, "distance_m"),
             _optional_number(item, "avg_heart_rate"),
@@ -707,6 +755,15 @@ def _optional_number(payload: Dict[str, Any], key: str) -> Optional[float]:
     if not math.isfinite(value):
         raise IngestValidationError("%s must be a finite JSON number or null" % key)
     return float(value)
+
+
+def _optional_integer(payload: Dict[str, Any], key: str) -> Optional[int]:
+    value = payload.get(key)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise IngestValidationError("%s must be a JSON integer or null" % key)
+    return value
 
 
 def _optional_list(payload: Dict[str, Any], key: str) -> List[Dict[str, Any]]:
