@@ -42,6 +42,18 @@ ALLOWED_SAMPLE_METRIC_TYPES = frozenset(
     }
 )
 
+ALLOWED_SLEEP_STAGES = frozenset(
+    {
+        "asleep",
+        "awake",
+        "in_bed",
+        "rem",
+        "core",
+        "deep",
+        "unknown",
+    }
+)
+
 
 @dataclass(frozen=True)
 class NormalizedTimeRange:
@@ -376,11 +388,11 @@ class IngestRepository:
             time_range.start_time_utc,
             time_range.end_time_utc,
             time_range.local_date,
-            item.get("duration_sec"),
-            item.get("total_energy_kcal"),
-            item.get("distance_m"),
-            item.get("avg_heart_rate"),
-            item.get("max_heart_rate"),
+            _optional_number(item, "duration_sec"),
+            _optional_number(item, "total_energy_kcal"),
+            _optional_number(item, "distance_m"),
+            _optional_number(item, "avg_heart_rate"),
+            _optional_number(item, "max_heart_rate"),
             source_id,
             device_id,
             operation,
@@ -430,6 +442,8 @@ class IngestRepository:
     ) -> None:
         external_uuid = _required_text(item, "external_uuid")
         stage = _required_text(item, "stage")
+        if stage not in ALLOWED_SLEEP_STAGES:
+            raise IngestValidationError("stage is outside MVP sleep stage mapping")
         operation = _operation(item)
         time_range = normalize_time_range(
             _required_text(item, "start_time"), _required_text(item, "end_time")
