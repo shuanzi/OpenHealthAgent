@@ -25,6 +25,109 @@ class IngestConflictError(IngestError):
     """Raised when a batch id is reused for a different device/source."""
 
 
+@dataclass(frozen=True)
+class UnitConversion:
+    unit: str
+    multiplier: float
+
+
+@dataclass(frozen=True)
+class NormalizedSampleQuantity:
+    value: Optional[float]
+    unit: Optional[str]
+
+
+SAMPLE_UNIT_CONVERSIONS: Dict[str, Dict[str, UnitConversion]] = {
+    "steps": {
+        "count": UnitConversion("count", 1.0),
+    },
+    "walking_running_distance_m": {
+        "m": UnitConversion("m", 1.0),
+        "meter": UnitConversion("m", 1.0),
+        "meters": UnitConversion("m", 1.0),
+        "km": UnitConversion("m", 1000.0),
+        "kilometer": UnitConversion("m", 1000.0),
+        "kilometers": UnitConversion("m", 1000.0),
+        "cm": UnitConversion("m", 0.01),
+        "centimeter": UnitConversion("m", 0.01),
+        "centimeters": UnitConversion("m", 0.01),
+        "mi": UnitConversion("m", 1609.344),
+        "mile": UnitConversion("m", 1609.344),
+        "miles": UnitConversion("m", 1609.344),
+    },
+    "active_energy_kcal": {
+        "kcal": UnitConversion("kcal", 1.0),
+        "kilocalorie": UnitConversion("kcal", 1.0),
+        "kilocalories": UnitConversion("kcal", 1.0),
+    },
+    "exercise_minutes": {
+        "min": UnitConversion("min", 1.0),
+        "minute": UnitConversion("min", 1.0),
+        "minutes": UnitConversion("min", 1.0),
+        "s": UnitConversion("min", 1.0 / 60.0),
+        "sec": UnitConversion("min", 1.0 / 60.0),
+        "second": UnitConversion("min", 1.0 / 60.0),
+        "seconds": UnitConversion("min", 1.0 / 60.0),
+    },
+    "stand_hours": {
+        "h": UnitConversion("h", 1.0),
+        "hr": UnitConversion("h", 1.0),
+        "hour": UnitConversion("h", 1.0),
+        "hours": UnitConversion("h", 1.0),
+        "min": UnitConversion("h", 1.0 / 60.0),
+        "minute": UnitConversion("h", 1.0 / 60.0),
+        "minutes": UnitConversion("h", 1.0 / 60.0),
+    },
+    "heart_rate_bpm": {
+        "bpm": UnitConversion("bpm", 1.0),
+        "count/min": UnitConversion("bpm", 1.0),
+        "counts/min": UnitConversion("bpm", 1.0),
+    },
+    "resting_heart_rate_bpm": {
+        "bpm": UnitConversion("bpm", 1.0),
+        "count/min": UnitConversion("bpm", 1.0),
+        "counts/min": UnitConversion("bpm", 1.0),
+    },
+    "walking_heart_rate_avg_bpm": {
+        "bpm": UnitConversion("bpm", 1.0),
+        "count/min": UnitConversion("bpm", 1.0),
+        "counts/min": UnitConversion("bpm", 1.0),
+    },
+    "hrv_ms": {
+        "ms": UnitConversion("ms", 1.0),
+        "millisecond": UnitConversion("ms", 1.0),
+        "milliseconds": UnitConversion("ms", 1.0),
+        "s": UnitConversion("ms", 1000.0),
+        "sec": UnitConversion("ms", 1000.0),
+        "second": UnitConversion("ms", 1000.0),
+        "seconds": UnitConversion("ms", 1000.0),
+    },
+    "vo2_max_ml_kg_min": {
+        "ml/kg/min": UnitConversion("ml/kg/min", 1.0),
+        "ml/(kg*min)": UnitConversion("ml/kg/min", 1.0),
+    },
+    "body_mass_kg": {
+        "kg": UnitConversion("kg", 1.0),
+        "kilogram": UnitConversion("kg", 1.0),
+        "kilograms": UnitConversion("kg", 1.0),
+        "g": UnitConversion("kg", 0.001),
+        "gram": UnitConversion("kg", 0.001),
+        "grams": UnitConversion("kg", 0.001),
+        "lb": UnitConversion("kg", 0.45359237),
+        "lbs": UnitConversion("kg", 0.45359237),
+        "pound": UnitConversion("kg", 0.45359237),
+        "pounds": UnitConversion("kg", 0.45359237),
+    },
+    "bmi": {
+        "count": UnitConversion("count", 1.0),
+    },
+    "body_fat_percentage": {
+        "%": UnitConversion("%", 1.0),
+        "percent": UnitConversion("%", 1.0),
+    },
+}
+
+
 ALLOWED_SAMPLE_METRIC_TYPES = frozenset(
     {
         "steps",
@@ -83,18 +186,32 @@ def normalize_unit(unit: Optional[str], metric_type: str) -> Optional[str]:
     if unit is None:
         return None
     normalized = unit.strip()
-    heart_rate_metrics = {
-        "heart_rate_bpm",
-        "resting_heart_rate_bpm",
-        "walking_heart_rate_avg_bpm",
-    }
-    if metric_type in heart_rate_metrics and normalized in {"count/min", "counts/min"}:
-        return "bpm"
-    if normalized in {"meter", "meters"}:
-        return "m"
-    if normalized in {"kilocalorie", "kilocalories"}:
-        return "kcal"
+    conversion = _sample_unit_conversion(metric_type, normalized)
+    if conversion:
+        return conversion.unit
     return normalized
+
+
+def normalize_sample_quantity(
+    value: Optional[float], unit: Optional[str], metric_type: str
+) -> NormalizedSampleQuantity:
+    if unit is None:
+        return NormalizedSampleQuantity(value=value, unit=None)
+    normalized_unit = unit.strip()
+    conversion = _sample_unit_conversion(metric_type, normalized_unit)
+    if conversion:
+        normalized_value = None if value is None else value * conversion.multiplier
+        return NormalizedSampleQuantity(value=normalized_value, unit=conversion.unit)
+    if metric_type in SAMPLE_UNIT_CONVERSIONS:
+        raise IngestValidationError("unit is unsupported for metric_type")
+    return NormalizedSampleQuantity(value=value, unit=normalized_unit)
+
+
+def _sample_unit_conversion(metric_type: str, unit: str) -> Optional[UnitConversion]:
+    conversions = SAMPLE_UNIT_CONVERSIONS.get(metric_type)
+    if not conversions:
+        return None
+    return conversions.get(unit.casefold())
 
 
 def normalize_time_range(start_time: str, end_time: str) -> NormalizedTimeRange:
@@ -349,12 +466,17 @@ class IngestRepository:
             source_id=source_id,
             time_range=time_range,
         )
+        quantity = normalize_sample_quantity(
+            _optional_number(item, "value"),
+            _optional_text(item, "unit"),
+            metric_type,
+        )
         values = (
             external_uuid,
             metric_type,
             original_type,
-            _optional_number(item, "value"),
-            normalize_unit(_optional_text(item, "unit"), metric_type),
+            quantity.value,
+            quantity.unit,
             time_range.start_time_utc,
             time_range.end_time_utc,
             time_range.local_date,
@@ -709,8 +831,8 @@ def _parse_datetime(value: str) -> datetime:
         parsed = datetime.fromisoformat(normalized)
     except ValueError as exc:
         raise IngestValidationError("invalid datetime") from exc
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise IngestValidationError("datetime fields must include an explicit offset")
     return parsed
 
 
