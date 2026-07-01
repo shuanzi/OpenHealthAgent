@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from health_server.app import create_app
 from health_server.config import HealthServerConfig
+from health_server.ingest import _payload_hash
 from health_server.security import sign_request
 
 
@@ -400,6 +401,63 @@ def test_ingest_rejects_unknown_sleep_stage(tmp_path):
     assert "sleep-unknown-stage-1" not in response.text
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(0,)]
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_sleep_segments") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
+
+
+def test_ingest_rejects_fractional_workout_duration(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-fractional-workout-duration"
+    payload["samples"] = []
+    payload["sleep_segments"] = []
+    payload["workouts"] = [
+        dict(
+            payload["workouts"][0],
+            external_uuid="workout-fractional-duration-1",
+            duration_sec=1.5,
+        )
+    ]
+
+    response = post_ingest(client, payload, timestamp=NOW)
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "duration_sec must be a JSON integer or null"
+    assert "workout-fractional-duration-1" not in response.text
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_workouts") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
+
+
+def test_ingest_rejects_batch_already_being_processed_before_item_writes(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    with sqlite3.connect(config.db_path) as connection:
+        connection.execute(
+            """
+            INSERT INTO ingest_batches(
+              id, device_id, source, received_at, sent_at, status,
+              affected_dates_json, payload_hash
+            )
+            VALUES (?, ?, 'healthkit', ?, ?, 'processing', '[]', ?)
+            """,
+            (
+                payload["batch_id"],
+                DEVICE_ID,
+                "2026-06-22T00:10:00+00:00",
+                "2026-06-22T00:10:00+00:00",
+                _payload_hash(payload),
+            ),
+        )
+
+    response = post_ingest(client, payload, timestamp=NOW)
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "batch_id is already being processed"
+    assert "sample_steps_001" not in response.text
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(1,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_samples") == [(0,)]
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
 
 
