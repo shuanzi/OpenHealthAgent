@@ -336,9 +336,9 @@ class IngestRepository:
         changed_metrics.add(metric_type)
         source_id = self._source_id(
             connection,
-            item.get("source_name"),
-            item.get("source_device"),
-            item.get("source_bundle_id"),
+            _optional_text(item, "source_name"),
+            _optional_text(item, "source_device"),
+            _optional_text(item, "source_bundle_id"),
             now,
         )
         row_id = self._find_existing_sample(
@@ -354,7 +354,7 @@ class IngestRepository:
             metric_type,
             original_type,
             _optional_number(item, "value"),
-            normalize_unit(item.get("unit"), metric_type),
+            normalize_unit(_optional_text(item, "unit"), metric_type),
             time_range.start_time_utc,
             time_range.end_time_utc,
             time_range.local_date,
@@ -414,9 +414,9 @@ class IngestRepository:
         changed_metrics.add("workout:%s" % workout_type)
         source_id = self._source_id(
             connection,
-            item.get("source_name"),
-            item.get("source_device"),
-            item.get("source_bundle_id"),
+            _optional_text(item, "source_name"),
+            _optional_text(item, "source_device"),
+            _optional_text(item, "source_bundle_id"),
             now,
         )
         row_id = self._find_existing_by_external_or_time(
@@ -500,9 +500,9 @@ class IngestRepository:
         changed_metrics.add("sleep:%s" % stage)
         source_id = self._source_id(
             connection,
-            item.get("source_name"),
-            item.get("source_device"),
-            item.get("source_bundle_id"),
+            _optional_text(item, "source_name"),
+            _optional_text(item, "source_device"),
+            _optional_text(item, "source_bundle_id"),
             now,
         )
         row_id = self._find_existing_by_external_or_time(
@@ -743,6 +743,15 @@ def _required_text(payload: Dict[str, Any], key: str) -> str:
     value = payload.get(key)
     if not isinstance(value, str) or not value.strip():
         raise IngestValidationError("%s must be a non-empty string" % key)
+    return value
+
+
+def _optional_text(payload: Dict[str, Any], key: str) -> Optional[str]:
+    value = payload.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise IngestValidationError("%s must be a string or null" % key)
     return value
 
 
