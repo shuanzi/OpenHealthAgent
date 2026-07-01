@@ -4,6 +4,7 @@ import json
 import sqlite3
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from health_server.app import create_app
@@ -307,6 +308,119 @@ def test_ingest_rejects_sample_value_string_before_sqlite_binding(tmp_path):
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_samples") == [(0,)]
 
 
+def test_ingest_rejects_sample_unit_that_is_not_string_or_null(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-invalid-sample-unit"
+    payload["samples"] = [
+        dict(
+            payload["samples"][0],
+            external_uuid="sample-invalid-unit-1",
+            unit={"not": "a-string"},
+        )
+    ]
+    payload["workouts"] = []
+    payload["sleep_segments"] = []
+
+    response = post_ingest(client, payload, timestamp=NOW)
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "unit must be a string or null"
+    assert "sample-invalid-unit-1" not in response.text
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_samples") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid_value"),
+    [
+        ("source_name", {"not": "a-string"}),
+        ("source_device", ["not", "a-string"]),
+        ("source_bundle_id", {"not": "a-string"}),
+    ],
+)
+def test_ingest_rejects_source_fields_that_are_not_strings_or_null(
+    tmp_path, field, invalid_value
+):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-invalid-%s" % field.replace("_", "-")
+    payload["samples"] = [
+        dict(
+            payload["samples"][0],
+            external_uuid="sample-invalid-%s" % field.replace("_", "-"),
+            **{field: invalid_value},
+        )
+    ]
+    payload["workouts"] = []
+    payload["sleep_segments"] = []
+
+    response = post_ingest(client, payload, timestamp=NOW)
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "%s must be a string or null" % field
+    assert "sample-invalid-" not in response.text
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_sources") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_samples") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
+
+
+def test_ingest_rejects_workout_source_field_that_is_not_string_or_null(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-invalid-workout-source"
+    payload["samples"] = []
+    payload["workouts"] = [
+        dict(
+            payload["workouts"][0],
+            external_uuid="workout-invalid-source-1",
+            source_device={"not": "a-string"},
+        )
+    ]
+    payload["sleep_segments"] = []
+
+    response = post_ingest(client, payload, timestamp=NOW)
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "source_device must be a string or null"
+    assert "workout-invalid-source-1" not in response.text
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_sources") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_workouts") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
+
+
+def test_ingest_rejects_sleep_source_field_that_is_not_string_or_null(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-invalid-sleep-source"
+    payload["samples"] = []
+    payload["workouts"] = []
+    payload["sleep_segments"] = [
+        dict(
+            payload["sleep_segments"][0],
+            external_uuid="sleep-invalid-source-1",
+            source_name=["not", "a-string"],
+        )
+    ]
+
+    response = post_ingest(client, payload, timestamp=NOW)
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "source_name must be a string or null"
+    assert "sleep-invalid-source-1" not in response.text
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_sources") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_sleep_segments") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
+
+
 def test_workout_and_sleep_delete_create_tombstones(tmp_path):
     config = make_config(tmp_path)
     client = TestClient(create_app(config))
@@ -364,7 +478,7 @@ def test_ingest_rejects_workout_numeric_fields_before_sqlite_binding(tmp_path):
         dict(
             payload["workouts"][0],
             external_uuid="workout-invalid-numeric-1",
-            duration_sec="2520",
+            duration_sec=2520,
             total_energy_kcal={"not": "a-json-number"},
         )
     ]
@@ -372,7 +486,7 @@ def test_ingest_rejects_workout_numeric_fields_before_sqlite_binding(tmp_path):
     response = post_ingest(client, payload, timestamp=NOW)
 
     assert response.status_code == 400
-    assert response.json()["detail"] == "duration_sec must be a JSON number or null"
+    assert response.json()["detail"] == "total_energy_kcal must be a JSON number or null"
     assert "workout-invalid-numeric-1" not in response.text
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(0,)]
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_workouts") == [(0,)]
