@@ -24,6 +24,16 @@ def test_normalize_sample_quantity_converts_distance_to_canonical_meters():
     assert normalized.unit == "m"
 
 
+def test_normalize_sample_quantity_converts_trimmed_casefolded_units():
+    distance = normalize_sample_quantity(0.5, " KM ", "walking_running_distance_m")
+    body_mass = normalize_sample_quantity(2.0, "LBS", "body_mass_kg")
+
+    assert distance.value == 500.0
+    assert distance.unit == "m"
+    assert body_mass.value == pytest.approx(0.90718474)
+    assert body_mass.unit == "kg"
+
+
 def test_normalize_time_range_preserves_local_date_and_stores_utc():
     normalized = normalize_time_range(
         "2026-06-22T06:00:00+08:00",
