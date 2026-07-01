@@ -352,6 +352,57 @@ def test_workout_and_sleep_delete_create_tombstones(tmp_path):
     ) == [(1, "delete", 1)]
 
 
+def test_ingest_rejects_workout_numeric_fields_before_sqlite_binding(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-invalid-workout-numeric"
+    payload["samples"] = []
+    payload["sleep_segments"] = []
+    payload["workouts"] = [
+        dict(
+            payload["workouts"][0],
+            external_uuid="workout-invalid-numeric-1",
+            duration_sec="2520",
+            total_energy_kcal={"not": "a-json-number"},
+        )
+    ]
+
+    response = post_ingest(client, payload, timestamp=NOW)
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "duration_sec must be a JSON number or null"
+    assert "workout-invalid-numeric-1" not in response.text
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_workouts") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
+
+
+def test_ingest_rejects_unknown_sleep_stage(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-unknown-sleep-stage"
+    payload["samples"] = []
+    payload["workouts"] = []
+    payload["sleep_segments"] = [
+        dict(
+            payload["sleep_segments"][0],
+            external_uuid="sleep-unknown-stage-1",
+            stage="light_sleep",
+        )
+    ]
+
+    response = post_ingest(client, payload, timestamp=NOW)
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "stage is outside MVP sleep stage mapping"
+    assert "sleep-unknown-stage-1" not in response.text
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_sleep_segments") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
+
+
 def test_sync_status_requires_hmac_and_reports_progress(tmp_path):
     config = make_config(tmp_path)
     client = TestClient(create_app(config))
