@@ -1,12 +1,27 @@
 from __future__ import annotations
 
-from health_server.ingest import affected_local_dates, normalize_time_range, normalize_unit
+import pytest
+
+from health_server.ingest import (
+    IngestValidationError,
+    affected_local_dates,
+    normalize_sample_quantity,
+    normalize_time_range,
+    normalize_unit,
+)
 
 
 def test_normalize_unit_maps_healthkit_heart_rate_unit_to_bpm():
     assert normalize_unit("count/min", "resting_heart_rate_bpm") == "bpm"
     assert normalize_unit("count", "steps") == "count"
     assert normalize_unit(None, "steps") is None
+
+
+def test_normalize_sample_quantity_converts_distance_to_canonical_meters():
+    normalized = normalize_sample_quantity(5.0, "km", "walking_running_distance_m")
+
+    assert normalized.value == 5000.0
+    assert normalized.unit == "m"
 
 
 def test_normalize_time_range_preserves_local_date_and_stores_utc():
@@ -19,6 +34,17 @@ def test_normalize_time_range_preserves_local_date_and_stores_utc():
     assert normalized.end_time_utc == "2026-06-21T22:05:00+00:00"
     assert normalized.local_date == "2026-06-22"
     assert normalized.timezone == "+08:00"
+
+
+def test_normalize_time_range_rejects_offsetless_datetime():
+    with pytest.raises(
+        IngestValidationError,
+        match="datetime fields must include an explicit offset",
+    ):
+        normalize_time_range(
+            "2026-06-22T06:00:00",
+            "2026-06-22T06:05:00+08:00",
+        )
 
 
 def test_affected_local_dates_includes_cross_midnight_range():

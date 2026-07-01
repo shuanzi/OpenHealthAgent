@@ -125,6 +125,61 @@ def test_ingest_fixture_persists_payload_and_light_outbox(tmp_path):
         assert "sleep_001" not in serialized
 
 
+def test_ingest_normalizes_sample_unit_and_value_before_persisting(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-distance-km"
+    payload["samples"] = [
+        dict(
+            payload["samples"][0],
+            external_uuid="sample-distance-km-1",
+            metric_type="walking_running_distance_m",
+            original_type="HKQuantityTypeIdentifierDistanceWalkingRunning",
+            value=5,
+            unit="km",
+        )
+    ]
+    payload["workouts"] = []
+    payload["sleep_segments"] = []
+
+    response = post_ingest(client, payload, timestamp=NOW)
+
+    assert response.status_code == 202
+    assert fetch_all(
+        config.db_path,
+        "SELECT metric_type, value, unit FROM health_samples",
+    ) == [("walking_running_distance_m", 5000.0, "m")]
+
+
+def test_ingest_rejects_unsupported_sample_unit_for_mvp_metric(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-unsupported-sample-unit"
+    payload["samples"] = [
+        dict(
+            payload["samples"][0],
+            external_uuid="sample-unsupported-unit-1",
+            metric_type="walking_running_distance_m",
+            original_type="HKQuantityTypeIdentifierDistanceWalkingRunning",
+            value=5,
+            unit="furlong",
+        )
+    ]
+    payload["workouts"] = []
+    payload["sleep_segments"] = []
+
+    response = post_ingest(client, payload, timestamp=NOW)
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "unit is unsupported for metric_type"
+    assert "sample-unsupported-unit-1" not in response.text
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_samples") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
+
+
 def test_replaying_same_batch_is_idempotent(tmp_path):
     config = make_config(tmp_path)
     client = TestClient(create_app(config))
@@ -328,6 +383,48 @@ def test_ingest_rejects_sample_unit_that_is_not_string_or_null(tmp_path):
     assert response.status_code == 400
     assert response.json()["detail"] == "unit must be a string or null"
     assert "sample-invalid-unit-1" not in response.text
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_samples") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
+
+
+def test_ingest_rejects_offsetless_sample_datetime(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-offsetless-sample-time"
+    payload["samples"] = [
+        dict(
+            payload["samples"][0],
+            external_uuid="sample-offsetless-time-1",
+            start_time="2026-06-22T06:00:00",
+        )
+    ]
+    payload["workouts"] = []
+    payload["sleep_segments"] = []
+
+    response = post_ingest(client, payload, timestamp=NOW)
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "datetime fields must include an explicit offset"
+    assert "sample-offsetless-time-1" not in response.text
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_samples") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
+
+
+def test_ingest_rejects_offsetless_batch_sent_at(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-offsetless-sent-at"
+    payload["sent_at"] = "2026-06-22T08:10:00"
+
+    response = post_ingest(client, payload, timestamp=NOW)
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "datetime fields must include an explicit offset"
+    assert "sample_steps_001" not in response.text
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(0,)]
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_samples") == [(0,)]
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
