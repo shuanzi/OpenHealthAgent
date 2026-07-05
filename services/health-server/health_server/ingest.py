@@ -285,7 +285,7 @@ class IngestRepository:
                     server_time=existing[4],
                 )
 
-            self._claim_batch(
+            claimed_result = self._claim_batch(
                 connection,
                 batch_id=batch_id,
                 device_id=device_id,
@@ -294,6 +294,8 @@ class IngestRepository:
                 sent_at_utc=sent_at_utc,
                 payload_hash=payload_hash,
             )
+            if claimed_result is not None:
+                return claimed_result
 
             affected_dates_set: Set[str] = set()
             changed_metrics: Set[str] = set()
@@ -398,7 +400,7 @@ class IngestRepository:
         server_time: str,
         sent_at_utc: str,
         payload_hash: str,
-    ) -> None:
+    ) -> Optional[IngestResult]:
         try:
             connection.execute(
                 """
@@ -414,7 +416,8 @@ class IngestRepository:
         except sqlite3.IntegrityError as exc:
             existing = connection.execute(
                 """
-                SELECT device_id, source, status, payload_hash
+                SELECT device_id, source, status, affected_dates_json, received_at
+                     , payload_hash
                 FROM ingest_batches
                 WHERE id = ?
                 """,
@@ -424,11 +427,18 @@ class IngestRepository:
                 raise
             if existing[0] != device_id or existing[1] != source:
                 raise IngestConflictError("batch_id already belongs to another source") from exc
-            if existing[3] is None:
+            if existing[5] is None:
                 raise IngestConflictError("batch payload hash is unavailable") from exc
-            if existing[3] != payload_hash:
+            if existing[5] != payload_hash:
                 raise IngestConflictError("batch_id already belongs to another payload") from exc
+            if existing[2] == "accepted":
+                return IngestResult(
+                    batch_id=batch_id,
+                    affected_dates=json.loads(existing[3]),
+                    server_time=existing[4],
+                )
             raise IngestConflictError("batch_id is already being processed") from exc
+        return None
 
     def _upsert_sample(
         self,
@@ -908,6 +918,8 @@ def _optional_list(payload: Dict[str, Any], key: str) -> List[Dict[str, Any]]:
 
 def _operation(item: Dict[str, Any]) -> str:
     operation = item.get("operation", "upsert")
+    if not isinstance(operation, str):
+        raise IngestValidationError("operation must be upsert or delete")
     if operation not in {"upsert", "delete"}:
         raise IngestValidationError("operation must be upsert or delete")
     return operation
