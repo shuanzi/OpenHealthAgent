@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from health_server.app import create_app
 from health_server.config import HealthServerConfig
-from health_server.ingest import _payload_hash
+from health_server.ingest import IngestRepository, _payload_hash
 from health_server.security import sign_request
 
 
@@ -669,6 +669,75 @@ def test_ingest_rejects_batch_already_being_processed_before_item_writes(tmp_pat
     assert "sample_steps_001" not in response.text
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(1,)]
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_samples") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
+
+
+def test_claim_batch_race_returns_idempotent_success_for_accepted_same_payload(tmp_path):
+    config = make_config(tmp_path)
+    TestClient(create_app(config))
+    payload = load_fixture()
+    with sqlite3.connect(config.db_path) as connection:
+        connection.execute(
+            """
+            INSERT INTO ingest_batches(
+              id, device_id, source, received_at, sent_at, status,
+              affected_dates_json, payload_hash
+            )
+            VALUES (?, ?, 'healthkit', ?, ?, 'accepted', ?, ?)
+            """,
+            (
+                payload["batch_id"],
+                DEVICE_ID,
+                "2026-06-22T00:10:00+00:00",
+                "2026-06-22T00:10:00+00:00",
+                '["2026-06-21", "2026-06-22"]',
+                _payload_hash(payload),
+            ),
+        )
+
+    with sqlite3.connect(config.db_path) as connection:
+        result = IngestRepository(config.db_path)._claim_batch(
+            connection,
+            batch_id=payload["batch_id"],
+            device_id=DEVICE_ID,
+            source="healthkit",
+            server_time="2026-06-22T00:11:00+00:00",
+            sent_at_utc="2026-06-22T00:10:00+00:00",
+            payload_hash=_payload_hash(payload),
+        )
+
+    assert result is not None
+    assert result.as_response() == {
+        "status": "accepted",
+        "batch_id": payload["batch_id"],
+        "affected_dates": ["2026-06-21", "2026-06-22"],
+        "server_time": "2026-06-22T00:10:00+00:00",
+    }
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(1,)]
+
+
+@pytest.mark.parametrize("collection", ["samples", "workouts", "sleep_segments"])
+def test_ingest_rejects_operation_that_is_not_a_string(tmp_path, collection):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-invalid-%s-operation" % collection.replace("_", "-")
+    payload[collection] = [
+        dict(
+            payload[collection][0],
+            external_uuid="invalid-%s-operation-1" % collection.replace("_", "-"),
+            operation={"not": "a-string"},
+        )
+    ]
+    for other in {"samples", "workouts", "sleep_segments"} - {collection}:
+        payload[other] = []
+
+    response = post_ingest(client, payload, timestamp=NOW)
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "operation must be upsert or delete"
+    assert "invalid-" not in response.text
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(0,)]
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
 
 
