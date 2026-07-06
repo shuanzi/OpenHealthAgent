@@ -741,6 +741,28 @@ def test_ingest_rejects_operation_that_is_not_a_string(tmp_path, collection):
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
 
 
+@pytest.mark.parametrize("collection", ["samples", "workouts", "sleep_segments"])
+def test_ingest_rejects_missing_operation(tmp_path, collection):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-missing-%s-operation" % collection.replace("_", "-")
+    item = dict(payload[collection][0])
+    item["external_uuid"] = "missing-%s-operation-1" % collection.replace("_", "-")
+    item.pop("operation", None)
+    payload[collection] = [item]
+    for other in {"samples", "workouts", "sleep_segments"} - {collection}:
+        payload[other] = []
+
+    response = post_ingest(client, payload, timestamp=NOW)
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "operation is required"
+    assert "missing-" not in response.text
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
+
+
 def test_sync_status_requires_hmac_and_reports_progress(tmp_path):
     config = make_config(tmp_path)
     client = TestClient(create_app(config))

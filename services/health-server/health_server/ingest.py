@@ -917,7 +917,9 @@ def _optional_list(payload: Dict[str, Any], key: str) -> List[Dict[str, Any]]:
 
 
 def _operation(item: Dict[str, Any]) -> str:
-    operation = item.get("operation", "upsert")
+    if "operation" not in item:
+        raise IngestValidationError("operation is required")
+    operation = item["operation"]
     if not isinstance(operation, str):
         raise IngestValidationError("operation must be upsert or delete")
     if operation not in {"upsert", "delete"}:
