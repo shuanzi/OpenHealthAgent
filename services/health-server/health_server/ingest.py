@@ -233,7 +233,7 @@ def affected_local_dates(start_time: str, end_time: str) -> List[str]:
     if end < start:
         raise IngestValidationError("end_time must be greater than or equal to start_time")
     current = start.date()
-    final = end.date()
+    final = end.astimezone(start.tzinfo).date()
     dates: List[str] = []
     while current <= final:
         dates.append(current.isoformat())
