@@ -198,6 +198,28 @@ def test_replaying_same_batch_is_idempotent(tmp_path):
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(2,)]
 
 
+def test_replaying_same_batch_with_omitted_optional_collections_is_idempotent(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-equivalent-empty-collections"
+    payload["workouts"] = []
+    payload["sleep_segments"] = []
+    replay = dict(payload)
+    replay.pop("workouts")
+    replay.pop("sleep_segments")
+
+    first = post_ingest(client, payload, timestamp=NOW)
+    second = post_ingest(client, replay, timestamp=NOW + 1)
+
+    assert first.status_code == 202
+    assert second.status_code == 202
+    assert second.json()["status"] == "accepted"
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(1,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_samples") == [(2,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(2,)]
+
+
 def test_reusing_batch_id_with_different_payload_returns_conflict(tmp_path):
     config = make_config(tmp_path)
     client = TestClient(create_app(config))

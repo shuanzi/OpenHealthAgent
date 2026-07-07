@@ -848,12 +848,20 @@ def _parse_datetime(value: str) -> datetime:
 
 def _payload_hash(payload: Dict[str, Any]) -> str:
     serialized = json.dumps(
-        payload,
+        _canonical_batch_payload(payload),
         ensure_ascii=False,
         separators=(",", ":"),
         sort_keys=True,
     )
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def _canonical_batch_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
+    canonical = dict(payload)
+    for key in ("samples", "workouts", "sleep_segments"):
+        if canonical.get(key) is None:
+            canonical[key] = []
+    return canonical
 
 
 def _to_utc_iso(value: datetime) -> str:
