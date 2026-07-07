@@ -125,6 +125,37 @@ def test_ingest_fixture_persists_payload_and_light_outbox(tmp_path):
         assert "sleep_001" not in serialized
 
 
+def test_ingest_affected_dates_use_start_timezone_for_end_offset(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-end-offset-normalized"
+    payload["samples"] = [
+        dict(
+            payload["samples"][0],
+            external_uuid="sample-end-offset-normalized-1",
+            start_time="2026-06-22T00:30:00+08:00",
+            end_time="2026-06-21T17:00:00Z",
+        )
+    ]
+    payload["workouts"] = []
+    payload["sleep_segments"] = []
+
+    response = post_ingest(client, payload, timestamp=NOW)
+
+    assert response.status_code == 202
+    assert response.json()["affected_dates"] == ["2026-06-22"]
+    assert fetch_all(
+        config.db_path,
+        "SELECT local_date, timezone FROM health_samples",
+    ) == [("2026-06-22", "+08:00")]
+    daily_events = fetch_all(
+        config.db_path,
+        "SELECT payload_json FROM event_outbox WHERE event_type = 'health.daily.updated'",
+    )
+    assert len(daily_events) == 1
+    assert json.loads(daily_events[0][0])["affected_dates"] == ["2026-06-22"]
+
 def test_ingest_normalizes_sample_unit_and_value_before_persisting(tmp_path):
     config = make_config(tmp_path)
     client = TestClient(create_app(config))
