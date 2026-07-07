@@ -241,6 +241,21 @@ def affected_local_dates(start_time: str, end_time: str) -> List[str]:
     return dates
 
 
+def _stored_affected_local_dates(
+    start_time_utc: str, end_time_utc: str, timezone_label: Optional[str]
+) -> List[str]:
+    tzinfo = _parse_timezone_label(timezone_label)
+    start = _parse_datetime(start_time_utc).astimezone(tzinfo)
+    end = _parse_datetime(end_time_utc).astimezone(tzinfo)
+    current = start.date()
+    final = end.date()
+    dates: List[str] = []
+    while current <= final:
+        dates.append(current.isoformat())
+        current += timedelta(days=1)
+    return dates
+
+
 class IngestRepository:
     def __init__(self, db_path: Path) -> None:
         self.db_path = Path(db_path)
@@ -500,6 +515,12 @@ class IngestRepository:
             now,
         )
         if row_id:
+            self._add_existing_affected_dates(
+                connection,
+                table="health_samples",
+                row_id=row_id,
+                affected_dates=affected_dates,
+            )
             connection.execute(
                 """
                 UPDATE health_samples
@@ -582,6 +603,12 @@ class IngestRepository:
             now,
         )
         if row_id:
+            self._add_existing_affected_dates(
+                connection,
+                table="health_workouts",
+                row_id=row_id,
+                affected_dates=affected_dates,
+            )
             connection.execute(
                 """
                 UPDATE health_workouts
@@ -663,6 +690,12 @@ class IngestRepository:
             now,
         )
         if row_id:
+            self._add_existing_affected_dates(
+                connection,
+                table="health_sleep_segments",
+                row_id=row_id,
+                affected_dates=affected_dates,
+            )
             connection.execute(
                 """
                 UPDATE health_sleep_segments
@@ -783,6 +816,25 @@ class IngestRepository:
         ).fetchone()
         return row[0] if row else None
 
+    def _add_existing_affected_dates(
+        self,
+        connection,
+        table: str,
+        row_id: str,
+        affected_dates: Set[str],
+    ) -> None:
+        row = connection.execute(
+            """
+            SELECT start_time_utc, end_time_utc, timezone
+            FROM %s
+            WHERE id = ?
+            """
+            % table,
+            (row_id,),
+        ).fetchone()
+        if row:
+            affected_dates.update(_stored_affected_local_dates(row[0], row[1], row[2]))
+
     def _write_outbox_events(
         self,
         connection,
@@ -877,6 +929,26 @@ def _timezone_label(value: datetime) -> str:
     total_minutes = abs(total_minutes)
     hours, minutes = divmod(total_minutes, 60)
     return "%s%02d:%02d" % (sign, hours, minutes)
+
+
+def _parse_timezone_label(value: Optional[str]) -> timezone:
+    if not value:
+        return timezone.utc
+    if value == "Z":
+        return timezone.utc
+    if len(value) != 6 or value[0] not in {"+", "-"} or value[3] != ":":
+        raise IngestValidationError("stored timezone label is invalid")
+    try:
+        hours = int(value[1:3])
+        minutes = int(value[4:6])
+    except ValueError as exc:
+        raise IngestValidationError("stored timezone label is invalid") from exc
+    if hours > 23 or minutes > 59:
+        raise IngestValidationError("stored timezone label is invalid")
+    delta = timedelta(hours=hours, minutes=minutes)
+    if value[0] == "-":
+        delta = -delta
+    return timezone(delta)
 
 
 def _required_text(payload: Dict[str, Any], key: str) -> str:

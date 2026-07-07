@@ -183,6 +183,128 @@ def test_ingest_normalizes_sample_unit_and_value_before_persisting(tmp_path):
     ) == [("walking_running_distance_m", 5000.0, "m")]
 
 
+def test_sample_update_includes_previous_and_new_affected_dates(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    first_payload = load_fixture()
+    first_payload["batch_id"] = "batch-sample-original-date"
+    first_payload["samples"] = [
+        dict(
+            first_payload["samples"][0],
+            external_uuid="sample-date-correction-1",
+            start_time="2026-06-22T07:00:00+08:00",
+            end_time="2026-06-22T08:00:00+08:00",
+        )
+    ]
+    first_payload["workouts"] = []
+    first_payload["sleep_segments"] = []
+    second_payload = load_fixture()
+    second_payload["batch_id"] = "batch-sample-corrected-date"
+    second_payload["samples"] = [
+        dict(
+            first_payload["samples"][0],
+            start_time="2026-06-23T07:00:00+08:00",
+            end_time="2026-06-23T08:00:00+08:00",
+        )
+    ]
+    second_payload["workouts"] = []
+    second_payload["sleep_segments"] = []
+
+    first = post_ingest(client, first_payload, timestamp=NOW)
+    second = post_ingest(client, second_payload, timestamp=NOW + 1)
+
+    assert first.status_code == 202
+    assert second.status_code == 202
+    assert second.json()["affected_dates"] == ["2026-06-22", "2026-06-23"]
+    daily_events = fetch_all(
+        config.db_path,
+        """
+        SELECT payload_json FROM event_outbox
+        WHERE event_type = 'health.daily.updated'
+        ORDER BY created_at
+        """,
+    )
+    assert json.loads(daily_events[-1][0])["affected_dates"] == [
+        "2026-06-22",
+        "2026-06-23",
+    ]
+
+
+def test_workout_update_includes_previous_and_new_affected_dates(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    first_payload = load_fixture()
+    first_payload["batch_id"] = "batch-workout-original-date"
+    first_payload["samples"] = []
+    first_payload["sleep_segments"] = []
+    first_payload["workouts"] = [
+        dict(
+            first_payload["workouts"][0],
+            external_uuid="workout-date-correction-1",
+            start_time="2026-06-22T18:00:00+08:00",
+            end_time="2026-06-22T18:42:00+08:00",
+        )
+    ]
+    second_payload = load_fixture()
+    second_payload["batch_id"] = "batch-workout-corrected-date"
+    second_payload["samples"] = []
+    second_payload["sleep_segments"] = []
+    second_payload["workouts"] = [
+        dict(
+            first_payload["workouts"][0],
+            start_time="2026-06-23T18:00:00+08:00",
+            end_time="2026-06-23T18:42:00+08:00",
+        )
+    ]
+
+    first = post_ingest(client, first_payload, timestamp=NOW)
+    second = post_ingest(client, second_payload, timestamp=NOW + 1)
+
+    assert first.status_code == 202
+    assert second.status_code == 202
+    assert second.json()["affected_dates"] == ["2026-06-22", "2026-06-23"]
+
+
+def test_sleep_update_includes_previous_and_new_affected_dates(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    first_payload = load_fixture()
+    first_payload["batch_id"] = "batch-sleep-original-date"
+    first_payload["samples"] = []
+    first_payload["workouts"] = []
+    first_payload["sleep_segments"] = [
+        dict(
+            first_payload["sleep_segments"][0],
+            external_uuid="sleep-date-correction-1",
+            start_time="2026-06-21T23:40:00+08:00",
+            end_time="2026-06-22T06:50:00+08:00",
+        )
+    ]
+    second_payload = load_fixture()
+    second_payload["batch_id"] = "batch-sleep-corrected-date"
+    second_payload["samples"] = []
+    second_payload["workouts"] = []
+    second_payload["sleep_segments"] = [
+        dict(
+            first_payload["sleep_segments"][0],
+            start_time="2026-06-23T23:40:00+08:00",
+            end_time="2026-06-24T06:50:00+08:00",
+        )
+    ]
+
+    first = post_ingest(client, first_payload, timestamp=NOW)
+    second = post_ingest(client, second_payload, timestamp=NOW + 1)
+
+    assert first.status_code == 202
+    assert second.status_code == 202
+    assert second.json()["affected_dates"] == [
+        "2026-06-21",
+        "2026-06-22",
+        "2026-06-23",
+        "2026-06-24",
+    ]
+
+
 def test_ingest_rejects_unsupported_sample_unit_for_mvp_metric(tmp_path):
     config = make_config(tmp_path)
     client = TestClient(create_app(config))
