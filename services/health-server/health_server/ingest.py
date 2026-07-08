@@ -510,7 +510,7 @@ class IngestRepository:
             device_id,
             operation,
             1 if operation == "delete" else 0,
-            json.dumps(item.get("metadata") or {}, sort_keys=True),
+            json.dumps(_optional_metadata(item), sort_keys=True),
             batch_id,
             now,
         )
@@ -983,6 +983,8 @@ def _canonicalize_item(item: Dict[str, Any], optional_defaults: Dict[str, Any]) 
     for key, default in optional_defaults.items():
         if key not in canonical:
             canonical[key] = default
+        elif canonical[key] is None and isinstance(default, dict):
+            canonical[key] = dict(default)
     return canonical
 
 
@@ -1022,7 +1024,7 @@ def _parse_timezone_label(value: Optional[str]) -> timezone:
 
 
 def _metadata_json(item: Dict[str, Any], affected_dates: Sequence[str]) -> str:
-    metadata = dict(item.get("metadata") or {})
+    metadata = _optional_metadata(item)
     metadata["_mvp_affected_dates"] = list(affected_dates)
     return json.dumps(metadata, sort_keys=True)
 
@@ -1081,6 +1083,15 @@ def _optional_list(payload: Dict[str, Any], key: str) -> List[Dict[str, Any]]:
     if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
         raise IngestValidationError("%s must be an array of objects" % key)
     return value
+
+
+def _optional_metadata(item: Dict[str, Any]) -> Dict[str, Any]:
+    metadata = item.get("metadata")
+    if metadata is None:
+        return {}
+    if not isinstance(metadata, dict):
+        raise IngestValidationError("metadata must be an object or null")
+    return dict(metadata)
 
 
 def _operation(item: Dict[str, Any]) -> str:
