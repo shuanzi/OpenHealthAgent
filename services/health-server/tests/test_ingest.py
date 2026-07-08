@@ -665,6 +665,33 @@ def test_ingest_rejects_oversized_sample_value_without_500(tmp_path):
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
 
 
+def test_ingest_rejects_sample_value_overflow_after_unit_conversion(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-overflowing-normalized-sample-value"
+    payload["samples"] = [
+        dict(
+            payload["samples"][0],
+            external_uuid="sample-overflowing-normalized-value-1",
+            metric_type="walking_running_distance_m",
+            value=1e308,
+            unit="km",
+        )
+    ]
+    payload["workouts"] = []
+    payload["sleep_segments"] = []
+
+    response = post_ingest(client, payload, timestamp=NOW)
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "value must remain finite after unit conversion"
+    assert "sample-overflowing-normalized-value-1" not in response.text
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_samples") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
+
+
 def test_ingest_rejects_sample_unit_that_is_not_string_or_null(tmp_path):
     config = make_config(tmp_path)
     client = TestClient(create_app(config))

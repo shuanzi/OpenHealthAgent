@@ -204,6 +204,10 @@ def normalize_sample_quantity(
     conversion = _sample_unit_conversion(metric_type, normalized_unit)
     if conversion:
         normalized_value = None if value is None else value * conversion.multiplier
+        if normalized_value is not None and not math.isfinite(normalized_value):
+            raise IngestValidationError(
+                "value must remain finite after unit conversion"
+            )
         return NormalizedSampleQuantity(value=normalized_value, unit=conversion.unit)
     if metric_type in SAMPLE_UNIT_CONVERSIONS:
         raise IngestValidationError("unit is unsupported for metric_type")
