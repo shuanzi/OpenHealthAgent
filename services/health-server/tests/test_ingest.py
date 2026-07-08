@@ -399,6 +399,60 @@ def test_replaying_same_batch_with_omitted_optional_item_fields_is_idempotent(tm
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(2,)]
 
 
+def test_replaying_same_batch_with_null_metadata_is_idempotent(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-equivalent-null-metadata"
+    payload["samples"] = [
+        {
+            key: value
+            for key, value in dict(
+                payload["samples"][0],
+                external_uuid="sample-equivalent-null-metadata-1",
+            ).items()
+            if key != "metadata"
+        }
+    ]
+    payload["workouts"] = []
+    payload["sleep_segments"] = []
+    replay = dict(payload)
+    replay["samples"] = [dict(payload["samples"][0], metadata=None)]
+
+    first = post_ingest(client, payload, timestamp=NOW)
+    second = post_ingest(client, replay, timestamp=NOW + 1)
+
+    assert first.status_code == 202
+    assert second.status_code == 202
+    assert second.json()["status"] == "accepted"
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(1,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_samples") == [(1,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(2,)]
+
+
+def test_reusing_batch_id_with_reordered_duplicate_samples_returns_conflict(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-reordered-duplicate-samples"
+    duplicate = dict(payload["samples"][0], value=200)
+    payload["samples"] = [dict(payload["samples"][0], value=100), duplicate]
+    payload["workouts"] = []
+    payload["sleep_segments"] = []
+    replay = dict(payload)
+    replay["samples"] = list(reversed(payload["samples"]))
+
+    first = post_ingest(client, payload, timestamp=NOW)
+    second = post_ingest(client, replay, timestamp=NOW + 1)
+
+    assert first.status_code == 202
+    assert second.status_code == 409
+    assert second.json()["detail"] == "batch_id already belongs to another payload"
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(1,)]
+    assert fetch_all(config.db_path, "SELECT value FROM health_samples") == [(200.0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(2,)]
+
+
 def test_replaying_same_batch_with_omitted_optional_collections_is_idempotent(tmp_path):
     config = make_config(tmp_path)
     client = TestClient(create_app(config))
@@ -983,6 +1037,39 @@ def test_ingest_rejects_missing_operation(tmp_path, collection):
     assert response.json()["detail"] == "operation is required"
     assert "missing-" not in response.text
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
+
+
+@pytest.mark.parametrize(
+    ("collection", "table"),
+    [
+        ("samples", "health_samples"),
+        ("workouts", "health_workouts"),
+        ("sleep_segments", "health_sleep_segments"),
+    ],
+)
+def test_ingest_rejects_metadata_that_is_not_an_object_or_null(tmp_path, collection, table):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-invalid-%s-metadata" % collection.replace("_", "-")
+    payload[collection] = [
+        dict(
+            payload[collection][0],
+            external_uuid="invalid-%s-metadata-1" % collection.replace("_", "-"),
+            metadata=["not", "an-object"],
+        )
+    ]
+    for other in {"samples", "workouts", "sleep_segments"} - {collection}:
+        payload[other] = []
+
+    response = post_ingest(client, payload, timestamp=NOW)
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "metadata must be an object or null"
+    assert "invalid-" not in response.text
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM %s" % table) == [(0,)]
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
 
 
