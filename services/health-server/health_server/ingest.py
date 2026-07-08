@@ -158,6 +158,9 @@ ALLOWED_SLEEP_STAGES = frozenset(
     }
 )
 
+SQLITE_INTEGER_MIN = -(2**63)
+SQLITE_INTEGER_MAX = 2**63 - 1
+
 
 @dataclass(frozen=True)
 class NormalizedTimeRange:
@@ -1062,9 +1065,15 @@ def _optional_number(payload: Dict[str, Any], key: str) -> Optional[float]:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise IngestValidationError("%s must be a JSON number or null" % key)
-    if not math.isfinite(value):
+    try:
+        normalized = float(value)
+    except OverflowError as exc:
+        raise IngestValidationError(
+            "%s must be a finite JSON number or null" % key
+        ) from exc
+    if not math.isfinite(normalized):
         raise IngestValidationError("%s must be a finite JSON number or null" % key)
-    return float(value)
+    return normalized
 
 
 def _optional_integer(payload: Dict[str, Any], key: str) -> Optional[int]:
@@ -1073,6 +1082,8 @@ def _optional_integer(payload: Dict[str, Any], key: str) -> Optional[int]:
         return None
     if isinstance(value, bool) or not isinstance(value, int):
         raise IngestValidationError("%s must be a JSON integer or null" % key)
+    if value < SQLITE_INTEGER_MIN or value > SQLITE_INTEGER_MAX:
+        raise IngestValidationError("%s must fit in SQLite INTEGER range" % key)
     return value
 
 

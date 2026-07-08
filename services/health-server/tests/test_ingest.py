@@ -640,6 +640,31 @@ def test_ingest_rejects_sample_value_string_before_sqlite_binding(tmp_path):
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_samples") == [(0,)]
 
 
+def test_ingest_rejects_oversized_sample_value_without_500(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-oversized-sample-value"
+    payload["samples"] = [
+        dict(
+            payload["samples"][0],
+            external_uuid="sample-oversized-value-1",
+            value=10**500,
+        )
+    ]
+    payload["workouts"] = []
+    payload["sleep_segments"] = []
+
+    response = post_ingest(client, payload, timestamp=NOW)
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "value must be a finite JSON number or null"
+    assert "sample-oversized-value-1" not in response.text
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_samples") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
+
+
 def test_ingest_rejects_sample_unit_that_is_not_string_or_null(tmp_path):
     config = make_config(tmp_path)
     client = TestClient(create_app(config))
@@ -862,6 +887,31 @@ def test_ingest_rejects_workout_numeric_fields_before_sqlite_binding(tmp_path):
     assert response.status_code == 400
     assert response.json()["detail"] == "total_energy_kcal must be a JSON number or null"
     assert "workout-invalid-numeric-1" not in response.text
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_workouts") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
+
+
+def test_ingest_rejects_oversized_workout_duration_before_sqlite_binding(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-oversized-workout-duration"
+    payload["samples"] = []
+    payload["sleep_segments"] = []
+    payload["workouts"] = [
+        dict(
+            payload["workouts"][0],
+            external_uuid="workout-oversized-duration-1",
+            duration_sec=2**63,
+        )
+    ]
+
+    response = post_ingest(client, payload, timestamp=NOW)
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "duration_sec must fit in SQLite INTEGER range"
+    assert "workout-oversized-duration-1" not in response.text
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(0,)]
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_workouts") == [(0,)]
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
