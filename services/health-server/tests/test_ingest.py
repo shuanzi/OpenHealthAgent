@@ -351,6 +351,54 @@ def test_replaying_same_batch_is_idempotent(tmp_path):
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(2,)]
 
 
+def test_replaying_same_batch_with_omitted_optional_item_fields_is_idempotent(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-equivalent-optional-item-fields"
+    payload["samples"] = [
+        {
+            key: value
+            for key, value in dict(
+                payload["samples"][0],
+                external_uuid="sample-equivalent-optional-item-fields-1",
+            ).items()
+            if key not in {
+                "value",
+                "unit",
+                "metadata",
+                "source_name",
+                "source_device",
+                "source_bundle_id",
+            }
+        }
+    ]
+    payload["workouts"] = []
+    payload["sleep_segments"] = []
+    replay = dict(payload)
+    replay["samples"] = [
+        dict(
+            payload["samples"][0],
+            value=None,
+            unit=None,
+            metadata={},
+            source_name=None,
+            source_device=None,
+            source_bundle_id=None,
+        )
+    ]
+
+    first = post_ingest(client, payload, timestamp=NOW)
+    second = post_ingest(client, replay, timestamp=NOW + 1)
+
+    assert first.status_code == 202
+    assert second.status_code == 202
+    assert second.json()["status"] == "accepted"
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(1,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_samples") == [(1,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(2,)]
+
+
 def test_replaying_same_batch_with_omitted_optional_collections_is_idempotent(tmp_path):
     config = make_config(tmp_path)
     client = TestClient(create_app(config))
