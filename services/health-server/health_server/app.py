@@ -15,6 +15,10 @@ from .ingest import IngestConflictError, IngestRepository, IngestValidationError
 from .security import AuthenticationError, HMACVerifier, ReplayGuard
 
 
+def _reject_json_constant(value: str):
+    raise json.JSONDecodeError("invalid JSON constant", value, 0)
+
+
 def _new_app() -> FastAPI:
     return FastAPI(title="OpenHealthAgent health-server", version="0.1.0")
 
@@ -38,9 +42,11 @@ def _install_routes(app: FastAPI) -> None:
         body = await request.body()
         authenticated_device = _authenticate_request(request, body)
         try:
-            payload = json.loads(body.decode("utf-8"))
+            payload = json.loads(
+                body.decode("utf-8"), parse_constant=_reject_json_constant
+            )
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise HTTPException(status_code=400, detail="invalid json") from exc
+            raise HTTPException(status_code=400, detail="invalid-payload") from exc
         if not isinstance(payload, dict):
             raise HTTPException(status_code=400, detail="json body must be an object")
         if payload.get("device_id") != authenticated_device.device_id:
