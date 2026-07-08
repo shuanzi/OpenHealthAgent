@@ -1150,6 +1150,64 @@ def test_ingest_rejects_metadata_that_is_not_an_object_or_null(tmp_path, collect
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
 
 
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_ingest_rejects_non_standard_json_constants_in_metadata(tmp_path, constant):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-non-standard-json-constant"
+    payload["samples"] = [
+        dict(
+            payload["samples"][0],
+            external_uuid="non-standard-json-constant-1",
+            metadata={"bad": "__NON_STANDARD_JSON_CONSTANT__"},
+        )
+    ]
+    payload["workouts"] = []
+    payload["sleep_segments"] = []
+    body = encode_payload(payload).replace(
+        b'"__NON_STANDARD_JSON_CONSTANT__"', constant.encode(), 1
+    )
+    headers = signed_headers("POST", INGEST_TARGET, body, timestamp=NOW)
+
+    response = client.post(INGEST_TARGET, content=body, headers=headers)
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "invalid-payload"
+    assert "non-standard-json-constant" not in response.text
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_samples") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
+
+
+def test_ingest_rejects_overflow_number_in_signed_metadata(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-overflow-metadata"
+    payload["samples"] = [
+        dict(
+            payload["samples"][0],
+            external_uuid="overflow-metadata-1",
+            metadata={"bad": "__OVERFLOW_JSON_NUMBER__"},
+        )
+    ]
+    payload["workouts"] = []
+    payload["sleep_segments"] = []
+    body = encode_payload(payload).replace(b'"__OVERFLOW_JSON_NUMBER__"', b"1e999", 1)
+    headers = signed_headers("POST", INGEST_TARGET, body, timestamp=NOW)
+
+    response = client.post(INGEST_TARGET, content=body, headers=headers)
+
+    assert response.status_code == 400
+    assert "overflow-metadata" not in response.text
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_samples") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_workouts") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_sleep_segments") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
+
+
 def test_sync_status_requires_hmac_and_reports_progress(tmp_path):
     config = make_config(tmp_path)
     client = TestClient(create_app(config))

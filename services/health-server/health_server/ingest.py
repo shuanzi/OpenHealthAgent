@@ -1106,7 +1106,19 @@ def _optional_metadata(item: Dict[str, Any]) -> Dict[str, Any]:
         return {}
     if not isinstance(metadata, dict):
         raise IngestValidationError("metadata must be an object or null")
+    _validate_metadata_numbers(metadata)
     return dict(metadata)
+
+
+def _validate_metadata_numbers(value: Any) -> None:
+    if isinstance(value, float) and not math.isfinite(value):
+        raise IngestValidationError("metadata must contain only finite JSON numbers")
+    if isinstance(value, dict):
+        for nested in value.values():
+            _validate_metadata_numbers(nested)
+    if isinstance(value, list):
+        for nested in value:
+            _validate_metadata_numbers(nested)
 
 
 def _operation(item: Dict[str, Any]) -> str:
