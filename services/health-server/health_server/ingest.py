@@ -563,7 +563,8 @@ class IngestRepository:
         time_range = normalize_time_range(
             _required_text(item, "start_time"), _required_text(item, "end_time")
         )
-        affected_dates.update(affected_local_dates(item["start_time"], item["end_time"]))
+        item_affected_dates = affected_local_dates(item["start_time"], item["end_time"])
+        affected_dates.update(item_affected_dates)
         changed_metrics.add("workout:%s" % workout_type)
         source_id = self._source_id(
             connection,
@@ -598,7 +599,7 @@ class IngestRepository:
             device_id,
             operation,
             1 if operation == "delete" else 0,
-            json.dumps(item.get("metadata") or {}, sort_keys=True),
+            _metadata_json(item, item_affected_dates),
             batch_id,
             now,
         )
@@ -655,7 +656,8 @@ class IngestRepository:
         time_range = normalize_time_range(
             _required_text(item, "start_time"), _required_text(item, "end_time")
         )
-        affected_dates.update(affected_local_dates(item["start_time"], item["end_time"]))
+        item_affected_dates = affected_local_dates(item["start_time"], item["end_time"])
+        affected_dates.update(item_affected_dates)
         changed_metrics.add("sleep:%s" % stage)
         source_id = self._source_id(
             connection,
@@ -685,7 +687,7 @@ class IngestRepository:
             device_id,
             operation,
             1 if operation == "delete" else 0,
-            json.dumps(item.get("metadata") or {}, sort_keys=True),
+            _metadata_json(item, item_affected_dates),
             batch_id,
             now,
         )
@@ -823,17 +825,35 @@ class IngestRepository:
         row_id: str,
         affected_dates: Set[str],
     ) -> None:
+        if table == "health_samples":
+            row = connection.execute(
+                """
+                SELECT start_time_utc, end_time_utc, timezone
+                FROM health_samples
+                WHERE id = ?
+                """,
+                (row_id,),
+            ).fetchone()
+            if row:
+                affected_dates.update(_stored_affected_local_dates(row[0], row[1], row[2]))
+            return
+
         row = connection.execute(
             """
-            SELECT start_time_utc, end_time_utc, timezone
+            SELECT local_date, metadata_json
             FROM %s
             WHERE id = ?
             """
             % table,
             (row_id,),
         ).fetchone()
-        if row:
-            affected_dates.update(_stored_affected_local_dates(row[0], row[1], row[2]))
+        if not row:
+            return
+        stored_dates = _metadata_affected_dates(row[1])
+        if stored_dates:
+            affected_dates.update(stored_dates)
+        else:
+            affected_dates.add(row[0])
 
     def _write_outbox_events(
         self,
@@ -949,6 +969,23 @@ def _parse_timezone_label(value: Optional[str]) -> timezone:
     if value[0] == "-":
         delta = -delta
     return timezone(delta)
+
+
+def _metadata_json(item: Dict[str, Any], affected_dates: Sequence[str]) -> str:
+    metadata = dict(item.get("metadata") or {})
+    metadata["_mvp_affected_dates"] = list(affected_dates)
+    return json.dumps(metadata, sort_keys=True)
+
+
+def _metadata_affected_dates(metadata_json: str) -> List[str]:
+    try:
+        metadata = json.loads(metadata_json or "{}")
+    except json.JSONDecodeError:
+        return []
+    dates = metadata.get("_mvp_affected_dates")
+    if not isinstance(dates, list):
+        return []
+    return [value for value in dates if isinstance(value, str)]
 
 
 def _required_text(payload: Dict[str, Any], key: str) -> str:
