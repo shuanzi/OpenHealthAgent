@@ -930,9 +930,59 @@ def _payload_hash(payload: Dict[str, Any]) -> str:
 
 def _canonical_batch_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     canonical = dict(payload)
-    for key in ("samples", "workouts", "sleep_segments"):
-        if canonical.get(key) is None:
-            canonical[key] = []
+    _canonicalize_collection(canonical, "samples", _SAMPLE_OPTIONAL_DEFAULTS)
+    _canonicalize_collection(canonical, "workouts", _WORKOUT_OPTIONAL_DEFAULTS)
+    _canonicalize_collection(canonical, "sleep_segments", _SLEEP_OPTIONAL_DEFAULTS)
+    return canonical
+
+
+_SAMPLE_OPTIONAL_DEFAULTS: Dict[str, Any] = {
+    "value": None,
+    "unit": None,
+    "metadata": {},
+    "source_name": None,
+    "source_device": None,
+    "source_bundle_id": None,
+}
+_WORKOUT_OPTIONAL_DEFAULTS: Dict[str, Any] = {
+    "duration_sec": None,
+    "total_energy_kcal": None,
+    "distance_m": None,
+    "avg_heart_rate": None,
+    "max_heart_rate": None,
+    "metadata": {},
+    "source_name": None,
+    "source_device": None,
+    "source_bundle_id": None,
+}
+_SLEEP_OPTIONAL_DEFAULTS: Dict[str, Any] = {
+    "metadata": {},
+    "source_name": None,
+    "source_device": None,
+    "source_bundle_id": None,
+}
+
+
+def _canonicalize_collection(
+    canonical: Dict[str, Any], key: str, optional_defaults: Dict[str, Any]
+) -> None:
+    items = canonical.get(key)
+    if items is None:
+        canonical[key] = []
+        return
+    if not isinstance(items, list):
+        return
+    canonical[key] = [
+        _canonicalize_item(item, optional_defaults) if isinstance(item, dict) else item
+        for item in items
+    ]
+
+
+def _canonicalize_item(item: Dict[str, Any], optional_defaults: Dict[str, Any]) -> Dict[str, Any]:
+    canonical = dict(item)
+    for key, default in optional_defaults.items():
+        if key not in canonical:
+            canonical[key] = default
     return canonical
 
 
