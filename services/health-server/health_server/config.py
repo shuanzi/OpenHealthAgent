@@ -59,11 +59,18 @@ class HealthServerConfig:
     allow_plaintext_storage: bool = False
     allowed_devices: Mapping[str, str] = field(default_factory=dict)
     openclaw_webhook_url: Optional[str] = None
+    openclaw_context_token: Optional[str] = None
+    inbox_dir: Path = Path("inbox")
     log_level: str = "INFO"
     hmac_window_seconds: int = 300
 
     def __post_init__(self) -> None:
         self.db_path = Path(self.db_path)
+        if self.openclaw_context_token is not None:
+            self.openclaw_context_token = self.openclaw_context_token.strip()
+        self.inbox_dir = Path(self.inbox_dir)
+        if not self.inbox_dir.is_absolute():
+            self.inbox_dir = self.db_path.parent / self.inbox_dir
         self.environment = self.environment.lower()
         self.encryption_mode = self.encryption_mode.lower()
         self.log_level = self.log_level.upper()
@@ -79,6 +86,8 @@ class HealthServerConfig:
             ),
             allowed_devices=_parse_allowed_devices(os.getenv("HEALTH_SERVER_ALLOWED_DEVICES", "")),
             openclaw_webhook_url=os.getenv("HEALTH_SERVER_OPENCLAW_WEBHOOK_URL") or None,
+            openclaw_context_token=os.getenv("HEALTH_SERVER_OPENCLAW_CONTEXT_TOKEN") or None,
+            inbox_dir=Path(os.getenv("HEALTH_SERVER_INBOX_DIR", "inbox")),
             log_level=os.getenv("HEALTH_SERVER_LOG_LEVEL", "INFO"),
             hmac_window_seconds=int(os.getenv("HEALTH_SERVER_HMAC_WINDOW_SECONDS", "300")),
         )
@@ -95,6 +104,8 @@ class HealthServerConfig:
                 raise ConfigError(
                     "plaintext storage in dev/test requires allow_plaintext_storage=true"
                 )
+        if self.openclaw_context_token is not None and not self.openclaw_context_token:
+            raise ConfigError("openclaw_context_token must be a non-empty string")
         for device_id, secret in self.allowed_devices.items():
             if (
                 not isinstance(device_id, str)

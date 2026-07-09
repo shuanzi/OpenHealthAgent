@@ -57,6 +57,8 @@ paths:
   /api/v1/openclaw/context:
     get:
       summary: Return scoped aggregated context for OpenClaw
+      security:
+        - OpenClawTokenHeader: []
       parameters:
         - in: query
           name: days
@@ -127,6 +129,10 @@ components:
       type: apiKey
       in: header
       name: X-Signature
+    OpenClawTokenHeader:
+      type: apiKey
+      in: header
+      name: X-OpenClaw-Token
   schemas:
     IngestBatch:
       type: object
@@ -203,22 +209,52 @@ components:
         server_status: { type: string }
     OpenClawContext:
       type: object
+      required: [generated_at, period, allowed_scope, data_quality, daily_metrics, recent_workouts, insights]
       properties:
         generated_at: { type: string, format: date-time }
         period:
           type: object
+          required: [days, start_date, end_date]
           properties:
             days: { type: integer }
+            start_date: { type: string, format: date }
+            end_date: { type: string, format: date }
         allowed_scope: { type: string }
         data_quality:
           type: object
-          additionalProperties: true
+          required: [authorization_status, partial_authorization, observed_days, missing_days, low_confidence_reasons]
+          properties:
+            authorization_status: { type: string, enum: [complete, partial] }
+            partial_authorization: { type: boolean }
+            observed_days: { type: integer }
+            missing_days: { type: integer }
+            low_confidence_reasons:
+              type: array
+              items: { type: string }
         daily_metrics:
           type: array
-          items: { type: object, additionalProperties: true }
+          items:
+            type: object
+            required: [date]
+            properties:
+              date: { type: string, format: date }
+              steps: { type: number, nullable: true }
+              sleep_duration_h: { type: number, nullable: true }
+              resting_hr: { type: number, nullable: true }
+              workout_count: { type: integer, nullable: true }
+              workout_duration_min: { type: number, nullable: true }
+              workout_energy_kcal: { type: number, nullable: true }
         recent_workouts:
           type: array
-          items: { type: object, additionalProperties: true }
+          items:
+            type: object
+            required: [date, type]
+            properties:
+              date: { type: string, format: date }
+              type: { type: string }
+              duration_min: { type: number, nullable: true }
+              distance_km: { type: number, nullable: true }
+              avg_heart_rate: { type: number, nullable: true }
         insights:
           type: array
           items: { type: object, additionalProperties: true }
