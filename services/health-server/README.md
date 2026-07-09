@@ -13,6 +13,16 @@ P1 添加本地 health-server core store skeleton：
 
 P1 仍不实现 ingest 业务，不写 HealthKit，不实现 OpenClaw package 业务，也不外发健康 payload。
 
+P2 添加 iOS → health-server 的本地 ingest 闭环：
+
+- `POST /api/v1/mobile/ingest-batch` with device HMAC authentication.
+- `GET /api/v1/mobile/sync-status` with signed query target.
+- Local persistence for samples, workouts, and sleep segments.
+- Batch idempotency, duplicate upsert, delete tombstones, unit/timezone normalization, and affected date calculation.
+- Light `event_outbox` rows for `health.raw.ingested` and `health.daily.updated` with pending retry state.
+
+P2 不实现 summary / baseline builder，不实现 OpenClaw package、webhook 调用或 event pull worker。
+
 Example local test configuration:
 
 ```bash

@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS ingest_batches (
   sleep_segment_count INTEGER DEFAULT 0,
   status TEXT NOT NULL,
   affected_dates_json TEXT NOT NULL DEFAULT '[]',
+  payload_hash TEXT,
   error_message TEXT,
   FOREIGN KEY(device_id) REFERENCES registered_devices(device_id)
 );

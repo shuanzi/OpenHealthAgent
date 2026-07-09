@@ -1,6 +1,6 @@
-# health-server P1 security notes
+# health-server P1/P2 security notes
 
-P1 keeps the health-server local-first and does not implement ingest business logic.
+P1/P2 keep the health-server local-first. P2 implements local ingest and light outbox persistence, but does not call OpenClaw or expose raw samples to OpenClaw.
 
 Storage policy:
 - `plaintext` is rejected in production.
@@ -17,3 +17,8 @@ Logging and audit:
 - Raw payload-like keys such as `samples`, `workouts`, `sleep_segments`, and `payload` are redacted.
 - Obvious sensitive keys such as `authorization`, `token`, `secret`, `signature`, and `external_uuid` are redacted.
 - Device secrets are read from config/env and are not stored in `registered_devices`.
+
+P2 outbox:
+- `event_outbox` stores light events such as `health.raw.ingested` and `health.daily.updated`.
+- Outbox payloads include batch metadata, counts, affected dates, and changed metric names only.
+- Outbox payloads must not include raw sample arrays or `external_uuid` values.
