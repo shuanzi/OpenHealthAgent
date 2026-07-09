@@ -40,6 +40,32 @@ def test_plaintext_storage_is_allowed_only_when_test_mode_explicitly_allows_it(t
     assert config.validate() is config
 
 
+def test_relative_inbox_dir_is_resolved_under_database_directory(tmp_path):
+    config = HealthServerConfig(
+        db_path=tmp_path / "state" / "health.db",
+        inbox_dir="inbox",
+        environment="test",
+        encryption_mode="plaintext",
+        allow_plaintext_storage=True,
+    )
+
+    assert config.inbox_dir == tmp_path / "state" / "inbox"
+
+
+@pytest.mark.parametrize("token", ["", "   "])
+def test_openclaw_context_token_rejects_blank_values(tmp_path, token):
+    config = HealthServerConfig(
+        db_path=tmp_path / "health.db",
+        environment="test",
+        encryption_mode="plaintext",
+        allow_plaintext_storage=True,
+        openclaw_context_token=token,
+    )
+
+    with pytest.raises(ConfigError, match="openclaw_context_token"):
+        config.validate()
+
+
 @pytest.mark.parametrize(
     "allowed_devices",
     [{"iphone-1": ""}, {"": "device-secret"}, {"iphone-1": None}, {None: "device-secret"}],

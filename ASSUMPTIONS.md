@@ -19,3 +19,10 @@
 - P2 只实现 `ingest-batch`、`sync-status`、本地仓库写入和轻事件 outbox；不调用 OpenClaw，不生成 summary / baseline。
 - `event_outbox.payload_json` 只保存 batch、counts、affected_dates 和 changed_metrics 等轻事件元数据，不保存 raw samples 或 external_uuid。
 - `sqlcipher` fail-closed 状态保持不变；P2 测试仍显式使用 test/plaintext 模式。
+
+## P3 summary / context / 文件输出
+
+- P3 尚未引入独立授权状态表；`data_quality.authorization_status` 暂由核心 summary 维度缺失情况保守推断为 `complete` 或 `partial`，并通过 `low_confidence_reasons` 说明原因。
+- P3 的最小 scheduled rebuild 机制采用 ingest 成功后的同步重建与 Inbox 写入；不引入后台 scheduler、队列服务或 OpenClaw agent。
+- OpenClaw context API 使用只读 `X-OpenClaw-Token` 本地访问门禁；缺少或空白 `HEALTH_SERVER_OPENCLAW_CONTEXT_TOKEN` 时 fail closed。
+- 相对 `inbox_dir` 解析到 `db_path.parent` 下，避免 test/dev 默认文件输出污染仓库根目录。
