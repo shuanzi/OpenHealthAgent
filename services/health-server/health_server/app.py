@@ -45,7 +45,7 @@ def _install_routes(app: FastAPI) -> None:
             payload = json.loads(
                 body.decode("utf-8"), parse_constant=_reject_json_constant
             )
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail="invalid-payload") from exc
         if not isinstance(payload, dict):
             raise HTTPException(status_code=400, detail="json body must be an object")

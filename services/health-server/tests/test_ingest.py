@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+import health_server.app as app_module
 from health_server.app import create_app
 from health_server.config import HealthServerConfig
 from health_server.ingest import IngestRepository, _payload_hash
@@ -427,6 +428,49 @@ def test_replaying_same_batch_with_null_metadata_is_idempotent(tmp_path):
     assert second.json()["status"] == "accepted"
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(1,)]
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_samples") == [(1,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(2,)]
+
+
+def test_replaying_same_batch_with_normalized_sample_values_is_idempotent(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-equivalent-normalized-sample-values"
+    payload["samples"] = [
+        dict(
+            payload["samples"][0],
+            external_uuid="sample-equivalent-normalized-values-1",
+            metric_type="walking_running_distance_m",
+            original_type="HKQuantityTypeIdentifierDistanceWalkingRunning",
+            value=5,
+            unit=" KM ",
+            start_time="2026-06-22T07:00:00+08:00",
+            end_time="2026-06-22T08:00:00+08:00",
+        )
+    ]
+    payload["workouts"] = []
+    payload["sleep_segments"] = []
+    replay = dict(payload)
+    replay["samples"] = [
+        dict(
+            payload["samples"][0],
+            value=5000.0,
+            unit="m",
+            start_time="2026-06-22T07:00:00.000000+08:00",
+            end_time="2026-06-22T08:00:00.000000+08:00",
+        )
+    ]
+
+    first = post_ingest(client, payload, timestamp=NOW)
+    second = post_ingest(client, replay, timestamp=NOW + 1)
+
+    assert first.status_code == 202
+    assert second.status_code == 202
+    assert second.json()["status"] == "accepted"
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(1,)]
+    assert fetch_all(config.db_path, "SELECT value, unit FROM health_samples") == [
+        (5000.0, "m")
+    ]
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(2,)]
 
 
@@ -1205,6 +1249,31 @@ def test_ingest_rejects_overflow_number_in_signed_metadata(tmp_path):
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_samples") == [(0,)]
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_workouts") == [(0,)]
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_sleep_segments") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
+
+
+def test_ingest_maps_json_value_error_to_invalid_payload(tmp_path, monkeypatch):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-json-value-error"
+    body = encode_payload(payload)
+    headers = signed_headers("POST", INGEST_TARGET, body, timestamp=NOW)
+    real_json_loads = app_module.json.loads
+
+    def value_error_for_ingest_body(raw, **kwargs):
+        if kwargs.get("parse_constant") is app_module._reject_json_constant:
+            raise ValueError("Exceeds the limit for integer string conversion")
+        return real_json_loads(raw, **kwargs)
+
+    monkeypatch.setattr(app_module.json, "loads", value_error_for_ingest_body)
+
+    response = client.post(INGEST_TARGET, content=body, headers=headers)
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "invalid-payload"
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(0,)]
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM health_samples") == [(0,)]
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
 
 

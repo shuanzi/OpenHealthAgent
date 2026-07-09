@@ -8,7 +8,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set
 
 from .database import connect, utc_now_iso
 
@@ -937,9 +937,13 @@ def _payload_hash(payload: Dict[str, Any]) -> str:
 
 def _canonical_batch_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     canonical = dict(payload)
-    _canonicalize_collection(canonical, "samples", _SAMPLE_OPTIONAL_DEFAULTS)
-    _canonicalize_collection(canonical, "workouts", _WORKOUT_OPTIONAL_DEFAULTS)
-    _canonicalize_collection(canonical, "sleep_segments", _SLEEP_OPTIONAL_DEFAULTS)
+    if "sent_at" in canonical:
+        canonical["sent_at"] = _to_utc_iso(
+            _parse_datetime(_required_text(canonical, "sent_at"))
+        )
+    _canonicalize_collection(canonical, "samples", _canonicalize_sample_item)
+    _canonicalize_collection(canonical, "workouts", _canonicalize_workout_item)
+    _canonicalize_collection(canonical, "sleep_segments", _canonicalize_sleep_item)
     return canonical
 
 
@@ -971,7 +975,9 @@ _SLEEP_OPTIONAL_DEFAULTS: Dict[str, Any] = {
 
 
 def _canonicalize_collection(
-    canonical: Dict[str, Any], key: str, optional_defaults: Dict[str, Any]
+    canonical: Dict[str, Any],
+    key: str,
+    item_canonicalizer: Callable[[Dict[str, Any]], Dict[str, Any]],
 ) -> None:
     items = canonical.get(key)
     if items is None:
@@ -980,9 +986,49 @@ def _canonicalize_collection(
     if not isinstance(items, list):
         return
     canonical[key] = [
-        _canonicalize_item(item, optional_defaults) if isinstance(item, dict) else item
+        item_canonicalizer(item) if isinstance(item, dict) else item
         for item in items
     ]
+
+
+def _canonicalize_sample_item(item: Dict[str, Any]) -> Dict[str, Any]:
+    canonical = _canonicalize_item(item, _SAMPLE_OPTIONAL_DEFAULTS)
+    metric_type = _required_text(canonical, "metric_type")
+    quantity = normalize_sample_quantity(
+        _optional_number(canonical, "value"),
+        _optional_text(canonical, "unit"),
+        metric_type,
+    )
+    canonical["value"] = quantity.value
+    canonical["unit"] = quantity.unit
+    canonical["metadata"] = _optional_metadata(canonical)
+    _canonicalize_optional_source_fields(canonical)
+    _canonicalize_time_fields(canonical)
+    return canonical
+
+
+def _canonicalize_workout_item(item: Dict[str, Any]) -> Dict[str, Any]:
+    canonical = _canonicalize_item(item, _WORKOUT_OPTIONAL_DEFAULTS)
+    canonical["duration_sec"] = _optional_integer(canonical, "duration_sec")
+    for key in (
+        "total_energy_kcal",
+        "distance_m",
+        "avg_heart_rate",
+        "max_heart_rate",
+    ):
+        canonical[key] = _optional_number(canonical, key)
+    canonical["metadata"] = _optional_metadata(canonical)
+    _canonicalize_optional_source_fields(canonical)
+    _canonicalize_time_fields(canonical)
+    return canonical
+
+
+def _canonicalize_sleep_item(item: Dict[str, Any]) -> Dict[str, Any]:
+    canonical = _canonicalize_item(item, _SLEEP_OPTIONAL_DEFAULTS)
+    canonical["metadata"] = _optional_metadata(canonical)
+    _canonicalize_optional_source_fields(canonical)
+    _canonicalize_time_fields(canonical)
+    return canonical
 
 
 def _canonicalize_item(item: Dict[str, Any], optional_defaults: Dict[str, Any]) -> Dict[str, Any]:
@@ -993,6 +1039,22 @@ def _canonicalize_item(item: Dict[str, Any], optional_defaults: Dict[str, Any]) 
         elif canonical[key] is None and isinstance(default, dict):
             canonical[key] = dict(default)
     return canonical
+
+
+def _canonicalize_optional_source_fields(canonical: Dict[str, Any]) -> None:
+    for key in ("source_name", "source_device", "source_bundle_id"):
+        canonical[key] = _optional_text(canonical, key)
+
+
+def _canonicalize_time_fields(canonical: Dict[str, Any]) -> None:
+    time_range = normalize_time_range(
+        _required_text(canonical, "start_time"),
+        _required_text(canonical, "end_time"),
+    )
+    canonical["start_time"] = time_range.start_time_utc
+    canonical["end_time"] = time_range.end_time_utc
+    canonical["_local_date"] = time_range.local_date
+    canonical["_timezone"] = time_range.timezone
 
 
 def _to_utc_iso(value: datetime) -> str:
