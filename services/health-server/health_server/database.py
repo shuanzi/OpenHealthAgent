@@ -31,6 +31,7 @@ def initialize_database(config: HealthServerConfig) -> None:
     schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
     with connect(config.db_path) as connection:
         connection.executescript(schema_sql)
+        _ensure_schema_migrations(connection)
         connection.execute(
             """
             INSERT INTO schema_version(version, applied_at)
@@ -40,6 +41,21 @@ def initialize_database(config: HealthServerConfig) -> None:
             (SCHEMA_VERSION, utc_now_iso()),
         )
         _upsert_registered_devices(connection, config.allowed_devices.keys())
+
+
+def _ensure_schema_migrations(connection: sqlite3.Connection) -> None:
+    _add_column_if_missing(connection, "ingest_batches", "payload_hash", "TEXT")
+
+
+def _add_column_if_missing(
+    connection: sqlite3.Connection, table: str, column: str, definition: str
+) -> None:
+    columns = {
+        row[1]
+        for row in connection.execute("PRAGMA table_info(%s)" % table).fetchall()
+    }
+    if column not in columns:
+        connection.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, column, definition))
 
 
 def _upsert_registered_devices(connection: sqlite3.Connection, device_ids: Iterable[str]) -> None:
