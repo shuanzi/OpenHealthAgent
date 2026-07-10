@@ -242,6 +242,9 @@ components:
               sleep_duration_h: { type: number, nullable: true }
               resting_hr: { type: number, nullable: true }
               hrv_ms: { type: number, nullable: true }
+              active_energy_kcal: { type: number, nullable: true }
+              exercise_minutes: { type: number, nullable: true }
+              walking_running_distance_km: { type: number, nullable: true }
               workout_count: { type: integer, nullable: true }
               workout_duration_min: { type: number, nullable: true }
               workout_energy_kcal: { type: number, nullable: true }

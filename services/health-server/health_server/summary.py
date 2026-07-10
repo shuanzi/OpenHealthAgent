@@ -324,6 +324,23 @@ class SummaryRepository:
         if row and row[0] is not None:
             metrics["hrv_ms"] = _round(row[0])
 
+        for metric_type, summary_key in [
+            ("active_energy_kcal", "active_energy_kcal"),
+            ("exercise_minutes", "exercise_minutes"),
+            ("walking_running_distance_m", "walking_running_distance_km"),
+        ]:
+            row = connection.execute(
+                """
+                SELECT SUM(value)
+                FROM health_samples
+                WHERE metric_type = ? AND local_date = ? AND is_deleted = 0
+                """,
+                (metric_type, local_date),
+            ).fetchone()
+            if row and row[0] is not None:
+                value = row[0] / 1000.0 if metric_type.endswith("_m") else row[0]
+                metrics[summary_key] = _round(value)
+
         sleep_duration_h = self._sleep_duration_hours(connection, local_date)
         if sleep_duration_h is not None:
             metrics["sleep_duration_h"] = sleep_duration_h
@@ -409,6 +426,7 @@ class SummaryRepository:
         partial = any(
             reason
             in {
+                "missing steps",
                 "missing sleep_duration_h",
                 "missing resting_hr",
                 "missing hrv_ms",
@@ -604,6 +622,9 @@ def _context_daily_metrics(summary: Dict[str, Any]) -> Dict[str, Any]:
         "sleep_duration_h",
         "resting_hr",
         "hrv_ms",
+        "active_energy_kcal",
+        "exercise_minutes",
+        "walking_running_distance_km",
         "workout_count",
         "workout_duration_min",
         "workout_energy_kcal",

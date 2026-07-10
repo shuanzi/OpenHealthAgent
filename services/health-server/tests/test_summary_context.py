@@ -248,6 +248,63 @@ def test_openclaw_context_includes_available_hrv_metric(tmp_path):
     assert "missing hrv_ms" not in body["data_quality"]["low_confidence_reasons"]
 
 
+def test_daily_summary_includes_activity_samples_without_steps(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-activity-only"
+    payload["samples"] = [
+        {
+            "external_uuid": "sample-active-energy-001",
+            "metric_type": "active_energy_kcal",
+            "original_type": "HKQuantityTypeIdentifierActiveEnergyBurned",
+            "operation": "upsert",
+            "value": 210,
+            "unit": "kcal",
+            "start_time": "2026-06-22T07:00:00+08:00",
+            "end_time": "2026-06-22T08:00:00+08:00",
+        },
+        {
+            "external_uuid": "sample-exercise-minutes-001",
+            "metric_type": "exercise_minutes",
+            "original_type": "HKQuantityTypeIdentifierAppleExerciseTime",
+            "operation": "upsert",
+            "value": 30,
+            "unit": "min",
+            "start_time": "2026-06-22T07:00:00+08:00",
+            "end_time": "2026-06-22T08:00:00+08:00",
+        },
+        {
+            "external_uuid": "sample-distance-001",
+            "metric_type": "walking_running_distance_m",
+            "original_type": "HKQuantityTypeIdentifierDistanceWalkingRunning",
+            "operation": "upsert",
+            "value": 2500,
+            "unit": "m",
+            "start_time": "2026-06-22T07:00:00+08:00",
+            "end_time": "2026-06-22T08:00:00+08:00",
+        },
+    ]
+    payload["workouts"] = []
+    payload["sleep_segments"] = []
+    IngestRepository(config.db_path).ingest_batch(payload)
+
+    response = get_context(client, query="days=1")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["data_quality"]["observed_days"] == 1
+    assert body["daily_metrics"] == [
+        {
+            "date": "2026-06-22",
+            "active_energy_kcal": 210.0,
+            "exercise_minutes": 30.0,
+            "walking_running_distance_km": 2.5,
+        }
+    ]
+    assert "no health data in period" not in body["data_quality"]["low_confidence_reasons"]
+
+
 def test_file_inbox_outputs_are_rebuilt_without_sensitive_fields(tmp_path):
     config = make_config(tmp_path)
     client = TestClient(create_app(config))
@@ -294,6 +351,37 @@ def test_partial_authorization_reports_low_confidence_reasons(tmp_path):
         "missing hrv_ms",
         "missing workouts",
     ]
+
+
+def test_missing_steps_marks_partial_authorization(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-missing-steps-only"
+    payload["samples"] = [
+        sample for sample in payload["samples"] if sample["metric_type"] != "steps"
+    ]
+    payload["samples"].append(
+        {
+            "external_uuid": "sample-hrv-missing-steps-test",
+            "metric_type": "hrv_ms",
+            "original_type": "HKQuantityTypeIdentifierHeartRateVariabilitySDNN",
+            "operation": "upsert",
+            "value": 40,
+            "unit": "ms",
+            "start_time": "2026-06-22T06:10:00+08:00",
+            "end_time": "2026-06-22T06:15:00+08:00",
+        }
+    )
+    IngestRepository(config.db_path).ingest_batch(payload)
+
+    response = get_context(client, query="days=1")
+
+    assert response.status_code == 200
+    data_quality = response.json()["data_quality"]
+    assert data_quality["authorization_status"] == "partial"
+    assert data_quality["partial_authorization"] is True
+    assert data_quality["low_confidence_reasons"] == ["missing steps"]
 
 
 def test_context_rebuilds_after_delayed_sleep_correction(tmp_path):
