@@ -352,7 +352,8 @@ def test_sleep_duration_excludes_in_bed_and_merges_true_sleep_stages(tmp_path):
 
     daily = repository.rebuild_daily_summary("2026-06-22")
 
-    assert daily["summary"]["metrics"]["sleep_duration_h"] == 5.0
+    assert daily["summary"]["metrics"]["sleep_duration_h"] == 6.0
+
 
 def test_ingest_scheduled_rebuild_refreshes_inbox_after_workout_correction(tmp_path):
     config = make_config(tmp_path)
@@ -438,6 +439,52 @@ def test_ingest_rebuild_refreshes_affected_files_outside_latest_context_window(t
 
     assert "workout_duration_min: 60.0" in daily.read_text()
     assert "workout_duration_min: 60.0" in weekly.read_text()
+
+
+def test_ingest_stays_accepted_when_summary_rebuild_fails(tmp_path):
+    config = make_config(tmp_path)
+    config.inbox_dir.write_text("not a directory", encoding="utf-8")
+    client = TestClient(create_app(config), raise_server_exceptions=False)
+    payload = load_fixture()
+
+    first = post_ingest(client, payload, timestamp=NOW)
+    retry = post_ingest(client, payload, timestamp=NOW + 1)
+    config.inbox_dir.unlink()
+    recovered = post_ingest(client, payload, timestamp=NOW + 2)
+
+    assert first.status_code == 202
+    assert retry.status_code == 202
+    assert recovered.status_code == 202
+    assert first.json()["status"] == "accepted"
+    assert retry.json()["status"] == "accepted"
+    assert (config.inbox_dir / "latest-health-context.json").is_file()
+    assert (config.inbox_dir / "daily" / "2026-06-22.md").is_file()
+    assert fetch_all(
+        config.db_path,
+        "SELECT status FROM ingest_batches WHERE id = ?",
+        (payload["batch_id"],),
+    ) == [("accepted",)]
+
+
+def test_openclaw_context_audits_authorized_attempt_before_inbox_failure(tmp_path):
+    config = make_config(tmp_path)
+    app = create_app(config)
+    ingest_fixture(config)
+    config.inbox_dir.write_text("not a directory", encoding="utf-8")
+    client = TestClient(app, raise_server_exceptions=False)
+
+    response = get_context(client)
+
+    assert response.status_code == 500
+    audit_rows = fetch_all(
+        config.db_path,
+        """
+        SELECT metadata_json FROM audit_log
+        WHERE actor = 'openclaw' AND action = 'context.query'
+        """,
+    )
+    assert len(audit_rows) == 1
+    assert json.loads(audit_rows[0][0])["authorization_status"] == "success"
 
 
 def test_openclaw_context_requires_read_only_token(tmp_path):

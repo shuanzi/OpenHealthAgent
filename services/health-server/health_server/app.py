@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 import hmac
 import json
+import logging
 import time
 from typing import Optional
 
@@ -16,6 +17,9 @@ from .diagnostics import build_diagnostics
 from .ingest import IngestConflictError, IngestRepository, IngestValidationError
 from .security import AuthenticationError, HMACVerifier, ReplayGuard
 from .summary import SummaryRepository
+
+
+logger = logging.getLogger(__name__)
 
 
 def _reject_json_constant(value: str):
@@ -60,10 +64,17 @@ def _install_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except IngestConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-        SummaryRepository(
-            app.state.config.db_path,
-            app.state.config.inbox_dir,
-        ).rebuild_after_ingest(result.affected_dates)
+        try:
+            SummaryRepository(
+                app.state.config.db_path,
+                app.state.config.inbox_dir,
+            ).rebuild_after_ingest(result.affected_dates)
+        except Exception as exc:
+            # Summaries and Inbox files are rebuildable after the ingest commit.
+            logger.warning(
+                "post-ingest summary rebuild failed: %s",
+                type(exc).__name__,
+            )
         return JSONResponse(status_code=202, content=result.as_response())
 
     @app.get("/api/v1/mobile/sync-status")
@@ -115,19 +126,15 @@ def _install_routes(app: FastAPI) -> None:
                 metadata={"rejection_reason": "invalid-scope"},
             )
             raise HTTPException(status_code=400, detail="scope must be summary")
-        context = SummaryRepository(config.db_path, config.inbox_dir).build_context(
-            days=parsed_days,
-            scope=scope,
-        )
         _audit_openclaw_context_query(
             config,
             days=parsed_days,
             scope=scope,
             authorization_status="success",
-            metadata={
-                "generated_at": context["generated_at"],
-                "daily_metric_count": len(context["daily_metrics"]),
-            },
+        )
+        context = SummaryRepository(config.db_path, config.inbox_dir).build_context(
+            days=parsed_days,
+            scope=scope,
         )
         return context
 
