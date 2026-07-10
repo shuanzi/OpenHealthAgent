@@ -305,6 +305,60 @@ def test_daily_summary_includes_activity_samples_without_steps(tmp_path):
     assert "no health data in period" not in body["data_quality"]["low_confidence_reasons"]
 
 
+def test_weekly_summary_totals_include_activity_samples_without_steps(tmp_path):
+    config = make_config(tmp_path)
+    create_app(config)
+    payload = load_fixture()
+    payload["batch_id"] = "batch-weekly-activity-only"
+    payload["samples"] = [
+        {
+            "external_uuid": "sample-weekly-active-energy-001",
+            "metric_type": "active_energy_kcal",
+            "original_type": "HKQuantityTypeIdentifierActiveEnergyBurned",
+            "operation": "upsert",
+            "value": 210,
+            "unit": "kcal",
+            "start_time": "2026-06-22T07:00:00+08:00",
+            "end_time": "2026-06-22T08:00:00+08:00",
+        },
+        {
+            "external_uuid": "sample-weekly-exercise-minutes-001",
+            "metric_type": "exercise_minutes",
+            "original_type": "HKQuantityTypeIdentifierAppleExerciseTime",
+            "operation": "upsert",
+            "value": 30,
+            "unit": "min",
+            "start_time": "2026-06-22T07:00:00+08:00",
+            "end_time": "2026-06-22T08:00:00+08:00",
+        },
+        {
+            "external_uuid": "sample-weekly-distance-001",
+            "metric_type": "walking_running_distance_m",
+            "original_type": "HKQuantityTypeIdentifierDistanceWalkingRunning",
+            "operation": "upsert",
+            "value": 2500,
+            "unit": "m",
+            "start_time": "2026-06-22T07:00:00+08:00",
+            "end_time": "2026-06-22T08:00:00+08:00",
+        },
+    ]
+    payload["workouts"] = []
+    payload["sleep_segments"] = []
+    IngestRepository(config.db_path).ingest_batch(payload)
+    repository = SummaryRepository(config.db_path, config.inbox_dir)
+
+    weekly = repository.rebuild_weekly_summary(
+        "2026-W26",
+        now="2026-06-23T00:00:00+00:00",
+    )
+
+    assert weekly["summary"]["totals"] == {
+        "active_energy_kcal": 210.0,
+        "exercise_minutes": 30.0,
+        "walking_running_distance_km": 2.5,
+    }
+
+
 def test_file_inbox_outputs_are_rebuilt_without_sensitive_fields(tmp_path):
     config = make_config(tmp_path)
     client = TestClient(create_app(config))

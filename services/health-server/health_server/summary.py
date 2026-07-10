@@ -84,6 +84,9 @@ class SummaryRepository:
         averages: Dict[str, float] = {}
         for metric in [
             "steps",
+            "active_energy_kcal",
+            "exercise_minutes",
+            "walking_running_distance_km",
             "workout_count",
             "workout_duration_min",
             "workout_energy_kcal",
