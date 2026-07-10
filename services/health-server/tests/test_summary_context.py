@@ -305,6 +305,106 @@ def test_daily_summary_includes_activity_samples_without_steps(tmp_path):
     assert "no health data in period" not in body["data_quality"]["low_confidence_reasons"]
 
 
+def test_context_includes_remaining_core_sample_metrics(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-remaining-core-metrics"
+    payload["samples"] = [
+        {
+            "external_uuid": "sample-stand-hours-001",
+            "metric_type": "stand_hours",
+            "original_type": "HKQuantityTypeIdentifierAppleStandTime",
+            "operation": "upsert",
+            "value": 2,
+            "unit": "h",
+            "start_time": "2026-06-22T07:00:00+08:00",
+            "end_time": "2026-06-22T09:00:00+08:00",
+        },
+        {
+            "external_uuid": "sample-heart-rate-001",
+            "metric_type": "heart_rate_bpm",
+            "original_type": "HKQuantityTypeIdentifierHeartRate",
+            "operation": "upsert",
+            "value": 80,
+            "unit": "bpm",
+            "start_time": "2026-06-22T07:00:00+08:00",
+            "end_time": "2026-06-22T07:01:00+08:00",
+        },
+        {
+            "external_uuid": "sample-walking-hr-001",
+            "metric_type": "walking_heart_rate_avg_bpm",
+            "original_type": "HKQuantityTypeIdentifierWalkingHeartRateAverage",
+            "operation": "upsert",
+            "value": 92,
+            "unit": "bpm",
+            "start_time": "2026-06-22T07:00:00+08:00",
+            "end_time": "2026-06-22T08:00:00+08:00",
+        },
+        {
+            "external_uuid": "sample-vo2-001",
+            "metric_type": "vo2_max_ml_kg_min",
+            "original_type": "HKQuantityTypeIdentifierVO2Max",
+            "operation": "upsert",
+            "value": 38,
+            "unit": "ml/kg/min",
+            "start_time": "2026-06-22T07:00:00+08:00",
+            "end_time": "2026-06-22T07:10:00+08:00",
+        },
+        {
+            "external_uuid": "sample-body-mass-001",
+            "metric_type": "body_mass_kg",
+            "original_type": "HKQuantityTypeIdentifierBodyMass",
+            "operation": "upsert",
+            "value": 72,
+            "unit": "kg",
+            "start_time": "2026-06-22T07:00:00+08:00",
+            "end_time": "2026-06-22T07:01:00+08:00",
+        },
+        {
+            "external_uuid": "sample-bmi-001",
+            "metric_type": "bmi",
+            "original_type": "HKQuantityTypeIdentifierBodyMassIndex",
+            "operation": "upsert",
+            "value": 22.5,
+            "unit": "count",
+            "start_time": "2026-06-22T07:00:00+08:00",
+            "end_time": "2026-06-22T07:01:00+08:00",
+        },
+        {
+            "external_uuid": "sample-body-fat-001",
+            "metric_type": "body_fat_percentage",
+            "original_type": "HKQuantityTypeIdentifierBodyFatPercentage",
+            "operation": "upsert",
+            "value": 18,
+            "unit": "%",
+            "start_time": "2026-06-22T07:00:00+08:00",
+            "end_time": "2026-06-22T07:01:00+08:00",
+        },
+    ]
+    payload["workouts"] = []
+    payload["sleep_segments"] = []
+    IngestRepository(config.db_path).ingest_batch(payload)
+
+    response = get_context(client, query="days=1")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["data_quality"]["observed_days"] == 1
+    assert body["daily_metrics"] == [
+        {
+            "date": "2026-06-22",
+            "stand_hours": 2.0,
+            "heart_rate_avg_bpm": 80.0,
+            "walking_heart_rate_avg_bpm": 92.0,
+            "vo2_max_ml_kg_min": 38.0,
+            "body_mass_kg": 72.0,
+            "bmi": 22.5,
+            "body_fat_percentage": 18.0,
+        }
+    ]
+    assert "no health data in period" not in body["data_quality"]["low_confidence_reasons"]
+
 def test_weekly_summary_totals_include_activity_samples_without_steps(tmp_path):
     config = make_config(tmp_path)
     create_app(config)

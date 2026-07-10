@@ -245,6 +245,13 @@ components:
               active_energy_kcal: { type: number, nullable: true }
               exercise_minutes: { type: number, nullable: true }
               walking_running_distance_km: { type: number, nullable: true }
+              stand_hours: { type: number, nullable: true }
+              heart_rate_avg_bpm: { type: number, nullable: true }
+              walking_heart_rate_avg_bpm: { type: number, nullable: true }
+              vo2_max_ml_kg_min: { type: number, nullable: true }
+              body_mass_kg: { type: number, nullable: true }
+              bmi: { type: number, nullable: true }
+              body_fat_percentage: { type: number, nullable: true }
               workout_count: { type: integer, nullable: true }
               workout_duration_min: { type: number, nullable: true }
               workout_energy_kcal: { type: number, nullable: true }
