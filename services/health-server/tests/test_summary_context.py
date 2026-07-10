@@ -298,6 +298,62 @@ def test_context_rebuilds_after_delayed_sleep_correction(tmp_path):
     assert corrected["daily_metrics"][0]["sleep_duration_h"] == 8.0
 
 
+def test_sleep_duration_excludes_in_bed_and_merges_true_sleep_stages(tmp_path):
+    config = make_config(tmp_path)
+    create_app(config)
+    payload = load_fixture()
+    payload["batch_id"] = "batch-sleep-stages-with-in-bed"
+    payload["samples"] = []
+    payload["workouts"] = []
+    payload["sleep_segments"] = [
+        {
+            "external_uuid": "sleep-in-bed",
+            "stage": "in_bed",
+            "operation": "upsert",
+            "start_time": "2026-06-21T23:00:00+08:00",
+            "end_time": "2026-06-22T07:00:00+08:00",
+            "source_name": "Apple Watch",
+        },
+        {
+            "external_uuid": "sleep-core",
+            "stage": "core",
+            "operation": "upsert",
+            "start_time": "2026-06-21T23:30:00+08:00",
+            "end_time": "2026-06-22T02:30:00+08:00",
+            "source_name": "Apple Watch",
+        },
+        {
+            "external_uuid": "sleep-deep",
+            "stage": "deep",
+            "operation": "upsert",
+            "start_time": "2026-06-22T02:00:00+08:00",
+            "end_time": "2026-06-22T04:00:00+08:00",
+            "source_name": "Apple Watch",
+        },
+        {
+            "external_uuid": "sleep-awake",
+            "stage": "awake",
+            "operation": "upsert",
+            "start_time": "2026-06-22T04:00:00+08:00",
+            "end_time": "2026-06-22T04:30:00+08:00",
+            "source_name": "Apple Watch",
+        },
+        {
+            "external_uuid": "sleep-rem",
+            "stage": "rem",
+            "operation": "upsert",
+            "start_time": "2026-06-22T04:30:00+08:00",
+            "end_time": "2026-06-22T06:00:00+08:00",
+            "source_name": "Apple Watch",
+        },
+    ]
+    IngestRepository(config.db_path).ingest_batch(payload)
+    repository = SummaryRepository(config.db_path, config.inbox_dir)
+
+    daily = repository.rebuild_daily_summary("2026-06-22")
+
+    assert daily["summary"]["metrics"]["sleep_duration_h"] == 5.0
+
 def test_ingest_scheduled_rebuild_refreshes_inbox_after_workout_correction(tmp_path):
     config = make_config(tmp_path)
     client = TestClient(create_app(config))

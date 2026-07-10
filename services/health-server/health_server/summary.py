@@ -17,6 +17,7 @@ SUMMARY_METRICS = [
     "hrv_ms",
     "workouts",
 ]
+TRUE_SLEEP_STAGES = {"asleep", "rem", "core", "deep"}
 
 
 class SummaryRepository:
@@ -378,16 +379,21 @@ class SummaryRepository:
             """
             SELECT start_time_utc, end_time_utc, local_date, metadata_json
             FROM health_sleep_segments
-            WHERE is_deleted = 0 AND stage != 'awake'
+            WHERE is_deleted = 0
+              AND stage IN (%s)
             """
+            % ", ".join("?" for _ in TRUE_SLEEP_STAGES),
+            tuple(sorted(TRUE_SLEEP_STAGES)),
         ).fetchall()
-        total_seconds = 0.0
+        intervals = []
         for start_time, end_time, stored_local_date, metadata_json in rows:
             if _sleep_summary_date(stored_local_date, metadata_json) != local_date:
                 continue
             start = _parse_datetime(start_time)
             end = _parse_datetime(end_time)
-            total_seconds += max(0.0, (end - start).total_seconds())
+            if end > start:
+                intervals.append((start, end))
+        total_seconds = _merged_interval_seconds(intervals)
         if total_seconds == 0:
             return None
         return _round(total_seconds / 3600.0)
@@ -538,6 +544,20 @@ def _sleep_summary_date(local_date: str, metadata_json: str) -> str:
         if dates:
             return max(dates)
     return local_date
+
+
+def _merged_interval_seconds(intervals: Sequence[tuple[datetime, datetime]]) -> float:
+    if not intervals:
+        return 0.0
+    sorted_intervals = sorted(intervals, key=lambda item: item[0])
+    merged = [sorted_intervals[0]]
+    for start, end in sorted_intervals[1:]:
+        current_start, current_end = merged[-1]
+        if start <= current_end:
+            merged[-1] = (current_start, max(current_end, end))
+        else:
+            merged.append((start, end))
+    return sum((end - start).total_seconds() for start, end in merged)
 
 
 def _metric_values(summaries: Sequence[Dict[str, Any]], metric: str) -> List[float]:
