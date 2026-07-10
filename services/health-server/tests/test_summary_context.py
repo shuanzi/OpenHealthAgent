@@ -214,6 +214,35 @@ def test_openclaw_context_is_aggregated_redacted_and_audited(tmp_path):
     assert "sample_steps_001" not in audit_rows[0][4]
 
 
+def test_openclaw_context_includes_available_hrv_metric(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-with-hrv"
+    payload["samples"].append(
+        {
+            "external_uuid": "sample-hrv-001",
+            "metric_type": "hrv_ms",
+            "original_type": "HKQuantityTypeIdentifierHeartRateVariabilitySDNN",
+            "operation": "upsert",
+            "value": 42,
+            "unit": "ms",
+            "start_time": "2026-06-22T06:10:00+08:00",
+            "end_time": "2026-06-22T06:15:00+08:00",
+            "source_name": "Apple Watch",
+            "source_device": "Apple Watch",
+        }
+    )
+    IngestRepository(config.db_path).ingest_batch(payload)
+
+    response = get_context(client, query="days=1")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["daily_metrics"][0]["hrv_ms"] == 42.0
+    assert "missing hrv_ms" not in body["data_quality"]["low_confidence_reasons"]
+
+
 def test_file_inbox_outputs_are_rebuilt_without_sensitive_fields(tmp_path):
     config = make_config(tmp_path)
     client = TestClient(create_app(config))
