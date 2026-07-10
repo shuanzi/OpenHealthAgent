@@ -12,7 +12,8 @@
     "observed_days": 1,
     "missing_days": 6,
     "low_confidence_reasons": [
-      "missing hrv_ms"
+      "missing hrv_ms",
+      "missing days in period"
     ]
   },
   "daily_metrics": [

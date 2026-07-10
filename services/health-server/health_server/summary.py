@@ -250,6 +250,8 @@ class SummaryRepository:
         )
         data_quality["observed_days"] = len(active_daily_summaries)
         data_quality["missing_days"] = days - len(active_daily_summaries)
+        if data_quality["missing_days"] > 0:
+            _append_low_confidence_reason(data_quality, "missing days in period")
         context = {
             "generated_at": generated_at,
             "period": {
@@ -627,6 +629,12 @@ def _flatten_recent_workouts(summaries: Sequence[Dict[str, Any]]) -> List[Dict[s
     for item in summaries:
         workouts.extend(item["summary"].get("recent_workouts", []))
     return workouts
+
+
+def _append_low_confidence_reason(data_quality: Dict[str, Any], reason: str) -> None:
+    reasons = data_quality.setdefault("low_confidence_reasons", [])
+    if reason not in reasons:
+        reasons.append(reason)
 
 
 def _merge_data_quality(items: Iterable[Dict[str, Any]]) -> Dict[str, Any]:

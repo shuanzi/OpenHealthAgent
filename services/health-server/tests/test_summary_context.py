@@ -199,7 +199,10 @@ def test_openclaw_context_is_aggregated_redacted_and_audited(tmp_path):
     assert payload["data_quality"]["partial_authorization"] is True
     assert payload["data_quality"]["observed_days"] == 1
     assert payload["data_quality"]["missing_days"] == 6
-    assert payload["data_quality"]["low_confidence_reasons"] == ["missing hrv_ms"]
+    assert payload["data_quality"]["low_confidence_reasons"] == [
+        "missing hrv_ms",
+        "missing days in period",
+    ]
     assert payload["insights"] == []
     assert payload["recent_workouts"][0]["type"] == "running"
     serialized = json.dumps(payload, sort_keys=True).lower()
@@ -217,6 +220,36 @@ def test_openclaw_context_is_aggregated_redacted_and_audited(tmp_path):
     assert audit_rows[0][:3] == ("openclaw", "context.query", "openclaw_context")
     assert json.loads(audit_rows[0][3]) == {"days": 7, "scope": "summary"}
     assert "sample_steps_001" not in audit_rows[0][4]
+
+
+def test_context_marks_missing_days_as_low_confidence(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    payload["batch_id"] = "batch-complete-day-with-missing-window-day"
+    payload["samples"].append(
+        {
+            "external_uuid": "sample-hrv-complete-day",
+            "metric_type": "hrv_ms",
+            "original_type": "HKQuantityTypeIdentifierHeartRateVariabilitySDNN",
+            "operation": "upsert",
+            "value": 40,
+            "unit": "ms",
+            "start_time": "2026-06-22T06:10:00+08:00",
+            "end_time": "2026-06-22T06:15:00+08:00",
+        }
+    )
+    IngestRepository(config.db_path).ingest_batch(payload)
+
+    response = get_context(client, query="days=2")
+
+    assert response.status_code == 200
+    data_quality = response.json()["data_quality"]
+    assert data_quality["authorization_status"] == "complete"
+    assert data_quality["partial_authorization"] is False
+    assert data_quality["observed_days"] == 1
+    assert data_quality["missing_days"] == 1
+    assert data_quality["low_confidence_reasons"] == ["missing days in period"]
 
 
 def test_openclaw_context_includes_available_hrv_metric(tmp_path):
