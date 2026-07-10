@@ -112,6 +112,8 @@ def test_daily_and_weekly_summary_builders_are_deterministic_for_fixture(tmp_pat
             }
         ],
     }
+    assert daily["data_quality"]["authorization_status"] == "partial"
+    assert daily["data_quality"]["partial_authorization"] is True
     assert daily["data_quality"]["low_confidence_reasons"] == ["missing hrv_ms"]
     assert weekly["summary"]["week_id"] == "2026-W26"
     assert weekly["summary"]["period"] == {
@@ -193,8 +195,11 @@ def test_openclaw_context_is_aggregated_redacted_and_audited(tmp_path):
             "workout_energy_kcal": 420.0,
         }
     ]
+    assert payload["data_quality"]["authorization_status"] == "partial"
+    assert payload["data_quality"]["partial_authorization"] is True
     assert payload["data_quality"]["observed_days"] == 1
     assert payload["data_quality"]["missing_days"] == 6
+    assert payload["data_quality"]["low_confidence_reasons"] == ["missing hrv_ms"]
     assert payload["insights"] == []
     assert payload["recent_workouts"][0]["type"] == "running"
     serialized = json.dumps(payload, sort_keys=True).lower()

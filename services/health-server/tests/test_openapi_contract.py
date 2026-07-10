@@ -79,6 +79,7 @@ def assert_openclaw_context_schema_fields(contract):
         "steps",
         "sleep_duration_h",
         "resting_hr",
+        "hrv_ms",
         "workout_count",
         "workout_duration_min",
         "workout_energy_kcal",

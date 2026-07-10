@@ -411,6 +411,7 @@ class SummaryRepository:
             in {
                 "missing sleep_duration_h",
                 "missing resting_hr",
+                "missing hrv_ms",
                 "missing workouts",
             }
             for reason in reasons
