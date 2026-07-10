@@ -87,6 +87,7 @@ class SummaryRepository:
             "active_energy_kcal",
             "exercise_minutes",
             "walking_running_distance_km",
+            "stand_hours",
             "workout_count",
             "workout_duration_min",
             "workout_energy_kcal",
@@ -95,7 +96,17 @@ class SummaryRepository:
             values = _metric_values(daily_summaries, metric)
             if values:
                 totals[metric] = _round(sum(values))
-        for metric in ["sleep_duration_h", "resting_hr", "hrv_ms"]:
+        for metric in [
+            "sleep_duration_h",
+            "resting_hr",
+            "hrv_ms",
+            "heart_rate_avg_bpm",
+            "walking_heart_rate_avg_bpm",
+            "vo2_max_ml_kg_min",
+            "body_mass_kg",
+            "bmi",
+            "body_fat_percentage",
+        ]:
             values = _metric_values(daily_summaries, metric)
             if values:
                 averages[metric] = _round(sum(values) / len(values))
@@ -330,6 +341,7 @@ class SummaryRepository:
         for metric_type, summary_key in [
             ("active_energy_kcal", "active_energy_kcal"),
             ("exercise_minutes", "exercise_minutes"),
+            ("stand_hours", "stand_hours"),
             ("walking_running_distance_m", "walking_running_distance_km"),
         ]:
             row = connection.execute(
@@ -343,6 +355,25 @@ class SummaryRepository:
             if row and row[0] is not None:
                 value = row[0] / 1000.0 if metric_type.endswith("_m") else row[0]
                 metrics[summary_key] = _round(value)
+
+        for metric_type, summary_key in [
+            ("heart_rate_bpm", "heart_rate_avg_bpm"),
+            ("walking_heart_rate_avg_bpm", "walking_heart_rate_avg_bpm"),
+            ("vo2_max_ml_kg_min", "vo2_max_ml_kg_min"),
+            ("body_mass_kg", "body_mass_kg"),
+            ("bmi", "bmi"),
+            ("body_fat_percentage", "body_fat_percentage"),
+        ]:
+            row = connection.execute(
+                """
+                SELECT AVG(value)
+                FROM health_samples
+                WHERE metric_type = ? AND local_date = ? AND is_deleted = 0
+                """,
+                (metric_type, local_date),
+            ).fetchone()
+            if row and row[0] is not None:
+                metrics[summary_key] = _round(row[0])
 
         sleep_duration_h = self._sleep_duration_hours(connection, local_date)
         if sleep_duration_h is not None:
@@ -628,6 +659,13 @@ def _context_daily_metrics(summary: Dict[str, Any]) -> Dict[str, Any]:
         "active_energy_kcal",
         "exercise_minutes",
         "walking_running_distance_km",
+        "stand_hours",
+        "heart_rate_avg_bpm",
+        "walking_heart_rate_avg_bpm",
+        "vo2_max_ml_kg_min",
+        "body_mass_kg",
+        "bmi",
+        "body_fat_percentage",
         "workout_count",
         "workout_duration_min",
         "workout_energy_kcal",
