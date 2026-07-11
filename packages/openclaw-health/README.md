@@ -10,7 +10,7 @@ P4 的 native OpenClaw plugin，提供单一 `health-assistant`、自研 `local-
 - agent 配置启用全量 sandbox 并禁用 shell、文件、browser/web、邮件、日历和消息工具。
 - `health_report_write` 只写受控派生 report/insight；不修改健康事实。
 - plugin 使用 OpenClaw 官方 `before_tool_call` typed hook，在 side effect 前拒绝并审计 raw export、write、delete、share、notify、diagnosis、第三方健康 skill、external telemetry 和默认 cloud mode。
-- plugin 使用 `reply_payload_sending` 作为最终输出门：模型正文不会直接发送。只有同一 session/run 中已被 health-server 接受、且 tool success audit 已完成的确定性 Today Brief artifact，才能在 output audit 成功后 one-shot 替换 final payload；无 artifact、关联不匹配、audit 失败或超时均取消输出。已审计的 forbidden request 只会输出固定安全提示。
+- plugin 使用 `reply_payload_sending` 作为最终输出门：模型正文不会直接发送。只有同一 session/run 中已被 health-server 接受、且 required tool audits 明确返回 `accepted` 的确定性 Today Brief artifact，才能在 output audit 明确返回 `accepted` 后 one-shot 替换 final payload；无 artifact、关联不匹配、audit 拒绝、失败或超时均取消输出。已审计的 forbidden request 只会输出固定安全提示。
 - output gate 状态有容量和 TTL 限制，并通过 `session_end` 清理；普通 tool/block payload 默认不发送。
 - agent 的 local model 配置显式使用 `fallbacks: []`；本包不提供 cloud fallback。
 

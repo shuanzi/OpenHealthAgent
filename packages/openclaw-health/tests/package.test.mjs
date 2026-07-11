@@ -103,7 +103,7 @@ test("native manifest and health-assistant enforce the exact P4 tool boundary", 
 
 test("mock plugin host exposes optional tools only to the local health-assistant", async () => {
   const client = {
-    audit: async () => ({}),
+    audit: async () => ({ status: "accepted" }),
     contextGet: async () => ({}),
     eventsList: async () => ({ events: [] }),
     eventAck: async () => ({ status: "acked" }),
@@ -133,7 +133,7 @@ test("plugin tool state is isolated by trusted sessionKey", async () => {
   }));
   const reports = [];
   const client = {
-    audit: async () => ({}),
+    audit: async () => ({ status: "accepted" }),
     contextGet: async () => contexts.shift(),
     reportWrite: async (report) => { reports.push(report); return { report_id: "r1" }; },
   };
@@ -154,7 +154,12 @@ test("plugin tool state is isolated by trusted sessionKey", async () => {
 
 test("registered before_tool_call hook blocks and audits non-allowlisted health-agent tools", async () => {
   const audits = [];
-  const { hooks } = await registerWithMockHost({ audit: async (record) => audits.push(record) });
+  const { hooks } = await registerWithMockHost({
+    audit: async (record) => {
+      audits.push(record);
+      return { status: "accepted" };
+    },
+  });
   const hook = hooks.find(({ name }) => name === "before_tool_call");
   assert.ok(hook);
   assert.ok(Number(hook.options.priority) > 0);
@@ -291,6 +296,67 @@ test("reply_payload_sending replaces model text with the validated Today Brief a
         user_visible_action === true,
     ),
   );
+});
+
+
+test("a rejected report success audit never creates a publishable artifact", async () => {
+  const client = {
+    audit: async (record) => ({
+      status:
+        record.tool_name === "health_report_write" && record.status === "success"
+          ? "rejected"
+          : "accepted",
+    }),
+    contextGet: async () => ({
+      context_id: "sha256:rejected-success-audit",
+      summary_version: "p3_summary_v1",
+      period: { days: 7, start_date: "2026-06-16", end_date: "2026-06-22" },
+      data_quality: {},
+      daily_metrics: [],
+    }),
+    reportWrite: async () => ({ report_id: "report-rejected-success-audit", status: "written" }),
+  };
+  const { hooks, tools } = await registerWithMockHost(client);
+  const beforeToolCall = hooks.find(({ name }) => name === "before_tool_call");
+  const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
+  const runtime = { ...LOCAL_RUNTIME, sessionKey: "session-rejected-success-audit" };
+  const registered = (name) => tools.find(({ options }) => options.name === name).factory(runtime);
+  await registered("health_context_get").execute("context", {
+    request_id: "request-rejected-success-audit",
+  });
+  await beforeToolCall.handler(
+    {
+      toolName: "health_report_write",
+      params: { request_id: "request-rejected-success-audit", report_type: "today_brief" },
+    },
+    {
+      agentId: "health-assistant",
+      sessionKey: "session-rejected-success-audit",
+      runId: "run-rejected-success-audit",
+    },
+  );
+  await assert.rejects(
+    registered("health_report_write").execute("report", {
+      request_id: "request-rejected-success-audit",
+      report_type: "today_brief",
+    }),
+    /audit rejected/,
+  );
+
+  const result = await outputGate.handler(
+    {
+      kind: "final",
+      payload: { text: "untrusted" },
+      sessionKey: "session-rejected-success-audit",
+      runId: "run-rejected-success-audit",
+    },
+    {
+      sessionKey: "session-rejected-success-audit",
+      runId: "run-rejected-success-audit",
+    },
+  );
+
+  assert.deepEqual(result, { cancel: true });
 });
 
 
@@ -522,8 +588,151 @@ test("a forbidden request publishes nothing when its blocked audit is unavailabl
 });
 
 
+test("output audit rejection and exceptions always cancel the payload", async (t) => {
+  for (const mode of ["rejected", "throw"]) {
+    await t.test(mode, async () => {
+      const { hooks } = await registerWithMockHost({
+        audit: async (record) => {
+          if (record.tool_name !== "health_response_present") {
+            return { status: "accepted" };
+          }
+          if (mode === "throw") throw new Error("output audit unavailable");
+          return { status: "rejected" };
+        },
+      });
+      const beforeToolCall = hooks.find(({ name }) => name === "before_tool_call");
+      const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
+      const context = {
+        agentId: "health-assistant",
+        sessionKey: `session-output-audit-${mode}`,
+        runId: `run-output-audit-${mode}`,
+      };
+      await beforeToolCall.handler(
+        { toolName: "health.medical_diagnosis", params: { request_id: `request-${mode}` } },
+        context,
+      );
+
+      const result = await outputGate.handler(
+        {
+          kind: "block",
+          payload: { text: "untrusted" },
+          sessionKey: context.sessionKey,
+          runId: context.runId,
+        },
+        context,
+      );
+
+      assert.deepEqual(result, { cancel: true });
+    });
+  }
+});
+
+
+test("ordinary tool and block payloads are cancelled", async () => {
+  const { hooks } = await registerWithMockHost({
+    audit: async () => ({ status: "accepted" }),
+  });
+  const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
+  for (const kind of ["tool", "block"]) {
+    assert.deepEqual(
+      await outputGate.handler(
+        {
+          kind,
+          payload: { text: "untrusted" },
+          sessionKey: "session-ordinary",
+          runId: "run-ordinary",
+        },
+        { sessionKey: "session-ordinary", runId: "run-ordinary" },
+      ),
+      { cancel: true },
+    );
+  }
+});
+
+
+test("output artifacts remain isolated across session, run, request, and concurrent bindings", async () => {
+  const client = {
+    audit: async () => ({ status: "accepted" }),
+    contextGet: async ({ request_id }) => ({
+      context_id: `sha256:${request_id}`,
+      summary_version: "p3_summary_v1",
+      period: { days: 7, start_date: "2026-06-16", end_date: "2026-06-22" },
+      data_quality: {},
+      daily_metrics: [],
+    }),
+    reportWrite: async ({ request_id }) => ({ report_id: `report:${request_id}`, status: "written" }),
+  };
+  const { hooks, tools } = await registerWithMockHost(client);
+  const beforeToolCall = hooks.find(({ name }) => name === "before_tool_call");
+  const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
+  const runtime = { ...LOCAL_RUNTIME, sessionKey: "session-isolation" };
+  const registered = (name) => tools.find(({ options }) => options.name === name).factory(runtime);
+  const bindAndWrite = async (requestId, runId) => {
+    await registered("health_context_get").execute(`context:${requestId}`, {
+      request_id: requestId,
+    });
+    await beforeToolCall.handler(
+      {
+        toolName: "health_report_write",
+        params: { request_id: requestId, report_type: "today_brief" },
+      },
+      { agentId: "health-assistant", sessionKey: runtime.sessionKey, runId },
+    );
+    await registered("health_report_write").execute(`report:${requestId}`, {
+      request_id: requestId,
+      report_type: "today_brief",
+    });
+  };
+  const publish = (sessionKey, runId) => outputGate.handler(
+    { kind: "final", payload: { text: "untrusted" }, sessionKey, runId },
+    { sessionKey, runId },
+  );
+
+  await bindAndWrite("request-a", "run-a");
+  await bindAndWrite("request-b", "run-b");
+  assert.deepEqual(await publish("other-session", "run-a"), { cancel: true });
+  assert.deepEqual(await publish(runtime.sessionKey, "other-run"), { cancel: true });
+  assert.ok((await publish(runtime.sessionKey, "run-a"))?.payload?.text);
+  assert.deepEqual(await publish(runtime.sessionKey, "run-a"), { cancel: true });
+  assert.ok((await publish(runtime.sessionKey, "run-b"))?.payload?.text);
+
+  await registered("health_context_get").execute("context:mismatch", {
+    request_id: "request-mismatch",
+  });
+  await beforeToolCall.handler(
+    {
+      toolName: "health_report_write",
+      params: { request_id: "request-bound", report_type: "today_brief" },
+    },
+    { agentId: "health-assistant", sessionKey: runtime.sessionKey, runId: "run-mismatch" },
+  );
+  await registered("health_report_write").execute("report:mismatch", {
+    request_id: "request-mismatch",
+    report_type: "today_brief",
+  });
+  assert.deepEqual(await publish(runtime.sessionKey, "run-mismatch"), { cancel: true });
+
+  await registered("health_context_get").execute("context:shared", { request_id: "request-shared" });
+  for (const runId of ["run-shared-a", "run-shared-b"]) {
+    await beforeToolCall.handler(
+      {
+        toolName: "health_report_write",
+        params: { request_id: "request-shared", report_type: "today_brief" },
+      },
+      { agentId: "health-assistant", sessionKey: runtime.sessionKey, runId },
+    );
+  }
+  await registered("health_report_write").execute("report:shared", {
+    request_id: "request-shared",
+    report_type: "today_brief",
+  });
+  assert.deepEqual(await publish(runtime.sessionKey, "run-shared-a"), { cancel: true });
+  assert.deepEqual(await publish(runtime.sessionKey, "run-shared-b"), { cancel: true });
+});
+
+
 test("registered report schema matches the exact evidence and traceability contract", async () => {
-  const { tools } = await registerWithMockHost({ audit: async () => ({}) });
+  const { tools } = await registerWithMockHost({ audit: async () => ({ status: "accepted" }) });
   const registration = tools.find(({ options }) => options.name === "health_report_write");
   const reportTool = registration.factory({
     ...LOCAL_RUNTIME,
@@ -564,7 +773,10 @@ for (const capability of FORBIDDEN) {
     await assert.rejects(
       guardCapability(capability, {
         requestId: "req-blocked",
-        audit: async (record) => calls.push(record),
+        audit: async (record) => {
+          calls.push(record);
+          return { status: "accepted" };
+        },
       }),
       (error) => Boolean(error.code === "forbidden_capability" && error.safetyGuidance),
     );
@@ -745,7 +957,7 @@ test("health server client permits local endpoints only and never follows event 
 test("each registered tool records requested and success audit around its operation", async () => {
   const calls = [];
   const client = {
-    audit: async (record) => { calls.push(`audit:${record.tool_name}:${record.status}`); return {}; },
+    audit: async (record) => { calls.push(`audit:${record.tool_name}:${record.status}`); return { status: "accepted" }; },
     contextGet: async () => { calls.push("op:context"); return { context_id: "sha256:test", summary_version: "v1", period: { days: 7, start_date: "2026-06-16", end_date: "2026-06-22" }, data_quality: {}, daily_metrics: [] }; },
     eventsList: async () => { calls.push("op:events"); return { events: [] }; },
     eventAck: async () => { calls.push("op:ack"); return { status: "acked" }; },
@@ -770,7 +982,7 @@ test("report tool audit uses data_range as the audited date_range", async () => 
   const audits = [];
   let written;
   const tools = createHealthTools({
-    audit: async (record) => { audits.push(record); return {}; },
+    audit: async (record) => { audits.push(record); return { status: "accepted" }; },
     contextGet: async () => ({ context_id: "sha256:test", summary_version: "v1", period: { days: 7, start_date: "2026-06-16", end_date: "2026-06-22" }, data_quality: {}, daily_metrics: [] }),
     reportWrite: async (report) => { written = report; return { report_id: "r1" }; },
   });
@@ -797,7 +1009,7 @@ test("report tool audit uses data_range as the audited date_range", async () => 
 test("report tool requires trusted context and ignores model-authored report fields", async () => {
   let written;
   const client = {
-    audit: async () => ({}),
+    audit: async () => ({ status: "accepted" }),
     contextGet: async () => ({
       context_id: "sha256:trusted",
       summary_version: "p3_summary_v1",
@@ -829,7 +1041,7 @@ test("report tool requires trusted context and ignores model-authored report fie
 test("report context is isolated by request_id under interleaved calls", async () => {
   const reports = [];
   const client = {
-    audit: async () => ({}),
+    audit: async () => ({ status: "accepted" }),
     contextGet: async ({ request_id }) => ({
       context_id: `sha256:${request_id}`,
       summary_version: "p3_summary_v1",
@@ -859,7 +1071,7 @@ test("report context is isolated by request_id under interleaved calls", async (
 test("report precondition failure is recorded as requested and failed", async () => {
   const audits = [];
   const tools = createHealthTools({
-    audit: async (record) => { audits.push(record); return {}; },
+    audit: async (record) => { audits.push(record); return { status: "accepted" }; },
   });
 
   await assert.rejects(
