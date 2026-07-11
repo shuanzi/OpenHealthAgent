@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import uuid
+from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -52,9 +54,19 @@ LOCAL_MODEL_PROFILE = "ollama/qwen3.5:9b"
 FEEDBACK_HINT = "可将这份简报标记为有用、无用或不准确。"
 QUERY_SCOPE_KEYS = {"scope", "purpose", "metric", "granularity", "days"}
 DATE_RANGE_KEYS = {"start_date", "end_date"}
+QUERY_SCOPE_ENUMS = {
+    "scope": {"summary"},
+    "purpose": {"interactive_context", "today_brief"},
+    "metric": {"core_metrics"},
+    "granularity": {"daily"},
+}
 
 
 class OpenClawValidationError(ValueError):
+    pass
+
+
+class OpenClawConflictError(RuntimeError):
     pass
 
 
@@ -280,12 +292,6 @@ class OpenClawRepository:
             raise OpenClawValidationError("report_type must be today_brief")
 
         report_id = _today_brief_report_id(text_fields["request_id"])
-        with connect(self.db_path) as connection:
-            existing = _load_report_artifact(connection, report_id)
-            if existing is not None:
-                self._materialize_report(existing)
-                return {"report_id": report_id, "status": "written"}
-
         query_scope = _validate_query_scope(payload.get("query_scope"), complete=True)
         days = query_scope["days"]
         context = SummaryRepository(self.db_path, self.inbox_dir).build_context(
@@ -344,6 +350,13 @@ class OpenClawRepository:
             "context_id": text_fields["context_id"],
             "created_at": created_at,
         }
+        with connect(self.db_path) as connection:
+            existing = _load_report_artifact(connection, report_id)
+            if existing is not None:
+                _require_matching_report_artifact(existing, artifact)
+                self._materialize_report(existing)
+                return {"report_id": report_id, "status": "written"}
+
         with connect(self.db_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
             existing = _load_report_artifact(connection, report_id)
@@ -410,6 +423,7 @@ class OpenClawRepository:
                     metadata=audit_metadata,
                 )
             else:
+                _require_matching_report_artifact(existing, artifact)
                 artifact = existing
         self._materialize_report(artifact)
         return {"report_id": report_id, "status": "written"}
@@ -417,14 +431,30 @@ class OpenClawRepository:
     def _materialize_report(self, artifact: Dict[str, Any]) -> None:
         report_dir = self.inbox_dir / "openclaw"
         report_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(report_dir, 0o700)
         destination = report_dir / "today-brief.json"
         temporary = report_dir / (".today-brief.%s.tmp" % uuid.uuid4())
         try:
-            temporary.write_text(
-                json.dumps(artifact, sort_keys=True, indent=2, ensure_ascii=False) + "\n",
-                encoding="utf-8",
+            descriptor = os.open(
+                temporary,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                0o600,
             )
+            try:
+                stream = os.fdopen(descriptor, "w", encoding="utf-8")
+            except Exception:
+                os.close(descriptor)
+                raise
+            with stream:
+                stream.write(
+                    json.dumps(
+                        artifact, sort_keys=True, indent=2, ensure_ascii=False
+                    )
+                    + "\n"
+                )
+            os.chmod(temporary, 0o600)
             temporary.replace(destination)
+            os.chmod(destination, 0o600)
         finally:
             temporary.unlink(missing_ok=True)
 
@@ -511,7 +541,10 @@ def _validate_query_scope(value: Any, complete: bool = False) -> Dict[str, Any]:
                 raise OpenClawValidationError("query_scope.days must be between 1 and 90")
             result[key] = item
         else:
-            result[key] = _bounded_text(item, "query_scope.%s" % key)
+            item = _bounded_text(item, "query_scope.%s" % key)
+            if item not in QUERY_SCOPE_ENUMS[key]:
+                raise OpenClawValidationError("invalid query_scope.%s" % key)
+            result[key] = item
     return result
 
 
@@ -520,7 +553,25 @@ def _validate_date_range(value: Any, complete: bool = False) -> Dict[str, str]:
         raise OpenClawValidationError("date_range contains unsupported fields")
     if complete and set(value) != DATE_RANGE_KEYS:
         raise OpenClawValidationError("date_range must be complete")
-    return {key: _bounded_text(item, "date_range.%s" % key) for key, item in value.items()}
+    result = {}
+    parsed = {}
+    for key, item in value.items():
+        item = _bounded_text(item, "date_range.%s" % key)
+        try:
+            parsed[key] = date.fromisoformat(item)
+        except ValueError as exc:
+            raise OpenClawValidationError(
+                "date_range.%s must be a valid YYYY-MM-DD date" % key
+            ) from exc
+        if parsed[key].isoformat() != item:
+            raise OpenClawValidationError(
+                "date_range.%s must be a valid YYYY-MM-DD date" % key
+            )
+        result[key] = item
+    if parsed.get("start_date") and parsed.get("end_date"):
+        if parsed["start_date"] > parsed["end_date"]:
+            raise OpenClawValidationError("date_range start_date must not exceed end_date")
+    return result
 
 
 def _validate_evidence(value: Any) -> List[Dict[str, str]]:
@@ -666,6 +717,17 @@ def _load_report_artifact(
         "context_id": row[8],
         "created_at": row[13],
     }
+
+
+def _require_matching_report_artifact(
+    existing: Dict[str, Any], submitted: Dict[str, Any]
+) -> None:
+    normalized_existing = dict(existing)
+    normalized_submitted = dict(submitted)
+    normalized_existing.pop("created_at", None)
+    normalized_submitted.pop("created_at", None)
+    if normalized_existing != normalized_submitted:
+        raise OpenClawConflictError("request_id already has a different report")
 
 
 def _insert_audit(

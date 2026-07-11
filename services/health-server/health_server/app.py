@@ -17,6 +17,7 @@ from .database import initialize_database
 from .diagnostics import build_diagnostics
 from .ingest import IngestConflictError, IngestRepository, IngestValidationError
 from .openclaw import (
+    OpenClawConflictError,
     OpenClawNotFoundError,
     OpenClawRepository,
     OpenClawValidationError,
@@ -202,8 +203,15 @@ def _install_routes(app: FastAPI) -> None:
             return OpenClawRepository(
                 app.state.config.db_path, app.state.config.inbox_dir
             ).write_report(payload)
-        except (sqlite3.Error, OpenClawValidationError) as exc:
+        except OpenClawConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except OpenClawValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except sqlite3.Error as exc:
+            logger.error("openclaw report persistence failed: %s", type(exc).__name__)
+            raise HTTPException(
+                status_code=500, detail="report persistence failed"
+            ) from exc
 
 
 def create_app(config: Optional[HealthServerConfig] = None) -> FastAPI:

@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import json
+import logging
+import os
 import sqlite3
+import stat
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from pathlib import Path
 from threading import Barrier
 
@@ -67,6 +71,10 @@ def today_brief_payload(config, request_id="req-report-1"):
     context = SummaryRepository(config.db_path, config.inbox_dir).build_context(
         days=7, scope="summary", write_files=False
     )
+    return today_brief_payload_for_context(context, request_id)
+
+
+def today_brief_payload_for_context(context, request_id):
     return {
         "request_id": request_id,
         "agent_id": "health-assistant",
@@ -369,6 +377,41 @@ def test_tool_audit_rejects_untrusted_agent_and_nested_health_metadata(
     assert response.status_code == 400
 
 
+@pytest.mark.parametrize(
+    "payload_patch",
+    [
+        {"query_scope": {"scope": "raw"}},
+        {"query_scope": {"purpose": "diagnosis"}},
+        {"query_scope": {"metric": "heart_rate_samples"}},
+        {"query_scope": {"granularity": "sample"}},
+        {"date_range": {"start_date": "2026-02-30"}},
+        {"date_range": {"start_date": "2026-2-03"}},
+        {
+            "date_range": {
+                "start_date": "2026-06-23",
+                "end_date": "2026-06-22",
+            }
+        },
+    ],
+)
+def test_tool_audit_rejects_invalid_scope_enums_and_dates_without_writing_audit(
+    tmp_path, payload_patch
+):
+    config, client = make_client(tmp_path)
+    payload = {
+        "request_id": "req-audit-contract",
+        "agent_id": "health-assistant",
+        "tool_name": "health_context_get",
+        "status": "requested",
+        **payload_patch,
+    }
+
+    response = client.post("/api/v1/openclaw/audit", headers=HEADERS, json=payload)
+
+    assert response.status_code == 400
+    assert audit_actions(config) == []
+
+
 def test_report_write_persists_safe_insight_artifact_and_audits_generation(tmp_path):
     config, client = make_client(tmp_path)
     report = today_brief_payload(config)
@@ -419,16 +462,7 @@ def test_report_write_is_idempotent_for_the_same_request_id(tmp_path):
     config, client = make_client(tmp_path)
     report = today_brief_payload(config, "event:evt-1")
     first = client.post("/api/v1/openclaw/reports", headers=HEADERS, json=report)
-    changed_context = dict(
-        report,
-        observation="重试时聚合 context 已经变化。",
-        evidence=[],
-        source_context_hash="sha256:newer-context",
-        data_quality={"authorization_status": "complete", "missing_days": 0},
-    )
-    second = client.post(
-        "/api/v1/openclaw/reports", headers=HEADERS, json=changed_context
-    )
+    second = client.post("/api/v1/openclaw/reports", headers=HEADERS, json=report)
 
     assert first.status_code == second.status_code == 201
     assert first.json()["report_id"] == second.json()["report_id"]
@@ -439,6 +473,137 @@ def test_report_write_is_idempotent_for_the_same_request_id(tmp_path):
         ).fetchone()
     assert count == 1
     assert stored == (report["observation"], report["source_context_hash"])
+
+
+def test_report_write_rejects_unsafe_same_request_id_before_idempotency(tmp_path):
+    config, client = make_client(tmp_path)
+    report = today_brief_payload(config, "req-unsafe-retry")
+    first = client.post("/api/v1/openclaw/reports", headers=HEADERS, json=report)
+    unsafe_retry = dict(report, explanation="你已被诊断为心脏病。")
+
+    second = client.post(
+        "/api/v1/openclaw/reports", headers=HEADERS, json=unsafe_retry
+    )
+
+    assert first.status_code == 201
+    assert second.status_code == 400
+    assert audit_actions(config).count("insight.generate") == 1
+
+
+def test_report_write_conflicts_when_valid_same_id_payload_changes_with_context(
+    tmp_path, monkeypatch
+):
+    config, client = make_client(tmp_path)
+    request_id = "req-valid-context-conflict"
+    original_context = SummaryRepository(config.db_path, config.inbox_dir).build_context(
+        days=7, scope="summary", write_files=False
+    )
+    original_report = today_brief_payload_for_context(original_context, request_id)
+    first = client.post(
+        "/api/v1/openclaw/reports", headers=HEADERS, json=original_report
+    )
+    original_artifact = (
+        config.inbox_dir / "openclaw" / "today-brief.json"
+    ).read_bytes()
+
+    changed_context = deepcopy(original_context)
+    changed_context["daily_metrics"] = [
+        {
+            "date": changed_context["period"]["end_date"],
+            "steps": 4321,
+            "sleep_duration_h": 7.5,
+            "workout_count": 1,
+        }
+    ]
+    changed_context["context_id"] = "sha256:" + "b" * 64
+    changed_report = today_brief_payload_for_context(changed_context, request_id)
+    monkeypatch.setattr(
+        SummaryRepository,
+        "build_context",
+        lambda self, days, scope, write_files=False: changed_context,
+    )
+
+    second = client.post(
+        "/api/v1/openclaw/reports", headers=HEADERS, json=changed_report
+    )
+
+    assert first.status_code == 201
+    assert second.status_code == 409
+    with sqlite3.connect(config.db_path) as connection:
+        stored = connection.execute(
+            "SELECT observation, source_context_hash FROM insights"
+        ).fetchone()
+        generated_count = connection.execute(
+            "SELECT COUNT(*) FROM audit_log WHERE action = 'insight.generate'"
+        ).fetchone()[0]
+    assert stored == (
+        original_report["observation"],
+        original_report["source_context_hash"],
+    )
+    assert generated_count == 1
+    assert (config.inbox_dir / "openclaw" / "today-brief.json").read_bytes() == original_artifact
+
+
+def test_report_write_transaction_existing_check_rejects_mismatched_artifact(
+    tmp_path, monkeypatch
+):
+    config, client = make_client(tmp_path)
+    report = today_brief_payload(config, "req-transaction-conflict")
+    first = client.post("/api/v1/openclaw/reports", headers=HEADERS, json=report)
+    destination = config.inbox_dir / "openclaw" / "today-brief.json"
+    original_artifact = destination.read_bytes()
+    with sqlite3.connect(config.db_path) as connection:
+        connection.execute(
+            "UPDATE insights SET observation = ?",
+            ("已持久化的不同正文。",),
+        )
+
+    original_load = openclaw_module._load_report_artifact
+    load_calls = 0
+
+    def miss_first_existing_check(connection, report_id):
+        nonlocal load_calls
+        load_calls += 1
+        if load_calls == 1:
+            return None
+        return original_load(connection, report_id)
+
+    monkeypatch.setattr(
+        openclaw_module, "_load_report_artifact", miss_first_existing_check
+    )
+
+    second = client.post("/api/v1/openclaw/reports", headers=HEADERS, json=report)
+
+    assert first.status_code == 201
+    assert second.status_code == 409
+    assert load_calls == 2
+    assert destination.read_bytes() == original_artifact
+    assert audit_actions(config).count("insight.generate") == 1
+
+
+def test_report_write_maps_sqlite_errors_to_sanitized_500(
+    tmp_path, monkeypatch, caplog
+):
+    config, client = make_client(tmp_path)
+    marker = "SENSITIVE-SQL-MARKER-health-payload"
+
+    def fail_with_sqlite_error(self, payload):
+        raise sqlite3.OperationalError(marker)
+
+    monkeypatch.setattr(OpenClawRepository, "write_report", fail_with_sqlite_error)
+
+    with caplog.at_level(logging.ERROR):
+        response = client.post(
+            "/api/v1/openclaw/reports",
+            headers=HEADERS,
+            json=today_brief_payload(config, "req-sqlite-failure"),
+        )
+
+    assert response.status_code == 500
+    assert response.json() == {"detail": "report persistence failed"}
+    combined = response.text + caplog.text
+    assert marker not in combined
+    assert "OperationalError" in caplog.text
 
 
 def test_report_write_rejects_arbitrary_path_and_medical_output(tmp_path):
@@ -572,6 +737,66 @@ def test_concurrent_report_writes_use_unique_temporary_files_and_commit_complete
             "SELECT COUNT(*) FROM audit_log WHERE action IN ('report.write', 'insight.generate')"
         ).fetchone()[0] == 4
     assert not list((config.inbox_dir / "openclaw").glob("*.tmp"))
+
+
+def test_report_artifact_permissions_are_explicit_under_permissive_umask(
+    tmp_path, monkeypatch
+):
+    config, client = make_client(tmp_path)
+    report_dir = config.inbox_dir / "openclaw"
+    report_dir.mkdir(parents=True)
+    os.chmod(report_dir, 0o777)
+    temporary_modes = []
+    original_replace = Path.replace
+
+    def capture_temporary_mode(path, target):
+        if path.name.endswith(".tmp"):
+            temporary_modes.append(stat.S_IMODE(path.stat().st_mode))
+        return original_replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", capture_temporary_mode)
+    previous_umask = os.umask(0)
+    try:
+        response = client.post(
+            "/api/v1/openclaw/reports",
+            headers=HEADERS,
+            json=today_brief_payload(config, "req-permissions"),
+        )
+    finally:
+        os.umask(previous_umask)
+
+    destination = report_dir / "today-brief.json"
+    assert response.status_code == 201
+    assert stat.S_IMODE(report_dir.stat().st_mode) == 0o700
+    assert temporary_modes == [0o600]
+    assert stat.S_IMODE(destination.stat().st_mode) == 0o600
+    assert not list(report_dir.glob("*.tmp"))
+
+
+def test_report_artifact_fails_closed_when_directory_permissions_cannot_be_tightened(
+    tmp_path, monkeypatch
+):
+    config, client = make_client(tmp_path)
+    original_chmod = os.chmod
+
+    def reject_openclaw_chmod(path, mode):
+        if Path(path).name == "openclaw":
+            raise PermissionError("permission hardening unavailable")
+        return original_chmod(path, mode)
+
+    monkeypatch.setattr(os, "chmod", reject_openclaw_chmod)
+    safe_client = TestClient(client.app, raise_server_exceptions=False)
+
+    response = safe_client.post(
+        "/api/v1/openclaw/reports",
+        headers=HEADERS,
+        json=today_brief_payload(config, "req-permission-failure"),
+    )
+
+    assert response.status_code == 500
+    assert not (config.inbox_dir / "openclaw" / "today-brief.json").exists()
+    with sqlite3.connect(config.db_path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM insights").fetchone()[0] == 1
 
 
 def test_poison_outbox_row_is_failed_audited_and_does_not_starve_valid_event(tmp_path):
