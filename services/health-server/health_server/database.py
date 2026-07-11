@@ -8,9 +8,10 @@ from typing import Iterable
 from .config import ConfigError, HealthServerConfig
 
 
-SCHEMA_VERSION = "schema_contract_v1"
+SCHEMA_VERSION = "schema_contract_v2"
 ROOT = Path(__file__).resolve().parents[3]
 SCHEMA_PATH = ROOT / "contracts" / "schema_contract_v1.sql"
+MIGRATION_PATH = ROOT / "contracts" / "schema_contract_v2.sql"
 
 
 def utc_now_iso() -> str:
@@ -44,7 +45,21 @@ def initialize_database(config: HealthServerConfig) -> None:
 
 
 def _ensure_schema_migrations(connection: sqlite3.Connection) -> None:
+    if not MIGRATION_PATH.is_file():
+        raise ConfigError("schema_contract_v2 migration contract is missing")
     _add_column_if_missing(connection, "ingest_batches", "payload_hash", "TEXT")
+    _add_column_if_missing(
+        connection, "insights", "model_profile", "TEXT NOT NULL DEFAULT 'unknown'"
+    )
+    _add_column_if_missing(
+        connection, "insights", "query_scope_json", "TEXT NOT NULL DEFAULT '{}'"
+    )
+    _add_column_if_missing(
+        connection, "insights", "used_summary_version", "TEXT NOT NULL DEFAULT 'unknown'"
+    )
+    _add_column_if_missing(
+        connection, "insights", "data_quality_json", "TEXT NOT NULL DEFAULT '{}'"
+    )
 
 
 def _add_column_if_missing(

@@ -1,0 +1,27 @@
+{
+  "id": "openclaw-health",
+  "name": "OpenClaw Health",
+  "description": "Local-first audited health context and Today Brief tools",
+  "contracts": {
+    "tools": [
+      "health_context_get",
+      "health_events_list",
+      "health_event_ack",
+      "health_report_write"
+    ]
+  },
+  "toolMetadata": {
+    "health_context_get": { "optional": true },
+    "health_events_list": { "optional": true },
+    "health_event_ack": { "optional": true },
+    "health_report_write": { "optional": true }
+  },
+  "skills": ["./skills"],
+  "activation": {
+    "onStartup": true
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false
+  }
+}

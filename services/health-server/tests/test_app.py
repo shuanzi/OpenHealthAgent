@@ -60,7 +60,7 @@ def test_diagnostics_matches_contract_without_raw_payload_fields(tmp_path):
     payload = response.json()
     assert payload == {
         "server_status": "ok",
-        "schema_version": "schema_contract_v1",
+        "schema_version": "schema_contract_v2",
         "db_status": "ok",
         "event_outbox_backlog": 0,
         "last_summary_run_at": None,

@@ -73,17 +73,21 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OpenClawContext'
+        '400': { description: Invalid context scope or date range }
+        '401': { description: Invalid OpenClaw token }
   /api/v1/openclaw/events:
     get:
       summary: Pull pending events for OpenClaw
+      security:
+        - OpenClawTokenHeader: []
       parameters:
         - in: query
           name: consumer
           required: true
-          schema: { type: string }
+          schema: { type: string, enum: [health-assistant] }
         - in: query
           name: limit
-          schema: { type: integer, default: 10, maximum: 100 }
+          schema: { type: integer, default: 10, minimum: 1, maximum: 100 }
       responses:
         '200':
           description: Pending events
@@ -91,20 +95,77 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [events]
+                additionalProperties: false
                 properties:
                   events:
                     type: array
                     items: { $ref: '#/components/schemas/OpenClawEvent' }
+        '400': { description: Invalid consumer or limit }
+        '401': { description: Invalid OpenClaw token }
   /api/v1/openclaw/events/{event_id}/ack:
     post:
       summary: Acknowledge an OpenClaw event
+      security:
+        - OpenClawTokenHeader: []
       parameters:
         - in: path
           name: event_id
           required: true
           schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [consumer, request_id]
+              additionalProperties: false
+              properties:
+                consumer: { type: string, enum: [health-assistant] }
+                request_id: { type: string, minLength: 1, maxLength: 2000 }
       responses:
-        '200': { description: Acked }
+        '200':
+          description: Acked
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [event_id, status]
+                properties:
+                  event_id: { type: string }
+                  status: { type: string, enum: [acked] }
+        '400': { description: Invalid ack payload or event state }
+        '401': { description: Invalid OpenClaw token }
+        '404': { description: Event not found }
+  /api/v1/openclaw/audit:
+    post:
+      summary: Record a bounded OpenClaw tool audit entry
+      security:
+        - OpenClawTokenHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OpenClawToolAudit' }
+      responses:
+        '202': { description: Audit accepted }
+        '400': { description: Invalid audit metadata }
+        '401': { description: Invalid OpenClaw token }
+  /api/v1/openclaw/reports:
+    post:
+      summary: Persist a controlled OpenClaw Today Brief insight artifact
+      security:
+        - OpenClawTokenHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TodayBriefReport' }
+      responses:
+        '201': { description: Report written }
+        '400': { description: Invalid or unsafe report }
+        '401': { description: Invalid OpenClaw token }
   /api/v1/admin/diagnostics:
     get:
       summary: Local diagnostics without raw health payload
@@ -209,9 +270,11 @@ components:
         server_status: { type: string }
     OpenClawContext:
       type: object
-      required: [generated_at, period, allowed_scope, data_quality, daily_metrics, recent_workouts, insights]
+      required: [context_id, generated_at, summary_version, period, allowed_scope, data_quality, daily_metrics, recent_workouts, insights]
       properties:
+        context_id: { type: string, pattern: '^sha256:[0-9a-f]{64}$' }
         generated_at: { type: string, format: date-time }
+        summary_version: { type: string }
         period:
           type: object
           required: [days, start_date, end_date]
@@ -272,6 +335,7 @@ components:
           items: { type: object, additionalProperties: true }
     OpenClawEvent:
       type: object
+      required: [event_id, event_type, affected_dates, changed_metrics, context_url, created_at]
       properties:
         event_id: { type: string }
         event_type: { type: string }
@@ -283,6 +347,83 @@ components:
           items: { type: string }
         context_url: { type: string }
         created_at: { type: string, format: date-time }
+    OpenClawToolAudit:
+      type: object
+      required: [request_id, agent_id, tool_name, status]
+      additionalProperties: false
+      properties:
+        request_id: { type: string }
+        agent_id: { type: string, enum: [health-assistant] }
+        tool_name: { type: string }
+        status: { type: string, enum: [requested, success, failed, blocked] }
+        query_scope: { $ref: '#/components/schemas/OpenClawQueryScope' }
+        date_range: { $ref: '#/components/schemas/OpenClawDateRange' }
+        result_type: { type: string }
+        user_visible_action: { type: boolean }
+    InsightEvidence:
+      type: object
+      required: [metric, period, value]
+      additionalProperties: false
+      properties:
+        metric: { type: string }
+        period: { type: string }
+        value: { type: string }
+    TodayBriefReport:
+      type: object
+      required: [request_id, agent_id, report_type, title, observation, evidence, explanation, suggestion, confidence, feedback_hint, data_range, source_context_hash, model_profile, query_scope, used_summary_version, data_quality, context_id]
+      additionalProperties: false
+      properties:
+        request_id: { type: string }
+        agent_id: { type: string, enum: [health-assistant] }
+        report_type: { type: string, enum: [today_brief] }
+        title: { type: string }
+        observation: { type: string }
+        evidence:
+          type: array
+          items: { $ref: '#/components/schemas/InsightEvidence' }
+        explanation: { type: string }
+        suggestion: { type: string }
+        confidence: { type: string, enum: [low, medium, high] }
+        feedback_hint: { type: string }
+        data_range: { $ref: '#/components/schemas/TodayBriefDateRange' }
+        source_context_hash: { type: string }
+        model_profile: { type: string, enum: ['ollama/qwen3.5:9b'] }
+        query_scope: { $ref: '#/components/schemas/TodayBriefQueryScope' }
+        used_summary_version: { type: string }
+        data_quality: { type: object, additionalProperties: true }
+        context_id: { type: string, pattern: '^sha256:[0-9a-f]{64}$' }
+    OpenClawQueryScope:
+      type: object
+      additionalProperties: false
+      properties:
+        scope: { type: string, enum: [summary] }
+        purpose: { type: string, enum: [interactive_context, today_brief] }
+        metric: { type: string, enum: [core_metrics] }
+        granularity: { type: string, enum: [daily] }
+        days: { type: integer, minimum: 1, maximum: 90 }
+    OpenClawDateRange:
+      type: object
+      additionalProperties: false
+      properties:
+        start_date: { type: string, format: date }
+        end_date: { type: string, format: date }
+    TodayBriefQueryScope:
+      type: object
+      required: [scope, purpose, metric, granularity, days]
+      additionalProperties: false
+      properties:
+        scope: { type: string, enum: [summary] }
+        purpose: { type: string, enum: [today_brief] }
+        metric: { type: string, enum: [core_metrics] }
+        granularity: { type: string, enum: [daily] }
+        days: { type: integer, minimum: 1, maximum: 90 }
+    TodayBriefDateRange:
+      type: object
+      required: [start_date, end_date]
+      additionalProperties: false
+      properties:
+        start_date: { type: string, format: date }
+        end_date: { type: string, format: date }
     Diagnostics:
       type: object
       properties:

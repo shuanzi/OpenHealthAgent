@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
@@ -255,6 +256,7 @@ class SummaryRepository:
         _add_period_coverage(data_quality, len(active_daily_summaries), days)
         context = {
             "generated_at": generated_at,
+            "summary_version": SUMMARY_VERSION,
             "period": {
                 "days": days,
                 "start_date": dates[0],
@@ -269,10 +271,10 @@ class SummaryRepository:
             "data_quality": data_quality,
             "insights": [],
         }
+        context["context_id"] = _context_id(context)
         if write_files:
             self._write_inbox_files(context, active_daily_summaries, weekly_summaries)
         return context
-
     def rebuild_after_ingest(
         self,
         affected_dates: Sequence[str],
@@ -548,6 +550,21 @@ class SummaryRepository:
                 _weekly_markdown(summary, item["data_quality"]),
                 encoding="utf-8",
             )
+
+
+def _context_id(context: Dict[str, Any]) -> str:
+    stable_context = dict(context)
+    stable_context.pop("generated_at", None)
+    stable_context.pop("context_id", None)
+    digest = hashlib.sha256(
+        json.dumps(
+            stable_context,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+    ).hexdigest()
+    return "sha256:%s" % digest
 
 
 def _stable_json(value: Any, indent: Optional[int] = None) -> str:

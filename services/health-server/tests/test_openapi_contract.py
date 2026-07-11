@@ -16,6 +16,13 @@ REQUIRED_HMAC_SCHEMES = {
     "DeviceHmac": "X-Signature",
 }
 OPENCLAW_CONTEXT_ENDPOINT = ("/api/v1/openclaw/context", "get")
+OPENCLAW_PROTECTED_ENDPOINTS = [
+    OPENCLAW_CONTEXT_ENDPOINT,
+    ("/api/v1/openclaw/events", "get"),
+    ("/api/v1/openclaw/events/{event_id}/ack", "post"),
+    ("/api/v1/openclaw/audit", "post"),
+    ("/api/v1/openclaw/reports", "post"),
+]
 
 
 def load_openapi_contract(relative_path: str):
@@ -44,17 +51,18 @@ def assert_openclaw_context_token_header(contract):
     assert scheme["type"] == "apiKey"
     assert scheme["in"] == "header"
     assert scheme["name"] == "X-OpenClaw-Token"
-    path, method = OPENCLAW_CONTEXT_ENDPOINT
-    assert any(
-        "OpenClawTokenHeader" in requirement
-        for requirement in contract["paths"][path][method]["security"]
-    )
+    for path, method in OPENCLAW_PROTECTED_ENDPOINTS:
+        assert any(
+            "OpenClawTokenHeader" in requirement
+            for requirement in contract["paths"][path][method]["security"]
+        )
 
 
 def assert_openclaw_context_schema_fields(contract):
     schema = contract["components"]["schemas"]["OpenClawContext"]
     assert {
         "generated_at",
+        "summary_version",
         "period",
         "allowed_scope",
         "data_quality",
@@ -62,6 +70,7 @@ def assert_openclaw_context_schema_fields(contract):
         "recent_workouts",
         "insights",
     } <= set(schema["required"])
+    assert schema["properties"]["summary_version"] == {"type": "string"}
     assert {"days", "start_date", "end_date"} <= set(
         schema["properties"]["period"]["required"]
     )
@@ -102,11 +111,78 @@ def assert_openclaw_context_schema_fields(contract):
     )
 
 
+def assert_openclaw_p4_runtime_contract(contract):
+    paths = contract["paths"]
+    events = paths["/api/v1/openclaw/events"]["get"]
+    parameters = {item["name"]: item["schema"] for item in events["parameters"]}
+    assert parameters["consumer"] == {
+        "type": "string",
+        "enum": ["health-assistant"],
+    }
+    assert parameters["limit"]["minimum"] == 1
+    assert {"200", "400", "401"} <= set(events["responses"])
+
+    ack = paths["/api/v1/openclaw/events/{event_id}/ack"]["post"]
+    ack_schema = ack["requestBody"]["content"]["application/json"]["schema"]
+    assert ack_schema["required"] == ["consumer", "request_id"]
+    assert ack_schema["properties"]["consumer"]["enum"] == ["health-assistant"]
+    assert ack_schema["properties"]["request_id"]["minLength"] == 1
+    assert ack_schema["properties"]["request_id"]["maxLength"] == 2000
+    assert {"200", "400", "401", "404"} <= set(ack["responses"])
+
+    context_responses = paths["/api/v1/openclaw/context"]["get"]["responses"]
+    assert {"200", "400", "401"} <= set(context_responses)
+
+    schemas = contract["components"]["schemas"]
+    evidence = schemas["InsightEvidence"]
+    assert evidence["additionalProperties"] is False
+    assert set(evidence["required"]) == {"metric", "period", "value"}
+    assert set(evidence["properties"]) == {"metric", "period", "value"}
+
+    report = schemas["TodayBriefReport"]
+    traceability = {
+        "context_id",
+        "source_context_hash",
+        "model_profile",
+        "query_scope",
+        "used_summary_version",
+        "data_quality",
+    }
+    assert traceability <= set(report["required"])
+    assert report["properties"]["source_context_hash"] == {"type": "string"}
+    assert report["properties"]["model_profile"] == {
+        "type": "string",
+        "enum": ["ollama/qwen3.5:9b"],
+    }
+    assert report["properties"]["query_scope"] == {
+        "$ref": "#/components/schemas/TodayBriefQueryScope"
+    }
+    assert report["properties"]["data_range"] == {
+        "$ref": "#/components/schemas/TodayBriefDateRange"
+    }
+    assert schemas["OpenClawQueryScope"]["additionalProperties"] is False
+    assert schemas["OpenClawDateRange"]["additionalProperties"] is False
+    assert set(schemas["TodayBriefQueryScope"]["required"]) == {
+        "scope",
+        "purpose",
+        "metric",
+        "granularity",
+        "days",
+    }
+    assert set(schemas["TodayBriefDateRange"]["required"]) == {
+        "start_date",
+        "end_date",
+    }
+    assert report["properties"]["used_summary_version"] == {"type": "string"}
+    assert report["properties"]["data_quality"]["type"] == "object"
+
+
 def test_root_openapi_declares_full_mobile_hmac_header_set():
     contract = load_openapi_contract("contracts/openapi_mvp.yaml")
     assert_mobile_hmac_headers(contract)
     assert_openclaw_context_token_header(contract)
     assert_openclaw_context_schema_fields(contract)
+    assert_openclaw_p4_runtime_contract(contract)
 
 
 def test_packaged_openapi_declares_full_mobile_hmac_header_set():
@@ -114,3 +190,16 @@ def test_packaged_openapi_declares_full_mobile_hmac_header_set():
     assert_mobile_hmac_headers(contract)
     assert_openclaw_context_token_header(contract)
     assert_openclaw_context_schema_fields(contract)
+    assert_openclaw_p4_runtime_contract(contract)
+
+
+def test_openapi_contract_mirror_is_exact():
+    assert (ROOT / "contracts/openapi_mvp.yaml").read_bytes() == (
+        ROOT / "mvp_task_package/contracts/openapi_mvp.yaml"
+    ).read_bytes()
+
+
+def test_schema_contract_mirror_is_exact():
+    assert (ROOT / "contracts/schema_contract_v1.sql").read_bytes() == (
+        ROOT / "mvp_task_package/contracts/schema_contract_v1.sql"
+    ).read_bytes()
