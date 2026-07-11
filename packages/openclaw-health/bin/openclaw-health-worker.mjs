@@ -12,19 +12,28 @@ const client = clientFromEnv();
 const tools = createHealthTools(client);
 const mode = process.argv[2] || "--pull-once";
 
-if (mode === "--pull-once") {
-  const results = await pullOnce(tools);
+function failedEventMessage(results, operation) {
   const failedEventIds = results
     .filter(({ status }) => status === "failed")
     .map(({ event_id }) => event_id);
-  if (failedEventIds.length) {
-    throw new Error(`pull-once failed for event(s): ${failedEventIds.join(", ")}`);
-  }
+  return failedEventIds.length
+    ? `${operation} failed for event(s): ${failedEventIds.join(", ")}`
+    : undefined;
+}
+
+if (mode === "--pull-once") {
+  const results = await pullOnce(tools);
+  const failure = failedEventMessage(results, "pull-once");
+  if (failure) throw new Error(failure);
 } else if (mode === "--poll") {
   const intervalMs = Number(process.env.OPENCLAW_HEALTH_POLL_INTERVAL_MS || 30_000);
   if (!Number.isFinite(intervalMs) || intervalMs < 1_000) throw new Error("poll interval must be at least 1000 ms");
-  await pullOnce(tools);
-  setInterval(() => pullOnce(tools).catch((error) => console.error(error.message)), intervalMs);
+  const poll = async () => {
+    const failure = failedEventMessage(await pullOnce(tools), "poll");
+    if (failure) console.error(failure);
+  };
+  await poll();
+  setInterval(() => poll().catch((error) => console.error(error.message)), intervalMs);
 } else if (mode === "--webhook") {
   const port = Number(process.env.OPENCLAW_HEALTH_WEBHOOK_PORT || 8788);
   const webhookToken = process.env.OPENCLAW_HEALTH_WEBHOOK_TOKEN;
