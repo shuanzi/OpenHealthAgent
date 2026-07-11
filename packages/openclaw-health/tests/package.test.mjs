@@ -219,6 +219,16 @@ test("registered report schema matches the exact evidence and traceability contr
 });
 
 
+test("registered event ack schema requires an event-bound request id", async () => {
+  const { tools } = await registerWithMockHost({});
+  const ackTool = tools
+    .find(({ options }) => options.name === "health_event_ack")
+    .factory(LOCAL_RUNTIME);
+
+  assert.equal(ackTool.parameters.properties.request_id.pattern, "^event:.+$");
+});
+
+
 test("local-health-warehouse is a first-party safety-bounded skill", async () => {
   const skill = await readFile(
     new URL("skills/local-health-warehouse/SKILL.md", PACKAGE_ROOT),

@@ -33,7 +33,7 @@ export const TOOL_SCHEMAS = {
     properties: {
       event_id: { type: "string", minLength: 1, maxLength: 2000 },
       consumer: { type: "string", enum: [HEALTH_AGENT_ID], default: HEALTH_AGENT_ID },
-      request_id: { type: "string", minLength: 1, maxLength: 2000 },
+      request_id: { type: "string", minLength: 1, maxLength: 2000, pattern: "^event:.+$" },
     },
   },
   health_report_write: {
