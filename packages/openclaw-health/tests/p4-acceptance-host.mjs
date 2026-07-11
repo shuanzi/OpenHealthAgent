@@ -158,6 +158,11 @@ assert.ok(ack);
 const beforeToolCall = hooks.find(({ name }) => name === "before_tool_call");
 assert.ok(beforeToolCall, "before_tool_call hook missing");
 assert.ok(Number(beforeToolCall.options.priority) > 0);
+assert.ok(
+  hooks.some(({ name }) => name === "reply_payload_sending"),
+  "reply_payload_sending hook missing",
+);
+assert.ok(hooks.some(({ name }) => name === "session_end"), "session_end hook missing");
 const blocked = await beforeToolCall.handler(
   { toolName: "health.raw.export", params: { request_id: "p4-forbidden" } },
   { agentId: HEALTH_AGENT_ID },

@@ -61,7 +61,11 @@ try {
   assert.equal(runtime.plugin.status, "loaded");
   assert.deepEqual(runtime.plugin.toolNames, EXPECTED_TOOLS);
   assert.deepEqual(runtime.diagnostics, []);
-  assert.deepEqual(runtime.typedHooks, [{ name: "before_tool_call", priority: 1_000 }]);
+  assert.deepEqual(runtime.typedHooks, [
+    { name: "before_tool_call", priority: 1_000 },
+    { name: "reply_payload_sending", priority: 1_000 },
+    { name: "session_end" },
+  ]);
   assert.deepEqual(
     runtime.tools,
     EXPECTED_TOOLS.map((name) => ({ names: [name], optional: true })),

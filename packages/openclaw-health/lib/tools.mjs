@@ -4,7 +4,7 @@ import { buildTodayBrief } from "./today-brief.mjs";
 
 export const LOCAL_MODEL_PROFILE = "ollama/qwen3.5:9b";
 
-export function createHealthTools(client) {
+export function createHealthTools(client, { onValidatedReport } = {}) {
   const contexts = new Map();
   const rememberContext = (requestId, context) => {
     contexts.delete(requestId);
@@ -61,6 +61,7 @@ export function createHealthTools(client) {
         query_scope: context ? queryScope : {},
         data_range: context ? dataRange : {},
       };
+      let artifact;
       const result = await runAuditedTool(
         "health_report_write",
         auditedParams,
@@ -69,7 +70,7 @@ export function createHealthTools(client) {
           if (!context?.context_id) {
             throw new Error("health_report_write requires a prior aggregated context read for the same request_id");
           }
-          return client.reportWrite({
+          artifact = {
             request_id: requestId,
             agent_id: "health-assistant",
             report_type: "today_brief",
@@ -81,10 +82,17 @@ export function createHealthTools(client) {
             used_summary_version: context.summary_version,
             data_quality: context.data_quality || {},
             context_id: context.context_id,
-          });
+          };
+          return client.reportWrite(artifact);
         },
       );
       contexts.delete(requestId);
+      if (typeof onValidatedReport === "function") {
+        await onValidatedReport({
+          ...artifact,
+          report_id: result?.report_id,
+        });
+      }
       return result;
     },
   };
