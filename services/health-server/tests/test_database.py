@@ -137,3 +137,37 @@ def test_database_initialization_rejects_unsupported_v2_migration_statement(
         ConfigError, match="unsupported schema_contract_v2 migration statement"
     ):
         initialize_database(config)
+
+
+def test_database_initialization_rolls_back_v2_migrations_on_execution_failure(
+    tmp_path, monkeypatch
+):
+    migration_path = tmp_path / "schema_contract_v2.sql"
+    migration_path.write_text(
+        """
+        ALTER TABLE insights ADD COLUMN migration_probe TEXT;
+        ALTER TABLE missing_table ADD COLUMN impossible TEXT;
+        """,
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(database, "MIGRATION_PATH", migration_path)
+    config = HealthServerConfig(
+        db_path=tmp_path / "health.db",
+        environment="test",
+        encryption_mode="plaintext",
+        allow_plaintext_storage=True,
+    )
+
+    with pytest.raises(sqlite3.OperationalError, match="no such table"):
+        initialize_database(config)
+
+    with sqlite3.connect(config.db_path) as connection:
+        columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(insights)").fetchall()
+        }
+        version_row = connection.execute(
+            "SELECT version FROM schema_version WHERE version = ?",
+            (database.SCHEMA_VERSION,),
+        ).fetchone()
+    assert version_row is None
+    assert "migration_probe" not in columns
