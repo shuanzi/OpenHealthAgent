@@ -331,6 +331,15 @@ def test_event_ack_is_authenticated_audited_and_idempotent(tmp_path):
     config, client = make_client(tmp_path)
     seed_event(config)
     request_id = "event:evt-1"
+    claimed = OpenClawRepository(config.db_path, config.inbox_dir).list_events(
+        "health-assistant", 1
+    )
+    assert [event["event_id"] for event in claimed] == ["evt-1"]
+    with sqlite3.connect(config.db_path) as connection:
+        connection.execute(
+            "UPDATE event_outbox SET error_message = ? WHERE id = 'evt-1'",
+            ("stale-processing-error",),
+        )
     write_today_brief(client, config, request_id)
 
     first = client.post(
@@ -338,6 +347,13 @@ def test_event_ack_is_authenticated_audited_and_idempotent(tmp_path):
         headers=HEADERS,
         json={"consumer": "health-assistant", "request_id": request_id},
     )
+    with sqlite3.connect(config.db_path) as connection:
+        first_terminal_state = connection.execute(
+            """
+            SELECT status, attempts, next_retry_at, consumed_at, error_message
+            FROM event_outbox WHERE id = 'evt-1'
+            """
+        ).fetchone()
     second = client.post(
         "/api/v1/openclaw/events/evt-1/ack",
         headers=HEADERS,
@@ -347,11 +363,16 @@ def test_event_ack_is_authenticated_audited_and_idempotent(tmp_path):
     assert first.status_code == second.status_code == 200
     assert first.json() == {"event_id": "evt-1", "status": "acked"}
     with sqlite3.connect(config.db_path) as connection:
-        row = connection.execute(
-            "SELECT status, consumed_at FROM event_outbox WHERE id = 'evt-1'"
+        second_terminal_state = connection.execute(
+            """
+            SELECT status, attempts, next_retry_at, consumed_at, error_message
+            FROM event_outbox WHERE id = 'evt-1'
+            """
         ).fetchone()
-    assert row[0] == "consumed"
-    assert row[1]
+    assert first_terminal_state[:3] == ("consumed", 1, None)
+    assert first_terminal_state[3]
+    assert first_terminal_state[4] is None
+    assert second_terminal_state == first_terminal_state
     assert audit_actions(config).count("event.ack") == 2
 
 
@@ -1075,3 +1096,40 @@ def test_poison_outbox_row_is_failed_audited_and_does_not_starve_valid_event(tmp
         ).fetchone()
     assert poison == ("failed", 1, None, "invalid-light-event-payload")
     assert "event.invalid" in audit_actions(config)
+
+
+def test_poison_outbox_transition_rolls_back_when_audit_insert_fails(
+    tmp_path, monkeypatch
+):
+    config, _ = make_client(tmp_path)
+    retry_at = "2026-06-22T00:00:00+00:00"
+    with sqlite3.connect(config.db_path) as connection:
+        connection.execute(
+            """
+            INSERT INTO event_outbox(
+              id, event_type, payload_json, status, attempts, next_retry_at,
+              error_message, created_at
+            ) VALUES (
+              'evt-poison', 'health.daily.updated', '{broken', 'pending', 2, ?, ?, ?
+            )
+            """,
+            (retry_at, "prior-error", retry_at),
+        )
+
+    def fail_audit(*args, **kwargs):
+        raise RuntimeError("audit unavailable")
+
+    monkeypatch.setattr(openclaw_module, "_insert_audit", fail_audit)
+
+    with pytest.raises(RuntimeError, match="audit unavailable"):
+        OpenClawRepository(config.db_path, config.inbox_dir).list_events(
+            "health-assistant", 1
+        )
+
+    with sqlite3.connect(config.db_path) as connection:
+        assert connection.execute(
+            """
+            SELECT status, attempts, next_retry_at, error_message
+            FROM event_outbox WHERE id = 'evt-poison'
+            """
+        ).fetchone() == ("pending", 2, retry_at, "prior-error")

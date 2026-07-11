@@ -405,6 +405,28 @@ test("webhook returns invalid-event for malformed JSON", async () => {
 });
 
 
+test("webhook returns invalid-event for valid JSON rejected by event validation", async () => {
+  const worker = await startWebhookWorker();
+  try {
+    const invalidEvent = validWebhookEvent("evt-webhook-invalid-structure");
+    delete invalidEvent.context_url;
+    const response = await fetch(worker.url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-OpenClaw-Webhook-Token": "webhook-token",
+      },
+      body: JSON.stringify(invalidEvent),
+    });
+
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: "invalid-event" });
+  } finally {
+    await stopWebhookWorker(worker);
+  }
+});
+
+
 test("webhook returns processing-failed without acknowledging or leaking downstream data", async () => {
   reportResponses = [{ status: 500, body: "sensitive-health-response-body" }];
   ackRequestCount = 0;
