@@ -818,6 +818,57 @@ test("Today Brief labels latest-day evidence with that day only", () => {
 });
 
 
+test("Today Brief compares latest values with sufficient personal baselines", () => {
+  const brief = buildTodayBrief({
+    period: { days: 3, start_date: "2026-06-19", end_date: "2026-06-21" },
+    data_quality: {},
+    daily_metrics: [{ date: "2026-06-21", steps: 10000, sleep_duration_h: 8, workout_count: 2 }],
+    personal_baselines: [
+      { metric: "steps", window: { start_date: "2026-06-19", end_date: "2026-06-20" }, count: 2, mean: 7000, data_quality: { missing_days: 0 }, version: "p3_summary_v1" },
+      { metric: "sleep_duration_h", window: { start_date: "2026-06-19", end_date: "2026-06-20" }, count: 2, mean: 7.5, data_quality: { missing_days: 0 }, version: "p3_summary_v1" },
+      { metric: "workout_count", window: { start_date: "2026-06-19", end_date: "2026-06-20" }, count: 2, mean: 1, data_quality: { missing_days: 0 }, version: "p3_summary_v1" },
+    ],
+  });
+
+  assert.equal(
+    brief.observation,
+    "最近记录显示 10000 步（个人 baseline 均值 7000）、睡眠 8 小时（个人 baseline 均值 7.5），并有 2 次运动（个人 baseline 均值 1）。",
+  );
+  assert.deepEqual(brief.evidence, [
+    { metric: "steps", period: "2026-06-21..2026-06-21", value: "10000" },
+    { metric: "steps", period: "2026-06-19..2026-06-20", value: "个人 baseline 均值 7000（2 天）" },
+    { metric: "sleep_duration_h", period: "2026-06-21..2026-06-21", value: "8 h" },
+    { metric: "sleep_duration_h", period: "2026-06-19..2026-06-20", value: "个人 baseline 均值 7.5 h（2 天）" },
+    { metric: "workout_count", period: "2026-06-21..2026-06-21", value: "2" },
+    { metric: "workout_count", period: "2026-06-19..2026-06-20", value: "个人 baseline 均值 1（2 天）" },
+  ]);
+  assert.equal(
+    brief.explanation,
+    "这是当前值与个人聚合 baseline 的非诊断性对比；baseline 不包含最新记录日。",
+  );
+  assert.equal(brief.confidence, "medium");
+});
+
+
+test("Today Brief uses fixed low-confidence copy when personal baseline is insufficient", () => {
+  const brief = buildTodayBrief({
+    period: { days: 2, start_date: "2026-06-20", end_date: "2026-06-21" },
+    data_quality: {},
+    daily_metrics: [{ date: "2026-06-21", steps: 10000 }],
+    personal_baselines: [
+      { metric: "steps", window: { start_date: "2026-06-20", end_date: "2026-06-20" }, count: 1, mean: 7000, data_quality: { missing_days: 0 }, version: "p3_summary_v1" },
+    ],
+  });
+
+  assert.equal(
+    brief.explanation,
+    "个人 baseline 数据不足，因此暂不进行当前值对比；这是一份基于可用聚合数据的非诊断性低置信度说明。",
+  );
+  assert.equal(brief.confidence, "low");
+  assert.equal(brief.evidence.some(({ value }) => value.includes("baseline")), false);
+});
+
+
 test("event processing gets context, writes report, then acknowledges", async () => {
   const context = JSON.parse(
     await readFile(new URL("fixtures/context_sample.json", ROOT), "utf8"),
@@ -1013,9 +1064,12 @@ test("report tool requires trusted context and ignores model-authored report fie
     contextGet: async () => ({
       context_id: "sha256:trusted",
       summary_version: "p3_summary_v1",
-      period: { days: 7, start_date: "2026-06-16", end_date: "2026-06-22" },
-      data_quality: { partial_authorization: true, missing_days: 6 },
-      daily_metrics: [],
+      period: { days: 3, start_date: "2026-06-19", end_date: "2026-06-21" },
+      data_quality: {},
+      daily_metrics: [{ date: "2026-06-21", steps: 10000 }],
+      personal_baselines: [
+        { metric: "steps", window: { start_date: "2026-06-19", end_date: "2026-06-20" }, count: 2, mean: 7000, data_quality: { missing_days: 0 }, version: "p3_summary_v1" },
+      ],
     }),
     reportWrite: async (report) => { written = report; return { report_id: "r1" }; },
   };
@@ -1031,10 +1085,15 @@ test("report tool requires trusted context and ignores model-authored report fie
     report_type: "today_brief",
     suggestion: "请每天吃一片阿司匹林。",
     source_context_hash: "forged",
+    personal_baselines: [
+      { metric: "steps", count: 99, mean: 1 },
+    ],
   });
 
   assert.equal(written.source_context_hash, "sha256:trusted");
   assert.notEqual(written.suggestion, "请每天吃一片阿司匹林。");
+  assert.ok(written.evidence.some(({ value }) => value === "个人 baseline 均值 7000（2 天）"));
+  assert.equal(JSON.stringify(written).includes("99"), false);
 });
 
 

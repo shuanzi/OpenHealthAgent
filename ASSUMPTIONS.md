@@ -34,6 +34,7 @@
 - OpenClaw events API 只暴露 allowlisted 轻事件并固定返回相对 context URL；package 不使用事件提供的 URL，而使用配置的本地 health-server origin。
 - `health_report_write` 以 `request_id` 派生稳定 report id，重复处理同一事件不会重复插入 insight；调用方不能提供任意文件路径。
 - health-server 为聚合 context 生成稳定 `context_id`；tool wrapper 从最近一次可信 context 构造固定 Today Brief，忽略模型提交的报告正文与 provenance，server 再按当前 context 逐字段验证。
+- Today Brief 个人 baseline 只使用 context 窗口中 latest day 之前的本地日汇总；当前展示指标的 baseline 均至少有 2 个聚合日值时才做对比，否则使用固定非诊断低置信度文案。`days=1` 时 baseline window 为空且不做对比。
 - tool factory 按可信 `sessionKey` 隔离状态，同一 session 内再按 `request_id` 绑定 context/report；缺失匹配 context 时 fail closed 并记录 requested/failed audit，成功写 report 后清理该 context。
 - webhook receiver 仅监听 `127.0.0.1`，使用独立共享 token；pull 和 webhook 共用同一事件校验与处理管线。
 - native OpenClaw package 使用 Node ESM、内建 `fetch` 和 `node:test`，不引入新的 npm runtime 依赖；实际加载仍要求兼容的 OpenClaw host。

@@ -11,6 +11,7 @@ from .database import connect, utc_now_iso
 
 
 SUMMARY_VERSION = "p3_summary_v1"
+PERSONAL_BASELINE_METRICS = ["steps", "sleep_duration_h", "workout_count"]
 SUMMARY_METRICS = [
     "steps",
     "sleep_duration_h",
@@ -217,6 +218,44 @@ class SummaryRepository:
             "version": SUMMARY_VERSION,
         }
 
+    def _context_personal_baselines(
+        self, dates: Sequence[str], generated_at: str
+    ) -> List[Dict[str, Any]]:
+        baseline_dates = list(dates[:-1])
+        if not baseline_dates:
+            return [
+                {
+                    "metric": metric,
+                    "window": {"start_date": None, "end_date": None},
+                    "count": 0,
+                    "mean": None,
+                    "data_quality": {"missing_days": 0},
+                    "version": SUMMARY_VERSION,
+                }
+                for metric in PERSONAL_BASELINE_METRICS
+            ]
+
+        baselines = []
+        for metric in PERSONAL_BASELINE_METRICS:
+            rebuilt = self.rebuild_baseline(
+                metric,
+                baseline_dates[0],
+                baseline_dates[-1],
+                now=generated_at,
+            )
+            baseline = rebuilt["baseline"]
+            baselines.append(
+                {
+                    "metric": baseline["metric"],
+                    "window": baseline["window"],
+                    "count": baseline["count"],
+                    "mean": baseline["mean"],
+                    "data_quality": rebuilt["data_quality"],
+                    "version": rebuilt["version"],
+                }
+            )
+        return baselines
+
     def build_context(
         self,
         days: int = 7,
@@ -238,6 +277,7 @@ class SummaryRepository:
         daily_summaries = [
             self.rebuild_daily_summary(local_date, now=generated_at) for local_date in dates
         ]
+        personal_baselines = self._context_personal_baselines(dates, generated_at)
         active_daily_summaries = [
             item for item in daily_summaries if item["summary"]["metrics"]
         ]
@@ -267,6 +307,7 @@ class SummaryRepository:
                 _context_daily_metrics(item["summary"])
                 for item in active_daily_summaries
             ],
+            "personal_baselines": personal_baselines,
             "recent_workouts": _flatten_recent_workouts(active_daily_summaries),
             "data_quality": data_quality,
             "insights": [],

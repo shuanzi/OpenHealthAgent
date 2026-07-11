@@ -171,6 +171,70 @@ def test_baseline_builder_uses_requested_window(tmp_path):
     assert baseline["data_quality"]["missing_days"] == 0
 
 
+def test_openclaw_context_includes_personal_baselines_excluding_latest_day(tmp_path):
+    config = make_config(tmp_path)
+    create_app(config)
+    repository = SummaryRepository(config.db_path, config.inbox_dir)
+    for local_date, steps in [
+        ("2026-06-19", 6000),
+        ("2026-06-20", 8000),
+        ("2026-06-21", 10000),
+    ]:
+        payload = load_fixture()
+        payload["batch_id"] = "context-baseline-%s" % local_date
+        payload["sent_at"] = "%sT08:10:00+08:00" % local_date
+        payload["samples"] = [
+            {
+                "external_uuid": "context-baseline-steps-%s" % local_date,
+                "metric_type": "steps",
+                "original_type": "HKQuantityTypeIdentifierStepCount",
+                "operation": "upsert",
+                "value": steps,
+                "unit": "count",
+                "start_time": "%sT07:00:00+08:00" % local_date,
+                "end_time": "%sT08:00:00+08:00" % local_date,
+            }
+        ]
+        payload["workouts"] = []
+        payload["sleep_segments"] = []
+        IngestRepository(config.db_path).ingest_batch(payload)
+
+    context = repository.build_context(
+        days=3,
+        now="2026-06-22T00:00:00+00:00",
+        write_files=False,
+    )
+
+    assert context["personal_baselines"] == [
+        {
+            "metric": "steps",
+            "window": {"start_date": "2026-06-19", "end_date": "2026-06-20"},
+            "count": 2,
+            "mean": 7000.0,
+            "data_quality": {"missing_days": 0},
+            "version": "p3_summary_v1",
+        },
+        {
+            "metric": "sleep_duration_h",
+            "window": {"start_date": "2026-06-19", "end_date": "2026-06-20"},
+            "count": 0,
+            "mean": None,
+            "data_quality": {"missing_days": 2},
+            "version": "p3_summary_v1",
+        },
+        {
+            "metric": "workout_count",
+            "window": {"start_date": "2026-06-19", "end_date": "2026-06-20"},
+            "count": 0,
+            "mean": None,
+            "data_quality": {"missing_days": 2},
+            "version": "p3_summary_v1",
+        },
+    ]
+    assert context["daily_metrics"][-1]["date"] == "2026-06-21"
+    assert context["personal_baselines"][0]["mean"] != 10000
+
+
 def test_openclaw_context_is_aggregated_redacted_and_audited(tmp_path):
     config = make_config(tmp_path)
     client = TestClient(create_app(config))

@@ -458,6 +458,113 @@ def test_report_write_persists_safe_insight_artifact_and_audits_generation(tmp_p
     assert "daily_metrics" not in " ".join(audit_json)
 
 
+def test_controlled_today_brief_compares_latest_values_with_personal_baselines():
+    context = {
+        "period": {"days": 3, "start_date": "2026-06-19", "end_date": "2026-06-21"},
+        "daily_metrics": [
+            {
+                "date": "2026-06-21",
+                "steps": 10000,
+                "sleep_duration_h": 8,
+                "workout_count": 2,
+            }
+        ],
+        "personal_baselines": [
+            {
+                "metric": "steps",
+                "window": {"start_date": "2026-06-19", "end_date": "2026-06-20"},
+                "count": 2,
+                "mean": 7000,
+                "data_quality": {"missing_days": 0},
+                "version": "p3_summary_v1",
+            },
+            {
+                "metric": "sleep_duration_h",
+                "window": {"start_date": "2026-06-19", "end_date": "2026-06-20"},
+                "count": 2,
+                "mean": 7.5,
+                "data_quality": {"missing_days": 0},
+                "version": "p3_summary_v1",
+            },
+            {
+                "metric": "workout_count",
+                "window": {"start_date": "2026-06-19", "end_date": "2026-06-20"},
+                "count": 2,
+                "mean": 1,
+                "data_quality": {"missing_days": 0},
+                "version": "p3_summary_v1",
+            },
+        ],
+        "data_quality": {},
+    }
+
+    brief = build_controlled_today_brief(context)
+
+    assert brief["observation"] == (
+        "最近记录显示 10000 步（个人 baseline 均值 7000）、睡眠 8 小时"
+        "（个人 baseline 均值 7.5），并有 2 次运动（个人 baseline 均值 1）。"
+    )
+    assert brief["evidence"] == [
+        {"metric": "steps", "period": "2026-06-21..2026-06-21", "value": "10000"},
+        {
+            "metric": "steps",
+            "period": "2026-06-19..2026-06-20",
+            "value": "个人 baseline 均值 7000（2 天）",
+        },
+        {
+            "metric": "sleep_duration_h",
+            "period": "2026-06-21..2026-06-21",
+            "value": "8 h",
+        },
+        {
+            "metric": "sleep_duration_h",
+            "period": "2026-06-19..2026-06-20",
+            "value": "个人 baseline 均值 7.5 h（2 天）",
+        },
+        {
+            "metric": "workout_count",
+            "period": "2026-06-21..2026-06-21",
+            "value": "2",
+        },
+        {
+            "metric": "workout_count",
+            "period": "2026-06-19..2026-06-20",
+            "value": "个人 baseline 均值 1（2 天）",
+        },
+    ]
+    assert brief["explanation"] == (
+        "这是当前值与个人聚合 baseline 的非诊断性对比；baseline 不包含最新记录日。"
+    )
+    assert brief["confidence"] == "medium"
+
+
+def test_controlled_today_brief_uses_fixed_low_confidence_copy_when_baseline_is_insufficient():
+    context = {
+        "period": {"days": 2, "start_date": "2026-06-20", "end_date": "2026-06-21"},
+        "daily_metrics": [{"date": "2026-06-21", "steps": 10000}],
+        "personal_baselines": [
+            {
+                "metric": "steps",
+                "window": {"start_date": "2026-06-20", "end_date": "2026-06-20"},
+                "count": 1,
+                "mean": 7000,
+                "data_quality": {"missing_days": 0},
+                "version": "p3_summary_v1",
+            }
+        ],
+        "data_quality": {},
+    }
+
+    brief = build_controlled_today_brief(context)
+
+    assert brief["explanation"] == (
+        "个人 baseline 数据不足，因此暂不进行当前值对比；"
+        "这是一份基于可用聚合数据的非诊断性低置信度说明。"
+    )
+    assert brief["confidence"] == "low"
+    assert all("baseline" not in item["value"] for item in brief["evidence"])
+
+
 def test_report_write_is_idempotent_for_the_same_request_id(tmp_path):
     config, client = make_client(tmp_path)
     report = today_brief_payload(config, "event:evt-1")
