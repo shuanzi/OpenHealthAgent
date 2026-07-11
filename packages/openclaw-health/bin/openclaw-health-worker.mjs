@@ -13,7 +13,13 @@ const tools = createHealthTools(client);
 const mode = process.argv[2] || "--pull-once";
 
 if (mode === "--pull-once") {
-  await pullOnce(tools);
+  const results = await pullOnce(tools);
+  const failedEventIds = results
+    .filter(({ status }) => status === "failed")
+    .map(({ event_id }) => event_id);
+  if (failedEventIds.length) {
+    throw new Error(`pull-once failed for event(s): ${failedEventIds.join(", ")}`);
+  }
 } else if (mode === "--poll") {
   const intervalMs = Number(process.env.OPENCLAW_HEALTH_POLL_INTERVAL_MS || 30_000);
   if (!Number.isFinite(intervalMs) || intervalMs < 1_000) throw new Error("poll interval must be at least 1000 ms");

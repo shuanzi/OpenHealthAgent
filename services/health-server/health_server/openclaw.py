@@ -181,6 +181,20 @@ class OpenClawRepository:
                 raise OpenClawNotFoundError("event not found")
             if row[1] not in {"pending", "consumed"}:
                 raise OpenClawValidationError("event cannot be acknowledged")
+            expected_request_id = "event:%s" % event_id
+            if request_id != expected_request_id:
+                raise OpenClawValidationError("request_id must match event:<event_id>")
+            report_id = _today_brief_report_id(request_id)
+            report = connection.execute(
+                """
+                SELECT 1 FROM insights
+                WHERE id = ? AND insight_type = 'today_brief'
+                  AND created_by = ? AND status = 'active'
+                """,
+                (report_id, ALLOWED_CONSUMER),
+            ).fetchone()
+            if report is None:
+                raise OpenClawValidationError("matching Today Brief report is required")
             if row[1] != "consumed":
                 connection.execute(
                     """
@@ -265,12 +279,7 @@ class OpenClawRepository:
         if text_fields["report_type"] != "today_brief":
             raise OpenClawValidationError("report_type must be today_brief")
 
-        report_id = str(
-            uuid.uuid5(
-                uuid.NAMESPACE_URL,
-                "openhealthagent:today-brief:%s" % text_fields["request_id"],
-            )
-        )
+        report_id = _today_brief_report_id(text_fields["request_id"])
         with connect(self.db_path) as connection:
             existing = _load_report_artifact(connection, report_id)
             if existing is not None:
@@ -612,6 +621,15 @@ def build_controlled_today_brief(context: Dict[str, Any]) -> Dict[str, Any]:
         "confidence": "low" if low_confidence else "medium",
         "feedback_hint": FEEDBACK_HINT,
     }
+
+
+def _today_brief_report_id(request_id: str) -> str:
+    return str(
+        uuid.uuid5(
+            uuid.NAMESPACE_URL,
+            "openhealthagent:today-brief:%s" % request_id,
+        )
+    )
 
 
 def _load_report_artifact(

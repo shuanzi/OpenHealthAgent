@@ -128,6 +128,9 @@ def assert_openclaw_p4_runtime_contract(contract):
     assert ack_schema["properties"]["consumer"]["enum"] == ["health-assistant"]
     assert ack_schema["properties"]["request_id"]["minLength"] == 1
     assert ack_schema["properties"]["request_id"]["maxLength"] == 2000
+    assert ack_schema["properties"]["request_id"]["pattern"] == "^event:.+$"
+    assert "event:{event_id}" in ack_schema["properties"]["request_id"]["description"]
+    assert "matching Today Brief" in ack["responses"]["400"]["description"]
     assert {"200", "400", "401", "404"} <= set(ack["responses"])
 
     context_responses = paths["/api/v1/openclaw/context"]["get"]["responses"]

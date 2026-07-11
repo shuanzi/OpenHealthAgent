@@ -91,6 +91,16 @@ def today_brief_payload(config, request_id="req-report-1"):
     }
 
 
+def write_today_brief(client, config, request_id):
+    response = client.post(
+        "/api/v1/openclaw/reports",
+        headers=HEADERS,
+        json=today_brief_payload(config, request_id),
+    )
+    assert response.status_code == 201
+    return response
+
+
 def test_event_list_requires_token_and_returns_only_light_allowlisted_events(tmp_path):
     config, client = make_client(tmp_path)
     seed_event(config)
@@ -208,16 +218,18 @@ def test_raw_bookkeeping_consumption_rolls_back_when_audit_insert_fails(
 def test_event_ack_is_authenticated_audited_and_idempotent(tmp_path):
     config, client = make_client(tmp_path)
     seed_event(config)
+    request_id = "event:evt-1"
+    write_today_brief(client, config, request_id)
 
     first = client.post(
         "/api/v1/openclaw/events/evt-1/ack",
         headers=HEADERS,
-        json={"consumer": "health-assistant", "request_id": "req-ack-1"},
+        json={"consumer": "health-assistant", "request_id": request_id},
     )
     second = client.post(
         "/api/v1/openclaw/events/evt-1/ack",
         headers=HEADERS,
-        json={"consumer": "health-assistant", "request_id": "req-ack-2"},
+        json={"consumer": "health-assistant", "request_id": request_id},
     )
 
     assert first.status_code == second.status_code == 200
@@ -231,9 +243,37 @@ def test_event_ack_is_authenticated_audited_and_idempotent(tmp_path):
     assert audit_actions(config).count("event.ack") == 2
 
 
-def test_event_ack_rolls_back_consumed_state_when_audit_insert_fails(tmp_path, monkeypatch):
-    config, _ = make_client(tmp_path)
+def test_event_ack_requires_the_matching_event_today_brief(tmp_path):
+    config, client = make_client(tmp_path)
     seed_event(config)
+
+    missing_report = client.post(
+        "/api/v1/openclaw/events/evt-1/ack",
+        headers=HEADERS,
+        json={"consumer": "health-assistant", "request_id": "event:evt-1"},
+    )
+    write_today_brief(client, config, "event:evt-1")
+    write_today_brief(client, config, "event:evt-other")
+    wrong_request = client.post(
+        "/api/v1/openclaw/events/evt-1/ack",
+        headers=HEADERS,
+        json={"consumer": "health-assistant", "request_id": "event:evt-other"},
+    )
+
+    assert missing_report.status_code == 400
+    assert missing_report.json()["detail"] == "matching Today Brief report is required"
+    assert wrong_request.status_code == 400
+    assert wrong_request.json()["detail"] == "request_id must match event:<event_id>"
+    with sqlite3.connect(config.db_path) as connection:
+        assert connection.execute(
+            "SELECT status, consumed_at FROM event_outbox WHERE id = 'evt-1'"
+        ).fetchone() == ("pending", None)
+
+
+def test_event_ack_rolls_back_consumed_state_when_audit_insert_fails(tmp_path, monkeypatch):
+    config, client = make_client(tmp_path)
+    seed_event(config)
+    write_today_brief(client, config, "event:evt-1")
 
     def fail_audit(*args, **kwargs):
         raise RuntimeError("audit unavailable")
@@ -242,7 +282,7 @@ def test_event_ack_rolls_back_consumed_state_when_audit_insert_fails(tmp_path, m
     repository = OpenClawRepository(config.db_path, config.inbox_dir)
 
     with pytest.raises(RuntimeError, match="audit unavailable"):
-        repository.ack_event("evt-1", "health-assistant", "req-ack")
+        repository.ack_event("evt-1", "health-assistant", "event:evt-1")
 
     with sqlite3.connect(config.db_path) as connection:
         assert connection.execute(

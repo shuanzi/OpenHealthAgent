@@ -77,6 +77,8 @@ node bin/openclaw-health-worker.mjs --webhook
 
 聚合 context 带有稳定 `context_id`。trusted tool wrapper 只从当前 session 中同一 `request_id` 绑定的 context 生成固定 Today Brief 与 `source_context_hash`、`model_profile`、`query_scope`、`used_summary_version`、`data_quality`；模型提交的同名字段会被忽略，server 会再次验证。单日数值 evidence 使用 `latest.date..latest.date`，不会误标为整个 context 窗口的聚合值。
 
+event worker 固定使用 `request_id=event:{event_id}`。health-server 只有在该 request 已写入由 `health-assistant` 生成的 active Today Brief 后，才会在同一事务中 consume event 并写入 ack 审计；错误绑定或缺失报告会 fail closed 并保持 pending。
+
 context/report 状态按 OpenClaw 提供的可信 `sessionKey` 隔离，并在 session 内按同一 `request_id` 绑定；报告成功后清理。缺少匹配 context 的报告调用会 fail closed，并记录 requested/failed audit。
 
 ## 校验

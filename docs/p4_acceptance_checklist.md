@@ -17,14 +17,14 @@
 - [x] `before_tool_call` 在副作用前拒绝 raw export/sample dump、write、delete、share、notify、diagnosis、第三方 health skill、external telemetry、默认 cloud mode 和未知工具，并产生安全提示与 bounded blocked audit；audit transport 失败时仍拒绝。
 - [x] 模型只能调用最小 report schema，不能提交可见正文或 provenance；wrapper 忽略越权字段，server 只接受由当前聚合 context 推导出的固定 Today Brief，语言变体不能绕过。
 - [x] audit API 只接受固定 `health-assistant` 与扁平、allowlisted query/date scope，不允许嵌套 raw-like 健康记录进入 `audit_log`。
-- [x] ack 拒绝空白、非字符串和超长 `request_id`，不把恶意对象写入审计。
+- [x] ack 拒绝空白、非字符串和超长 `request_id`，并强制 `event:{event_id}` 与已写入的 active Today Brief 一一绑定；错误绑定或缺报告时事件保持 pending，且不把恶意对象写入审计。
 - [x] 无效 outbox payload 被标记 failed 并审计，不能占据 limit 窗口饿死后续合法事件。
 - [x] P2 `health.raw.ingested` 只作为 server-side bookkeeping 在 event pull 时以 ID-only 路径原子标记 consumed 并写脱敏审计；它不进入 OpenClaw 返回值或 ack API，合法轻事件 ack 后 sync-status 与 diagnostics backlog 可归零。
 - [x] context 只有构建成功后才记录 success；失败记录 failed，不产生 false-success。
 - [x] insight 与两条 audit 先同事务提交为 source of truth，再原子物化 artifact；artifact 失败的重试可从 DB 重建文件，并发写使用唯一临时文件。
 - [x] ack 消费状态与 `event.ack` audit 同事务提交；audit 失败时 event 保持 pending。
 - [x] 冻结的 `schema_contract_v1.sql` 未被改写，P4 provenance columns 由镜像的 `schema_contract_v2.sql` 显式迁移，当前版本为 v2。
-- [x] 同一 `request_id` 的 report 重试返回原 report；package 在 report 成功、ack 暂时失败后只重试 ack，同批单事件失败不阻塞其他事件。
+- [x] 同一 `request_id` 的 report 重试返回原 report；package 在 report 成功、ack 暂时失败后只重试 ack，已 consumed 且已有匹配报告的 ack 重试保持幂等，同批单事件失败不阻塞其他事件。
 - [x] trusted context 按 `sessionKey` 与 `request_id` 双层隔离并有容量上限；交错 session/request 不串扰，缺少匹配 context 的 report 失败也产生 requested/failed audit。
 
 ## 可执行证据

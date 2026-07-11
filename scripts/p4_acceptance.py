@@ -278,6 +278,27 @@ def test_p4_acceptance(root: Path) -> None:
         json={"consumer": "health-assistant", "request_id": {"health": "payload"}},
     )
     require(invalid_ack.status_code == 400, "object request_id must be rejected")
+    missing_report_ack = client.post(
+        "/api/v1/openclaw/events/%s/ack" % event["event_id"],
+        headers=HEADERS,
+        json={
+            "consumer": "health-assistant",
+            "request_id": "event:%s" % event["event_id"],
+        },
+    )
+    require(
+        missing_report_ack.status_code == 400,
+        "event ack without its matching Today Brief must fail closed",
+    )
+    wrong_request_ack = client.post(
+        "/api/v1/openclaw/events/%s/ack" % event["event_id"],
+        headers=HEADERS,
+        json={"consumer": "health-assistant", "request_id": "event:other-event"},
+    )
+    require(
+        wrong_request_ack.status_code == 400,
+        "event ack with a mismatched request_id must fail closed",
+    )
 
     context_response = client.get(
         "/api/v1/openclaw/context?days=7&scope=summary", headers=HEADERS
