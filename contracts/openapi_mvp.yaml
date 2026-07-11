@@ -277,7 +277,7 @@ components:
         server_status: { type: string }
     OpenClawContext:
       type: object
-      required: [context_id, generated_at, summary_version, period, allowed_scope, data_quality, daily_metrics, recent_workouts, insights]
+      required: [context_id, generated_at, summary_version, period, allowed_scope, data_quality, daily_metrics, personal_baselines, recent_workouts, insights]
       properties:
         context_id: { type: string, pattern: '^sha256:[0-9a-f]{64}$' }
         generated_at: { type: string, format: date-time }
@@ -326,6 +326,31 @@ components:
               workout_duration_min: { type: number, nullable: true }
               workout_energy_kcal: { type: number, nullable: true }
               workout_distance_km: { type: number, nullable: true }
+        personal_baselines:
+          type: array
+          description: 仅由本地日汇总构建的个人聚合 baseline；窗口不包含最新记录日，不表示医学阈值或诊断。
+          items:
+            type: object
+            required: [metric, window, count, mean, data_quality, version]
+            additionalProperties: false
+            properties:
+              metric: { type: string, enum: [steps, sleep_duration_h, workout_count] }
+              window:
+                type: object
+                required: [start_date, end_date]
+                additionalProperties: false
+                properties:
+                  start_date: { type: string, format: date, nullable: true }
+                  end_date: { type: string, format: date, nullable: true }
+              count: { type: integer, minimum: 0 }
+              mean: { type: number, nullable: true }
+              data_quality:
+                type: object
+                required: [missing_days]
+                additionalProperties: false
+                properties:
+                  missing_days: { type: integer, minimum: 0 }
+              version: { type: string }
         recent_workouts:
           type: array
           items:

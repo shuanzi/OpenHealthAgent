@@ -319,6 +319,22 @@ def test_p4_acceptance(root: Path) -> None:
     context = context_response.json()
     require(context.get("allowed_scope") == "summary", "context must stay aggregated")
     require(context.get("summary_version"), "context summary_version missing")
+    personal_baselines = context.get("personal_baselines") or []
+    require(
+        {item.get("metric") for item in personal_baselines}
+        == {"steps", "sleep_duration_h", "workout_count"},
+        "context personal baseline metric scope drift",
+    )
+    for baseline in personal_baselines:
+        require(
+            set(baseline)
+            == {"metric", "window", "count", "mean", "data_quality", "version"},
+            "context personal baseline fields drift",
+        )
+        require(
+            baseline["window"]["end_date"] < context["period"]["end_date"],
+            "personal baseline included the latest day",
+        )
     context_text = json.dumps(context).lower()
     for forbidden in ["external_uuid", "raw_sample_dump", "sample_steps_001"]:
         require(forbidden not in context_text, "context leaked %s" % forbidden)
@@ -334,6 +350,17 @@ def test_p4_acceptance(root: Path) -> None:
     report = package_result["report"]
     ack = package_result["ack"]
     post_package_audits(client, package_result["audits"])
+    require(
+        report["source_context_hash"] == context["context_id"],
+        "personal baseline context provenance drift",
+    )
+    require(
+        report["explanation"]
+        == "个人 baseline 数据不足，因此暂不进行当前值对比；"
+        "这是一份基于可用聚合数据的非诊断性低置信度说明。",
+        "insufficient personal baseline copy drift",
+    )
+    require(report["confidence"] == "low", "insufficient baseline confidence drift")
 
     evidence_date = context["daily_metrics"][-1]["date"]
     for item in report["evidence"]:

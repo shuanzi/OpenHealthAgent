@@ -77,7 +77,7 @@ node bin/openclaw-health-worker.mjs --webhook
 
 处理顺序固定为：轻事件校验 → 拉取聚合 context → 生成 Today Brief → 写受控 report → ack。前序失败不会 ack。若 report 已成功而 ack 暂时失败，进程内阶段状态会在下一次看到同一 event 时只重试 ack，不会因 context 后续变化重写 report；同一批中一个 event 失败也不会阻塞后续 event。
 
-聚合 context 带有稳定 `context_id`。trusted tool wrapper 只从当前 session 中同一 `request_id` 绑定的 context 生成固定 Today Brief 与 `source_context_hash`、`model_profile`、`query_scope`、`used_summary_version`、`data_quality`；模型提交的同名字段会被忽略，server 会再次验证。server 接受报告且 success audit 完成后，wrapper 才把 artifact 交给 output gate。单日数值 evidence 使用 `latest.date..latest.date`，不会误标为整个 context 窗口的聚合值。
+聚合 context 带有稳定 `context_id`，并提供仅含 `steps`、`sleep_duration_h`、`workout_count` 的个人聚合 baseline；baseline window 排除 latest day。trusted tool wrapper 只从当前 session 中同一 `request_id` 绑定的 context 生成固定 Today Brief 与 `source_context_hash`、`model_profile`、`query_scope`、`used_summary_version`、`data_quality`；模型提交的同名字段会被忽略，server 会再次验证。server 接受报告且 success audit 完成后，wrapper 才把 artifact 交给 output gate。当前值和 baseline evidence 分别标注各自日期范围；baseline 样本不足时固定输出非诊断低置信度说明。
 
 event worker 固定使用 `request_id=event:{event_id}`。health-server 只有在该 request 已写入由 `health-assistant` 生成的 active Today Brief 后，才会在同一事务中 consume event 并写入 ack 审计；错误绑定或缺失报告会 fail closed 并保持 pending。
 

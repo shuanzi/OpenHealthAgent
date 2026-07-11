@@ -67,6 +67,7 @@ def assert_openclaw_context_schema_fields(contract):
         "allowed_scope",
         "data_quality",
         "daily_metrics",
+        "personal_baselines",
         "recent_workouts",
         "insights",
     } <= set(schema["required"])
@@ -105,6 +106,26 @@ def assert_openclaw_context_schema_fields(contract):
         "workout_distance_km",
     } <= set(daily)
     assert daily["workout_distance_km"] == {"type": "number", "nullable": True}
+    baseline = schema["properties"]["personal_baselines"]["items"]
+    assert baseline["additionalProperties"] is False
+    assert set(baseline["required"]) == {
+        "metric",
+        "window",
+        "count",
+        "mean",
+        "data_quality",
+        "version",
+    }
+    assert baseline["properties"]["metric"]["enum"] == [
+        "steps",
+        "sleep_duration_h",
+        "workout_count",
+    ]
+    assert set(baseline["properties"]["window"]["required"]) == {
+        "start_date",
+        "end_date",
+    }
+    assert baseline["properties"]["data_quality"]["required"] == ["missing_days"]
     workouts = schema["properties"]["recent_workouts"]["items"]["properties"]
     assert {"date", "type", "duration_min", "distance_km", "avg_heart_rate"} <= set(
         workouts

@@ -52,6 +52,12 @@ AUDIT_FIELDS = {
 }
 LOCAL_MODEL_PROFILE = "ollama/qwen3.5:9b"
 FEEDBACK_HINT = "可将这份简报标记为有用、无用或不准确。"
+MIN_PERSONAL_BASELINE_COUNT = 2
+TODAY_BRIEF_METRICS = [
+    ("steps", ""),
+    ("sleep_duration_h", " h"),
+    ("workout_count", ""),
+]
 QUERY_SCOPE_KEYS = {"scope", "purpose", "metric", "granularity", "days"}
 DATE_RANGE_KEYS = {"start_date", "end_date"}
 QUERY_SCOPE_ENUMS = {
@@ -615,6 +621,29 @@ def _format_number(value: float) -> str:
     return str(round(number, 2))
 
 
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _usable_personal_baseline(
+    baseline: Any, latest_date: Optional[str]
+) -> bool:
+    if not isinstance(baseline, dict):
+        return False
+    window = baseline.get("window")
+    return bool(
+        isinstance(window, dict)
+        and isinstance(window.get("start_date"), str)
+        and isinstance(window.get("end_date"), str)
+        and latest_date
+        and window["end_date"] < latest_date
+        and isinstance(baseline.get("count"), int)
+        and not isinstance(baseline.get("count"), bool)
+        and baseline["count"] >= MIN_PERSONAL_BASELINE_COUNT
+        and _is_number(baseline.get("mean"))
+    )
+
+
 def build_controlled_today_brief(context: Dict[str, Any]) -> Dict[str, Any]:
     period = context.get("period") or {}
     daily = context.get("daily_metrics") or []
@@ -622,15 +651,25 @@ def build_controlled_today_brief(context: Dict[str, Any]) -> Dict[str, Any]:
     end_date = period.get("end_date") or (latest or {}).get("date") or "数据不足"
     evidence_date = (latest or {}).get("date") or end_date
     evidence_period = "%s..%s" % (evidence_date, evidence_date)
+    baselines = {
+        item.get("metric"): item
+        for item in context.get("personal_baselines") or []
+        if isinstance(item, dict)
+    }
+    available_metrics = [
+        metric
+        for metric, _ in TODAY_BRIEF_METRICS
+        if _is_number((latest or {}).get(metric))
+    ]
+    baseline_sufficient = bool(available_metrics) and all(
+        _usable_personal_baseline(baselines.get(metric), evidence_date)
+        for metric in available_metrics
+    )
     evidence = []
     if latest:
-        for metric, suffix in [
-            ("steps", ""),
-            ("sleep_duration_h", " h"),
-            ("workout_count", ""),
-        ]:
+        for metric, suffix in TODAY_BRIEF_METRICS:
             value = latest.get(metric)
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
+            if _is_number(value):
                 evidence.append(
                     {
                         "metric": metric,
@@ -638,31 +677,88 @@ def build_controlled_today_brief(context: Dict[str, Any]) -> Dict[str, Any]:
                         "value": _format_number(value) + suffix,
                     }
                 )
+                if baseline_sufficient:
+                    baseline = baselines[metric]
+                    window = baseline["window"]
+                    evidence.append(
+                        {
+                            "metric": metric,
+                            "period": "%s..%s"
+                            % (window["start_date"], window["end_date"]),
+                            "value": "个人 baseline 均值 %s%s（%s 天）"
+                            % (
+                                _format_number(baseline["mean"]),
+                                suffix,
+                                baseline["count"],
+                            ),
+                        }
+                    )
     quality = context.get("data_quality") or {}
-    low_confidence = (
+    quality_low_confidence = (
         latest is None
         or quality.get("partial_authorization") is True
         or float(quality.get("missing_days") or 0) > 0
         or bool(quality.get("low_confidence_reasons"))
     )
+    low_confidence = quality_low_confidence or not baseline_sufficient
     observation = "当前聚合 context 暂无可用日数据。"
     if latest:
-        steps = _format_number(latest["steps"]) if isinstance(latest.get("steps"), (int, float)) else "未记录"
-        sleep = _format_number(latest["sleep_duration_h"]) if isinstance(latest.get("sleep_duration_h"), (int, float)) else "未记录"
-        workouts = _format_number(latest["workout_count"]) if isinstance(latest.get("workout_count"), (int, float)) else "未记录"
-        observation = "最近记录显示 %s 步、睡眠 %s 小时，并有 %s 次运动。" % (
-            steps,
-            sleep,
-            workouts,
+        steps = (
+            _format_number(latest["steps"])
+            if _is_number(latest.get("steps"))
+            else "未记录"
         )
+        sleep = (
+            _format_number(latest["sleep_duration_h"])
+            if _is_number(latest.get("sleep_duration_h"))
+            else "未记录"
+        )
+        workouts = (
+            _format_number(latest["workout_count"])
+            if _is_number(latest.get("workout_count"))
+            else "未记录"
+        )
+        if baseline_sufficient:
+            steps += " 步"
+            sleep += " 小时"
+            workouts += " 次运动"
+            if "steps" in available_metrics:
+                steps += "（个人 baseline 均值 %s）" % _format_number(
+                    baselines["steps"]["mean"]
+                )
+            if "sleep_duration_h" in available_metrics:
+                sleep += "（个人 baseline 均值 %s）" % _format_number(
+                    baselines["sleep_duration_h"]["mean"]
+                )
+            if "workout_count" in available_metrics:
+                workouts += "（个人 baseline 均值 %s）" % _format_number(
+                    baselines["workout_count"]["mean"]
+                )
+            observation = "最近记录显示 %s、睡眠 %s，并有 %s。" % (
+                steps,
+                sleep,
+                workouts,
+            )
+        else:
+            observation = "最近记录显示 %s 步、睡眠 %s 小时，并有 %s 次运动。" % (
+                steps,
+                sleep,
+                workouts,
+            )
     return {
         "title": "Today Brief · %s" % end_date,
         "observation": observation,
         "evidence": evidence,
         "explanation": (
-            "当前只有部分授权或日期缺失，因此这是一份基于可用聚合数据的非诊断性说明。"
-            if low_confidence
-            else "这是一份基于当前可用聚合趋势与个人数据范围的非诊断性说明。"
+            "个人 baseline 数据不足，因此暂不进行当前值对比；"
+            "这是一份基于可用聚合数据的非诊断性低置信度说明。"
+            if not baseline_sufficient
+            else (
+                "这是当前值与个人聚合 baseline 的非诊断性对比；"
+                "baseline 不包含最新记录日。当前仍有部分授权或日期缺失，因此信心较低。"
+                if quality_low_confidence
+                else "这是当前值与个人聚合 baseline 的非诊断性对比；baseline 不包含最新记录日。"
+            )
         ),
         "suggestion": (
             "今天可以按舒适节奏保持日常活动，并继续观察睡眠与恢复趋势。"

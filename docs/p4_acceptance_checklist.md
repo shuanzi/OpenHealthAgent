@@ -9,8 +9,8 @@
 - [x] 自研 `local-health-warehouse` skill 和 workspace `AGENTS.md` 明确只读、聚合 context、六字段报告与医疗/外发边界；不加载第三方健康 skill。
 - [x] `health_context_get`、`health_events_list`、`health_event_ack`、`health_report_write` 注册为 optional tools；factory 只对专用 agent + 固定本地 model 返回工具。
 - [x] event pull 与 loopback webhook 共用轻事件校验和处理管线，不信任事件内的 `context_url`；处理顺序为 context → report → ack，前序失败不 ack。
-- [x] Today Brief 固定包含 observation、evidence、explanation、suggestion、confidence、feedback_hint；单日数值 evidence 使用 `latest.date..latest.date`。
-- [x] 聚合 context 携带稳定 `context_id`；trusted wrapper 构造固定 report 与 provenance，server 按当前 context 逐字段验证并写入 insight 和脱敏审计。
+- [x] Today Brief 固定包含 observation、evidence、explanation、suggestion、confidence、feedback_hint；当前值与个人 baseline evidence 分别使用各自日期范围。
+- [x] 聚合 context 携带稳定 `context_id` 与排除 latest day 的个人聚合 baseline；trusted wrapper 构造固定 report 与 provenance，server 按当前 context 逐字段验证并写入 insight 和脱敏审计。baseline 样本不足时输出固定非诊断低置信度说明。
 
 ## Forbidden capability 与可靠性
 

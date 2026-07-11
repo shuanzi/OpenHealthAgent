@@ -28,6 +28,47 @@
       "workout_distance_km": 6.2
     }
   ],
+  "personal_baselines": [
+    {
+      "metric": "steps",
+      "window": {
+        "start_date": "2026-06-16",
+        "end_date": "2026-06-21"
+      },
+      "count": 0,
+      "mean": null,
+      "data_quality": {
+        "missing_days": 6
+      },
+      "version": "p3_summary_v1"
+    },
+    {
+      "metric": "sleep_duration_h",
+      "window": {
+        "start_date": "2026-06-16",
+        "end_date": "2026-06-21"
+      },
+      "count": 0,
+      "mean": null,
+      "data_quality": {
+        "missing_days": 6
+      },
+      "version": "p3_summary_v1"
+    },
+    {
+      "metric": "workout_count",
+      "window": {
+        "start_date": "2026-06-16",
+        "end_date": "2026-06-21"
+      },
+      "count": 0,
+      "mean": null,
+      "data_quality": {
+        "missing_days": 6
+      },
+      "version": "p3_summary_v1"
+    }
+  ],
   "recent_workouts": [
     {
       "date": "2026-06-22",
