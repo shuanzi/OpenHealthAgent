@@ -43,6 +43,6 @@
 - OpenClaw 部署固定使用隔离 profile `openhealthagent`，`plugins.allow` 只包含 `openclaw-health`，且 tool factory 要求 Ollama `baseUrl` 为 loopback；不与承载第三方 plugin 的默认 Gateway 合并。
 - `scripts/p4_acceptance.py` 的 mock plugin host 负责可重复的 package-to-server 字段与失败语义验证；它会调用真实 registration factory 和 `before_tool_call` hook，但不冒充 live OpenClaw Gateway。
 - `npm run test:openclaw-runtime` 固定以 OpenClaw `2026.6.11` 在临时 HOME 执行 link install 与 runtime inspect，证明 native entry、optional tools 和 typed hook 可被该版本加载；它不证明用户机器已安装专用 agent、本地模型或 workspace prompt。
-- report 以 DB 中的 insight 与两条 audit 为可重建 source of truth，提交后再原子物化 Inbox artifact；artifact 失败时保留 DB 记录并由重试重建文件，DB commit 失败时不会开始物化。并发写使用唯一临时文件；完全相同 `request_id` 重试返回原报告，跨 worker 重启的 event-bound 重试只有在 DB 中同时存在真实 event 与对应 report 时才恢复原 artifact，普通冲突仍返回 409。
+- report 以 DB 中的 insight 与两条 audit 为可重建 source of truth，提交后再原子物化 Inbox artifact；artifact 失败时保留 DB 记录并由重试重建文件，DB commit 失败时不会开始物化。并发写使用唯一临时文件；新/完全相同 `request_id` 返回 `written`。跨 worker 重启的 event-bound mismatched 重试只有在 DB 中同时存在真实 event 与对应 report 时才以 `already_written` 恢复原 artifact并继续 ack；wrapper 不把新 context 正文注册给 output gate，普通冲突仍返回 409。
 - worker 进程内 ack-only progress 默认限制为 5 分钟 / 128 条；状态过期或进程重启后，稳定 event request id 由 health-server DB 恢复，不依赖无限增长的内存 Map。
 - P4 不修改冻结的 `schema_contract_v1.sql`；insight provenance 字段通过 `schema_contract_v2.sql` 的显式迁移合同加入，当前 schema version 为 `schema_contract_v2`。

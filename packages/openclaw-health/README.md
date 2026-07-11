@@ -75,7 +75,7 @@ node bin/openclaw-health-worker.mjs --poll
 node bin/openclaw-health-worker.mjs --webhook
 ```
 
-处理顺序固定为：轻事件校验 → 拉取聚合 context → 生成 Today Brief → 写受控 report → ack。前序失败不会 ack。pull 会原子 claim event 并设置 60 秒 visibility lease；语义为 at-least-once，因此可能重复投递。consumer 固定使用 `request_id=event:{event_id}`：短期 ack 失败优先使用有 5 分钟 / 128 条上限的进程内状态只重试 ack；进程重启或状态淘汰后，由 health-server 根据 DB 中真实 event 与既存 report 恢复原 artifact，再继续 ack，不会覆盖原 insight/audit。同一批中一个 event 失败也不会阻塞后续 event。
+处理顺序固定为：轻事件校验 → 拉取聚合 context → 生成 Today Brief → 写受控 report → ack。前序失败不会 ack。pull 会原子 claim event 并设置 60 秒 visibility lease；语义为 at-least-once，因此可能重复投递。consumer 固定使用 `request_id=event:{event_id}`：短期 ack 失败优先使用有 5 分钟 / 128 条上限的进程内状态只重试 ack；进程重启或状态淘汰后，由 health-server 根据 DB 中真实 event 与既存 report 恢复原 artifact，并返回 `already_written` 供 pipeline 继续 ack。wrapper 只对 `written` 注册用户可见 output artifact；`already_written` 不注册或重复发布基于新 context 构造的正文，也不会覆盖原 insight/audit。同一批中一个 event 失败不阻塞后续 event。
 
 聚合 context 带有稳定 `context_id`，并提供仅含 `steps`、`sleep_duration_h`、`workout_count` 的个人聚合 baseline；baseline window 排除 latest day。trusted tool wrapper 只从当前 session 中同一 `request_id` 绑定的 context 生成固定 Today Brief 与 `source_context_hash`、`model_profile`、`query_scope`、`used_summary_version`、`data_quality`；模型提交的同名字段会被忽略，server 会再次验证。server 接受报告且 success audit 完成后，wrapper 才把 artifact 交给 output gate。当前值和 baseline evidence 分别标注各自日期范围；baseline 样本不足时固定输出非诊断低置信度说明。
 

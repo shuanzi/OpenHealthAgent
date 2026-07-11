@@ -6,7 +6,7 @@ import sqlite3
 import uuid
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .audit import AuditRepository
 from .database import connect, utc_now_iso
@@ -378,7 +378,7 @@ class OpenClawRepository:
         with connect(self.db_path) as connection:
             existing = _load_report_artifact(connection, report_id)
             if existing is not None:
-                artifact = _resolve_existing_report(
+                artifact, report_status = _resolve_existing_report(
                     connection,
                     text_fields["request_id"],
                     report_id,
@@ -387,8 +387,9 @@ class OpenClawRepository:
                 )
         if existing is not None:
             self._materialize_report(artifact)
-            return {"report_id": report_id, "status": "written"}
+            return {"report_id": report_id, "status": report_status}
 
+        report_status = "written"
         with connect(self.db_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
             existing = _load_report_artifact(connection, report_id)
@@ -455,7 +456,7 @@ class OpenClawRepository:
                     metadata=audit_metadata,
                 )
             else:
-                artifact = _resolve_existing_report(
+                artifact, report_status = _resolve_existing_report(
                     connection,
                     text_fields["request_id"],
                     report_id,
@@ -463,7 +464,7 @@ class OpenClawRepository:
                     artifact,
                 )
         self._materialize_report(artifact)
-        return {"report_id": report_id, "status": "written"}
+        return {"report_id": report_id, "status": report_status}
 
     def _materialize_report(self, artifact: Dict[str, Any]) -> None:
         report_dir = self.inbox_dir / "openclaw"
@@ -863,7 +864,8 @@ def _resolve_existing_report(
     report_id: str,
     existing: Dict[str, Any],
     submitted: Dict[str, Any],
-) -> Dict[str, Any]:
+) -> Tuple[Dict[str, Any], str]:
+    status = "written"
     try:
         _require_matching_report_artifact(existing, submitted)
     except OpenClawConflictError:
@@ -871,7 +873,8 @@ def _resolve_existing_report(
             connection, request_id=request_id, report_id=report_id
         ):
             raise
-    return existing
+        status = "already_written"
+    return existing, status
 
 
 def _is_event_report_recovery(

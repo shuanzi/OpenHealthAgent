@@ -83,11 +83,16 @@ export function createHealthTools(client, { onValidatedReport } = {}) {
             data_quality: context.data_quality || {},
             context_id: context.context_id,
           };
-          return client.reportWrite(artifact);
+          return client.reportWrite(artifact).then((response) => {
+            if (!["written", "already_written"].includes(response?.status)) {
+              throw new Error("health-server returned an invalid report status");
+            }
+            return response;
+          });
         },
       );
       contexts.delete(requestId);
-      if (typeof onValidatedReport === "function") {
+      if (result.status === "written" && typeof onValidatedReport === "function") {
         await onValidatedReport({
           ...artifact,
           report_id: result?.report_id,

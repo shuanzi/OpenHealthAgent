@@ -18,3 +18,4 @@
 - 终审收紧 P4 信任边界：加入稳定 `context_id` 与受控 Today Brief 双端验证，拒绝模型伪造正文/provenance；限制 audit scope 与 agent id；ack 与 audit 同事务；artifact 改为 DB source of truth 可重建；新增 `schema_contract_v2`；OpenClaw 改用隔离 profile、loopback Ollama 与唯一 plugin allowlist。
 - 补齐 OpenClaw 并发隔离：按可信 `sessionKey` 和 `request_id` 绑定 context/report，成功后清理 bounded state；缺失 context 的 report 前置失败也写 requested/failed audit。
 - 最终审查修复 P4 crash consistency 与重投恢复：SQLite commit 后才物化 artifact，commit 失败不发布文件；event-bound report 可基于真实 DB event/report 跨 worker 重启恢复，普通冲突与 unsafe retry 继续 fail closed；补齐 OpenAPI success schema、fixture stable hash、event progress TTL/capacity 与 mirror/runtime 文档证据。
+- 收紧跨重启输出一致性：server 以 `already_written` 区分 event recovery，wrapper 仅对 `written` 注册 output artifact，并对缺失/未知 report status fail closed，避免恢复 DB/Inbox A 时向用户发布新 context 构造的 B。

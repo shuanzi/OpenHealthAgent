@@ -107,7 +107,7 @@ test("mock plugin host exposes optional tools only to the local health-assistant
     contextGet: async () => ({}),
     eventsList: async () => ({ events: [] }),
     eventAck: async () => ({ status: "acked" }),
-    reportWrite: async () => ({ report_id: "r1" }),
+    reportWrite: async () => ({ report_id: "r1", status: "written" }),
   };
   const { tools } = await registerWithMockHost(client);
 
@@ -135,7 +135,7 @@ test("plugin tool state is isolated by trusted sessionKey", async () => {
   const client = {
     audit: async () => ({ status: "accepted" }),
     contextGet: async () => contexts.shift(),
-    reportWrite: async (report) => { reports.push(report); return { report_id: "r1" }; },
+    reportWrite: async (report) => { reports.push(report); return { report_id: "r1", status: "written" }; },
   };
   const { tools } = await registerWithMockHost(client);
   const factory = (name) => tools.find(({ options }) => options.name === name).factory;
@@ -296,6 +296,97 @@ test("reply_payload_sending replaces model text with the validated Today Brief a
         user_visible_action === true,
     ),
   );
+});
+
+
+test("already_written event recovery never registers the new artifact for output", async () => {
+  const client = {
+    audit: async () => ({ status: "accepted" }),
+    contextGet: async () => ({
+      context_id: "sha256:restart-context-b",
+      summary_version: "p3_summary_v1",
+      period: { days: 7, start_date: "2026-06-16", end_date: "2026-06-22" },
+      data_quality: {},
+      daily_metrics: [{ date: "2026-06-22", steps: 9000 }],
+    }),
+    reportWrite: async () => ({
+      report_id: "report-recovered-a",
+      status: "already_written",
+    }),
+  };
+  const { hooks, tools } = await registerWithMockHost(client);
+  const beforeToolCall = hooks.find(({ name }) => name === "before_tool_call");
+  const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
+  const runtime = { ...LOCAL_RUNTIME, sessionKey: "session-restart-recovery" };
+  const registered = (name) => tools.find(({ options }) => options.name === name).factory(runtime);
+  const requestId = "event:evt-restart-recovery";
+  await registered("health_context_get").execute("context", {
+    request_id: requestId,
+    days: 7,
+  });
+  await beforeToolCall.handler(
+    {
+      toolName: "health_report_write",
+      params: { request_id: requestId, report_type: "today_brief" },
+    },
+    {
+      agentId: "health-assistant",
+      sessionKey: runtime.sessionKey,
+      runId: "run-restart-recovery",
+    },
+  );
+
+  const reportResult = await registered("health_report_write").execute("report", {
+    request_id: requestId,
+    report_type: "today_brief",
+  });
+  const output = await outputGate.handler(
+    {
+      kind: "final",
+      payload: { text: "untrusted context B" },
+      sessionKey: runtime.sessionKey,
+      runId: "run-restart-recovery",
+    },
+    { sessionKey: runtime.sessionKey, runId: "run-restart-recovery" },
+  );
+
+  assert.match(reportResult.content[0].text, /already_written/);
+  assert.deepEqual(output, { cancel: true });
+});
+
+
+test("report tool fails closed on missing or unknown server status", async (t) => {
+  for (const status of [undefined, "unexpected"]) {
+    await t.test(String(status), async () => {
+      const audits = [];
+      const tools = createHealthTools({
+        audit: async (record) => { audits.push(record); return { status: "accepted" }; },
+        contextGet: async () => ({
+          context_id: "sha256:status-validation",
+          summary_version: "p3_summary_v1",
+          period: { days: 7, start_date: "2026-06-16", end_date: "2026-06-22" },
+          data_quality: {},
+          daily_metrics: [],
+        }),
+        reportWrite: async () => ({ report_id: "report-status", ...(status ? { status } : {}) }),
+      });
+      await tools.health_context_get({ request_id: `request-status-${status}` });
+
+      await assert.rejects(
+        tools.health_report_write({
+          request_id: `request-status-${status}`,
+          report_type: "today_brief",
+        }),
+        /report status/,
+      );
+      assert.deepEqual(
+        audits
+          .filter(({ tool_name }) => tool_name === "health_report_write")
+          .map(({ status: auditStatus }) => auditStatus),
+        ["requested", "failed"],
+      );
+    });
+  }
 });
 
 
@@ -1070,7 +1161,7 @@ test("each registered tool records requested and success audit around its operat
     contextGet: async () => { calls.push("op:context"); return { context_id: "sha256:test", summary_version: "v1", period: { days: 7, start_date: "2026-06-16", end_date: "2026-06-22" }, data_quality: {}, daily_metrics: [] }; },
     eventsList: async () => { calls.push("op:events"); return { events: [] }; },
     eventAck: async () => { calls.push("op:ack"); return { status: "acked" }; },
-    reportWrite: async () => { calls.push("op:report"); return { report_id: "r1" }; },
+    reportWrite: async () => { calls.push("op:report"); return { report_id: "r1", status: "written" }; },
   };
   const tools = createHealthTools(client);
   await tools.health_context_get({ request_id: "req-1" });
@@ -1093,7 +1184,7 @@ test("report tool audit uses data_range as the audited date_range", async () => 
   const tools = createHealthTools({
     audit: async (record) => { audits.push(record); return { status: "accepted" }; },
     contextGet: async () => ({ context_id: "sha256:test", summary_version: "v1", period: { days: 7, start_date: "2026-06-16", end_date: "2026-06-22" }, data_quality: {}, daily_metrics: [] }),
-    reportWrite: async (report) => { written = report; return { report_id: "r1" }; },
+    reportWrite: async (report) => { written = report; return { report_id: "r1", status: "written" }; },
   });
   await tools.health_context_get({ request_id: "req-range", days: 7 });
   await tools.health_report_write({
@@ -1129,7 +1220,7 @@ test("report tool requires trusted context and ignores model-authored report fie
         { metric: "steps", window: { start_date: "2026-06-19", end_date: "2026-06-20" }, count: 2, mean: 7000, data_quality: { missing_days: 0 }, version: "p3_summary_v1" },
       ],
     }),
-    reportWrite: async (report) => { written = report; return { report_id: "r1" }; },
+    reportWrite: async (report) => { written = report; return { report_id: "r1", status: "written" }; },
   };
   const tools = createHealthTools(client);
 
@@ -1166,7 +1257,7 @@ test("report context is isolated by request_id under interleaved calls", async (
       data_quality: {},
       daily_metrics: [],
     }),
-    reportWrite: async (report) => { reports.push(report); return { report_id: report.request_id }; },
+    reportWrite: async (report) => { reports.push(report); return { report_id: report.request_id, status: "written" }; },
   };
   const tools = createHealthTools(client);
 

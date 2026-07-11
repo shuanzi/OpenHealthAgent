@@ -174,7 +174,7 @@ def assert_openclaw_p4_runtime_contract(contract):
     assert report_schema["additionalProperties"] is False
     assert report_schema["properties"]["status"] == {
         "type": "string",
-        "enum": ["written"],
+        "enum": ["written", "already_written"],
     }
 
     schemas = contract["components"]["schemas"]
