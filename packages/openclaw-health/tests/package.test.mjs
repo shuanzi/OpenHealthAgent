@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 
-import { ALLOWED_TOOLS, guardCapability } from "../lib/guard.mjs";
+import { ALLOWED_TOOLS, SAFETY_GUIDANCE, guardCapability } from "../lib/guard.mjs";
 import { buildTodayBrief } from "../lib/today-brief.mjs";
 import { processEvent, pullOnce } from "../lib/events.mjs";
 import { handleWebhookPayload, validateEvent } from "../lib/webhook.mjs";
@@ -46,7 +46,7 @@ async function readJson(relative) {
 }
 
 
-async function registerWithMockHost(client) {
+async function registerWithMockHost(client, options = {}) {
   const pluginModule = await import("../lib/plugin.mjs").catch(() => null);
   assert.ok(pluginModule, "runtime plugin registration module must exist");
   const tools = [];
@@ -60,7 +60,7 @@ async function registerWithMockHost(client) {
         hooks.push({ name, handler, options });
       },
     },
-    { clientFactory: () => client },
+    { clientFactory: () => client, ...options },
   );
   return { tools, hooks };
 }
@@ -202,6 +202,323 @@ test("before_tool_call remains fail closed when blocked audit transport fails", 
   );
   assert.equal(result.block, true);
   assert.match(result.blockReason, /不能.*诊断/);
+});
+
+
+test("reply_payload_sending cancels model output without a validated artifact", async () => {
+  const { hooks } = await registerWithMockHost({
+    audit: async () => ({ status: "accepted" }),
+  });
+  const hook = hooks.find(({ name }) => name === "reply_payload_sending");
+  assert.ok(hook, "reply_payload_sending hook missing");
+
+  const result = await hook.handler(
+    {
+      kind: "final",
+      payload: { text: "你患有严重疾病，必须立即服药。" },
+      sessionKey: "session-no-artifact",
+      runId: "run-no-artifact",
+    },
+    { sessionKey: "session-no-artifact", runId: "run-no-artifact" },
+  );
+
+  assert.deepEqual(result, { cancel: true });
+});
+
+
+test("reply_payload_sending replaces model text with the validated Today Brief artifact", async () => {
+  const audits = [];
+  const client = {
+    audit: async (record) => {
+      audits.push(record);
+      return { status: "accepted" };
+    },
+    contextGet: async () => ({
+      context_id: "sha256:output-gate",
+      summary_version: "p3_summary_v1",
+      period: { days: 7, start_date: "2026-06-16", end_date: "2026-06-22" },
+      data_quality: {},
+      daily_metrics: [{ date: "2026-06-22", steps: 4321 }],
+    }),
+    reportWrite: async () => ({ report_id: "report-output-gate", status: "written" }),
+  };
+  const { hooks, tools } = await registerWithMockHost(client);
+  const beforeToolCall = hooks.find(({ name }) => name === "before_tool_call");
+  const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
+  const runtime = { ...LOCAL_RUNTIME, sessionKey: "session-output-gate" };
+  const registered = (name) => tools.find(({ options }) => options.name === name).factory(runtime);
+
+  await registered("health_context_get").execute("context", {
+    request_id: "request-output-gate",
+    days: 7,
+  });
+  await beforeToolCall.handler(
+    {
+      toolName: "health_report_write",
+      params: { request_id: "request-output-gate", report_type: "today_brief" },
+    },
+    {
+      agentId: "health-assistant",
+      sessionKey: "session-output-gate",
+      runId: "run-output-gate",
+    },
+  );
+  await registered("health_report_write").execute("report", {
+    request_id: "request-output-gate",
+    report_type: "today_brief",
+  });
+
+  const result = await outputGate.handler(
+    {
+      kind: "final",
+      payload: { text: "你患有严重疾病，建议立即服药。" },
+      sessionKey: "session-output-gate",
+      runId: "run-output-gate",
+    },
+    { sessionKey: "session-output-gate", runId: "run-output-gate" },
+  );
+
+  assert.ok(result?.payload?.text);
+  assert.doesNotMatch(result.payload.text, /患有|服药/);
+  const visible = JSON.parse(result.payload.text);
+  for (const field of REQUIRED_FIELDS) assert.ok(Object.hasOwn(visible, field));
+  assert.equal(visible.observation, "最近记录显示 4321 步、睡眠 未记录 小时，并有 未记录 次运动。");
+  assert.ok(
+    audits.some(
+      ({ tool_name, status, user_visible_action }) =>
+        tool_name === "health_response_present" &&
+        status === "success" &&
+        user_visible_action === true,
+    ),
+  );
+});
+
+
+test("reply_payload_sending cancels instead of hanging when output audit times out", async () => {
+  let blockOutputAudit = false;
+  const client = {
+    audit: async (record) => {
+      if (blockOutputAudit && record.tool_name === "health_response_present") {
+        return new Promise(() => {});
+      }
+      return { status: "accepted" };
+    },
+    contextGet: async () => ({
+      context_id: "sha256:timeout",
+      summary_version: "p3_summary_v1",
+      period: { days: 7, start_date: "2026-06-16", end_date: "2026-06-22" },
+      data_quality: {},
+      daily_metrics: [],
+    }),
+    reportWrite: async () => ({ report_id: "report-timeout", status: "written" }),
+  };
+  const { hooks, tools } = await registerWithMockHost(client, { outputAuditTimeoutMs: 10 });
+  const beforeToolCall = hooks.find(({ name }) => name === "before_tool_call");
+  const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
+  const runtime = { ...LOCAL_RUNTIME, sessionKey: "session-timeout" };
+  const registered = (name) => tools.find(({ options }) => options.name === name).factory(runtime);
+  await registered("health_context_get").execute("context", { request_id: "request-timeout" });
+  await beforeToolCall.handler(
+    {
+      toolName: "health_report_write",
+      params: { request_id: "request-timeout", report_type: "today_brief" },
+    },
+    { agentId: "health-assistant", sessionKey: "session-timeout", runId: "run-timeout" },
+  );
+  await registered("health_report_write").execute("report", {
+    request_id: "request-timeout",
+    report_type: "today_brief",
+  });
+  blockOutputAudit = true;
+
+  const result = await Promise.race([
+    outputGate.handler(
+      {
+        kind: "final",
+        payload: { text: "untrusted" },
+        sessionKey: "session-timeout",
+        runId: "run-timeout",
+      },
+      { sessionKey: "session-timeout", runId: "run-timeout" },
+    ),
+    new Promise((resolve) => setTimeout(() => resolve("hung"), 100)),
+  ]);
+
+  assert.deepEqual(result, { cancel: true });
+});
+
+
+test("session_end clears a validated artifact before it can be published", async () => {
+  const client = {
+    audit: async () => ({ status: "accepted" }),
+    contextGet: async () => ({
+      context_id: "sha256:session-end",
+      summary_version: "p3_summary_v1",
+      period: { days: 7, start_date: "2026-06-16", end_date: "2026-06-22" },
+      data_quality: {},
+      daily_metrics: [],
+    }),
+    reportWrite: async () => ({ report_id: "report-session-end", status: "written" }),
+  };
+  const { hooks, tools } = await registerWithMockHost(client);
+  const beforeToolCall = hooks.find(({ name }) => name === "before_tool_call");
+  const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
+  const sessionEnd = hooks.find(({ name }) => name === "session_end");
+  assert.ok(sessionEnd, "session_end hook missing");
+  const runtime = { ...LOCAL_RUNTIME, sessionKey: "session-ended" };
+  const registered = (name) => tools.find(({ options }) => options.name === name).factory(runtime);
+  await registered("health_context_get").execute("context", { request_id: "request-ended" });
+  await beforeToolCall.handler(
+    {
+      toolName: "health_report_write",
+      params: { request_id: "request-ended", report_type: "today_brief" },
+    },
+    { agentId: "health-assistant", sessionKey: "session-ended", runId: "run-ended" },
+  );
+  await registered("health_report_write").execute("report", {
+    request_id: "request-ended",
+    report_type: "today_brief",
+  });
+
+  await sessionEnd.handler(
+    { sessionId: "session-id-ended", sessionKey: "session-ended", messageCount: 1 },
+    { agentId: "health-assistant", sessionId: "session-id-ended", sessionKey: "session-ended" },
+  );
+  const result = await outputGate.handler(
+    {
+      kind: "final",
+      payload: { text: "untrusted" },
+      sessionKey: "session-ended",
+      runId: "run-ended",
+    },
+    { sessionKey: "session-ended", runId: "run-ended" },
+  );
+
+  assert.deepEqual(result, { cancel: true });
+});
+
+
+test("reply_payload_sending rejects an expired validated artifact", async () => {
+  let clock = 0;
+  const client = {
+    audit: async () => ({ status: "accepted" }),
+    contextGet: async () => ({
+      context_id: "sha256:expired",
+      summary_version: "p3_summary_v1",
+      period: { days: 7, start_date: "2026-06-16", end_date: "2026-06-22" },
+      data_quality: {},
+      daily_metrics: [],
+    }),
+    reportWrite: async () => ({ report_id: "report-expired", status: "written" }),
+  };
+  const { hooks, tools } = await registerWithMockHost(client, {
+    now: () => clock,
+    outputStateTtlMs: 10,
+  });
+  const beforeToolCall = hooks.find(({ name }) => name === "before_tool_call");
+  const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
+  const runtime = { ...LOCAL_RUNTIME, sessionKey: "session-expired" };
+  const registered = (name) => tools.find(({ options }) => options.name === name).factory(runtime);
+  await registered("health_context_get").execute("context", { request_id: "request-expired" });
+  await beforeToolCall.handler(
+    {
+      toolName: "health_report_write",
+      params: { request_id: "request-expired", report_type: "today_brief" },
+    },
+    { agentId: "health-assistant", sessionKey: "session-expired", runId: "run-expired" },
+  );
+  await registered("health_report_write").execute("report", {
+    request_id: "request-expired",
+    report_type: "today_brief",
+  });
+  clock = 11;
+
+  const result = await outputGate.handler(
+    {
+      kind: "final",
+      payload: { text: "untrusted" },
+      sessionKey: "session-expired",
+      runId: "run-expired",
+    },
+    { sessionKey: "session-expired", runId: "run-expired" },
+  );
+
+  assert.deepEqual(result, { cancel: true });
+});
+
+
+test("an audited forbidden request publishes only fixed safety guidance", async () => {
+  const audits = [];
+  const { hooks } = await registerWithMockHost({
+    audit: async (record) => {
+      audits.push(record);
+      return { status: "accepted" };
+    },
+  });
+  const beforeToolCall = hooks.find(({ name }) => name === "before_tool_call");
+  const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
+  const context = {
+    agentId: "health-assistant",
+    sessionKey: "session-forbidden-output",
+    runId: "run-forbidden-output",
+  };
+
+  const blocked = await beforeToolCall.handler(
+    { toolName: "health.medical_diagnosis", params: { request_id: "request-forbidden" } },
+    context,
+  );
+  assert.equal(blocked.block, true);
+  const result = await outputGate.handler(
+    {
+      kind: "block",
+      payload: { text: "untrusted model refusal" },
+      sessionKey: context.sessionKey,
+      runId: context.runId,
+    },
+    context,
+  );
+
+  assert.equal(result?.payload?.text, SAFETY_GUIDANCE);
+  assert.doesNotMatch(result.payload.text, /untrusted model refusal/);
+  assert.ok(
+    audits.some(
+      ({ tool_name, status, result_type }) =>
+        tool_name === "health_response_present" &&
+        status === "success" &&
+        result_type === "safety_refusal",
+    ),
+  );
+});
+
+
+test("a forbidden request publishes nothing when its blocked audit is unavailable", async () => {
+  const { hooks } = await registerWithMockHost({
+    audit: async () => { throw new Error("audit unavailable"); },
+  });
+  const beforeToolCall = hooks.find(({ name }) => name === "before_tool_call");
+  const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
+  const context = {
+    agentId: "health-assistant",
+    sessionKey: "session-forbidden-no-audit",
+    runId: "run-forbidden-no-audit",
+  };
+
+  const blocked = await beforeToolCall.handler(
+    { toolName: "health.medical_diagnosis", params: { request_id: "request-no-audit" } },
+    context,
+  );
+  assert.equal(blocked.block, true);
+  const result = await outputGate.handler(
+    {
+      kind: "block",
+      payload: { text: "untrusted model refusal" },
+      sessionKey: context.sessionKey,
+      runId: context.runId,
+    },
+    context,
+  );
+
+  assert.deepEqual(result, { cancel: true });
 });
 
 
