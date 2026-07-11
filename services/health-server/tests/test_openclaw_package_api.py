@@ -120,6 +120,91 @@ def test_event_list_requires_token_and_returns_only_light_allowlisted_events(tmp
     assert "events.list" in audit_actions(config)
 
 
+def test_event_list_consumes_raw_bookkeeping_without_exposing_or_acknowledging_it(
+    tmp_path,
+):
+    config, client = make_client(tmp_path)
+    seed_event(config)
+    seed_event(config, event_id="raw-1", event_type="health.raw.ingested")
+
+    response = client.get(
+        "/api/v1/openclaw/events?consumer=health-assistant&limit=10", headers=HEADERS
+    )
+
+    assert response.status_code == 200
+    assert [event["event_id"] for event in response.json()["events"]] == ["evt-1"]
+    assert "raw-1" not in response.text
+    raw_ack = client.post(
+        "/api/v1/openclaw/events/raw-1/ack",
+        headers=HEADERS,
+        json={"consumer": "health-assistant", "request_id": "req-raw-ack"},
+    )
+    assert raw_ack.status_code == 404
+
+    with sqlite3.connect(config.db_path) as connection:
+        raw_row = connection.execute(
+            "SELECT status, consumed_at FROM event_outbox WHERE id = 'raw-1'"
+        ).fetchone()
+        raw_audit = connection.execute(
+            """
+            SELECT action, resource_id, scope_json, metadata_json
+            FROM audit_log
+            WHERE resource_id = 'raw-1'
+            """
+        ).fetchone()
+    assert raw_row[0] == "consumed"
+    assert raw_row[1]
+    assert raw_audit[:2] == ("event.bookkeeping.consume", "raw-1")
+    assert "internal-batch" not in "".join(raw_audit[2:])
+    assert "private-device" not in "".join(raw_audit[2:])
+
+
+def test_raw_bookkeeping_payload_is_not_parsed(tmp_path):
+    config, client = make_client(tmp_path)
+    with sqlite3.connect(config.db_path) as connection:
+        connection.execute(
+            """
+            INSERT INTO event_outbox(
+              id, event_type, payload_json, status, attempts, next_retry_at, created_at
+            ) VALUES ('raw-broken', 'health.raw.ingested', '{broken', 'pending', 0, ?, ?)
+            """,
+            (utc_now_iso(), utc_now_iso()),
+        )
+
+    response = client.get(
+        "/api/v1/openclaw/events?consumer=health-assistant&limit=10", headers=HEADERS
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"events": []}
+    with sqlite3.connect(config.db_path) as connection:
+        assert connection.execute(
+            "SELECT status, attempts, error_message FROM event_outbox WHERE id = 'raw-broken'"
+        ).fetchone() == ("consumed", 0, None)
+
+
+def test_raw_bookkeeping_consumption_rolls_back_when_audit_insert_fails(
+    tmp_path, monkeypatch
+):
+    config, _ = make_client(tmp_path)
+    seed_event(config, event_id="raw-1", event_type="health.raw.ingested")
+
+    def fail_audit(*args, **kwargs):
+        raise RuntimeError("audit unavailable")
+
+    monkeypatch.setattr(openclaw_module, "_insert_audit", fail_audit)
+
+    with pytest.raises(RuntimeError, match="audit unavailable"):
+        OpenClawRepository(config.db_path, config.inbox_dir).list_events(
+            "health-assistant", 10
+        )
+
+    with sqlite3.connect(config.db_path) as connection:
+        assert connection.execute(
+            "SELECT status, consumed_at FROM event_outbox WHERE id = 'raw-1'"
+        ).fetchone() == ("pending", None)
+
+
 def test_event_ack_is_authenticated_audited_and_idempotent(tmp_path):
     config, client = make_client(tmp_path)
     seed_event(config)

@@ -406,9 +406,11 @@ test("webhook rejects raw, unknown, and malformed payloads", () => {
 
 test("health server client permits local endpoints only and never follows event URLs", () => {
   assert.doesNotThrow(() => new HealthServerClient({ baseUrl: "http://127.0.0.1:8787", token: "secret" }));
+  assert.doesNotThrow(() => new HealthServerClient({ baseUrl: "http://[::1]:8787", token: "secret" }));
   assert.doesNotThrow(() => new HealthServerClient({ baseUrl: "http://health-server:8787", token: "secret" }));
   assert.throws(() => new HealthServerClient({ baseUrl: "https://external.example", token: "secret" }), /local/);
   assert.throws(() => new HealthServerClient({ baseUrl: "http://evil:8787", token: "secret" }), /local/);
+  assert.throws(() => new HealthServerClient({ baseUrl: "http://[::2]:8787", token: "secret" }), /local/);
   assert.throws(() => new HealthServerClient({ baseUrl: "http://127.0.0.1:8787", token: "" }), /token/);
 });
 

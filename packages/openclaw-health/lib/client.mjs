@@ -1,4 +1,4 @@
-const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "health-server"]);
+const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]", "health-server"]);
 
 export class HealthServerClient {
   constructor({ baseUrl, token, fetchImpl = globalThis.fetch }) {
