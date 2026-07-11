@@ -171,6 +171,8 @@ paths:
         '201': { description: Report written }
         '400': { description: Invalid or unsafe report }
         '401': { description: Invalid OpenClaw token }
+        '409': { description: Request ID conflicts with an existing report artifact }
+        '500': { description: Report persistence failed }
   /api/v1/admin/diagnostics:
     get:
       summary: Local diagnostics without raw health payload

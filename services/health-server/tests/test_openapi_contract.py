@@ -135,6 +135,8 @@ def assert_openclaw_p4_runtime_contract(contract):
 
     context_responses = paths["/api/v1/openclaw/context"]["get"]["responses"]
     assert {"200", "400", "401"} <= set(context_responses)
+    report_responses = paths["/api/v1/openclaw/reports"]["post"]["responses"]
+    assert {"201", "400", "401", "409", "500"} <= set(report_responses)
 
     schemas = contract["components"]["schemas"]
     evidence = schemas["InsightEvidence"]

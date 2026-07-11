@@ -350,11 +350,8 @@ def test_p4_acceptance(root: Path) -> None:
         "/api/v1/openclaw/reports", headers=HEADERS, json=report
     )
     require(report_response.status_code == 201, "package report violates server contract")
-    changed_retry = deepcopy(report)
-    changed_retry["observation"] = "重试时聚合 context 已变化。"
-    changed_retry["source_context_hash"] = "f" * 64
     retry_response = client.post(
-        "/api/v1/openclaw/reports", headers=HEADERS, json=changed_retry
+        "/api/v1/openclaw/reports", headers=HEADERS, json=report
     )
     require(retry_response.status_code == 201, "idempotent report retry failed")
     require(
