@@ -33,7 +33,7 @@ def test_database_initialization_is_idempotent_and_registers_device_metadata(tmp
         ).fetchone()
 
     assert {"schema_version", "registered_devices", "event_outbox", "audit_log"} <= tables
-    assert get_schema_version(config.db_path) == "schema_contract_v1"
+    assert get_schema_version(config.db_path) == "schema_contract_v2"
     assert device_row == ("iphone-1", "env:iphone-1", "active")
 
 
@@ -49,3 +49,45 @@ def test_sqlcipher_mode_fails_closed_without_encrypted_store(tmp_path):
         initialize_database(config)
 
     assert not config.db_path.exists()
+
+
+def test_database_initialization_migrates_p4_insight_traceability_columns(tmp_path):
+    config = HealthServerConfig(
+        db_path=tmp_path / "legacy.db",
+        environment="test",
+        encryption_mode="plaintext",
+        allow_plaintext_storage=True,
+    )
+    with sqlite3.connect(config.db_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE insights (
+              id TEXT PRIMARY KEY,
+              insight_type TEXT NOT NULL,
+              title TEXT NOT NULL,
+              observation TEXT NOT NULL,
+              evidence_json TEXT NOT NULL,
+              explanation TEXT NOT NULL,
+              suggestion TEXT NOT NULL,
+              confidence TEXT NOT NULL,
+              data_range_json TEXT NOT NULL,
+              source_context_hash TEXT,
+              status TEXT NOT NULL DEFAULT 'active',
+              created_by TEXT NOT NULL DEFAULT 'openclaw',
+              created_at TEXT NOT NULL
+            )
+            """
+        )
+
+    initialize_database(config)
+
+    with sqlite3.connect(config.db_path) as connection:
+        columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(insights)").fetchall()
+        }
+    assert {
+        "model_profile",
+        "query_scope_json",
+        "used_summary_version",
+        "data_quality_json",
+    } <= columns

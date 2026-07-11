@@ -79,6 +79,12 @@ def check_required_files() -> None:
         require_file(name)
     for name in IMPLEMENTATION_PLACEHOLDERS:
         text = require_file(name).read_text(encoding="utf-8")
+        if (
+            name == "packages/openclaw-health/README.md"
+            and (ROOT / "packages/openclaw-health/openclaw.plugin.json").is_file()
+        ):
+            require("P4" in text, f"{name} must identify the implemented phase")
+            continue
         require("P0" in text, f"{name} must mention P0")
         require("不包含业务实现" in text, f"{name} must state no business implementation")
 

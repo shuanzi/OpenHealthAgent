@@ -5,8 +5,8 @@
 - P0 的根 `contracts/` 与 `fixtures/` 是后续阶段的稳定入口，内容来自 `mvp_task_package/contracts/` 和 `mvp_task_package/fixtures/`。
 - P0 smoke 使用 Python 3 标准库执行 JSON、SQLite 和文档文本检查；OpenAPI YAML 解析依赖当前环境已有的 PyYAML。
 - 测试环境允许用普通内存 SQLite 执行 schema smoke；生产存储仍遵循 SQLite / SQLCipher 本地加密路线。
-- P0 时三个实现目录只放 README 占位；P1/P2 只在 `services/health-server` 加入 core store、ingest API 和 event_outbox skeleton。
-- `make test` 当前覆盖 P0 acceptance smoke、health-server pytest、P1 acceptance 和 P2 acceptance；仍不代表发布门槛。
+- P0 时三个实现目录只放 README 占位；当前 P1–P4 已在 `services/health-server` 和 `packages/openclaw-health` 加入阶段内实现，iOS 目录仍留待 P5。
+- `make test` 当前覆盖 contract mirrors、P0–P4 acceptance、health-server pytest、OpenClaw package/runtime/package dry-run；仍不代表 P5/P6 或发布门槛完成。
 
 ## P1 health-server core store
 
@@ -26,3 +26,20 @@
 - P3 的最小 scheduled rebuild 机制采用 ingest 成功后的同步重建与 Inbox 写入；不引入后台 scheduler、队列服务或 OpenClaw agent。
 - OpenClaw context API 使用只读 `X-OpenClaw-Token` 本地访问门禁；缺少或空白 `HEALTH_SERVER_OPENCLAW_CONTEXT_TOKEN` 时 fail closed。
 - 相对 `inbox_dir` 解析到 `db_path.parent` 下，避免 test/dev 默认文件输出污染仓库根目录。
+
+## P4 OpenClaw health package
+
+- “只读 tools”指 OpenClaw 不写 HealthKit、健康事实或原始仓库；`health_event_ack` 只更新事件消费元数据，`health_report_write` 只保存受控派生 insight/report artifact。
+- MVP 只有单一 consumer `health-assistant`；不为 `event_outbox` 增加多消费者状态模型。
+- OpenClaw events API 只暴露 allowlisted 轻事件并固定返回相对 context URL；package 不使用事件提供的 URL，而使用配置的本地 health-server origin。
+- `health_report_write` 以 `request_id` 派生稳定 report id，重复处理同一事件不会重复插入 insight；调用方不能提供任意文件路径。
+- health-server 为聚合 context 生成稳定 `context_id`；tool wrapper 从最近一次可信 context 构造固定 Today Brief，忽略模型提交的报告正文与 provenance，server 再按当前 context 逐字段验证。
+- tool factory 按可信 `sessionKey` 隔离状态，同一 session 内再按 `request_id` 绑定 context/report；缺失匹配 context 时 fail closed 并记录 requested/failed audit，成功写 report 后清理该 context。
+- webhook receiver 仅监听 `127.0.0.1`，使用独立共享 token；pull 和 webhook 共用同一事件校验与处理管线。
+- native OpenClaw package 使用 Node ESM、内建 `fetch` 和 `node:test`，不引入新的 npm runtime 依赖；实际加载仍要求兼容的 OpenClaw host。
+- `health-assistant` 固定使用本地 `ollama/qwen3.5:9b` 且 `fallbacks: []`；P4 不实现 cloud mode，也不允许调用方覆盖审计中的本地 model profile。
+- OpenClaw 部署固定使用隔离 profile `openhealthagent`，`plugins.allow` 只包含 `openclaw-health`，且 tool factory 要求 Ollama `baseUrl` 为 loopback；不与承载第三方 plugin 的默认 Gateway 合并。
+- `scripts/p4_acceptance.py` 的 mock plugin host 负责可重复的 package-to-server 字段与失败语义验证；它会调用真实 registration factory 和 `before_tool_call` hook，但不冒充 live OpenClaw Gateway。
+- `npm run test:openclaw-runtime` 固定以 OpenClaw `2026.6.11` 在临时 HOME 执行 link install 与 runtime inspect，证明 native entry、optional tools 和 typed hook 可被该版本加载；它不证明用户机器已安装专用 agent、本地模型或 workspace prompt。
+- report 以 DB 中的 insight 与两条 audit 为可重建 source of truth，提交后再原子物化 Inbox artifact；artifact 失败时重试会从 DB 重建文件，不会出现“文件已发布但 DB 未提交”。并发写使用唯一临时文件，同一 `request_id` 的重试返回已存在的原报告。
+- P4 不修改冻结的 `schema_contract_v1.sql`；insight provenance 字段通过 `schema_contract_v2.sql` 的显式迁移合同加入，当前 schema version 为 `schema_contract_v2`。
