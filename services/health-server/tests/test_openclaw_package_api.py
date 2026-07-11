@@ -698,6 +698,7 @@ def test_report_write_is_idempotent_for_the_same_request_id(tmp_path):
 
     assert first.status_code == second.status_code == 201
     assert first.json()["report_id"] == second.json()["report_id"]
+    assert first.json()["status"] == second.json()["status"] == "written"
     with sqlite3.connect(config.db_path) as connection:
         count = connection.execute("SELECT COUNT(*) FROM insights").fetchone()[0]
         stored = connection.execute(
@@ -820,7 +821,10 @@ def test_event_report_restart_recovers_existing_artifact_and_allows_ack(
 
     assert first.status_code == 201
     assert recovered.status_code == 201
-    assert recovered.json() == first.json()
+    assert recovered.json() == {
+        "report_id": first.json()["report_id"],
+        "status": "already_written",
+    }
     assert acked.status_code == 200
     restored = json.loads(destination.read_text(encoding="utf-8"))
     assert restored["observation"] == original_report["observation"]

@@ -24,7 +24,7 @@
 - [x] insight 与两条 audit 先同事务提交为 source of truth，再原子物化 artifact；artifact 失败保留 DB 记录并可由完全相同重试重建，DB commit 失败不调用 materialize；并发写使用唯一临时文件。
 - [x] ack 消费状态与 `event.ack` audit 同事务提交；audit 失败时 event 保持 pending。
 - [x] 冻结的 `schema_contract_v1.sql` 未被改写，P4 provenance columns 由镜像的 `schema_contract_v2.sql` 显式迁移，当前版本为 v2。
-- [x] 同一 `request_id` 的完全相同 report 重试返回原 report；event-bound 重试仅在 DB 中存在真实 event/对应 report 时可跨 worker 重启恢复原 artifact，unsafe/forged retry 仍 400、普通合法冲突仍 409；进程内 ack-only 状态有 5 分钟 / 128 条上限，同批单事件失败不阻塞其他事件。
+- [x] 同一 `request_id` 的完全相同 report 重试返回 `written`；event-bound mismatched 重试仅在 DB 中存在真实 event/对应 report 时以 `already_written` 跨 worker 重启恢复原 artifact，wrapper 不为 recovery 注册 output artifact，只继续 ack；unsafe/forged retry 仍 400、普通合法冲突仍 409。进程内 ack-only 状态有 5 分钟 / 128 条上限，同批单事件失败不阻塞其他事件。
 - [x] trusted context 按 `sessionKey` 与 `request_id` 双层隔离并有容量上限；交错 session/request 不串扰，缺少匹配 context 的 report 失败也产生 requested/failed audit。
 
 ## 可执行证据
@@ -43,7 +43,7 @@ git diff --check
 
 - `test:openclaw-runtime` 在临时 HOME 中用固定 OpenClaw `2026.6.11` 执行 `plugins install --link` 和 `plugins inspect --runtime --json`，断言 native plugin loaded、四个 optional tools、typed `before_tool_call` / `reply_payload_sending` / `session_end` 三个 hooks 和空 diagnostics。这是 native entry 的 module-load/runtime inspection 证据，不等同于 live Gateway 会话。
 - `scripts/p4_acceptance.py` 启动可执行 Node mock plugin host，实际调用 production registration factories、optional tool execute 和 `before_tool_call` hook；随后把 package 产出的 report、ack、audit payload 交给 FastAPI TestClient。它验证 package-to-server 字段合同、审计与故障语义，但不会冒充 live Gateway。
-- health-server pytest 覆盖受控 report/provenance、audit metadata 边界、claim/redelivery concurrency、ack 原子性、poison event、context failed audit、DB-first artifact/commit failure、跨重启 event recovery、schema v2、并发与幂等；Node tests 覆盖 loopback local model/隔离配置、forbidden/output hooks、session/request 交错、precondition audit、模型字段伪造、bounded ack-only retry、批次隔离和 Today Brief snapshot/period。output gate 无 artifact、audit 拒绝/失败/超时均 cancel，成功 artifact one-shot 发布。
+- health-server pytest 覆盖受控 report/provenance、audit metadata 边界、claim/redelivery concurrency、ack 原子性、poison event、context failed audit、DB-first artifact/commit failure、跨重启 event recovery 与 `already_written`、schema v2、并发与幂等；Node tests 覆盖 loopback local model/隔离配置、forbidden/output hooks、session/request 交错、precondition audit、模型字段伪造、bounded ack-only retry、report status fail-closed、批次隔离和 Today Brief snapshot/period。output gate 无 artifact、recovery `already_written`、audit 拒绝/失败/超时均 cancel，只有新/完全相同 `written` artifact 可 one-shot 发布。
 
 ## 部署时仍需执行
 

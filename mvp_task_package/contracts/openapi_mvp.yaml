@@ -189,7 +189,7 @@ paths:
                 additionalProperties: false
                 properties:
                   report_id: { type: string }
-                  status: { type: string, enum: [written] }
+                  status: { type: string, enum: [written, already_written] }
         '400': { description: Invalid or unsafe report }
         '401': { description: Invalid OpenClaw token }
         '409': { description: Request ID conflicts with an existing report artifact }

@@ -51,7 +51,7 @@ before(async () => {
       if (configured?.status) {
         response.writeHead(configured.status).end(configured.body || "{}");
       } else {
-        response.end('{"report_id":"report-1"}');
+        response.end('{"report_id":"report-1","status":"written"}');
       }
       return;
     }
