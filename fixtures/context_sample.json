@@ -24,7 +24,8 @@
       "resting_hr": 58,
       "workout_count": 1,
       "workout_duration_min": 42,
-      "workout_energy_kcal": 420
+      "workout_energy_kcal": 420,
+      "workout_distance_km": 6.2
     }
   ],
   "recent_workouts": [

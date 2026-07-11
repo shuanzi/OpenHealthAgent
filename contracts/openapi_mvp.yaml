@@ -255,6 +255,7 @@ components:
               workout_count: { type: integer, nullable: true }
               workout_duration_min: { type: number, nullable: true }
               workout_energy_kcal: { type: number, nullable: true }
+              workout_distance_km: { type: number, nullable: true }
         recent_workouts:
           type: array
           items:
