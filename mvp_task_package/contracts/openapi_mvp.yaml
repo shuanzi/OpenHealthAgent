@@ -78,6 +78,7 @@ paths:
   /api/v1/openclaw/events:
     get:
       summary: Pull pending events for OpenClaw
+      description: Atomically claims eligible events with a 60-second visibility lease. Delivery is at-least-once and may repeat; consumers must use stable `event:{event_id}` request IDs for idempotent report and ack recovery.
       security:
         - OpenClawTokenHeader: []
       parameters:
@@ -154,7 +155,17 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/OpenClawToolAudit' }
       responses:
-        '202': { description: Audit accepted }
+        '202':
+          description: Audit accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [audit_id, status]
+                additionalProperties: false
+                properties:
+                  audit_id: { type: string }
+                  status: { type: string, enum: [accepted] }
         '400': { description: Invalid audit metadata }
         '401': { description: Invalid OpenClaw token }
   /api/v1/openclaw/reports:
@@ -168,7 +179,17 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/TodayBriefReport' }
       responses:
-        '201': { description: Report written }
+        '201':
+          description: Report written
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [report_id, status]
+                additionalProperties: false
+                properties:
+                  report_id: { type: string }
+                  status: { type: string, enum: [written] }
         '400': { description: Invalid or unsafe report }
         '401': { description: Invalid OpenClaw token }
         '409': { description: Request ID conflicts with an existing report artifact }

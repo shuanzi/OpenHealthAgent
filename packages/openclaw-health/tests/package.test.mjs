@@ -928,6 +928,64 @@ test("an ack-only retry does not regenerate a report after context changes", asy
 });
 
 
+test("default event progress expires stale ack-only state", async () => {
+  const event = { event_id: "evt-default-progress-ttl", event_type: "health.daily.updated", affected_dates: [], changed_metrics: [], context_url: "/api/v1/openclaw/context?days=7", created_at: "2026-01-01T00:00:00Z" };
+  let clock = 0;
+  let reports = 0;
+  let acks = 0;
+  const originalNow = Date.now;
+  Date.now = () => clock;
+  const tools = {
+    health_context_get: async () => ({ period: {}, data_quality: {}, daily_metrics: [] }),
+    health_report_write: async () => { reports += 1; return { report_id: `r-${reports}` }; },
+    health_event_ack: async () => {
+      acks += 1;
+      if (acks === 1) throw new Error("ack unavailable");
+      return { status: "acked" };
+    },
+  };
+  try {
+    await assert.rejects(processEvent(event, tools), /ack unavailable/);
+    clock = 5 * 60_000 + 1;
+    await processEvent(event, tools);
+  } finally {
+    Date.now = originalNow;
+  }
+
+  assert.equal(reports, 2);
+  assert.equal(acks, 2);
+});
+
+
+test("default event progress evicts the oldest entry over capacity", async () => {
+  let reports = 0;
+  let allowAck = false;
+  const tools = {
+    health_context_get: async () => ({ period: {}, data_quality: {}, daily_metrics: [] }),
+    health_report_write: async () => { reports += 1; return { report_id: `r-${reports}` }; },
+    health_event_ack: async () => {
+      if (!allowAck) throw new Error("ack unavailable");
+      return { status: "acked" };
+    },
+  };
+  const events = Array.from({ length: 129 }, (_, index) => ({
+    event_id: `evt-default-progress-capacity-${index}`,
+    event_type: "health.daily.updated",
+    affected_dates: [],
+    changed_metrics: [],
+    context_url: "/api/v1/openclaw/context?days=7",
+    created_at: "2026-01-01T00:00:00Z",
+  }));
+  for (const event of events) {
+    await assert.rejects(processEvent(event, tools), /ack unavailable/);
+  }
+  allowAck = true;
+  await processEvent(events[0], tools);
+
+  assert.equal(reports, 130);
+});
+
+
 test("one event failure does not block later events in the same pull", async () => {
   const events = ["bad", "good"].map((event_id) => ({ event_id, event_type: "health.daily.updated", affected_dates: [], changed_metrics: [], context_url: "/api/v1/openclaw/context?days=7", created_at: "2026-01-01T00:00:00Z" }));
   const acked = [];

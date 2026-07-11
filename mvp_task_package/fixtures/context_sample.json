@@ -1,5 +1,7 @@
 {
+  "context_id": "sha256:9a870639c2f6f9036142999dbc85f004762c5054bd417331079300870c9d943d",
   "generated_at": "2026-06-22T21:30:00+08:00",
+  "summary_version": "p3_summary_v1",
   "period": {
     "days": 7,
     "start_date": "2026-06-16",

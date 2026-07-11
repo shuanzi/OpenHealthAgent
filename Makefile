@@ -4,6 +4,9 @@ contract-mirrors:
 	cmp contracts/openapi_mvp.yaml mvp_task_package/contracts/openapi_mvp.yaml
 	cmp contracts/schema_contract_v1.sql mvp_task_package/contracts/schema_contract_v1.sql
 	cmp contracts/schema_contract_v2.sql mvp_task_package/contracts/schema_contract_v2.sql
+	cmp contracts/insight_contract.md mvp_task_package/contracts/insight_contract.md
+	cmp contracts/test_fixtures_spec.md mvp_task_package/contracts/test_fixtures_spec.md
+	cmp fixtures/context_sample.json mvp_task_package/fixtures/context_sample.json
 
 openclaw-package-check:
 	npm --prefix packages/openclaw-health test

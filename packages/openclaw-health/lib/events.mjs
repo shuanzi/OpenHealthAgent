@@ -1,4 +1,37 @@
-const DEFAULT_EVENT_PROGRESS = new Map();
+const EVENT_PROGRESS_TTL_MS = 5 * 60_000;
+const EVENT_PROGRESS_CAPACITY = 128;
+
+
+function createDefaultEventProgress() {
+  const entries = new Map();
+  const prune = () => {
+    const cutoff = Date.now() - EVENT_PROGRESS_TTL_MS;
+    for (const [eventId, entry] of entries) {
+      if (entry.createdAt < cutoff) entries.delete(eventId);
+    }
+  };
+  return {
+    get(eventId) {
+      prune();
+      return entries.get(eventId)?.value;
+    },
+    set(eventId, value) {
+      prune();
+      entries.delete(eventId);
+      entries.set(eventId, { value, createdAt: Date.now() });
+      while (entries.size > EVENT_PROGRESS_CAPACITY) {
+        entries.delete(entries.keys().next().value);
+      }
+      return this;
+    },
+    delete(eventId) {
+      return entries.delete(eventId);
+    },
+  };
+}
+
+
+const DEFAULT_EVENT_PROGRESS = createDefaultEventProgress();
 
 
 const EVENT_TYPES = new Set([
