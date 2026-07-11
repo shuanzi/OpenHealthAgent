@@ -681,7 +681,7 @@ def test_report_write_rejects_even_safe_free_text_outside_controlled_template(tm
     assert response.status_code == 400
 
 
-def test_report_db_commit_survives_artifact_failure_and_retry_rebuilds_file(tmp_path):
+def test_report_artifact_failure_rolls_back_db_and_retry_writes_all_outputs(tmp_path):
     config, client = make_client(tmp_path)
     config.inbox_dir.write_text("not-a-directory", encoding="utf-8")
     failing_client = TestClient(client.app, raise_server_exceptions=False)
@@ -694,10 +694,10 @@ def test_report_db_commit_survives_artifact_failure_and_retry_rebuilds_file(tmp_
 
     assert response.status_code == 500
     with sqlite3.connect(config.db_path) as connection:
-        assert connection.execute("SELECT COUNT(*) FROM insights").fetchone()[0] == 1
+        assert connection.execute("SELECT COUNT(*) FROM insights").fetchone()[0] == 0
         assert connection.execute(
             "SELECT COUNT(*) FROM audit_log WHERE action IN ('report.write', 'insight.generate')"
-        ).fetchone()[0] == 2
+        ).fetchone()[0] == 0
     config.inbox_dir.unlink()
     retry = client.post(
         "/api/v1/openclaw/reports",
@@ -706,6 +706,40 @@ def test_report_db_commit_survives_artifact_failure_and_retry_rebuilds_file(tmp_
     )
     assert retry.status_code == 201
     assert (config.inbox_dir / "openclaw" / "today-brief.json").is_file()
+    with sqlite3.connect(config.db_path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM insights").fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT COUNT(*) FROM audit_log WHERE action IN ('report.write', 'insight.generate')"
+        ).fetchone()[0] == 2
+
+
+def test_idempotent_retry_artifact_failure_does_not_add_success_audit(
+    tmp_path, monkeypatch
+):
+    config, client = make_client(tmp_path)
+    payload = today_brief_payload(config, "req-retry-materialize-failure")
+    first = client.post("/api/v1/openclaw/reports", headers=HEADERS, json=payload)
+    original_chmod = os.chmod
+
+    def reject_openclaw_chmod(path, mode):
+        if Path(path).name == "openclaw":
+            raise PermissionError("permission hardening unavailable")
+        return original_chmod(path, mode)
+
+    monkeypatch.setattr(os, "chmod", reject_openclaw_chmod)
+    failing_client = TestClient(client.app, raise_server_exceptions=False)
+
+    retry = failing_client.post(
+        "/api/v1/openclaw/reports", headers=HEADERS, json=payload
+    )
+
+    assert first.status_code == 201
+    assert retry.status_code == 500
+    with sqlite3.connect(config.db_path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM insights").fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT COUNT(*) FROM audit_log WHERE action IN ('report.write', 'insight.generate')"
+        ).fetchone()[0] == 2
 
 
 def test_concurrent_report_writes_use_unique_temporary_files_and_commit_complete_records(
@@ -796,7 +830,10 @@ def test_report_artifact_fails_closed_when_directory_permissions_cannot_be_tight
     assert response.status_code == 500
     assert not (config.inbox_dir / "openclaw" / "today-brief.json").exists()
     with sqlite3.connect(config.db_path) as connection:
-        assert connection.execute("SELECT COUNT(*) FROM insights").fetchone()[0] == 1
+        assert connection.execute("SELECT COUNT(*) FROM insights").fetchone()[0] == 0
+        assert connection.execute(
+            "SELECT COUNT(*) FROM audit_log WHERE action IN ('report.write', 'insight.generate')"
+        ).fetchone()[0] == 0
 
 
 def test_poison_outbox_row_is_failed_audited_and_does_not_starve_valid_event(tmp_path):

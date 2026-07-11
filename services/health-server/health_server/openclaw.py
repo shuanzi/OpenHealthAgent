@@ -425,7 +425,7 @@ class OpenClawRepository:
             else:
                 _require_matching_report_artifact(existing, artifact)
                 artifact = existing
-        self._materialize_report(artifact)
+            self._materialize_report(artifact)
         return {"report_id": report_id, "status": "written"}
 
     def _materialize_report(self, artifact: Dict[str, Any]) -> None:
