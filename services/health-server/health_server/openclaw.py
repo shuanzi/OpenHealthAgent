@@ -378,9 +378,16 @@ class OpenClawRepository:
         with connect(self.db_path) as connection:
             existing = _load_report_artifact(connection, report_id)
             if existing is not None:
-                _require_matching_report_artifact(existing, artifact)
-                self._materialize_report(existing)
-                return {"report_id": report_id, "status": "written"}
+                artifact = _resolve_existing_report(
+                    connection,
+                    text_fields["request_id"],
+                    report_id,
+                    existing,
+                    artifact,
+                )
+        if existing is not None:
+            self._materialize_report(artifact)
+            return {"report_id": report_id, "status": "written"}
 
         with connect(self.db_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -448,9 +455,14 @@ class OpenClawRepository:
                     metadata=audit_metadata,
                 )
             else:
-                _require_matching_report_artifact(existing, artifact)
-                artifact = existing
-            self._materialize_report(artifact)
+                artifact = _resolve_existing_report(
+                    connection,
+                    text_fields["request_id"],
+                    report_id,
+                    existing,
+                    artifact,
+                )
+        self._materialize_report(artifact)
         return {"report_id": report_id, "status": "written"}
 
     def _materialize_report(self, artifact: Dict[str, Any]) -> None:
@@ -843,6 +855,54 @@ def _require_matching_report_artifact(
     normalized_submitted.pop("created_at", None)
     if normalized_existing != normalized_submitted:
         raise OpenClawConflictError("request_id already has a different report")
+
+
+def _resolve_existing_report(
+    connection: sqlite3.Connection,
+    request_id: str,
+    report_id: str,
+    existing: Dict[str, Any],
+    submitted: Dict[str, Any],
+) -> Dict[str, Any]:
+    try:
+        _require_matching_report_artifact(existing, submitted)
+    except OpenClawConflictError:
+        if not _is_event_report_recovery(
+            connection, request_id=request_id, report_id=report_id
+        ):
+            raise
+    return existing
+
+
+def _is_event_report_recovery(
+    connection: sqlite3.Connection, request_id: str, report_id: str
+) -> bool:
+    prefix = "event:"
+    if not request_id.startswith(prefix) or len(request_id) == len(prefix):
+        return False
+    event_id = request_id[len(prefix) :]
+    placeholders = ",".join("?" for _ in ALLOWED_EVENT_TYPES)
+    row = connection.execute(
+        """
+        SELECT 1
+        FROM event_outbox AS event
+        JOIN insights AS report ON report.id = ?
+        WHERE event.id = ?
+          AND event.event_type IN (%s)
+          AND event.status IN ('pending', 'consumed')
+          AND report.insight_type = 'today_brief'
+          AND report.created_by = ?
+          AND report.status = 'active'
+        """
+        % placeholders,
+        (
+            report_id,
+            event_id,
+            *sorted(ALLOWED_EVENT_TYPES),
+            ALLOWED_CONSUMER,
+        ),
+    ).fetchone()
+    return row is not None
 
 
 def _insert_audit(

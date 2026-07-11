@@ -776,6 +776,112 @@ def test_report_write_conflicts_when_valid_same_id_payload_changes_with_context(
     assert (config.inbox_dir / "openclaw" / "today-brief.json").read_bytes() == original_artifact
 
 
+def test_event_report_restart_recovers_existing_artifact_and_allows_ack(
+    tmp_path, monkeypatch
+):
+    config, client = make_client(tmp_path)
+    seed_event(config, event_id="evt-restart")
+    request_id = "event:evt-restart"
+    original_context = SummaryRepository(config.db_path, config.inbox_dir).build_context(
+        days=7, scope="summary", write_files=False
+    )
+    original_report = today_brief_payload_for_context(original_context, request_id)
+    first = client.post(
+        "/api/v1/openclaw/reports", headers=HEADERS, json=original_report
+    )
+    destination = config.inbox_dir / "openclaw" / "today-brief.json"
+    destination.unlink()
+
+    changed_context = deepcopy(original_context)
+    changed_context["daily_metrics"] = [
+        {
+            "date": changed_context["period"]["end_date"],
+            "steps": 4321,
+            "sleep_duration_h": 7.5,
+            "workout_count": 1,
+        }
+    ]
+    changed_context["context_id"] = "sha256:" + "c" * 64
+    restarted_report = today_brief_payload_for_context(changed_context, request_id)
+    monkeypatch.setattr(
+        SummaryRepository,
+        "build_context",
+        lambda self, days, scope, write_files=False: changed_context,
+    )
+
+    recovered = client.post(
+        "/api/v1/openclaw/reports", headers=HEADERS, json=restarted_report
+    )
+    acked = client.post(
+        "/api/v1/openclaw/events/evt-restart/ack",
+        headers=HEADERS,
+        json={"consumer": "health-assistant", "request_id": request_id},
+    )
+
+    assert first.status_code == 201
+    assert recovered.status_code == 201
+    assert recovered.json() == first.json()
+    assert acked.status_code == 200
+    restored = json.loads(destination.read_text(encoding="utf-8"))
+    assert restored["observation"] == original_report["observation"]
+    assert restored["source_context_hash"] == original_report["source_context_hash"]
+    with sqlite3.connect(config.db_path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM insights").fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT COUNT(*) FROM audit_log WHERE action IN ('report.write', 'insight.generate')"
+        ).fetchone()[0] == 2
+
+
+def test_event_report_recovery_rejects_forged_existing_retry(tmp_path):
+    config, client = make_client(tmp_path)
+    seed_event(config, event_id="evt-forged-retry")
+    request_id = "event:evt-forged-retry"
+    report = today_brief_payload(config, request_id)
+    first = client.post("/api/v1/openclaw/reports", headers=HEADERS, json=report)
+    forged = dict(report, context_id="sha256:" + "f" * 64)
+
+    retry = client.post(
+        "/api/v1/openclaw/reports", headers=HEADERS, json=forged
+    )
+
+    assert first.status_code == 201
+    assert retry.status_code == 400
+    assert audit_actions(config).count("insight.generate") == 1
+
+
+def test_event_shaped_request_without_real_event_keeps_normal_conflict_semantics(
+    tmp_path, monkeypatch
+):
+    config, client = make_client(tmp_path)
+    request_id = "event:not-in-outbox"
+    original_context = SummaryRepository(config.db_path, config.inbox_dir).build_context(
+        days=7, scope="summary", write_files=False
+    )
+    original_report = today_brief_payload_for_context(original_context, request_id)
+    first = client.post(
+        "/api/v1/openclaw/reports", headers=HEADERS, json=original_report
+    )
+    changed_context = deepcopy(original_context)
+    changed_context["daily_metrics"] = [
+        {"date": changed_context["period"]["end_date"], "steps": 9876}
+    ]
+    changed_context["context_id"] = "sha256:" + "d" * 64
+    changed_report = today_brief_payload_for_context(changed_context, request_id)
+    monkeypatch.setattr(
+        SummaryRepository,
+        "build_context",
+        lambda self, days, scope, write_files=False: changed_context,
+    )
+
+    retry = client.post(
+        "/api/v1/openclaw/reports", headers=HEADERS, json=changed_report
+    )
+
+    assert first.status_code == 201
+    assert retry.status_code == 409
+    assert audit_actions(config).count("insight.generate") == 1
+
+
 def test_report_write_transaction_existing_check_rejects_mismatched_artifact(
     tmp_path, monkeypatch
 ):
@@ -913,7 +1019,7 @@ def test_report_write_rejects_even_safe_free_text_outside_controlled_template(tm
     assert response.status_code == 400
 
 
-def test_report_artifact_failure_rolls_back_db_and_retry_writes_all_outputs(tmp_path):
+def test_report_artifact_failure_keeps_db_source_of_truth_and_retry_rebuilds(tmp_path):
     config, client = make_client(tmp_path)
     config.inbox_dir.write_text("not-a-directory", encoding="utf-8")
     failing_client = TestClient(client.app, raise_server_exceptions=False)
@@ -926,10 +1032,10 @@ def test_report_artifact_failure_rolls_back_db_and_retry_writes_all_outputs(tmp_
 
     assert response.status_code == 500
     with sqlite3.connect(config.db_path) as connection:
-        assert connection.execute("SELECT COUNT(*) FROM insights").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM insights").fetchone()[0] == 1
         assert connection.execute(
             "SELECT COUNT(*) FROM audit_log WHERE action IN ('report.write', 'insight.generate')"
-        ).fetchone()[0] == 0
+        ).fetchone()[0] == 2
     config.inbox_dir.unlink()
     retry = client.post(
         "/api/v1/openclaw/reports",
@@ -943,6 +1049,57 @@ def test_report_artifact_failure_rolls_back_db_and_retry_writes_all_outputs(tmp_
         assert connection.execute(
             "SELECT COUNT(*) FROM audit_log WHERE action IN ('report.write', 'insight.generate')"
         ).fetchone()[0] == 2
+
+
+def test_report_commit_failure_does_not_materialize_or_publish_artifact(
+    tmp_path, monkeypatch
+):
+    config, _ = make_client(tmp_path)
+    repository = OpenClawRepository(config.db_path, config.inbox_dir)
+    payload = today_brief_payload(config, "req-commit-failure")
+    original_connect = openclaw_module.connect
+    connect_calls = 0
+
+    class CommitFailingConnection:
+        def __init__(self, connection):
+            self.connection = connection
+
+        def __enter__(self):
+            return self.connection
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            self.connection.rollback()
+            self.connection.close()
+            if exc_type is None:
+                raise sqlite3.OperationalError("simulated commit failure")
+            return False
+
+    def connect_with_failing_write(db_path):
+        nonlocal connect_calls
+        connect_calls += 1
+        connection = original_connect(db_path)
+        if connect_calls == 2:
+            return CommitFailingConnection(connection)
+        return connection
+
+    materialized = []
+    monkeypatch.setattr(openclaw_module, "connect", connect_with_failing_write)
+    monkeypatch.setattr(
+        repository,
+        "_materialize_report",
+        lambda artifact: materialized.append(artifact),
+    )
+
+    with pytest.raises(sqlite3.OperationalError, match="simulated commit failure"):
+        repository.write_report(payload)
+
+    assert materialized == []
+    assert not (config.inbox_dir / "openclaw" / "today-brief.json").exists()
+    with sqlite3.connect(config.db_path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM insights").fetchone()[0] == 0
+        assert connection.execute(
+            "SELECT COUNT(*) FROM audit_log WHERE action IN ('report.write', 'insight.generate')"
+        ).fetchone()[0] == 0
 
 
 def test_idempotent_retry_artifact_failure_does_not_add_success_audit(
@@ -1062,10 +1219,10 @@ def test_report_artifact_fails_closed_when_directory_permissions_cannot_be_tight
     assert response.status_code == 500
     assert not (config.inbox_dir / "openclaw" / "today-brief.json").exists()
     with sqlite3.connect(config.db_path) as connection:
-        assert connection.execute("SELECT COUNT(*) FROM insights").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM insights").fetchone()[0] == 1
         assert connection.execute(
             "SELECT COUNT(*) FROM audit_log WHERE action IN ('report.write', 'insight.generate')"
-        ).fetchone()[0] == 0
+        ).fetchone()[0] == 2
 
 
 def test_poison_outbox_row_is_failed_audited_and_does_not_starve_valid_event(tmp_path):

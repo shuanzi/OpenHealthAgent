@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
 
 import yaml
@@ -158,6 +160,22 @@ def assert_openclaw_p4_runtime_contract(contract):
     assert {"200", "400", "401"} <= set(context_responses)
     report_responses = paths["/api/v1/openclaw/reports"]["post"]["responses"]
     assert {"201", "400", "401", "409", "500"} <= set(report_responses)
+    audit_success = paths["/api/v1/openclaw/audit"]["post"]["responses"]["202"]
+    audit_schema = audit_success["content"]["application/json"]["schema"]
+    assert audit_schema["required"] == ["audit_id", "status"]
+    assert audit_schema["additionalProperties"] is False
+    assert audit_schema["properties"]["status"] == {
+        "type": "string",
+        "enum": ["accepted"],
+    }
+    report_success = report_responses["201"]
+    report_schema = report_success["content"]["application/json"]["schema"]
+    assert report_schema["required"] == ["report_id", "status"]
+    assert report_schema["additionalProperties"] is False
+    assert report_schema["properties"]["status"] == {
+        "type": "string",
+        "enum": ["written"],
+    }
 
     schemas = contract["components"]["schemas"]
     evidence = schemas["InsightEvidence"]
@@ -229,3 +247,35 @@ def test_schema_contract_mirror_is_exact():
     assert (ROOT / "contracts/schema_contract_v1.sql").read_bytes() == (
         ROOT / "mvp_task_package/contracts/schema_contract_v1.sql"
     ).read_bytes()
+    assert (ROOT / "contracts/schema_contract_v2.sql").read_bytes() == (
+        ROOT / "mvp_task_package/contracts/schema_contract_v2.sql"
+    ).read_bytes()
+
+
+def test_context_fixture_matches_openapi_required_fields_and_stable_hash():
+    contract = load_openapi_contract("contracts/openapi_mvp.yaml")
+    required = set(contract["components"]["schemas"]["OpenClawContext"]["required"])
+    root_fixture = json.loads(
+        (ROOT / "fixtures/context_sample.json").read_text(encoding="utf-8")
+    )
+    packaged_fixture = json.loads(
+        (ROOT / "mvp_task_package/fixtures/context_sample.json").read_text(
+            encoding="utf-8"
+        )
+    )
+
+    assert root_fixture == packaged_fixture
+    assert required <= set(root_fixture)
+    assert root_fixture["summary_version"] == "p3_summary_v1"
+    stable_context = dict(root_fixture)
+    stable_context.pop("generated_at")
+    expected_context_id = stable_context.pop("context_id")
+    digest = hashlib.sha256(
+        json.dumps(
+            stable_context,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+    ).hexdigest()
+    assert expected_context_id == "sha256:%s" % digest

@@ -8,7 +8,7 @@
 - [x] 仅提供一个 `health-assistant` 配置片段；隔离 profile 固定使用 loopback `ollama/qwen3.5:9b`、无 fallback，`plugins.allow` 只含本 plugin，sandbox 为 `all`，tool allowlist 精确为四个 P4 tools。
 - [x] 自研 `local-health-warehouse` skill 和 workspace `AGENTS.md` 明确只读、聚合 context、六字段报告与医疗/外发边界；不加载第三方健康 skill。
 - [x] `health_context_get`、`health_events_list`、`health_event_ack`、`health_report_write` 注册为 optional tools；factory 只对专用 agent + 固定本地 model 返回工具。
-- [x] event pull 与 loopback webhook 共用轻事件校验和处理管线，不信任事件内的 `context_url`；处理顺序为 context → report → ack，前序失败不 ack。
+- [x] event pull 与 loopback webhook 共用轻事件校验和处理管线，不信任事件内的 `context_url`；pull 以事务原子 claim、设置 60 秒 visibility lease，按 at-least-once 语义允许重复投递，consumer 固定用 `event:{event_id}` 幂等处理；顺序为 context → report → ack，前序失败不 ack。
 - [x] Today Brief 固定包含 observation、evidence、explanation、suggestion、confidence、feedback_hint；当前值与个人 baseline evidence 分别使用各自日期范围。
 - [x] 聚合 context 携带稳定 `context_id` 与排除 latest day 的个人聚合 baseline；trusted wrapper 构造固定 report 与 provenance，server 按当前 context 逐字段验证并写入 insight 和脱敏审计。baseline 样本不足时输出固定非诊断低置信度说明。
 
@@ -21,10 +21,10 @@
 - [x] 无效 outbox payload 被标记 failed 并审计，不能占据 limit 窗口饿死后续合法事件。
 - [x] P2 `health.raw.ingested` 只作为 server-side bookkeeping 在 event pull 时以 ID-only 路径原子标记 consumed 并写脱敏审计；它不进入 OpenClaw 返回值或 ack API，合法轻事件 ack 后 sync-status 与 diagnostics backlog 可归零。
 - [x] context 只有构建成功后才记录 success；失败记录 failed，不产生 false-success。
-- [x] insight 与两条 audit 先同事务提交为 source of truth，再原子物化 artifact；artifact 失败的重试可从 DB 重建文件，并发写使用唯一临时文件。
+- [x] insight 与两条 audit 先同事务提交为 source of truth，再原子物化 artifact；artifact 失败保留 DB 记录并可由完全相同重试重建，DB commit 失败不调用 materialize；并发写使用唯一临时文件。
 - [x] ack 消费状态与 `event.ack` audit 同事务提交；audit 失败时 event 保持 pending。
 - [x] 冻结的 `schema_contract_v1.sql` 未被改写，P4 provenance columns 由镜像的 `schema_contract_v2.sql` 显式迁移，当前版本为 v2。
-- [x] 同一 `request_id` 的 report 重试返回原 report；package 在 report 成功、ack 暂时失败后只重试 ack，已 consumed 且已有匹配报告的 ack 重试保持幂等，同批单事件失败不阻塞其他事件。
+- [x] 同一 `request_id` 的完全相同 report 重试返回原 report；event-bound 重试仅在 DB 中存在真实 event/对应 report 时可跨 worker 重启恢复原 artifact，unsafe/forged retry 仍 400、普通合法冲突仍 409；进程内 ack-only 状态有 5 分钟 / 128 条上限，同批单事件失败不阻塞其他事件。
 - [x] trusted context 按 `sessionKey` 与 `request_id` 双层隔离并有容量上限；交错 session/request 不串扰，缺少匹配 context 的 report 失败也产生 requested/failed audit。
 
 ## 可执行证据
@@ -41,9 +41,9 @@ make test
 git diff --check
 ```
 
-- `test:openclaw-runtime` 在临时 HOME 中用固定 OpenClaw `2026.6.11` 执行 `plugins install --link` 和 `plugins inspect --runtime --json`，断言 native plugin loaded、四个 optional tools、typed `before_tool_call` hook 和空 diagnostics。这是 native entry 的 module-load/runtime inspection 证据，不等同于 live Gateway 会话。
+- `test:openclaw-runtime` 在临时 HOME 中用固定 OpenClaw `2026.6.11` 执行 `plugins install --link` 和 `plugins inspect --runtime --json`，断言 native plugin loaded、四个 optional tools、typed `before_tool_call` / `reply_payload_sending` / `session_end` 三个 hooks 和空 diagnostics。这是 native entry 的 module-load/runtime inspection 证据，不等同于 live Gateway 会话。
 - `scripts/p4_acceptance.py` 启动可执行 Node mock plugin host，实际调用 production registration factories、optional tool execute 和 `before_tool_call` hook；随后把 package 产出的 report、ack、audit payload 交给 FastAPI TestClient。它验证 package-to-server 字段合同、审计与故障语义，但不会冒充 live Gateway。
-- health-server pytest 覆盖受控 report/provenance、audit metadata 边界、ack 原子性、poison event、context failed audit、artifact 重建、schema v2、并发与幂等；Node tests 覆盖 loopback local model/隔离配置、forbidden hook、session/request 交错、precondition audit、模型字段伪造、ack-only retry、批次隔离和 Today Brief snapshot/period。
+- health-server pytest 覆盖受控 report/provenance、audit metadata 边界、claim/redelivery concurrency、ack 原子性、poison event、context failed audit、DB-first artifact/commit failure、跨重启 event recovery、schema v2、并发与幂等；Node tests 覆盖 loopback local model/隔离配置、forbidden/output hooks、session/request 交错、precondition audit、模型字段伪造、bounded ack-only retry、批次隔离和 Today Brief snapshot/period。output gate 无 artifact、audit 拒绝/失败/超时均 cancel，成功 artifact one-shot 发布。
 
 ## 部署时仍需执行
 

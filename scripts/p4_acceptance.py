@@ -177,16 +177,16 @@ def verify_report_rebuild(root: Path) -> None:
 
     require(response.status_code == 500, "artifact failure must not look successful")
     require(
-        fetch_all(config.db_path, "SELECT COUNT(*) FROM insights")[0][0] == 0,
-        "artifact failure retained an unmaterialized insight",
+        fetch_all(config.db_path, "SELECT COUNT(*) FROM insights")[0][0] == 1,
+        "artifact failure lost the DB source-of-truth insight",
     )
     require(
         fetch_all(
             config.db_path,
             "SELECT COUNT(*) FROM audit_log WHERE action IN ('report.write', 'insight.generate')",
         )[0][0]
-        == 0,
-        "artifact failure retained successful report audits",
+        == 2,
+        "artifact failure lost successful report audits",
     )
     config.inbox_dir.unlink()
     retry = client.post("/api/v1/openclaw/reports", headers=HEADERS, json=report)
