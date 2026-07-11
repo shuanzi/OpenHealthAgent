@@ -31,6 +31,7 @@
 
 - “只读 tools”指 OpenClaw 不写 HealthKit、健康事实或原始仓库；`health_event_ack` 只更新事件消费元数据，`health_report_write` 只保存受控派生 insight/report artifact。
 - MVP 只有单一 consumer `health-assistant`；不为 `event_outbox` 增加多消费者状态模型。
+- event pull 复用 `next_retry_at` 实现 60 秒 visibility lease，每次 claim 增加 `attempts`；消费语义为 at-least-once，重复处理通过稳定 report id 和幂等 ack 收敛，不宣称 exactly-once。
 - OpenClaw events API 只暴露 allowlisted 轻事件并固定返回相对 context URL；package 不使用事件提供的 URL，而使用配置的本地 health-server origin。
 - `health_report_write` 以 `request_id` 派生稳定 report id，重复处理同一事件不会重复插入 insight；调用方不能提供任意文件路径。
 - health-server 为聚合 context 生成稳定 `context_id`；tool wrapper 从最近一次可信 context 构造固定 Today Brief，忽略模型提交的报告正文与 provenance，server 再按当前 context 逐字段验证。

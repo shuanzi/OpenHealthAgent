@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { clientFromEnv } from "../lib/client.mjs";
 import { pullOnce } from "../lib/events.mjs";
 import { createHealthTools } from "../lib/tools.mjs";
-import { handleWebhookPayload } from "../lib/webhook.mjs";
+import { handleWebhookPayload, validateEvent } from "../lib/webhook.mjs";
 
 
 const client = clientFromEnv();
@@ -33,7 +33,17 @@ if (mode === "--pull-once") {
     if (failure) console.error(failure);
   };
   await poll();
-  setInterval(() => poll().catch((error) => console.error(error.message)), intervalMs);
+  const scheduleNext = () => {
+    setTimeout(async () => {
+      try {
+        await poll();
+      } catch (error) {
+        console.error(error.message);
+      }
+      scheduleNext();
+    }, intervalMs);
+  };
+  scheduleNext();
 } else if (mode === "--webhook") {
   const port = Number(process.env.OPENCLAW_HEALTH_WEBHOOK_PORT || 8788);
   const webhookToken = process.env.OPENCLAW_HEALTH_WEBHOOK_TOKEN;
@@ -49,12 +59,20 @@ if (mode === "--pull-once") {
     }
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
+    let payload;
     try {
-      const payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      validateEvent(payload);
+    } catch {
+      response.writeHead(400, { "Content-Type": "application/json" }).end('{"error":"invalid-event"}');
+      return;
+    }
+    try {
       await handleWebhookPayload(payload, tools);
       response.writeHead(202, { "Content-Type": "application/json" }).end('{"status":"accepted"}');
     } catch {
-      response.writeHead(400, { "Content-Type": "application/json" }).end('{"error":"invalid-event"}');
+      console.error("webhook processing failed");
+      response.writeHead(503, { "Content-Type": "application/json" }).end('{"error":"processing-failed"}');
     }
   }).listen(port, "127.0.0.1");
 } else {
