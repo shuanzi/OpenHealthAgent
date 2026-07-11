@@ -93,7 +93,9 @@ def assert_openclaw_context_schema_fields(contract):
         "workout_count",
         "workout_duration_min",
         "workout_energy_kcal",
+        "workout_distance_km",
     } <= set(daily)
+    assert daily["workout_distance_km"] == {"type": "number", "nullable": True}
     workouts = schema["properties"]["recent_workouts"]["items"]["properties"]
     assert {"date", "type", "duration_min", "distance_km", "avg_heart_rate"} <= set(
         workouts

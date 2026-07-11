@@ -193,6 +193,7 @@ def test_openclaw_context_is_aggregated_redacted_and_audited(tmp_path):
             "workout_count": 1,
             "workout_duration_min": 42.0,
             "workout_energy_kcal": 420.0,
+            "workout_distance_km": 6.2,
         }
     ]
     assert payload["data_quality"]["authorization_status"] == "partial"
@@ -250,6 +251,43 @@ def test_context_marks_missing_days_as_low_confidence(tmp_path):
     assert data_quality["observed_days"] == 1
     assert data_quality["missing_days"] == 1
     assert data_quality["low_confidence_reasons"] == ["missing days in period"]
+
+
+def test_weekly_summary_marks_sparse_period_without_changing_authorization(tmp_path):
+    config = make_config(tmp_path)
+    create_app(config)
+    payload = load_fixture()
+    payload["batch_id"] = "batch-complete-day-with-sparse-week"
+    payload["samples"].append(
+        {
+            "external_uuid": "sample-hrv-complete-sparse-week",
+            "metric_type": "hrv_ms",
+            "original_type": "HKQuantityTypeIdentifierHeartRateVariabilitySDNN",
+            "operation": "upsert",
+            "value": 40,
+            "unit": "ms",
+            "start_time": "2026-06-22T06:10:00+08:00",
+            "end_time": "2026-06-22T06:15:00+08:00",
+        }
+    )
+    IngestRepository(config.db_path).ingest_batch(payload)
+    repository = SummaryRepository(config.db_path, config.inbox_dir)
+
+    weekly = repository.rebuild_weekly_summary(
+        "2026-W26",
+        now="2026-06-23T00:00:00+00:00",
+    )
+    repository.build_context(days=7, now="2026-06-23T00:00:00+00:00")
+
+    assert weekly["data_quality"] == {
+        "authorization_status": "complete",
+        "partial_authorization": False,
+        "observed_days": 1,
+        "missing_days": 6,
+        "low_confidence_reasons": ["missing days in period"],
+    }
+    weekly_file = config.inbox_dir / "weekly" / "2026-W26.md"
+    assert weekly_file.read_text().count("missing days in period") == 1
 
 
 def test_openclaw_context_includes_available_hrv_metric(tmp_path):

@@ -121,9 +121,13 @@ class SummaryRepository:
             "averages": averages,
             "recent_workouts": _flatten_recent_workouts(daily_summaries),
         }
+        active_daily_summaries = [
+            item for item in daily_summaries if item["summary"]["metrics"]
+        ]
         data_quality = _merge_data_quality(
-            item["data_quality"] for item in daily_summaries if item["summary"]["metrics"]
+            item["data_quality"] for item in active_daily_summaries
         )
+        _add_period_coverage(data_quality, len(active_daily_summaries), len(dates))
         source_window = {"dates": dates}
         with connect(self.db_path) as connection:
             connection.execute(
@@ -248,10 +252,7 @@ class SummaryRepository:
         data_quality = _merge_data_quality(
             item["data_quality"] for item in active_daily_summaries
         )
-        data_quality["observed_days"] = len(active_daily_summaries)
-        data_quality["missing_days"] = days - len(active_daily_summaries)
-        if data_quality["missing_days"] > 0:
-            _append_low_confidence_reason(data_quality, "missing days in period")
+        _add_period_coverage(data_quality, len(active_daily_summaries), days)
         context = {
             "generated_at": generated_at,
             "period": {
@@ -637,6 +638,15 @@ def _append_low_confidence_reason(data_quality: Dict[str, Any], reason: str) -> 
         reasons.append(reason)
 
 
+def _add_period_coverage(
+    data_quality: Dict[str, Any], observed_days: int, period_days: int
+) -> None:
+    data_quality["observed_days"] = observed_days
+    data_quality["missing_days"] = period_days - observed_days
+    if data_quality["missing_days"] > 0:
+        _append_low_confidence_reason(data_quality, "missing days in period")
+
+
 def _merge_data_quality(items: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
     reasons: List[str] = []
     partial = False
@@ -677,6 +687,7 @@ def _context_daily_metrics(summary: Dict[str, Any]) -> Dict[str, Any]:
         "workout_count",
         "workout_duration_min",
         "workout_energy_kcal",
+        "workout_distance_km",
     ]
     result = {"date": summary["date"]}
     for key in allowed:
