@@ -4,7 +4,7 @@ import json
 import os
 import sqlite3
 import uuid
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -53,6 +53,7 @@ AUDIT_FIELDS = {
 LOCAL_MODEL_PROFILE = "ollama/qwen3.5:9b"
 FEEDBACK_HINT = "可将这份简报标记为有用、无用或不准确。"
 MIN_PERSONAL_BASELINE_COUNT = 2
+EVENT_VISIBILITY_LEASE_SECONDS = 60
 TODAY_BRIEF_METRICS = [
     ("steps", ""),
     ("sleep_duration_h", " h"),
@@ -90,6 +91,10 @@ class OpenClawRepository:
         if limit < 1 or limit > 100:
             raise OpenClawValidationError("limit must be between 1 and 100")
         now = utc_now_iso()
+        lease_until = (
+            datetime.fromisoformat(now)
+            + timedelta(seconds=EVENT_VISIBILITY_LEASE_SECONDS)
+        ).isoformat()
         placeholders = ",".join("?" for _ in ALLOWED_EVENT_TYPES)
         query = """
             SELECT id, event_type, payload_json, created_at
@@ -100,6 +105,7 @@ class OpenClawRepository:
             ORDER BY created_at, id
         """ % placeholders
         with connect(self.db_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
             raw_event_ids = connection.execute(
                 """
                 SELECT id
@@ -146,6 +152,7 @@ class OpenClawRepository:
                         """
                         UPDATE event_outbox
                         SET status = 'failed', attempts = attempts + 1,
+                            next_retry_at = NULL,
                             error_message = 'invalid-light-event-payload'
                         WHERE id = ? AND status = 'pending'
                         """,
@@ -160,6 +167,17 @@ class OpenClawRepository:
                         metadata={"reason": "invalid-light-event-payload"},
                     )
                     continue
+                connection.execute(
+                    """
+                    UPDATE event_outbox
+                    SET attempts = attempts + 1,
+                        next_retry_at = ?,
+                        delivered_at = COALESCE(delivered_at, ?),
+                        error_message = NULL
+                    WHERE id = ? AND status = 'pending'
+                    """,
+                    (lease_until, now, event_id),
+                )
                 events.append(
                     {
                         "event_id": event_id,

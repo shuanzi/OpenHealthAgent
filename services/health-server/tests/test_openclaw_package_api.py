@@ -7,6 +7,7 @@ import sqlite3
 import stat
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from datetime import datetime
 from pathlib import Path
 from threading import Barrier
 
@@ -136,6 +137,109 @@ def test_event_list_requires_token_and_returns_only_light_allowlisted_events(tmp
     for forbidden in ["internal-batch", "private-device", "healthkit", "counts"]:
         assert forbidden not in serialized
     assert "events.list" in audit_actions(config)
+
+
+def test_event_list_claims_with_visibility_lease_and_reclaims_after_expiry(tmp_path):
+    config, _ = make_client(tmp_path)
+    seed_event(config)
+    repository = OpenClawRepository(config.db_path, config.inbox_dir)
+
+    first = repository.list_events("health-assistant", 1)
+    immediate = repository.list_events("health-assistant", 1)
+
+    assert [event["event_id"] for event in first] == ["evt-1"]
+    assert immediate == []
+    with sqlite3.connect(config.db_path) as connection:
+        first_claim = connection.execute(
+            """
+            SELECT status, attempts, next_retry_at, delivered_at, error_message
+            FROM event_outbox WHERE id = 'evt-1'
+            """
+        ).fetchone()
+        connection.execute(
+            "UPDATE event_outbox SET next_retry_at = ? WHERE id = 'evt-1'",
+            ("2000-01-01T00:00:00+00:00",),
+        )
+
+    reclaimed = repository.list_events("health-assistant", 1)
+
+    assert [event["event_id"] for event in reclaimed] == ["evt-1"]
+    assert first_claim[0] == "pending"
+    assert first_claim[1] == 1
+    assert first_claim[2]
+    assert first_claim[3]
+    assert first_claim[4] is None
+    assert 59 <= (
+        datetime.fromisoformat(first_claim[2])
+        - datetime.fromisoformat(first_claim[3])
+    ).total_seconds() <= 60
+    with sqlite3.connect(config.db_path) as connection:
+        second_claim = connection.execute(
+            """
+            SELECT status, attempts, next_retry_at, delivered_at, error_message
+            FROM event_outbox WHERE id = 'evt-1'
+            """
+        ).fetchone()
+    assert second_claim[0] == "pending"
+    assert second_claim[1] == 2
+    assert second_claim[2] > first_claim[2]
+    assert second_claim[3] == first_claim[3]
+    assert second_claim[4] is None
+
+
+def test_concurrent_event_lists_claim_one_event_only_once(tmp_path):
+    config, _ = make_client(tmp_path)
+    seed_event(config)
+    barrier = Barrier(2)
+
+    def list_after_barrier():
+        barrier.wait()
+        return OpenClawRepository(config.db_path, config.inbox_dir).list_events(
+            "health-assistant", 1
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(lambda _: list_after_barrier(), range(2)))
+
+    assert sum(len(result) for result in results) == 1
+    assert [event["event_id"] for result in results for event in result] == ["evt-1"]
+    with sqlite3.connect(config.db_path) as connection:
+        assert connection.execute(
+            "SELECT status, attempts FROM event_outbox WHERE id = 'evt-1'"
+        ).fetchone() == ("pending", 1)
+
+
+def test_event_claim_rolls_back_when_events_list_audit_fails(tmp_path, monkeypatch):
+    config, _ = make_client(tmp_path)
+    seed_event(config)
+    with sqlite3.connect(config.db_path) as connection:
+        original_retry_at = connection.execute(
+            "SELECT next_retry_at FROM event_outbox WHERE id = 'evt-1'"
+        ).fetchone()[0]
+
+    def fail_audit(*args, **kwargs):
+        raise RuntimeError("audit unavailable")
+
+    monkeypatch.setattr(openclaw_module, "_insert_audit", fail_audit)
+
+    with pytest.raises(RuntimeError, match="audit unavailable"):
+        OpenClawRepository(config.db_path, config.inbox_dir).list_events(
+            "health-assistant", 1
+        )
+
+    with sqlite3.connect(config.db_path) as connection:
+        assert connection.execute(
+            """
+            SELECT status, attempts, next_retry_at, delivered_at, error_message
+            FROM event_outbox WHERE id = 'evt-1'
+            """
+        ).fetchone() == (
+            "pending",
+            0,
+            original_retry_at,
+            None,
+            None,
+        )
 
 
 def test_event_list_consumes_raw_bookkeeping_without_exposing_or_acknowledging_it(
@@ -964,7 +1068,10 @@ def test_poison_outbox_row_is_failed_audited_and_does_not_starve_valid_event(tmp
     assert [item["event_id"] for item in response.json()["events"]] == ["evt-valid"]
     with sqlite3.connect(config.db_path) as connection:
         poison = connection.execute(
-            "SELECT status, attempts, error_message FROM event_outbox WHERE id = 'evt-poison'"
+            """
+            SELECT status, attempts, next_retry_at, error_message
+            FROM event_outbox WHERE id = 'evt-poison'
+            """
         ).fetchone()
-    assert poison == ("failed", 1, "invalid-light-event-payload")
+    assert poison == ("failed", 1, None, "invalid-light-event-payload")
     assert "event.invalid" in audit_actions(config)
