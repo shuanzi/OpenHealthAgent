@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,6 +13,11 @@ SCHEMA_VERSION = "schema_contract_v2"
 ROOT = Path(__file__).resolve().parents[3]
 SCHEMA_PATH = ROOT / "contracts" / "schema_contract_v1.sql"
 MIGRATION_PATH = ROOT / "contracts" / "schema_contract_v2.sql"
+_ADD_COLUMN_MIGRATION_PATTERN = re.compile(
+    r"ALTER\s+TABLE\s+(?P<table>[A-Za-z_][A-Za-z0-9_]*)"
+    r"\s+ADD\s+COLUMN\s+(?P<column>[A-Za-z_][A-Za-z0-9_]*)\s+.+",
+    re.IGNORECASE | re.DOTALL,
+)
 
 
 def utc_now_iso() -> str:
@@ -48,18 +54,34 @@ def _ensure_schema_migrations(connection: sqlite3.Connection) -> None:
     if not MIGRATION_PATH.is_file():
         raise ConfigError("schema_contract_v2 migration contract is missing")
     _add_column_if_missing(connection, "ingest_batches", "payload_hash", "TEXT")
-    _add_column_if_missing(
-        connection, "insights", "model_profile", "TEXT NOT NULL DEFAULT 'unknown'"
+    _apply_v2_migration_contract(connection, MIGRATION_PATH.read_text(encoding="utf-8"))
+
+
+def _apply_v2_migration_contract(
+    connection: sqlite3.Connection, migration_sql: str
+) -> None:
+    uncommented_sql = "\n".join(
+        line.split("--", 1)[0] for line in migration_sql.splitlines()
     )
-    _add_column_if_missing(
-        connection, "insights", "query_scope_json", "TEXT NOT NULL DEFAULT '{}'"
-    )
-    _add_column_if_missing(
-        connection, "insights", "used_summary_version", "TEXT NOT NULL DEFAULT 'unknown'"
-    )
-    _add_column_if_missing(
-        connection, "insights", "data_quality_json", "TEXT NOT NULL DEFAULT '{}'"
-    )
+    statements = [
+        statement.strip()
+        for statement in uncommented_sql.split(";")
+        if statement.strip()
+    ]
+    parsed_statements = []
+    for statement in statements:
+        match = _ADD_COLUMN_MIGRATION_PATTERN.fullmatch(statement)
+        if match is None:
+            raise ConfigError("unsupported schema_contract_v2 migration statement")
+        parsed_statements.append((statement, match.group("table"), match.group("column")))
+
+    for statement, table, column in parsed_statements:
+        columns = {
+            row[1]
+            for row in connection.execute("PRAGMA table_info(%s)" % table).fetchall()
+        }
+        if column not in columns:
+            connection.execute(statement)
 
 
 def _add_column_if_missing(

@@ -4,6 +4,7 @@ import sqlite3
 
 import pytest
 
+from health_server import database
 from health_server.config import ConfigError, HealthServerConfig
 from health_server.database import get_schema_version, initialize_database
 
@@ -91,3 +92,48 @@ def test_database_initialization_migrates_p4_insight_traceability_columns(tmp_pa
         "used_summary_version",
         "data_quality_json",
     } <= columns
+
+
+def test_database_initialization_executes_v2_migration_contract(tmp_path, monkeypatch):
+    migration_path = tmp_path / "schema_contract_v2.sql"
+    migration_path.write_text(
+        "ALTER TABLE insights ADD COLUMN migration_probe TEXT;\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(database, "MIGRATION_PATH", migration_path)
+    config = HealthServerConfig(
+        db_path=tmp_path / "health.db",
+        environment="test",
+        encryption_mode="plaintext",
+        allow_plaintext_storage=True,
+    )
+
+    initialize_database(config)
+
+    with sqlite3.connect(config.db_path) as connection:
+        columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(insights)").fetchall()
+        }
+    assert "migration_probe" in columns
+
+
+def test_database_initialization_rejects_unsupported_v2_migration_statement(
+    tmp_path, monkeypatch
+):
+    migration_path = tmp_path / "schema_contract_v2.sql"
+    migration_path.write_text(
+        "CREATE TABLE unsupported_migration (id TEXT);\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(database, "MIGRATION_PATH", migration_path)
+    config = HealthServerConfig(
+        db_path=tmp_path / "health.db",
+        environment="test",
+        encryption_mode="plaintext",
+        allow_plaintext_storage=True,
+    )
+
+    with pytest.raises(
+        ConfigError, match="unsupported schema_contract_v2 migration statement"
+    ):
+        initialize_database(config)
