@@ -31,11 +31,17 @@ export class ForbiddenCapabilityError extends Error {
   }
 }
 
+async function requireAcceptedAudit(audit, record) {
+  const result = await audit(record);
+  if (result?.status !== "accepted") throw new Error("required audit rejected");
+  return result;
+}
+
 export async function guardCapability(capability, { requestId, audit } = {}) {
   if (ALLOWED_TOOLS.includes(capability)) return true;
   const error = new ForbiddenCapabilityError(capability);
   if (typeof audit === "function") {
-    await audit({
+    await requireAcceptedAudit(audit, {
       request_id: requestId || crypto.randomUUID(),
       agent_id: "health-assistant",
       tool_name: capability,
@@ -49,7 +55,7 @@ export async function guardCapability(capability, { requestId, audit } = {}) {
 
 export async function runAuditedTool(toolName, params, client, operation) {
   const requestId = params?.request_id || crypto.randomUUID();
-  const audit = (record) => client.audit(record);
+  const audit = (record) => requireAcceptedAudit((entry) => client.audit(entry), record);
   await guardCapability(toolName, { requestId, audit });
   const baseAudit = {
     request_id: requestId,

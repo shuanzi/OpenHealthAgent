@@ -29,7 +29,7 @@ before(async () => {
     }
     if (request.method === "POST" && request.url === "/api/v1/openclaw/audit") {
       request.resume();
-      response.end("{}");
+      response.end('{"status":"accepted"}');
       return;
     }
     if (request.method === "GET" && request.url?.startsWith("/api/v1/openclaw/context?")) {
