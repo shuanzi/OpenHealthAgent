@@ -177,8 +177,27 @@ def verify_report_rebuild(root: Path) -> None:
 
     require(response.status_code == 500, "artifact failure must not look successful")
     require(
+        fetch_all(config.db_path, "SELECT COUNT(*) FROM insights")[0][0] == 0,
+        "artifact failure retained an unmaterialized insight",
+    )
+    require(
+        fetch_all(
+            config.db_path,
+            "SELECT COUNT(*) FROM audit_log WHERE action IN ('report.write', 'insight.generate')",
+        )[0][0]
+        == 0,
+        "artifact failure retained successful report audits",
+    )
+    config.inbox_dir.unlink()
+    retry = client.post("/api/v1/openclaw/reports", headers=HEADERS, json=report)
+    require(retry.status_code == 201, "artifact retry failed")
+    require(
+        (config.inbox_dir / "openclaw" / "today-brief.json").is_file(),
+        "artifact retry did not materialize the report",
+    )
+    require(
         fetch_all(config.db_path, "SELECT COUNT(*) FROM insights")[0][0] == 1,
-        "artifact failure discarded the committed insight source of truth",
+        "artifact retry did not persist the insight",
     )
     require(
         fetch_all(
@@ -186,14 +205,7 @@ def verify_report_rebuild(root: Path) -> None:
             "SELECT COUNT(*) FROM audit_log WHERE action IN ('report.write', 'insight.generate')",
         )[0][0]
         == 2,
-        "artifact failure discarded committed report audits",
-    )
-    config.inbox_dir.unlink()
-    retry = client.post("/api/v1/openclaw/reports", headers=HEADERS, json=report)
-    require(retry.status_code == 201, "artifact retry failed")
-    require(
-        (config.inbox_dir / "openclaw" / "today-brief.json").is_file(),
-        "artifact retry did not rebuild file from DB",
+        "artifact retry did not persist successful report audits",
     )
 
 
