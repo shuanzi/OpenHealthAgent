@@ -28,6 +28,7 @@ sys.path.insert(0, str(ROOT / "services" / "health-server"))
 from health_server.app import create_app  # noqa: E402
 from health_server.config import HealthServerConfig  # noqa: E402
 from health_server.database import utc_now_iso  # noqa: E402
+from health_server.diagnostics import build_diagnostics  # noqa: E402
 from health_server.ingest import IngestRepository  # noqa: E402
 from health_server.openclaw import (  # noqa: E402
     LOCAL_MODEL_PROFILE,
@@ -255,6 +256,21 @@ def test_p4_acceptance(root: Path) -> None:
         "SELECT status, attempts, error_message FROM event_outbox WHERE id = 'p4-poison'",
     )[0]
     require(poison == ("failed", 1, "invalid-light-event-payload"), "poison event not quarantined")
+    raw_bookkeeping = fetch_all(
+        config.db_path,
+        """
+        SELECT status, consumed_at FROM event_outbox
+        WHERE event_type = 'health.raw.ingested'
+        """,
+    )[0]
+    require(
+        raw_bookkeeping[0] == "consumed" and raw_bookkeeping[1],
+        "raw bookkeeping event was left pending",
+    )
+    require(
+        "health.raw.ingested" not in json.dumps(events_response.json()),
+        "raw bookkeeping event was exposed to OpenClaw",
+    )
 
     invalid_ack = client.post(
         "/api/v1/openclaw/events/%s/ack" % event["event_id"],
@@ -331,6 +347,17 @@ def test_p4_acceptance(root: Path) -> None:
         json={"consumer": ack["consumer"], "request_id": ack["request_id"]},
     )
     require(ack_response.status_code == 200, "package ack violates server contract")
+    require(
+        IngestRepository(config.db_path).sync_status(payload["device_id"])[
+            "pending_outbox_count"
+        ]
+        == 0,
+        "device sync-status retained consumed raw bookkeeping backlog",
+    )
+    require(
+        build_diagnostics(config)["event_outbox_backlog"] == 0,
+        "diagnostics retained consumed raw bookkeeping backlog",
+    )
 
     insight = fetch_all(
         config.db_path,
@@ -352,6 +379,7 @@ def test_p4_acceptance(root: Path) -> None:
         {
             "tool.call",
             "event.invalid",
+            "event.bookkeeping.consume",
             "events.list",
             "context.query",
             "report.write",

@@ -18,6 +18,7 @@ ALLOWED_EVENT_TYPES = {
     "health.workout.created",
 }
 ALLOWED_CONSUMER = "health-assistant"
+RAW_BOOKKEEPING_EVENT_TYPE = "health.raw.ingested"
 REPORT_FIELDS = {
     "request_id",
     "agent_id",
@@ -81,6 +82,37 @@ class OpenClawRepository:
             ORDER BY created_at, id
         """ % placeholders
         with connect(self.db_path) as connection:
+            raw_event_ids = connection.execute(
+                """
+                SELECT id
+                FROM event_outbox
+                WHERE status = 'pending' AND event_type = ?
+                ORDER BY created_at, id
+                """,
+                (RAW_BOOKKEEPING_EVENT_TYPE,),
+            ).fetchall()
+            for (event_id,) in raw_event_ids:
+                updated = connection.execute(
+                    """
+                    UPDATE event_outbox
+                    SET status = 'consumed', consumed_at = ?
+                    WHERE id = ? AND status = 'pending' AND event_type = ?
+                    """,
+                    (utc_now_iso(), event_id, RAW_BOOKKEEPING_EVENT_TYPE),
+                )
+                if updated.rowcount:
+                    _insert_audit(
+                        connection,
+                        actor=ALLOWED_CONSUMER,
+                        action="event.bookkeeping.consume",
+                        resource_type="event_outbox",
+                        resource_id=event_id,
+                        scope={"consumer": consumer},
+                        metadata={
+                            "status": "consumed",
+                            "reason": "not-openclaw-event",
+                        },
+                    )
             rows = connection.execute(
                 query,
                 (now, *sorted(ALLOWED_EVENT_TYPES)),
