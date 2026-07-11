@@ -235,7 +235,8 @@ class OpenClawRepository:
                 connection.execute(
                     """
                     UPDATE event_outbox
-                    SET status = 'consumed', consumed_at = ?
+                    SET status = 'consumed', consumed_at = ?,
+                        next_retry_at = NULL, error_message = NULL
                     WHERE id = ?
                     """,
                     (utc_now_iso(), event_id),
