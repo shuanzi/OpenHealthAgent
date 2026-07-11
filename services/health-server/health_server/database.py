@@ -38,6 +38,7 @@ def initialize_database(config: HealthServerConfig) -> None:
     schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
     with connect(config.db_path) as connection:
         connection.executescript(schema_sql)
+        connection.execute("BEGIN IMMEDIATE")
         _ensure_schema_migrations(connection)
         connection.execute(
             """
