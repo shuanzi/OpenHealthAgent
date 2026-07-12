@@ -4,6 +4,9 @@ import Foundation
 enum LocalServerURLValidator {
     static func validate(_ rawValue: String) -> URL? {
         guard rawValue == rawValue.trimmingCharacters(in: .whitespacesAndNewlines),
+              let rawAuthority = rawAuthority(in: rawValue),
+              hasValidRawPort(rawAuthority),
+              hasValidRawIPv6Zone(rawAuthority),
               let components = URLComponents(string: rawValue),
               let scheme = components.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
@@ -20,6 +23,70 @@ enum LocalServerURLValidator {
             return nil
         }
         return components.url
+    }
+
+    private static func rawAuthority(in rawValue: String) -> Substring? {
+        guard let delimiter = rawValue.range(of: "://") else {
+            return nil
+        }
+        let remainder = rawValue[delimiter.upperBound...]
+        let end = remainder.firstIndex { $0 == "/" || $0 == "?" || $0 == "#" }
+            ?? remainder.endIndex
+        let authority = remainder[..<end]
+        return authority.isEmpty ? nil : authority
+    }
+
+    private static func hasValidRawPort(_ authority: Substring) -> Bool {
+        let port: Substring?
+        if authority.hasPrefix("[") {
+            guard let closingBracket = authority.firstIndex(of: "]") else {
+                return false
+            }
+            let suffix = authority[authority.index(after: closingBracket)...]
+            if suffix.isEmpty {
+                return true
+            }
+            guard suffix.first == ":" else {
+                return false
+            }
+            port = suffix.dropFirst()
+        } else {
+            let separators = authority.indices.filter { authority[$0] == ":" }
+            if separators.isEmpty {
+                return true
+            }
+            guard separators.count == 1, let separator = separators.first else {
+                return false
+            }
+            port = authority[authority.index(after: separator)...]
+        }
+        guard let port,
+              !port.isEmpty,
+              port.utf8.allSatisfy({ $0 >= 48 && $0 <= 57 }),
+              let value = UInt64(port),
+              (1...65_535).contains(value)
+        else {
+            return false
+        }
+        return true
+    }
+
+    private static func hasValidRawIPv6Zone(_ authority: Substring) -> Bool {
+        guard authority.hasPrefix("["),
+              let closingBracket = authority.firstIndex(of: "]")
+        else {
+            return true
+        }
+        let host = authority[authority.index(after: authority.startIndex)..<closingBracket]
+        let zoneMarkers = host.indices.filter { host[$0] == "%" }
+        guard !zoneMarkers.isEmpty else {
+            return true
+        }
+        guard zoneMarkers.count == 1, let marker = zoneMarkers.first else {
+            return false
+        }
+        let encodedZone = host[marker...]
+        return encodedZone.hasPrefix("%25") && encodedZone.count > 3
     }
 
     private static func isLocalHost(_ rawHost: String, percentEncodedHost: String?) -> Bool {

@@ -14,7 +14,7 @@ final class PairingSecurityTests: XCTestCase {
             deviceID: "iphone-1"
         )
 
-        store.save(configuration)
+        try store.save(configuration)
 
         XCTAssertEqual(store.load(), configuration)
         let domain = try XCTUnwrap(defaults.persistentDomain(forName: suiteName))
@@ -35,13 +35,62 @@ final class PairingSecurityTests: XCTestCase {
             serverURL: try XCTUnwrap(URL(string: "http://127.0.0.1:8000")),
             deviceID: "iphone-1"
         )
-        store.save(configuration)
+        try store.save(configuration)
         store.clear()
 
         XCTAssertNil(store.load())
 
         defaults.set("http://127.0.0.1:8000", forKey: "pairing.serverURL")
         XCTAssertNil(store.load())
+    }
+
+    func testPairingStoreRejectsInvalidServerURLsBeforeWritingEitherKey() throws {
+        let suiteName = "PairingSecurityTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = PairingStore(userDefaults: defaults)
+        let invalidURLs = [
+            "https://example.com",
+            "http://user:password@127.0.0.1",
+            "http://127.0.0.1/#fragment",
+        ]
+
+        for rawURL in invalidURLs {
+            let configuration = PairingConfiguration(
+                serverURL: try XCTUnwrap(URL(string: rawURL)),
+                deviceID: "invalid-device"
+            )
+
+            XCTAssertThrowsError(try store.save(configuration)) { error in
+                XCTAssertEqual(error as? PairingStoreError, .invalidServerURL)
+            }
+            XCTAssertNil(defaults.persistentDomain(forName: suiteName))
+        }
+    }
+
+    func testPairingStoreInvalidSaveDoesNotOverwriteExistingValidConfiguration() throws {
+        let suiteName = "PairingSecurityTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = PairingStore(userDefaults: defaults)
+        let original = PairingConfiguration(
+            serverURL: try XCTUnwrap(URL(string: "https://health-mac.local:8443")),
+            deviceID: "iphone-1"
+        )
+        try store.save(original)
+        let invalid = PairingConfiguration(
+            serverURL: try XCTUnwrap(URL(string: "https://example.com")),
+            deviceID: "attacker-device"
+        )
+
+        XCTAssertThrowsError(try store.save(invalid)) { error in
+            XCTAssertEqual(error as? PairingStoreError, .invalidServerURL)
+        }
+
+        XCTAssertEqual(store.load(), original)
+        let domain = try XCTUnwrap(defaults.persistentDomain(forName: suiteName))
+        XCTAssertFalse(String(describing: domain).contains("example.com"))
+        XCTAssertFalse(String(describing: domain).contains("attacker-device"))
     }
 
     func testKeychainSecretStoreRoundTripsUpdatesAndDeletesSecretUsingDeviceOnlyAccessibility() throws {
@@ -81,7 +130,9 @@ final class PairingSecurityTests: XCTestCase {
     func testLocalServerURLValidatorAllowsOnlyExplicitLocalHostClasses() {
         let allowed = [
             "http://localhost:8000",
+            "http://127.0.0.1:1",
             "http://127.0.0.1:8000",
+            "http://127.0.0.1:65535",
             "https://10.0.0.1",
             "https://172.16.0.1",
             "https://172.31.255.255",
@@ -140,6 +191,12 @@ final class PairingSecurityTests: XCTestCase {
             "http://[fd00::1",
             "http://fd00::1",
             "http://[gggg::1]",
+            "http://127.0.0.1:999999999999999999999",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:65536",
+            "http://127.0.0.1:",
+            "http://127.0.0.1:abc",
+            "http://[fe80::1%en0]",
             "http://",
             "not a URL",
         ]

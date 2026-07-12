@@ -6,9 +6,13 @@ struct PairingConfiguration: Equatable, Sendable {
 }
 
 protocol PairingStoring {
-    func save(_ configuration: PairingConfiguration)
+    func save(_ configuration: PairingConfiguration) throws
     func load() -> PairingConfiguration?
     func clear()
+}
+
+enum PairingStoreError: Error, Equatable {
+    case invalidServerURL
 }
 
 final class PairingStore: PairingStoring {
@@ -23,7 +27,10 @@ final class PairingStore: PairingStoring {
         self.userDefaults = userDefaults
     }
 
-    func save(_ configuration: PairingConfiguration) {
+    func save(_ configuration: PairingConfiguration) throws {
+        guard LocalServerURLValidator.validate(configuration.serverURL.absoluteString) != nil else {
+            throw PairingStoreError.invalidServerURL
+        }
         userDefaults.set(configuration.serverURL.absoluteString, forKey: Key.serverURL)
         userDefaults.set(configuration.deviceID, forKey: Key.deviceID)
     }
