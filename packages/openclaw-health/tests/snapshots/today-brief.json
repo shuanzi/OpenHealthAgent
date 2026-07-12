@@ -1,0 +1,25 @@
+{
+  "title": "Today Brief · 2026-06-22",
+  "observation": "最近记录显示 1234 步、睡眠 7.17 小时，并有 1 次运动。",
+  "evidence": [
+    {
+      "metric": "steps",
+      "period": "2026-06-22..2026-06-22",
+      "value": "1234"
+    },
+    {
+      "metric": "sleep_duration_h",
+      "period": "2026-06-22..2026-06-22",
+      "value": "7.17 h"
+    },
+    {
+      "metric": "workout_count",
+      "period": "2026-06-22..2026-06-22",
+      "value": "1"
+    }
+  ],
+  "explanation": "个人 baseline 数据不足，因此暂不进行当前值对比；这是一份基于可用聚合数据的非诊断性低置信度说明。 低置信度原因：个人 baseline 数据不足；部分健康数据授权未完成；覆盖期缺失 6 天；missing hrv_ms；missing days in period。",
+  "suggestion": "今天可以按舒适节奏保持日常活动，并继续观察睡眠与恢复趋势。",
+  "confidence": "low",
+  "feedback_hint": "可将这份简报标记为有用、无用或不准确。"
+}

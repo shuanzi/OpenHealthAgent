@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 import hmac
 import json
 import logging
+import sqlite3
 import time
 from typing import Optional
 
@@ -15,6 +16,12 @@ from .config import HealthServerConfig
 from .database import initialize_database
 from .diagnostics import build_diagnostics
 from .ingest import IngestConflictError, IngestRepository, IngestValidationError
+from .openclaw import (
+    OpenClawConflictError,
+    OpenClawNotFoundError,
+    OpenClawRepository,
+    OpenClawValidationError,
+)
 from .security import AuthenticationError, HMACVerifier, ReplayGuard
 from .summary import SummaryRepository
 
@@ -126,17 +133,85 @@ def _install_routes(app: FastAPI) -> None:
                 metadata={"rejection_reason": "invalid-scope"},
             )
             raise HTTPException(status_code=400, detail="scope must be summary")
+        try:
+            context = SummaryRepository(config.db_path, config.inbox_dir).build_context(
+                days=parsed_days,
+                scope=scope,
+            )
+        except Exception:
+            _audit_openclaw_context_query(
+                config,
+                days=parsed_days,
+                scope=scope,
+                authorization_status="failed",
+                metadata={"failure_reason": "context-build-failed"},
+            )
+            raise
         _audit_openclaw_context_query(
             config,
             days=parsed_days,
             scope=scope,
             authorization_status="success",
-        )
-        context = SummaryRepository(config.db_path, config.inbox_dir).build_context(
-            days=parsed_days,
-            scope=scope,
+            period=context.get("period"),
         )
         return context
+
+    @app.get("/api/v1/openclaw/events")
+    def openclaw_events(request: Request, consumer: str, limit: str = "10"):
+        _require_openclaw_token(request, action="events.list")
+        try:
+            parsed_limit = int(limit)
+            events = OpenClawRepository(
+                app.state.config.db_path, app.state.config.inbox_dir
+            ).list_events(consumer, parsed_limit)
+        except (ValueError, OpenClawValidationError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"events": events}
+
+    @app.post("/api/v1/openclaw/events/{event_id}/ack")
+    async def openclaw_event_ack(event_id: str, request: Request):
+        _require_openclaw_token(request, action="event.ack")
+        payload = await _read_json_object(request)
+        if set(payload) != {"consumer", "request_id"}:
+            raise HTTPException(status_code=400, detail="invalid ack payload")
+        try:
+            return OpenClawRepository(
+                app.state.config.db_path, app.state.config.inbox_dir
+            ).ack_event(event_id, payload["consumer"], payload["request_id"])
+        except OpenClawNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except OpenClawValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/v1/openclaw/audit", status_code=202)
+    async def openclaw_audit(request: Request):
+        _require_openclaw_token(request, action="tool.call")
+        payload = await _read_json_object(request)
+        try:
+            audit_id = OpenClawRepository(
+                app.state.config.db_path, app.state.config.inbox_dir
+            ).write_tool_audit(payload)
+        except OpenClawValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"audit_id": audit_id, "status": "accepted"}
+
+    @app.post("/api/v1/openclaw/reports", status_code=201)
+    async def openclaw_report(request: Request):
+        _require_openclaw_token(request, action="report.write")
+        payload = await _read_json_object(request)
+        try:
+            return OpenClawRepository(
+                app.state.config.db_path, app.state.config.inbox_dir
+            ).write_report(payload)
+        except OpenClawConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except OpenClawValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except sqlite3.Error as exc:
+            logger.error("openclaw report persistence failed: %s", type(exc).__name__)
+            raise HTTPException(
+                status_code=500, detail="report persistence failed"
+            ) from exc
 
 
 def create_app(config: Optional[HealthServerConfig] = None) -> FastAPI:
@@ -203,12 +278,40 @@ def _openclaw_context_authorization_error(request: Request) -> Optional[str]:
     return None
 
 
+def _require_openclaw_token(request: Request, action: str) -> None:
+    authorization_error = _openclaw_context_authorization_error(request)
+    if not authorization_error:
+        return
+    AuditRepository(request.app.state.config.db_path).write(
+        actor="openclaw",
+        action=action,
+        resource_type="openclaw_api",
+        metadata={
+            "authorization_status": "denied",
+            "denial_reason": authorization_error,
+        },
+    )
+    raise HTTPException(status_code=401, detail="invalid openclaw token")
+
+
+async def _read_json_object(request: Request):
+    body = await request.body()
+    try:
+        payload = json.loads(body.decode("utf-8"), parse_constant=_reject_json_constant)
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="invalid-payload") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="json body must be an object")
+    return payload
+
+
 def _audit_openclaw_context_query(
     config: HealthServerConfig,
     days,
     scope: str,
     authorization_status: str,
     metadata: Optional[dict] = None,
+    period: Optional[dict] = None,
 ) -> None:
     audit_metadata = dict(metadata or {})
     audit_metadata["authorization_status"] = authorization_status
@@ -216,6 +319,18 @@ def _audit_openclaw_context_query(
         actor="openclaw",
         action="context.query",
         resource_type="openclaw_context",
-        scope={"days": days, "scope": scope},
+        scope={
+            "query_scope": {
+                "scope": scope,
+                "purpose": "interactive_context",
+                "metric": "core_metrics",
+                "granularity": "daily",
+                "days": days,
+            },
+            "date_range": {
+                "start_date": (period or {}).get("start_date"),
+                "end_date": (period or {}).get("end_date"),
+            },
+        },
         metadata=audit_metadata,
     )

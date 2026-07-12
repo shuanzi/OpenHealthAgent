@@ -68,7 +68,7 @@ def test_database_and_audit(tmp_path: Path) -> HealthServerConfig:
     )
     initialize_database(config)
     initialize_database(config)
-    require(get_schema_version(config.db_path) == "schema_contract_v1", "schema version missing")
+    require(get_schema_version(config.db_path) == "schema_contract_v2", "schema version missing")
 
     audit_id = AuditRepository(config.db_path).write(
         actor="system",

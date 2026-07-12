@@ -5,8 +5,8 @@ P0 仅创建本地 health-server 的目录入口；P0 不包含业务实现。
 P1 添加本地 health-server core store skeleton：
 
 - FastAPI app factory with `GET /healthz` and `GET /api/v1/admin/diagnostics`.
-- SQLite schema initialization from `contracts/schema_contract_v1.sql`.
-- Idempotent schema version write for `schema_contract_v1`.
+- SQLite base schema initialization from frozen `contracts/schema_contract_v1.sql`, followed by the P4 `schema_contract_v2.sql` insight provenance migration.
+- Idempotent current schema version write for `schema_contract_v2`.
 - Explicit storage guard: production plaintext fails closed; dev/test plaintext requires an explicit allow flag; `sqlcipher` fails closed until an encrypted store driver is wired.
 - Device HMAC verification helper with timestamp and replay checks.
 - Audit repository with raw payload redaction.

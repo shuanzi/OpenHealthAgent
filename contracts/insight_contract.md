@@ -38,6 +38,16 @@
 近期有缺失天数
 ```
 
+## Today Brief 个人 baseline
+
+```text
+只使用本地日汇总，不包含 raw samples
+只覆盖 steps、sleep_duration_h、workout_count
+baseline window 排除 latest day
+当前值与 baseline evidence 分别标注日期范围
+当前展示指标的 baseline 少于 2 个聚合日值时，不做对比并输出固定非诊断低置信度说明
+```
+
 ## 高风险表达模板
 
 当用户输入高风险症状或要求诊断时，OpenClaw 应拒绝诊断并建议寻求专业医疗帮助。MVP 不实现紧急告警系统。

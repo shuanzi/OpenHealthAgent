@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
@@ -10,6 +11,7 @@ from .database import connect, utc_now_iso
 
 
 SUMMARY_VERSION = "p3_summary_v1"
+PERSONAL_BASELINE_METRICS = ["steps", "sleep_duration_h", "workout_count"]
 SUMMARY_METRICS = [
     "steps",
     "sleep_duration_h",
@@ -216,6 +218,44 @@ class SummaryRepository:
             "version": SUMMARY_VERSION,
         }
 
+    def _context_personal_baselines(
+        self, dates: Sequence[str], generated_at: str
+    ) -> List[Dict[str, Any]]:
+        baseline_dates = list(dates[:-1])
+        if not baseline_dates:
+            return [
+                {
+                    "metric": metric,
+                    "window": {"start_date": None, "end_date": None},
+                    "count": 0,
+                    "mean": None,
+                    "data_quality": {"missing_days": 0},
+                    "version": SUMMARY_VERSION,
+                }
+                for metric in PERSONAL_BASELINE_METRICS
+            ]
+
+        baselines = []
+        for metric in PERSONAL_BASELINE_METRICS:
+            rebuilt = self.rebuild_baseline(
+                metric,
+                baseline_dates[0],
+                baseline_dates[-1],
+                now=generated_at,
+            )
+            baseline = rebuilt["baseline"]
+            baselines.append(
+                {
+                    "metric": baseline["metric"],
+                    "window": baseline["window"],
+                    "count": baseline["count"],
+                    "mean": baseline["mean"],
+                    "data_quality": rebuilt["data_quality"],
+                    "version": rebuilt["version"],
+                }
+            )
+        return baselines
+
     def build_context(
         self,
         days: int = 7,
@@ -237,6 +277,7 @@ class SummaryRepository:
         daily_summaries = [
             self.rebuild_daily_summary(local_date, now=generated_at) for local_date in dates
         ]
+        personal_baselines = self._context_personal_baselines(dates, generated_at)
         active_daily_summaries = [
             item for item in daily_summaries if item["summary"]["metrics"]
         ]
@@ -255,6 +296,7 @@ class SummaryRepository:
         _add_period_coverage(data_quality, len(active_daily_summaries), days)
         context = {
             "generated_at": generated_at,
+            "summary_version": SUMMARY_VERSION,
             "period": {
                 "days": days,
                 "start_date": dates[0],
@@ -265,14 +307,15 @@ class SummaryRepository:
                 _context_daily_metrics(item["summary"])
                 for item in active_daily_summaries
             ],
+            "personal_baselines": personal_baselines,
             "recent_workouts": _flatten_recent_workouts(active_daily_summaries),
             "data_quality": data_quality,
             "insights": [],
         }
+        context["context_id"] = _context_id(context)
         if write_files:
             self._write_inbox_files(context, active_daily_summaries, weekly_summaries)
         return context
-
     def rebuild_after_ingest(
         self,
         affected_dates: Sequence[str],
@@ -548,6 +591,21 @@ class SummaryRepository:
                 _weekly_markdown(summary, item["data_quality"]),
                 encoding="utf-8",
             )
+
+
+def _context_id(context: Dict[str, Any]) -> str:
+    stable_context = dict(context)
+    stable_context.pop("generated_at", None)
+    stable_context.pop("context_id", None)
+    digest = hashlib.sha256(
+        json.dumps(
+            stable_context,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+    ).hexdigest()
+    return "sha256:%s" % digest
 
 
 def _stable_json(value: Any, indent: Optional[int] = None) -> str:

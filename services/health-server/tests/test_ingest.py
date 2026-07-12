@@ -10,8 +10,11 @@ from fastapi.testclient import TestClient
 import health_server.app as app_module
 from health_server.app import create_app
 from health_server.config import HealthServerConfig
+from health_server.diagnostics import build_diagnostics
 from health_server.ingest import IngestRepository, _payload_hash
+from health_server.openclaw import LOCAL_MODEL_PROFILE, build_controlled_today_brief
 from health_server.security import sign_request
+from health_server.summary import SummaryRepository
 
 
 NOW = 1_700_000_000
@@ -1294,6 +1297,63 @@ def test_sync_status_requires_hmac_and_reports_progress(tmp_path):
     assert response.json()["last_batch_at"] == "2026-06-22T00:10:00+00:00"
     assert response.json()["last_success_at"] is not None
     assert response.json()["server_status"] == "ok"
+
+
+def test_openclaw_pull_and_daily_ack_clear_ingest_outbox_backlog(tmp_path):
+    config = make_config(tmp_path)
+    config.openclaw_context_token = "openclaw-token"
+    client = TestClient(create_app(config))
+    assert post_ingest(client, load_fixture()).status_code == 202
+
+    pulled = client.get(
+        "/api/v1/openclaw/events?consumer=health-assistant&limit=10",
+        headers={"X-OpenClaw-Token": "openclaw-token"},
+    )
+
+    assert pulled.status_code == 200
+    events = pulled.json()["events"]
+    assert [event["event_type"] for event in events] == ["health.daily.updated"]
+    assert "health.raw.ingested" not in pulled.text
+    request_id = "event:%s" % events[0]["event_id"]
+    context = SummaryRepository(config.db_path, config.inbox_dir).build_context(
+        days=7, scope="summary", write_files=False
+    )
+    report = {
+        "request_id": request_id,
+        "agent_id": "health-assistant",
+        "report_type": "today_brief",
+        **build_controlled_today_brief(context),
+        "data_range": {
+            "start_date": context["period"]["start_date"],
+            "end_date": context["period"]["end_date"],
+        },
+        "source_context_hash": context["context_id"],
+        "model_profile": LOCAL_MODEL_PROFILE,
+        "query_scope": {
+            "scope": "summary",
+            "purpose": "today_brief",
+            "metric": "core_metrics",
+            "granularity": "daily",
+            "days": 7,
+        },
+        "used_summary_version": context["summary_version"],
+        "data_quality": context["data_quality"],
+        "context_id": context["context_id"],
+    }
+    assert client.post(
+        "/api/v1/openclaw/reports",
+        headers={"X-OpenClaw-Token": "openclaw-token"},
+        json=report,
+    ).status_code == 201
+    assert client.post(
+        "/api/v1/openclaw/events/%s/ack" % events[0]["event_id"],
+        headers={"X-OpenClaw-Token": "openclaw-token"},
+        json={"consumer": "health-assistant", "request_id": request_id},
+    ).status_code == 200
+
+    headers = signed_headers("GET", SYNC_TARGET, b"", timestamp=NOW + 1)
+    assert client.get(SYNC_TARGET, headers=headers).json()["pending_outbox_count"] == 0
+    assert build_diagnostics(config)["event_outbox_backlog"] == 0
 
 
 def test_sync_status_counts_only_requested_device_outbox(tmp_path):

@@ -1,0 +1,36 @@
+{
+  "name": "@openhealthagent/openclaw-health",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "files": [
+    "agents",
+    "bin",
+    "index.mjs",
+    "lib",
+    "openclaw.plugin.json",
+    "README.md",
+    "skills",
+    "workspace"
+  ],
+  "bin": {
+    "openclaw-health-worker": "./bin/openclaw-health-worker.mjs"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "test:openclaw-runtime": "node bin/validate-openclaw-runtime.mjs",
+    "check": "node --check index.mjs && node --check bin/openclaw-health-worker.mjs && node --check bin/validate-openclaw-runtime.mjs && node --check lib/client.mjs && node --check lib/events.mjs && node --check lib/guard.mjs && node --check lib/plugin.mjs && node --check lib/today-brief.mjs && node --check lib/tools.mjs && node --check lib/webhook.mjs"
+  },
+  "peerDependencies": {
+    "openclaw": ">=2026.6.11"
+  },
+  "openclaw": {
+    "extensions": [
+      "./index.mjs"
+    ],
+    "compat": {
+      "pluginApi": ">=2026.6.11",
+      "minGatewayVersion": "2026.6.11"
+    }
+  }
+}
