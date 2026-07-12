@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from p5_acceptance import scan_forbidden, verify_deliverables
+from p5_acceptance import _is_local_url, scan_forbidden, verify_deliverables
 
 
 def write(root: Path, relative: str, text: str) -> None:
@@ -151,6 +151,63 @@ def test_scanner_does_not_misclassify_latest_production_file_as_test(tmp_path: P
     assert any("non-local hard-coded origin" in finding for finding in findings)
 
 
+def test_scanner_does_not_exclude_production_files_named_like_tests(tmp_path: Path):
+    write(
+        tmp_path,
+        "HealthBridge/SensitiveTests.swift",
+        "let store = HKHealthStore(); store.save(sample)",
+    )
+    write(
+        tmp_path,
+        "HealthBridge/FeatureTests/Uploader.swift",
+        'let origin = "https://api.example.com"',
+    )
+    write(
+        tmp_path,
+        "Tests/ScannerFixture.swift",
+        'let ignored = "https://api.example.com"',
+    )
+
+    findings = scan_forbidden(tmp_path)
+
+    assert any("SensitiveTests.swift" in finding for finding in findings)
+    assert any("FeatureTests/Uploader.swift" in finding for finding in findings)
+    assert not any("ScannerFixture.swift" in finding for finding in findings)
+
+
+def test_scanner_rejects_dynamic_and_typed_shorthand_identifiers(tmp_path: Path):
+    write(
+        tmp_path,
+        "HealthBridge/DynamicTypes.swift",
+        """
+        let raw = HKQuantityTypeIdentifier(rawValue: suppliedIdentifier)
+        let quantity: HKQuantityTypeIdentifier = .respiratoryRate
+        let category: HKCategoryTypeIdentifier = .menstrualFlow
+        let created = HKObjectType.quantityType(forIdentifier: raw)
+        """,
+    )
+
+    findings = scan_forbidden(tmp_path)
+
+    assert sum("HealthKit identifier cannot be proven allowlisted" in item for item in findings) >= 2
+    assert sum("HealthKit identifier outside frozen core" in item for item in findings) >= 2
+
+
+def test_scanner_accepts_provable_frozen_identifier_forms(tmp_path: Path):
+    write(
+        tmp_path,
+        "HealthBridge/CoreTypes.swift",
+        """
+        let raw = HKQuantityTypeIdentifier(rawValue: "HKQuantityTypeIdentifierStepCount")
+        let quantity: HKQuantityTypeIdentifier = .stepCount
+        let category: HKCategoryTypeIdentifier = .sleepAnalysis
+        let created = HKObjectType.quantityType(forIdentifier: .heartRate)
+        """,
+    )
+
+    assert scan_forbidden(tmp_path) == []
+
+
 def test_scanner_rejects_public_hard_coded_origin_but_allows_local_origins(tmp_path: Path):
     write(
         tmp_path,
@@ -165,6 +222,77 @@ def test_scanner_rejects_public_hard_coded_origin_but_allows_local_origins(tmp_p
     findings = scan_forbidden(tmp_path)
 
     assert sum("non-local hard-coded origin" in finding for finding in findings) == 1
+
+
+def test_scanner_evaluates_interpolated_and_concatenated_url_constants(tmp_path: Path):
+    write(
+        tmp_path,
+        "HealthBridge/Origins.swift",
+        r'''
+        let publicHost = "api.example.com"
+        let interpolated = "https://\(publicHost)/upload"
+        let concatenated = "https://" + "api.example.com" + "/upload"
+        let localHost = "health-mac.local"
+        let allowed = "https://" + localHost + "/upload"
+        let forwardAllowed = "https://" + forwardHost + "/upload"
+        let forwardHost = "health-forward.local"
+        let unknownHost = "https://\(runtimeHost)/upload"
+        ''',
+    )
+
+    findings = scan_forbidden(tmp_path)
+
+    assert sum("non-local hard-coded origin" in finding for finding in findings) == 3
+
+
+def test_static_local_url_boundary_matches_runtime_network_classes():
+    allowed = [
+        "http://localhost:8000",
+        "http://127.0.0.1",
+        "http://10.0.0.1",
+        "http://172.16.0.1",
+        "http://172.31.255.255",
+        "http://192.168.1.20",
+        "http://[::1]",
+        "http://[fc00::1]",
+        "http://[fdff:ffff::1]",
+        "http://[fe80::1]",
+        "http://[fe80::1%25en0]",
+        "https://health-mac.local",
+        "https://health-mac.example.ts.net",
+    ]
+    rejected = [
+        "http://0.0.0.0",
+        "http://169.254.1.1",
+        "http://198.18.0.1",
+        "http://192.0.2.1",
+        "http://[::]",
+        "http://[2001:db8::1]",
+    ]
+
+    assert all(_is_local_url(value) for value in allowed)
+    assert not any(_is_local_url(value) for value in rejected)
+
+
+def test_scanner_rejects_all_unapproved_binary_dependency_forms(tmp_path: Path):
+    write(
+        tmp_path,
+        "HealthBridge.xcodeproj/project.pbxproj",
+        """
+        path = Acme.framework;
+        path = Acme.xcframework;
+        path = libAcme.a;
+        OTHER_LDFLAGS = "-lAcme -framework AcmeKit";
+        """,
+    )
+
+    findings = scan_forbidden(tmp_path)
+
+    assert any("unknown explicit framework dependency" in item for item in findings)
+    assert any("xcframework dependency" in item for item in findings)
+    assert any("static library dependency" in item for item in findings)
+    assert any("linker library dependency" in item for item in findings)
+    assert any("unknown linker framework dependency" in item for item in findings)
 
 
 def test_scanner_ignores_tests_comments_and_non_executable_documentation(tmp_path: Path):

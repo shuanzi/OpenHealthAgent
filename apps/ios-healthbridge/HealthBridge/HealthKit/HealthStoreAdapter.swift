@@ -158,8 +158,9 @@ final class HealthStoreAdapter: HealthStoreReading, @unchecked Sendable {
 
     func record(for sample: HKSample) throws -> HealthStoreRecord {
         if let quantitySample = sample as? HKQuantitySample {
-            let identifier = HKQuantityTypeIdentifier(rawValue: quantitySample.quantityType.identifier)
-            guard let definition = HealthDataCatalog.quantityMetrics[identifier] else {
+            guard let definition = HealthDataCatalog.quantityMetric(
+                forRawIdentifier: quantitySample.quantityType.identifier
+            ) else {
                 throw HealthStoreAdapterError.unsupportedSampleType(sample.sampleType.identifier)
             }
             return .quantity(

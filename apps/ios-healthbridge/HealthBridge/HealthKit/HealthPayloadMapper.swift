@@ -16,8 +16,9 @@ enum HealthPayloadMappingError: Error, Equatable, LocalizedError {
 
 struct HealthPayloadMapper {
     func mapQuantity(_ record: QuantityRecord) throws -> HealthSamplePayload {
-        let identifier = HKQuantityTypeIdentifier(rawValue: record.originalType)
-        guard let definition = HealthDataCatalog.quantityMetrics[identifier] else {
+        guard let definition = HealthDataCatalog.quantityMetric(
+            forRawIdentifier: record.originalType
+        ) else {
             throw HealthPayloadMappingError.unsupportedQuantityType(record.originalType)
         }
         guard record.unit == definition.serverUnit else {
