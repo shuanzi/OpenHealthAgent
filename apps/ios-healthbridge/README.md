@@ -14,7 +14,7 @@ HealthBridge 是 iOS 17.0+ 的本地优先采集器。它按组请求四类核�
 make ios-healthbridge-check
 ```
 
-该命令运行 unit/UI tests、P5 scanner regression 和静态验收。scanner 冻结核心 HealthKit identifier 与系统 framework/import allowlist，并拒绝 HealthKit store 别名写入、非空 share、第三方依赖以及公网硬编码或插值 origin。单独执行方式：
+该命令运行 unit/UI tests、P5 scanner regression 和静态验收。scanner 冻结核心 HealthKit identifier 与系统 framework/import allowlist，并拒绝 HealthKit store 别名写入、非空 share、dynamic identifier、package/binary/linker dependency，以及公网 literal/interpolation/拼接 origin。单独执行方式：
 
 ```bash
 xcodebuild test \

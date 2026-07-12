@@ -103,7 +103,15 @@ ALLOWED_APPLE_IMPORTS = {
     "SwiftUI",
 }
 
-ALLOWED_EXPLICIT_FRAMEWORKS = {"HealthKit"}
+ALLOWED_EXPLICIT_FRAMEWORKS = {
+    "CryptoKit",
+    "Foundation",
+    "HealthKit",
+    "Network",
+    "OSLog",
+    "Security",
+    "SwiftUI",
+}
 
 CORE_QUANTITY_IDENTIFIERS = {
     "activeEnergyBurned",
@@ -139,21 +147,43 @@ CORE_RAW_IDENTIFIERS = {
     "HKWorkoutTypeIdentifier",
 }
 
+CORE_IDENTIFIER_SYMBOLS = {
+    "HKQuantityTypeIdentifier": CORE_QUANTITY_IDENTIFIERS,
+    "HKCategoryTypeIdentifier": {"sleepAnalysis"},
+}
 
-def _is_production_file(path: Path) -> bool:
+
+def _identifier_argument_is_allowlisted(kind: str, argument: str) -> bool:
+    type_name = "HKQuantityTypeIdentifier" if kind == "quantityType" else "HKCategoryTypeIdentifier"
+    allowed = CORE_IDENTIFIER_SYMBOLS.get(type_name, set())
+    value = argument.strip()
+    shorthand = re.fullmatch(r"\.([A-Za-z_][A-Za-z0-9_]*)", value)
+    if shorthand:
+        return shorthand.group(1) in allowed
+    qualified = re.fullmatch(
+        re.escape(type_name) + r"\.([A-Za-z_][A-Za-z0-9_]*)", value
+    )
+    if qualified:
+        return qualified.group(1) in allowed
+    literal_raw = re.match(
+        re.escape(type_name) + r"\s*\(\s*rawValue\s*:\s*\"([^\"]+)\"", value
+    )
+    return bool(literal_raw and literal_raw.group(1) in CORE_RAW_IDENTIFIERS)
+
+
+def _is_production_file(path: Path, *, fixture_root: bool) -> bool:
     if path.suffix.lower() in {".md", ".txt", ".py"}:
         return False
-    if _is_test_path(path):
+    if _is_test_path(path, fixture_root=fixture_root):
         return False
     return path.suffix in {".swift", ".plist", ".pbxproj", ".entitlements"}
 
 
-def _is_test_path(path: Path) -> bool:
-    for part in path.parts[:-1]:
-        if part in {"Tests", "UITests"} or part.endswith(("Tests", "UITests")):
-            return True
-    name = path.name
-    return name.startswith("test_") or name.endswith(("Tests.swift", "UITests.swift"))
+def _is_test_path(path: Path, *, fixture_root: bool) -> bool:
+    directories = path.parts[:-1]
+    if directories and directories[0] in {"HealthBridgeTests", "HealthBridgeUITests"}:
+        return True
+    return fixture_root and any(part in {"Tests", "UITests"} for part in directories)
 
 
 def _strip_swift_comments(source: str) -> str:
@@ -213,20 +243,61 @@ def _line_number(source: str, offset: int) -> int:
 
 
 def _is_local_host(host: str) -> bool:
-    normalized = host.rstrip(".").lower()
-    if normalized in {"localhost"} or normalized.endswith((".local", ".ts.net")):
+    normalized = host.lower()
+    if normalized == "localhost":
         return True
-    address_text = normalized.split("%", 1)[0]
+    if all(character.isdigit() or character == "." for character in normalized):
+        parts = normalized.split(".")
+        if len(parts) != 4:
+            return False
+        octets = []
+        for part in parts:
+            if not part or (len(part) > 1 and part.startswith("0")):
+                return False
+            try:
+                value = int(part)
+            except ValueError:
+                return False
+            if not 0 <= value <= 255:
+                return False
+            octets.append(value)
+        return (
+            octets[0] in {10, 127}
+            or (octets[0] == 172 and 16 <= octets[1] <= 31)
+            or (octets[0] == 192 and octets[1] == 168)
+        )
+
+    address_text, marker, encoded_zone = normalized.partition("%")
     try:
         address = ipaddress.ip_address(address_text)
     except ValueError:
+        labels = normalized.split(".")
+        if len(labels) <= 1 or not normalized.endswith((".local", ".ts.net")):
+            return False
+        return all(
+            label
+            and len(label) <= 63
+            and label[0].isalnum()
+            and label[-1].isalnum()
+            and all(character.isalnum() or character == "-" for character in label)
+            for label in labels
+        )
+    if address.version != 6:
         return False
-    if address.version == 4:
-        return address.is_loopback or address.is_private
-    return address.is_loopback or address.is_private or address.is_link_local
+    is_loopback = address == ipaddress.IPv6Address("::1")
+    is_unique_local = address in ipaddress.IPv6Network("fc00::/7")
+    is_link_local = address in ipaddress.IPv6Network("fe80::/10")
+    if marker:
+        zone = encoded_zone[2:] if encoded_zone.startswith("25") else ""
+        if not zone or not re.fullmatch(r"[A-Za-z0-9._-]+", zone):
+            return False
+        return is_link_local
+    return is_loopback or is_unique_local or is_link_local
 
 
 def _is_local_url(value: str) -> bool:
+    if value != value.strip():
+        return False
     try:
         parsed = urlsplit(value)
         port = parsed.port
@@ -274,11 +345,103 @@ def _health_store_receivers(code: str) -> set[str]:
     return receivers
 
 
+def _split_swift_concatenation(expression: str) -> list[str]:
+    parts = []
+    start = 0
+    in_string = False
+    escaped = False
+    interpolation_depth = 0
+    for index, character in enumerate(expression):
+        if in_string:
+            if escaped:
+                escaped = False
+                if character == "(":
+                    interpolation_depth = 1
+                continue
+            if character == "\\":
+                escaped = True
+                continue
+            if interpolation_depth:
+                if character == "(":
+                    interpolation_depth += 1
+                elif character == ")":
+                    interpolation_depth -= 1
+                continue
+            if character == '"':
+                in_string = False
+            continue
+        if character == '"':
+            in_string = True
+        elif character == "+":
+            parts.append(expression[start:index].strip())
+            start = index + 1
+    parts.append(expression[start:].strip().rstrip(";"))
+    return parts
+
+
+def _evaluate_swift_string_expression(
+    expression: str, constants: dict[str, str]
+) -> str | None:
+    values = []
+    for part in _split_swift_concatenation(expression):
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", part):
+            values.append(constants.get(part, "dynamic.invalid"))
+            continue
+        literal = re.fullmatch(r'"((?:\\.|[^"\\])*)"', part)
+        if not literal:
+            return None
+        content = literal.group(1)
+
+        def replace_interpolation(match: re.Match[str]) -> str:
+            name = match.group(1).strip()
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+                return constants.get(name, "dynamic.invalid")
+            return "dynamic.invalid"
+
+        content = re.sub(r"\\\(([^)]*)\)", replace_interpolation, content)
+        values.append(content.replace(r"\"", '"').replace(r"\\", "\\"))
+    return "".join(values)
+
+
+def _swift_string_constants(source: str) -> list[tuple[int, str]]:
+    bindings = []
+    pattern = re.compile(
+        r"^\s*(?:(?:private|fileprivate|internal|public|static|class|final)\s+)*"
+        r"(?:let|var)\s+([A-Za-z_][A-Za-z0-9_]*)"
+        r"(?:\s*:\s*String)?\s*=\s*(.+?)\s*$",
+        re.MULTILINE,
+    )
+    for match in pattern.finditer(source):
+        bindings.append((match.group(1), match.group(2), _line_number(source, match.start())))
+
+    constants: dict[str, str] = {}
+    for _ in range(max(1, len(bindings))):
+        changed = False
+        for name, expression, _ in bindings:
+            value = _evaluate_swift_string_expression(expression, constants)
+            if value is None:
+                continue
+            if constants.get(name) != value:
+                constants[name] = value
+                changed = True
+        if not changed:
+            break
+    results: list[tuple[int, str]] = []
+    for _, expression, line in bindings:
+        value = _evaluate_swift_string_expression(expression, constants)
+        if value and value.startswith(("http://", "https://")):
+            results.append((line, value))
+    return sorted(set(results))
+
+
 def scan_forbidden(root: Path) -> list[str]:
     """Return privacy/scope violations found in production iOS declarations."""
     findings: list[str] = []
+    fixture_root = root.resolve() != APP_ROOT.resolve()
     for path in sorted(root.rglob("*")):
-        if not path.is_file() or not _is_production_file(path.relative_to(root)):
+        if not path.is_file() or not _is_production_file(
+            path.relative_to(root), fixture_root=fixture_root
+        ):
             continue
         source = path.read_text(encoding="utf-8", errors="replace")
         uncommented = _strip_swift_comments(source) if path.suffix == ".swift" else source
@@ -363,24 +526,65 @@ def scan_forbidden(root: Path) -> list[str]:
                         "HealthKit identifier outside frozen core",
                     )
                 )
-        for identifier_kind, allowed in (
-            ("quantityType", CORE_QUANTITY_IDENTIFIERS),
-            ("categoryType", {"sleepAnalysis"}),
+        for match in re.finditer(
+            r"\b(HK(?:Quantity|Category|Clinical|Correlation|Characteristic|Data)TypeIdentifier)"
+            r"\s*\(\s*rawValue\s*:\s*([^\)]+)\)",
+            uncommented,
         ):
-            for match in re.finditer(
-                r"\bHKObjectType\." + identifier_kind
-                + r"\s*\(\s*forIdentifier\s*:\s*\.\s*([A-Za-z0-9_]+)",
-                code,
-            ):
-                if match.group(1) not in allowed:
-                    findings.append(
-                        _finding(
-                            path,
-                            root,
-                            _line_number(code, match.start()),
-                            "HealthKit identifier outside frozen core",
-                        )
+            type_name = match.group(1)
+            argument = match.group(2).strip()
+            literal = re.fullmatch(r'"([^"\\]+)"', argument)
+            if not literal:
+                message = "HealthKit identifier cannot be proven allowlisted"
+            else:
+                kind = {
+                    "HKQuantityTypeIdentifier": "quantityType",
+                    "HKCategoryTypeIdentifier": "categoryType",
+                }.get(type_name)
+                literal_expression = (
+                    f'{type_name}(rawValue: "{literal.group(1)}")'
+                )
+                if kind and _identifier_argument_is_allowlisted(kind, literal_expression):
+                    continue
+                message = "HealthKit identifier outside frozen core"
+            findings.append(
+                _finding(path, root, _line_number(uncommented, match.start()), message)
+            )
+
+        for match in re.finditer(
+            r"\b(?:let|var)\s+[A-Za-z_][A-Za-z0-9_]*\s*:\s*"
+            r"(HK(?:Quantity|Category|Clinical|Correlation|Characteristic|Data)TypeIdentifier)"
+            r"\s*=\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)",
+            code,
+        ):
+            allowed = CORE_IDENTIFIER_SYMBOLS.get(match.group(1), set())
+            if match.group(2) not in allowed:
+                findings.append(
+                    _finding(
+                        path,
+                        root,
+                        _line_number(code, match.start()),
+                        "HealthKit identifier outside frozen core",
                     )
+                )
+
+        for match in re.finditer(
+            r"\bHKObjectType\.(quantityType|categoryType|clinicalType|correlationType|characteristicType)"
+            r"\s*\(\s*forIdentifier\s*:\s*([^\)][^\)]*?)\)",
+            uncommented,
+        ):
+            if match.group(1) in {"quantityType", "categoryType"} and _identifier_argument_is_allowlisted(
+                match.group(1), match.group(2)
+            ):
+                continue
+            findings.append(
+                _finding(
+                    path,
+                    root,
+                    _line_number(uncommented, match.start()),
+                    "HealthKit identifier cannot be proven allowlisted",
+                )
+            )
         for pattern in DEFERRED_TYPE_PATTERNS:
             for match in pattern.finditer(code):
                 findings.append(
@@ -452,6 +656,49 @@ def scan_forbidden(root: Path) -> list[str]:
                             "unknown explicit framework dependency",
                         )
                     )
+            for match in re.finditer(
+                r"(?:name|path)\s*=\s*[^;\n]*\.xcframework\s*;", source
+            ):
+                findings.append(
+                    _finding(
+                        path,
+                        root,
+                        _line_number(source, match.start()),
+                        "xcframework dependency",
+                    )
+                )
+            for match in re.finditer(
+                r"(?:name|path)\s*=\s*[^;\n]*\.a\s*;", source
+            ):
+                findings.append(
+                    _finding(
+                        path,
+                        root,
+                        _line_number(source, match.start()),
+                        "static library dependency",
+                    )
+                )
+            for match in re.finditer(r"(?<![A-Za-z0-9_])-l[A-Za-z0-9_+.-]+", source):
+                findings.append(
+                    _finding(
+                        path,
+                        root,
+                        _line_number(source, match.start()),
+                        "linker library dependency",
+                    )
+                )
+            for match in re.finditer(
+                r"(?<![A-Za-z0-9_])-framework\s+([A-Za-z0-9_]+)", source
+            ):
+                if match.group(1) not in ALLOWED_EXPLICIT_FRAMEWORKS:
+                    findings.append(
+                        _finding(
+                            path,
+                            root,
+                            _line_number(source, match.start()),
+                            "unknown linker framework dependency",
+                        )
+                    )
 
         if path.suffix == ".swift":
             for match in re.finditer(r'"(https?://(?:\\.|[^"\\])+)"', uncommented):
@@ -466,10 +713,15 @@ def scan_forbidden(root: Path) -> list[str]:
                             "non-local hard-coded origin",
                         )
                     )
+            for line, value in _swift_string_constants(uncommented):
+                if not _is_local_url(value):
+                    findings.append(
+                        _finding(path, root, line, "non-local hard-coded origin")
+                    )
 
     for package_file in ("Package.swift", "Package.resolved"):
         for path in root.rglob(package_file):
-            if not _is_test_path(path.relative_to(root)):
+            if not _is_test_path(path.relative_to(root), fixture_root=fixture_root):
                 findings.append(_finding(path, root, 1, "third-party package dependency"))
     return sorted(set(findings))
 

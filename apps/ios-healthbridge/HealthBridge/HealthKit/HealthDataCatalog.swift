@@ -59,6 +59,10 @@ enum HealthDataCatalog {
         }
     }
 
+    static func quantityMetric(forRawIdentifier identifier: String) -> MetricDefinition? {
+        quantityMetrics.first { $0.key.rawValue == identifier }?.value
+    }
+
     private static func quantityTypes(
         for identifiers: [HKQuantityTypeIdentifier]
     ) -> Set<HKSampleType> {
