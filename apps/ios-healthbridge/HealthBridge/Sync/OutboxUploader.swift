@@ -3,6 +3,7 @@ import Foundation
 actor OutboxUploader {
     private let store: FileOutboxStore
     private let client: HealthServerClient
+    private var uploadInProgress = false
 
     init(store: FileOutboxStore, client: HealthServerClient) {
         self.store = store
@@ -10,6 +11,12 @@ actor OutboxUploader {
     }
 
     func uploadEligible(now: Date) async throws {
+        guard !uploadInProgress else {
+            return
+        }
+        uploadInProgress = true
+        defer { uploadInProgress = false }
+
         let eligibleIDs = await store.eligibleItemIDs(now: now)
         for id in eligibleIDs {
             var item = try await store.item(id)
@@ -52,6 +59,7 @@ actor OutboxUploader {
         case .contract: .contract
         case .pairing: .pairing
         case .conflict: .conflict
+        case .timestampCollision: .timestampCollision
         }
     }
 }
