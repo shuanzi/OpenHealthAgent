@@ -1,0 +1,129 @@
+import Foundation
+
+actor FileOutboxStore {
+    private let root: URL
+    private let protectedFileStore = ProtectedFileStore()
+    private var items: [UUID: OutboxItem]
+
+    init(root: URL) throws {
+        try ProtectedFileStore.ensureDirectory(root)
+        self.root = root
+        items = try Self.loadItems(from: root)
+    }
+
+    func enqueue(_ batch: IngestBatch, now: Date = Date()) throws -> UUID {
+        let id = UUID()
+        let item = OutboxItem(
+            id: id,
+            batch: batch,
+            state: .pending,
+            createdAt: now,
+            attemptCount: 0,
+            nextRetryAt: nil,
+            failureCategory: nil,
+            sentAt: nil
+        )
+        try persist(item)
+        items[id] = item
+        return id
+    }
+
+    func item(_ id: UUID) throws -> OutboxItem {
+        guard let item = items[id] else {
+            throw OutboxStoreError.itemNotFound(id)
+        }
+        return item
+    }
+
+    func body(for id: UUID) throws -> Data {
+        try Self.makeEncoder().encode(item(id).batch)
+    }
+
+    func markFailed(
+        _ id: UUID,
+        category: OutboxFailureCategory,
+        retryAt: Date
+    ) throws {
+        var item = try item(id)
+        guard item.state == .pending else {
+            throw OutboxStoreError.invalidTransition(from: item.state, to: .failed)
+        }
+        item.state = .failed
+        item.attemptCount += 1
+        item.nextRetryAt = retryAt
+        item.failureCategory = category
+        try persist(item)
+        items[id] = item
+    }
+
+    func retry(_ id: UUID, now: Date) throws {
+        var item = try item(id)
+        guard item.state == .failed else {
+            throw OutboxStoreError.invalidTransition(from: item.state, to: .pending)
+        }
+        if let retryAt = item.nextRetryAt, now < retryAt {
+            throw OutboxStoreError.retryNotReady(retryAt)
+        }
+        item.state = .pending
+        item.nextRetryAt = nil
+        item.failureCategory = nil
+        try persist(item)
+        items[id] = item
+    }
+
+    func markSent(_ id: UUID, at sentAt: Date = Date()) throws {
+        var item = try item(id)
+        guard item.state == .pending else {
+            throw OutboxStoreError.invalidTransition(from: item.state, to: .sent)
+        }
+        item.state = .sent
+        item.sentAt = sentAt
+        item.nextRetryAt = nil
+        item.failureCategory = nil
+        item.batch = IngestBatch(
+            deviceID: item.batch.deviceID,
+            batchID: item.batch.batchID,
+            sentAt: item.batch.sentAt,
+            source: item.batch.source,
+            samples: [],
+            workouts: [],
+            sleepSegments: []
+        )
+        try persist(item)
+        items[id] = item
+    }
+
+    private func persist(_ item: OutboxItem) throws {
+        let data = try Self.makeEncoder().encode(item)
+        try protectedFileStore.write(data, to: Self.file(for: item.id, root: root))
+    }
+
+    private static func loadItems(from root: URL) throws -> [UUID: OutboxItem] {
+        let files = try FileManager.default.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        )
+        let decoder = makeDecoder()
+        return try files
+            .filter { $0.pathExtension == "json" }
+            .reduce(into: [:]) { loaded, file in
+                let item = try decoder.decode(OutboxItem.self, from: Data(contentsOf: file))
+                loaded[item.id] = item
+            }
+    }
+
+    private static func file(for id: UUID, root: URL) -> URL {
+        root.appendingPathComponent("\(id.uuidString).json")
+    }
+
+    private static func makeEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return encoder
+    }
+
+    private static func makeDecoder() -> JSONDecoder {
+        JSONDecoder()
+    }
+}
