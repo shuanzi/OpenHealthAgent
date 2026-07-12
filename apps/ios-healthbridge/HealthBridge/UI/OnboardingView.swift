@@ -2,7 +2,6 @@ import SwiftUI
 
 struct OnboardingView: View {
     @ObservedObject var model: AppModel
-    @State private var selectedGroups = Set(HealthDataGroup.allCases)
 
     var body: some View {
         NavigationStack {
@@ -26,13 +25,9 @@ struct OnboardingView: View {
                         ForEach(HealthDataGroup.allCases, id: \.self) { group in
                             Toggle(
                                 isOn: Binding(
-                                    get: { selectedGroups.contains(group) },
+                                    get: { model.selectedGroups.contains(group) },
                                     set: { isSelected in
-                                        if isSelected {
-                                            selectedGroups.insert(group)
-                                        } else {
-                                            selectedGroups.remove(group)
-                                        }
+                                        model.setGroup(group, selected: isSelected)
                                     }
                                 )
                             ) {
@@ -40,11 +35,10 @@ struct OnboardingView: View {
                             }
                         }
                         Button("请求所选核心读取权限") {
-                            let groups = selectedGroups
-                            Task { await model.requestAuthorization(groups: groups) }
+                            Task { await model.requestAuthorization() }
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(selectedGroups.isEmpty)
+                        .disabled(model.selectedGroups.isEmpty)
                         .accessibilityIdentifier("request-health-authorization")
                     }
 

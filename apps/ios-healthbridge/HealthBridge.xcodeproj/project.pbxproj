@@ -45,6 +45,8 @@
 		A10000000000000000000075 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000076 /* OnboardingView.swift */; };
 		A10000000000000000000077 /* PairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000078 /* PairingView.swift */; };
 		A10000000000000000000079 /* SyncStatusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007A /* SyncStatusView.swift */; };
+		A1000000000000000000007B /* AppModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007C /* AppModelTests.swift */; };
+		A1000000000000000000007D /* HealthSelectionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007E /* HealthSelectionStore.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -108,6 +110,8 @@
 		A10000000000000000000076 /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
 		A10000000000000000000078 /* PairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingView.swift; sourceTree = "<group>"; };
 		A1000000000000000000007A /* SyncStatusView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncStatusView.swift; sourceTree = "<group>"; };
+		A1000000000000000000007C /* AppModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModelTests.swift; sourceTree = "<group>"; };
+		A1000000000000000000007E /* HealthSelectionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthSelectionStore.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -199,6 +203,7 @@
 				A1000000000000000000004C /* HealthStateStore.swift */,
 				A10000000000000000000051 /* PairingStore.swift */,
 				A10000000000000000000053 /* KeychainSecretStore.swift */,
+				A1000000000000000000007E /* HealthSelectionStore.swift */,
 			);
 			path = Persistence;
 			sourceTree = "<group>";
@@ -243,6 +248,7 @@
 				A10000000000000000000044 /* HealthStateStoreTests.swift */,
 				A1000000000000000000004F /* PairingSecurityTests.swift */,
 				A1000000000000000000006E /* SyncCoordinatorTests.swift */,
+				A1000000000000000000007C /* AppModelTests.swift */,
 			);
 			path = HealthBridgeTests;
 			sourceTree = "<group>";
@@ -430,6 +436,7 @@
 				A10000000000000000000075 /* OnboardingView.swift in Sources */,
 				A10000000000000000000077 /* PairingView.swift in Sources */,
 				A10000000000000000000079 /* SyncStatusView.swift in Sources */,
+				A1000000000000000000007D /* HealthSelectionStore.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -449,6 +456,7 @@
 				A1000000000000000000005F /* HealthServerClientTests.swift in Sources */,
 				A10000000000000000000061 /* OutboxUploaderTests.swift in Sources */,
 				A1000000000000000000006D /* SyncCoordinatorTests.swift in Sources */,
+				A1000000000000000000007B /* AppModelTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

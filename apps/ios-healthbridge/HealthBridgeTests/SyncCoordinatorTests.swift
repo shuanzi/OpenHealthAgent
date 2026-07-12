@@ -33,13 +33,31 @@ final class SyncCoordinatorTests: XCTestCase {
     func testPausedSyncBlocksReadsAndUploads() async {
         let calls = SyncCallRecorder()
         let coordinator = makeCoordinator(calls: calls)
-        await coordinator.setPaused(true)
+        coordinator.setPaused(true)
 
         let state = await coordinator.sync(trigger: .networkRestored)
 
         XCTAssertTrue(state.isPaused)
         let snapshot = await calls.snapshot()
         XCTAssertEqual(snapshot, .init())
+    }
+
+    func testPauseDuringBlockedCollectionPreventsRemoteUpload() async {
+        let gate = SyncGate()
+        let calls = SyncCallRecorder()
+        let coordinator = makeCoordinator(calls: calls, gate: gate)
+        let syncing = Task { await coordinator.sync(trigger: .manual) }
+        await gate.waitUntilEntered()
+
+        coordinator.setPaused(true)
+        await gate.open()
+        let state = await syncing.value
+
+        let snapshot = await calls.snapshot()
+        XCTAssertTrue(state.isPaused)
+        XCTAssertEqual(snapshot.collectCount, 1)
+        XCTAssertEqual(snapshot.remoteCount, 0)
+        XCTAssertNil(state.lastSuccessAt)
     }
 
     func testForegroundManualAndNetworkRestoredTriggersRunSync() async {
@@ -87,6 +105,28 @@ final class SyncCoordinatorTests: XCTestCase {
         XCTAssertEqual(state.serverProcessingBacklogCount, 3)
         XCTAssertEqual(state.serverStatus, "ok")
         XCTAssertFalse(state.isSyncing)
+        XCTAssertEqual(
+            state.lastSuccessAt,
+            ISO8601DateFormatter().date(from: "2026-07-12T10:00:00Z")
+        )
+    }
+
+    func testTerminalUploadFailureIsNotClearedAndDoesNotAdvanceLastSuccess() async {
+        let calls = SyncCallRecorder()
+        let previousSuccess = Date(timeIntervalSince1970: 100)
+        let coordinator = makeCoordinator(
+            initialState: SyncViewState(lastSuccessAt: previousSuccess),
+            calls: calls,
+            remoteError: HealthServerClientError(category: .conflict, isRetryable: false)
+        )
+
+        let state = await coordinator.sync(
+            trigger: .manual,
+            now: Date(timeIntervalSince1970: 999)
+        )
+
+        XCTAssertEqual(state.errorCategory, .conflict)
+        XCTAssertEqual(state.lastSuccessAt, previousSuccess)
     }
 
     func testClientFailureIsMappedToBoundedSanitizedCategory() async {
@@ -104,6 +144,7 @@ final class SyncCoordinatorTests: XCTestCase {
     }
 
     private func makeCoordinator(
+        initialState: SyncViewState = SyncViewState(),
         pairing: PairingConfiguration? = PairingConfiguration(
             serverURL: URL(string: "http://192.168.1.20:8000")!,
             deviceID: "iphone-1"
@@ -116,6 +157,7 @@ final class SyncCoordinatorTests: XCTestCase {
         remoteError: Error? = nil
     ) -> SyncCoordinator {
         SyncCoordinator(
+            initialState: initialState,
             loadPairing: { pairing },
             loadSecret: { _ in secret },
             collect: { _, _ in

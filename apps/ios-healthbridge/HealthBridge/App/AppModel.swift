@@ -5,29 +5,50 @@ import HealthKit
 final class AppModel: ObservableObject {
     @Published private(set) var syncState: SyncViewState
     @Published private(set) var pairingValidationMessage: String?
+    @Published private(set) var selectedGroups: Set<HealthDataGroup>
 
     private let coordinator: SyncCoordinator
     private let authorizationRequest: @Sendable (
         Set<HealthDataGroup>
     ) async throws -> [HealthDataGroup: AuthorizationGroupState]
-    private let pairingSave: @Sendable (String, String, String) throws -> Void
+    private let selectionSave: @Sendable (Set<HealthDataGroup>) throws -> Void
+    private let pairingValidate: @Sendable (
+        PairingConfiguration,
+        Data
+    ) async throws -> Void
+    private let pairingCommit: @Sendable (
+        PairingConfiguration,
+        Data
+    ) async throws -> Void
     private let retryFailedItems: @Sendable () async throws -> Void
     private let networkMonitor: NetworkMonitor?
 
     init(
         coordinator: SyncCoordinator,
         initialState: SyncViewState = SyncViewState(),
+        selectedGroups: Set<HealthDataGroup> = Set(HealthDataGroup.allCases),
         authorizationRequest: @escaping @Sendable (
             Set<HealthDataGroup>
         ) async throws -> [HealthDataGroup: AuthorizationGroupState],
-        pairingSave: @escaping @Sendable (String, String, String) throws -> Void,
+        selectionSave: @escaping @Sendable (Set<HealthDataGroup>) throws -> Void,
+        pairingValidate: @escaping @Sendable (
+            PairingConfiguration,
+            Data
+        ) async throws -> Void,
+        pairingCommit: @escaping @Sendable (
+            PairingConfiguration,
+            Data
+        ) async throws -> Void,
         retryFailedItems: @escaping @Sendable () async throws -> Void,
         networkMonitor: NetworkMonitor? = nil
     ) {
         self.coordinator = coordinator
         syncState = initialState
+        self.selectedGroups = selectedGroups
         self.authorizationRequest = authorizationRequest
-        self.pairingSave = pairingSave
+        self.selectionSave = selectionSave
+        self.pairingValidate = pairingValidate
+        self.pairingCommit = pairingCommit
         self.retryFailedItems = retryFailedItems
         self.networkMonitor = networkMonitor
         networkMonitor?.onNetworkRestored = { [weak self] in
@@ -49,10 +70,30 @@ final class AppModel: ObservableObject {
         networkMonitor?.stop()
     }
 
-    func requestAuthorization(
-        groups: Set<HealthDataGroup> = Set(HealthDataGroup.allCases)
-    ) async {
+    func setGroup(_ group: HealthDataGroup, selected: Bool) {
+        var next = selectedGroups
+        if selected {
+            next.insert(group)
+        } else {
+            guard next.count > 1 else { return }
+            next.remove(group)
+        }
         do {
+            try selectionSave(next)
+            selectedGroups = next
+        } catch {
+            syncState.errorCategory = .unknown
+        }
+    }
+
+    func requestAuthorization() async {
+        let groups = selectedGroups
+        guard !groups.isEmpty else {
+            syncState.errorCategory = .healthData
+            return
+        }
+        do {
+            try selectionSave(groups)
             let states = try await authorizationRequest(groups)
             await coordinator.setAuthorizationStates(states)
             syncState = await coordinator.currentState()
@@ -65,12 +106,25 @@ final class AppModel: ObservableObject {
 
     func savePairing(serverURL: String, deviceID: String, secret: String) async {
         do {
-            try pairingSave(serverURL, deviceID, secret)
+            let trimmedDeviceID = deviceID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedSecret = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let validatedURL = LocalServerURLValidator.validate(serverURL),
+                  !trimmedDeviceID.isEmpty,
+                  !trimmedSecret.isEmpty else {
+                throw PairingInputError.invalid
+            }
+            let configuration = PairingConfiguration(
+                serverURL: validatedURL,
+                deviceID: trimmedDeviceID
+            )
+            let secretData = Data(trimmedSecret.utf8)
+            try await pairingValidate(configuration, secretData)
+            try await pairingCommit(configuration, secretData)
             pairingValidationMessage = nil
             await coordinator.setPaired(true)
             syncState = await coordinator.sync(trigger: .manual)
         } catch {
-            pairingValidationMessage = "请输入有效的本地 Server、device ID 和 secret"
+            pairingValidationMessage = "无法验证本地 Server 配对，请检查地址、device ID、secret 与设备时钟"
         }
     }
 
@@ -95,11 +149,7 @@ final class AppModel: ObservableObject {
 
     func setPaused(_ paused: Bool) {
         syncState.isPaused = paused
-        Task { [weak self] in
-            guard let self else { return }
-            await coordinator.setPaused(paused)
-            syncState = await coordinator.currentState()
-        }
+        coordinator.setPaused(paused)
     }
 
     private func sync(trigger: SyncTrigger) async {
@@ -123,15 +173,27 @@ extension AppModel {
             let stateStore = try HealthStateStore(root: applicationSupport)
             let pairingStore = PairingStore()
             let secretStore = KeychainSecretStore()
+            let selectionStore = HealthSelectionStore()
             let healthStore = HealthStoreAdapter()
-            let reader = HealthKitReader(
-                healthStore: healthStore,
-                outboxStore: outboxStore,
-                stateStore: stateStore
-            )
+            let timestampSource = MonotonicTimestampSource()
+            let selectedCollector = SelectedHealthCollector(
+                selectionStore: selectionStore
+            ) { groups, deviceID, now in
+                let reader = HealthKitReader(
+                    healthStore: healthStore,
+                    outboxStore: outboxStore,
+                    stateStore: stateStore,
+                    groups: groups
+                )
+                try await reader.collectIncremental(deviceID: deviceID, now: now)
+            }
             let remotePipeline = RemoteSyncPipeline(
                 outboxStore: outboxStore,
-                secretStore: secretStore
+                secretStore: secretStore,
+                timestampSource: { timestampSource.next() }
+            )
+            let pairingValidator = CandidatePairingValidator(
+                timestampSource: { timestampSource.next() }
             )
             let existingPairing = pairingStore.load()
             let hasCompletePairing: Bool
@@ -140,13 +202,17 @@ extension AppModel {
             } else {
                 hasCompletePairing = false
             }
-            let initialState = SyncViewState(isPaired: hasCompletePairing)
+            let selectedGroups = selectionStore.selectedGroups()
+            let initialState = SyncViewState(
+                isPaired: hasCompletePairing,
+                authorizationStates: selectionStore.authorizationStates()
+            )
             let coordinator = SyncCoordinator(
                 initialState: initialState,
                 loadPairing: { pairingStore.load() },
                 loadSecret: { try secretStore.load(for: $0) },
                 collect: { deviceID, now in
-                    try await reader.collectIncremental(deviceID: deviceID, now: now)
+                    try await selectedCollector.collect(deviceID: deviceID, now: now)
                 },
                 synchronizeRemote: { configuration, now in
                     try await remotePipeline.synchronize(
@@ -160,21 +226,22 @@ extension AppModel {
             return AppModel(
                 coordinator: coordinator,
                 initialState: initialState,
+                selectedGroups: selectedGroups,
                 authorizationRequest: { groups in
-                    try await authorizationManager.request(groups: groups)
+                    let states = try await authorizationManager.request(groups: groups)
+                    selectionStore.markAuthorizationRequested(groups)
+                    return states
                 },
-                pairingSave: { rawURL, rawDeviceID, rawSecret in
-                    let deviceID = rawDeviceID.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let secret = rawSecret.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard let serverURL = LocalServerURLValidator.validate(rawURL),
-                          !deviceID.isEmpty,
-                          !secret.isEmpty else {
-                        throw PairingInputError.invalid
-                    }
-                    try secretStore.save(Data(secret.utf8), for: deviceID)
-                    try pairingStore.save(
-                        PairingConfiguration(serverURL: serverURL, deviceID: deviceID)
+                selectionSave: { try selectionStore.saveSelectedGroups($0) },
+                pairingValidate: { configuration, candidateSecret in
+                    _ = try await pairingValidator.validate(
+                        configuration: configuration,
+                        secret: candidateSecret
                     )
+                },
+                pairingCommit: { configuration, candidateSecret in
+                    try secretStore.save(candidateSecret, for: configuration.deviceID)
+                    try pairingStore.save(configuration)
                 },
                 retryFailedItems: { try await outboxStore.retryAllFailed() },
                 networkMonitor: NetworkMonitor()
@@ -234,10 +301,13 @@ extension AppModel {
         return AppModel(
             coordinator: coordinator,
             initialState: state,
+            selectedGroups: Set(HealthDataGroup.allCases),
             authorizationRequest: { groups in
                 Dictionary(uniqueKeysWithValues: groups.map { ($0, .requested) })
             },
-            pairingSave: { _, _, _ in },
+            selectionSave: { _ in },
+            pairingValidate: { _, _ in },
+            pairingCommit: { _, _ in },
             retryFailedItems: {}
         )
     }
@@ -247,16 +317,44 @@ private enum PairingInputError: Error {
     case invalid
 }
 
-private actor RemoteSyncPipeline {
+struct SelectedHealthCollector: Sendable {
+    typealias Collector = @Sendable (
+        Set<HealthDataGroup>,
+        String,
+        Date
+    ) async throws -> Void
+
+    let selectionStore: HealthSelectionStore
+    let collector: Collector
+
+    func collect(deviceID: String, now: Date) async throws {
+        let groups = selectionStore.selectedGroups()
+        guard !groups.isEmpty else {
+            throw HealthSelectionStoreError.emptySelection
+        }
+        try await collector(groups, deviceID, now)
+    }
+}
+
+actor RemoteSyncPipeline {
     private let outboxStore: FileOutboxStore
     private let secretStore: SecretStoring
     private var configuration: PairingConfiguration?
     private var client: HealthServerClient?
     private var uploader: OutboxUploader?
+    private let protocolClasses: [AnyClass]?
+    private let timestampSource: () -> Int
 
-    init(outboxStore: FileOutboxStore, secretStore: SecretStoring) {
+    init(
+        outboxStore: FileOutboxStore,
+        secretStore: SecretStoring,
+        protocolClasses: [AnyClass]? = nil,
+        timestampSource: @escaping () -> Int = { Int(Date().timeIntervalSince1970) }
+    ) {
         self.outboxStore = outboxStore
         self.secretStore = secretStore
+        self.protocolClasses = protocolClasses
+        self.timestampSource = timestampSource
     }
 
     func synchronize(
@@ -266,16 +364,115 @@ private actor RemoteSyncPipeline {
         if configuration != nextConfiguration || client == nil || uploader == nil {
             let nextClient = HealthServerClient(
                 configuration: nextConfiguration,
-                secretStore: secretStore
+                secretStore: secretStore,
+                protocolClasses: protocolClasses,
+                timestampSource: timestampSource
             )
             configuration = nextConfiguration
             client = nextClient
-            uploader = OutboxUploader(store: outboxStore, client: nextClient)
+            uploader = OutboxUploader(
+                store: outboxStore,
+                client: nextClient,
+                timestampSource: timestampSource
+            )
         }
         guard let client, let uploader else {
             throw HealthServerClientError(category: .pairing, isRetryable: false)
         }
-        try await uploader.uploadEligible(now: now)
+        let outcome = try await uploader.uploadEligible(now: now)
+        if let failure = outcome.firstFailure {
+            throw Self.clientError(for: failure)
+        }
         return try await client.fetchSyncStatus()
+    }
+
+    private static func clientError(
+        for category: OutboxFailureCategory
+    ) -> HealthServerClientError {
+        switch category {
+        case .network:
+            HealthServerClientError(category: .network, isRetryable: true)
+        case .timeout:
+            HealthServerClientError(category: .timeout, isRetryable: true)
+        case .server, .timestampCollision:
+            HealthServerClientError(category: .server, isRetryable: true)
+        case .contract:
+            HealthServerClientError(category: .contract, isRetryable: false)
+        case .pairing:
+            HealthServerClientError(category: .pairing, isRetryable: false)
+        case .conflict:
+            HealthServerClientError(category: .conflict, isRetryable: false)
+        }
+    }
+}
+
+private final class CandidateSecretStore: SecretStoring, @unchecked Sendable {
+    private let deviceID: String
+    private let secret: Data
+
+    init(deviceID: String, secret: Data) {
+        self.deviceID = deviceID
+        self.secret = secret
+    }
+
+    func save(_ secret: Data, for deviceID: String) throws {}
+
+    func load(for deviceID: String) throws -> Data? {
+        deviceID == self.deviceID ? secret : nil
+    }
+
+    func delete(for deviceID: String) throws {}
+}
+
+struct CandidatePairingValidator: Sendable {
+    let protocolClasses: [AnyClass]?
+    let timestampSource: @Sendable () -> Int
+
+    init(
+        protocolClasses: [AnyClass]? = nil,
+        timestampSource: @escaping @Sendable () -> Int = {
+            Int(Date().timeIntervalSince1970)
+        }
+    ) {
+        self.protocolClasses = protocolClasses
+        self.timestampSource = timestampSource
+    }
+
+    func validate(
+        configuration: PairingConfiguration,
+        secret: Data
+    ) async throws -> ServerSyncStatus {
+        let candidateStore = CandidateSecretStore(
+            deviceID: configuration.deviceID,
+            secret: secret
+        )
+        let client = HealthServerClient(
+            configuration: configuration,
+            secretStore: candidateStore,
+            protocolClasses: protocolClasses,
+            timestampSource: timestampSource
+        )
+        return try await client.fetchSyncStatus()
+    }
+}
+
+final class MonotonicTimestampSource: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lastTimestamp: Int?
+    private let wallClock: @Sendable () -> Int
+
+    init(wallClock: @escaping @Sendable () -> Int = {
+        Int(Date().timeIntervalSince1970)
+    }) {
+        self.wallClock = wallClock
+    }
+
+    func next() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = wallClock()
+        let next = max(now, (lastTimestamp ?? (now - 1)) + 1)
+        lastTimestamp = next
+        return next
     }
 }

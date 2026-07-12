@@ -54,6 +54,27 @@ struct SyncViewState: Equatable, Sendable {
     }
 }
 
+final class SyncPauseState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var paused: Bool
+
+    init(paused: Bool = false) {
+        self.paused = paused
+    }
+
+    func setPaused(_ paused: Bool) {
+        lock.lock()
+        self.paused = paused
+        lock.unlock()
+    }
+
+    func isPaused() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return paused
+    }
+}
+
 actor SyncCoordinator {
     typealias PairingLoader = @Sendable () -> PairingConfiguration?
     typealias SecretLoader = @Sendable (String) throws -> Data?
@@ -69,6 +90,7 @@ actor SyncCoordinator {
     private let collect: Collector
     private let synchronizeRemote: RemoteSynchronizer
     private let localPendingCount: LocalPendingCounter
+    nonisolated private let pauseState: SyncPauseState
     private var state: SyncViewState
     private var syncInProgress = false
 
@@ -78,7 +100,8 @@ actor SyncCoordinator {
         loadSecret: @escaping SecretLoader,
         collect: @escaping Collector,
         synchronizeRemote: @escaping RemoteSynchronizer,
-        localPendingCount: @escaping LocalPendingCounter
+        localPendingCount: @escaping LocalPendingCounter,
+        pauseState: SyncPauseState = SyncPauseState()
     ) {
         state = initialState
         self.loadPairing = loadPairing
@@ -86,14 +109,15 @@ actor SyncCoordinator {
         self.collect = collect
         self.synchronizeRemote = synchronizeRemote
         self.localPendingCount = localPendingCount
+        self.pauseState = pauseState
     }
 
     func currentState() -> SyncViewState {
         state
     }
 
-    func setPaused(_ paused: Bool) {
-        state.isPaused = paused
+    nonisolated func setPaused(_ paused: Bool) {
+        pauseState.setPaused(paused)
     }
 
     func setAuthorizationStates(
@@ -110,6 +134,7 @@ actor SyncCoordinator {
     }
 
     func sync(trigger: SyncTrigger, now: Date = Date()) async -> SyncViewState {
+        state.isPaused = pauseState.isPaused()
         guard !state.isPaused else {
             state.isSyncing = false
             return state
@@ -132,6 +157,13 @@ actor SyncCoordinator {
 
         do {
             try await collect(configuration.deviceID, now)
+            state.isPaused = pauseState.isPaused()
+            guard !state.isPaused else {
+                state.localPendingCount = await localPendingCount()
+                state.isSyncing = false
+                syncInProgress = false
+                return state
+            }
             let serverStatus = try await synchronizeRemote(configuration, now)
             state.localPendingCount = await localPendingCount()
             state.serverProcessingBacklogCount = max(
@@ -139,7 +171,7 @@ actor SyncCoordinator {
                 serverStatus.serverProcessingBacklogCount
             )
             state.serverStatus = Self.boundedServerStatus(serverStatus.serverStatus)
-            state.lastSuccessAt = now
+            state.lastSuccessAt = try Self.serverLastSuccessDate(serverStatus.lastSuccessAt)
         } catch is CancellationError {
             state.localPendingCount = await localPendingCount()
         } catch {
@@ -171,5 +203,19 @@ actor SyncCoordinator {
     private static func boundedServerStatus(_ value: String) -> String {
         let allowed = Set(["ok", "degraded", "unavailable"])
         return allowed.contains(value) ? value : "unknown"
+    }
+
+    private static func serverLastSuccessDate(_ value: String?) throws -> Date? {
+        guard let value else { return nil }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = fractional.date(from: value) {
+            return date
+        }
+        let standard = ISO8601DateFormatter()
+        guard let date = standard.date(from: value) else {
+            throw HealthServerClientError(category: .contract, isRetryable: false)
+        }
+        return date
     }
 }

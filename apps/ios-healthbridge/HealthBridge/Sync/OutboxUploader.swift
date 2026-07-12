@@ -1,5 +1,17 @@
 import Foundation
 
+struct OutboxUploadOutcome: Equatable, Sendable {
+    var attemptedCount = 0
+    var sentCount = 0
+    var failureCategories: [OutboxFailureCategory] = []
+
+    var firstFailure: OutboxFailureCategory? {
+        failureCategories.first(where: { category in
+            category == .contract || category == .pairing || category == .conflict
+        }) ?? failureCategories.first
+    }
+}
+
 actor OutboxUploader {
     private let store: FileOutboxStore
     private let client: HealthServerClient
@@ -16,14 +28,16 @@ actor OutboxUploader {
         self.timestampSource = timestampSource
     }
 
-    func uploadEligible(now: Date) async throws {
+    @discardableResult
+    func uploadEligible(now: Date) async throws -> OutboxUploadOutcome {
         guard !uploadInProgress else {
-            return
+            return OutboxUploadOutcome()
         }
         uploadInProgress = true
         defer { uploadInProgress = false }
 
         let eligibleIDs = await store.eligibleItemIDs(now: now)
+        var outcome = OutboxUploadOutcome()
         for id in eligibleIDs {
             try Task.checkCancellation()
             var item = try await store.item(id)
@@ -31,6 +45,7 @@ actor OutboxUploader {
                 try await store.retry(id, now: now)
                 item = try await store.item(id)
             }
+            outcome.attemptedCount += 1
 
             let prepared: PreparedOutboxUpload
             do {
@@ -47,6 +62,7 @@ actor OutboxUploader {
                     category: .timestampCollision,
                     retryAt: now.addingTimeInterval(1)
                 )
+                outcome.failureCategories.append(.timestampCollision)
                 continue
             }
             do {
@@ -57,6 +73,7 @@ actor OutboxUploader {
                 )
                 try Task.checkCancellation()
                 try await store.markSent(id, at: now)
+                outcome.sentCount += 1
             } catch let error as HealthServerClientError {
                 let retryAt = error.isRetryable
                     ? now.addingTimeInterval(Self.retryDelay(attemptCount: item.attemptCount))
@@ -66,8 +83,10 @@ actor OutboxUploader {
                     category: Self.outboxCategory(for: error.category),
                     retryAt: retryAt
                 )
+                outcome.failureCategories.append(Self.outboxCategory(for: error.category))
             }
         }
+        return outcome
     }
 
     private static func retryDelay(attemptCount: Int) -> TimeInterval {

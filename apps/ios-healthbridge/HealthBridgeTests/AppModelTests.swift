@@ -1,0 +1,372 @@
+import XCTest
+@testable import HealthBridge
+
+final class AppModelTests: XCTestCase {
+    override func tearDown() {
+        MockURLProtocol.handler = nil
+        super.tearDown()
+    }
+
+    @MainActor
+    func testSelectedGroupsAndRequestedStatesSurviveStoreRestart() async throws {
+        let defaults = try makeDefaults()
+        let first = HealthSelectionStore(userDefaults: defaults)
+        try first.saveSelectedGroups([.sleep, .heart])
+        first.markAuthorizationRequested([.sleep, .heart])
+
+        let reloaded = HealthSelectionStore(userDefaults: defaults)
+
+        XCTAssertEqual(reloaded.selectedGroups(), [.sleep, .heart])
+        XCTAssertEqual(reloaded.authorizationStates()[.sleep], .requested)
+        XCTAssertEqual(reloaded.authorizationStates()[.heart], .requested)
+        XCTAssertEqual(reloaded.authorizationStates()[.activity], .notRequested)
+    }
+
+    @MainActor
+    func testAuthorizationPersistsAndRequestsExactlyTheSameSelectedGroups() async {
+        let recorder = AppModelRecorder()
+        let model = makeModel(
+            selectedGroups: [.sleep, .body],
+            recorder: recorder
+        )
+
+        await model.requestAuthorization()
+
+        let snapshot = recorder.snapshot()
+        XCTAssertEqual(snapshot.savedSelections, [[.sleep, .body]])
+        XCTAssertEqual(snapshot.authorizationRequests, [[.sleep, .body]])
+        XCTAssertEqual(model.selectedGroups, [.sleep, .body])
+    }
+
+    @MainActor
+    func testCannotDeselectLastHealthDataGroup() async {
+        let recorder = AppModelRecorder()
+        let model = makeModel(selectedGroups: [.activity], recorder: recorder)
+
+        model.setGroup(.activity, selected: false)
+
+        XCTAssertEqual(model.selectedGroups, [.activity])
+        let snapshot = recorder.snapshot()
+        XCTAssertTrue(snapshot.savedSelections.isEmpty)
+    }
+
+    @MainActor
+    func testCandidatePairingFailureDoesNotCommitPairingOrReadHealthKit() async {
+        let recorder = AppModelRecorder()
+        let model = makeModel(
+            selectedGroups: [.sleep],
+            recorder: recorder,
+            validationError: HealthServerClientError(category: .pairing, isRetryable: false)
+        )
+
+        await model.savePairing(
+            serverURL: "http://192.168.1.20:8000",
+            deviceID: "iphone-1",
+            secret: "candidate-secret"
+        )
+
+        let snapshot = recorder.snapshot()
+        XCTAssertFalse(model.syncState.isPaired)
+        XCTAssertEqual(snapshot.pairingValidations, 1)
+        XCTAssertEqual(snapshot.pairingCommits, 0)
+        XCTAssertEqual(snapshot.collectCount, 0)
+        XCTAssertFalse(model.pairingValidationMessage?.contains("candidate-secret") == true)
+    }
+
+    @MainActor
+    func testCandidatePairingNetworkFailureDoesNotCommitOrReadHealthKit() async {
+        let recorder = AppModelRecorder()
+        let model = makeModel(
+            selectedGroups: [.sleep],
+            recorder: recorder,
+            validationError: HealthServerClientError(category: .network, isRetryable: true)
+        )
+
+        await model.savePairing(
+            serverURL: "http://192.168.1.20:8000",
+            deviceID: "iphone-1",
+            secret: "candidate-secret"
+        )
+
+        let snapshot = recorder.snapshot()
+        XCTAssertFalse(model.syncState.isPaired)
+        XCTAssertEqual(snapshot.pairingValidations, 1)
+        XCTAssertEqual(snapshot.pairingCommits, 0)
+        XCTAssertEqual(snapshot.collectCount, 0)
+    }
+
+    @MainActor
+    func testCandidatePairingIsValidatedBeforeCommitAndCollection() async {
+        let recorder = AppModelRecorder()
+        let model = makeModel(selectedGroups: [.sleep], recorder: recorder)
+
+        await model.savePairing(
+            serverURL: "http://192.168.1.20:8000",
+            deviceID: "iphone-1",
+            secret: "candidate-secret"
+        )
+
+        let snapshot = recorder.snapshot()
+        XCTAssertTrue(model.syncState.isPaired)
+        XCTAssertEqual(snapshot.events.prefix(3), ["validate", "commit", "collect"])
+    }
+
+    func testHealthBridgeAppHasOneForegroundSyncCallSite() throws {
+        let testsFile = URL(fileURLWithPath: #filePath)
+        let source = testsFile
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("HealthBridge/App/HealthBridgeApp.swift")
+        let text = try String(contentsOf: source)
+        XCTAssertEqual(text.components(separatedBy: "model.syncOnForeground()").count - 1, 1)
+    }
+
+    func testSelectedCollectorReadsPersistedSelectionOnEveryCollection() async throws {
+        let defaults = try makeDefaults()
+        let store = HealthSelectionStore(userDefaults: defaults)
+        try store.saveSelectedGroups([.sleep])
+        let recorder = AppModelRecorder()
+        let collector = SelectedHealthCollector(selectionStore: store) { groups, _, _ in
+            recorder.recordSelection(groups)
+        }
+
+        try await collector.collect(deviceID: "iphone-1", now: Date())
+        try store.saveSelectedGroups([.heart])
+        try await collector.collect(deviceID: "iphone-1", now: Date())
+
+        XCTAssertEqual(recorder.snapshot().savedSelections, [[.sleep], [.heart]])
+    }
+
+    func testTerminalUpload400Or409StopsBeforeSuccessfulStatusGET() async throws {
+        for (statusCode, category) in [
+            (400, ClientFailureCategory.contract),
+            (409, ClientFailureCategory.conflict),
+        ] {
+            let root = temporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let outbox = try FileOutboxStore(root: root)
+            _ = try await outbox.enqueue(makeBatch(batchID: "terminal-\(statusCode)"))
+            let secretStore = AppModelSecretStore()
+            let pipeline = RemoteSyncPipeline(
+                outboxStore: outbox,
+                secretStore: secretStore,
+                protocolClasses: MockURLProtocol.protocolClasses,
+                timestampSource: { 1_720_700_123 }
+            )
+            var methods: [String] = []
+            MockURLProtocol.handler = { request in
+                methods.append(request.httpMethod ?? "")
+                let response = HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: request.httpMethod == "POST" ? statusCode : 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"]
+                )!
+                let body: Data
+                if request.httpMethod == "GET" {
+                    body = Data(#"{"device_id":"iphone-1","last_batch_at":null,"last_success_at":"2026-07-12T10:00:00Z","pending_outbox_count":0,"server_status":"ok"}"#.utf8)
+                } else {
+                    body = Data(#"{"detail":"terminal"}"#.utf8)
+                }
+                return (response, body)
+            }
+
+            do {
+                _ = try await pipeline.synchronize(
+                    configuration: PairingConfiguration(
+                        serverURL: URL(string: "http://192.168.1.20:8000")!,
+                        deviceID: "iphone-1"
+                    ),
+                    now: Date(timeIntervalSince1970: 10)
+                )
+                XCTFail("Expected terminal upload error")
+            } catch let error as HealthServerClientError {
+                XCTAssertEqual(error.category, category)
+            }
+            XCTAssertEqual(methods, ["POST"])
+            MockURLProtocol.handler = nil
+        }
+    }
+
+    func testCandidatePairingUsesCandidateSecretForSignedStatusGET() async throws {
+        let configuration = PairingConfiguration(
+            serverURL: URL(string: "http://192.168.1.20:8000")!,
+            deviceID: "candidate-device"
+        )
+        let secret = Data("candidate-secret".utf8)
+        let timestamp = 1_720_700_123
+        var capturedRequest: URLRequest?
+        MockURLProtocol.handler = { request in
+            capturedRequest = request
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            return (
+                response,
+                Data(#"{"device_id":"candidate-device","last_batch_at":null,"last_success_at":null,"pending_outbox_count":0,"server_status":"ok"}"#.utf8)
+            )
+        }
+        let validator = CandidatePairingValidator(
+            protocolClasses: MockURLProtocol.protocolClasses,
+            timestampSource: { timestamp }
+        )
+
+        _ = try await validator.validate(configuration: configuration, secret: secret)
+
+        let request = try XCTUnwrap(capturedRequest)
+        let target = "/api/v1/mobile/sync-status?device_id=candidate-device"
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertEqual(request.url?.path, "/api/v1/mobile/sync-status")
+        XCTAssertEqual(request.url?.query, "device_id=candidate-device")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Device-Id"), "candidate-device")
+        XCTAssertEqual(
+            request.value(forHTTPHeaderField: "X-Signature"),
+            HMACSigner.sign(
+                method: "GET",
+                requestTarget: target,
+                timestamp: timestamp,
+                body: Data(),
+                secret: secret
+            )
+        )
+        XCTAssertFalse(String(data: request.httpBody ?? Data(), encoding: .utf8)?.contains("candidate-secret") == true)
+    }
+
+    func testSharedTimestampSourceIncreasesWithinSameWallClockSecond() {
+        let source = MonotonicTimestampSource(wallClock: { 100 })
+        XCTAssertEqual(source.next(), 100)
+        XCTAssertEqual(source.next(), 101)
+        XCTAssertEqual(source.next(), 102)
+    }
+
+    @MainActor
+    private func makeModel(
+        selectedGroups: Set<HealthDataGroup>,
+        recorder: AppModelRecorder,
+        validationError: Error? = nil
+    ) -> AppModel {
+        let configuration = PairingConfiguration(
+            serverURL: URL(string: "http://192.168.1.20:8000")!,
+            deviceID: "iphone-1"
+        )
+        let coordinator = SyncCoordinator(
+            loadPairing: { configuration },
+            loadSecret: { _ in Data("stored-secret".utf8) },
+            collect: { _, _ in recorder.recordCollect() },
+            synchronizeRemote: { _, _ in
+                ServerSyncStatus(
+                    deviceID: "iphone-1",
+                    lastBatchAt: nil,
+                    lastSuccessAt: "2026-07-12T10:00:00Z",
+                    serverProcessingBacklogCount: 0,
+                    serverStatus: "ok"
+                )
+            },
+            localPendingCount: { 0 }
+        )
+        return AppModel(
+            coordinator: coordinator,
+            initialState: SyncViewState(),
+            selectedGroups: selectedGroups,
+            authorizationRequest: { groups in
+                recorder.recordAuthorization(groups)
+                return Dictionary(uniqueKeysWithValues: groups.map { ($0, .requested) })
+            },
+            selectionSave: { groups in recorder.recordSelection(groups) },
+            pairingValidate: { _, _ in
+                recorder.recordEvent("validate")
+                if let validationError { throw validationError }
+            },
+            pairingCommit: { _, _ in
+                recorder.recordEvent("commit")
+                recorder.recordPairingCommit()
+            },
+            retryFailedItems: {}
+        )
+    }
+
+    private func makeDefaults() throws -> UserDefaults {
+        let suite = "AppModelTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        return defaults
+    }
+
+    private func temporaryDirectory() -> URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("AppModelTests-\(UUID().uuidString)", isDirectory: true)
+    }
+
+    private func makeBatch(batchID: String) -> IngestBatch {
+        IngestBatch(
+            deviceID: "iphone-1",
+            batchID: batchID,
+            sentAt: try! RFC3339Timestamp("2026-07-12T08:00:00Z"),
+            source: .healthkit,
+            samples: [],
+            workouts: [],
+            sleepSegments: []
+        )
+    }
+}
+
+private struct AppModelSnapshot {
+    var savedSelections: [Set<HealthDataGroup>] = []
+    var authorizationRequests: [Set<HealthDataGroup>] = []
+    var pairingValidations = 0
+    var pairingCommits = 0
+    var collectCount = 0
+    var events: [String] = []
+}
+
+private final class AppModelRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = AppModelSnapshot()
+
+    func recordSelection(_ groups: Set<HealthDataGroup>) {
+        lock.lock()
+        defer { lock.unlock() }
+        value.savedSelections.append(groups)
+    }
+
+    func recordAuthorization(_ groups: Set<HealthDataGroup>) {
+        lock.lock()
+        defer { lock.unlock() }
+        value.authorizationRequests.append(groups)
+    }
+
+    func recordCollect() {
+        lock.lock()
+        defer { lock.unlock() }
+        value.collectCount += 1
+        value.events.append("collect")
+    }
+
+    func recordPairingCommit() {
+        lock.lock()
+        defer { lock.unlock() }
+        value.pairingCommits += 1
+    }
+
+    func recordEvent(_ event: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        if event == "validate" { value.pairingValidations += 1 }
+        value.events.append(event)
+    }
+
+    func snapshot() -> AppModelSnapshot {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+}
+
+private final class AppModelSecretStore: SecretStoring, @unchecked Sendable {
+    func save(_ secret: Data, for deviceID: String) throws {}
+    func load(for deviceID: String) throws -> Data? { Data("stored-secret".utf8) }
+    func delete(for deviceID: String) throws {}
+}

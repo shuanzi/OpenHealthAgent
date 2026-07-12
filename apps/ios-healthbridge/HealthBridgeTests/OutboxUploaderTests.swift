@@ -8,6 +8,15 @@ final class OutboxUploaderTests: XCTestCase {
         super.tearDown()
     }
 
+    func testOutcomePrioritizesTerminalFailureOverEarlierRetryableFailure() {
+        let outcome = OutboxUploadOutcome(
+            attemptedCount: 2,
+            sentCount: 0,
+            failureCategories: [.network, .conflict]
+        )
+        XCTAssertEqual(outcome.firstFailure, .conflict)
+    }
+
     func testSuccessfulUploadMarksPendingItemSentAtProvidedTime() async throws {
         let fixture = try await makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
@@ -63,7 +72,7 @@ final class OutboxUploaderTests: XCTestCase {
                 return Self.response(request, status: status, batchID: fixture.batch.batchID)
             }
 
-            try await fixture.uploader.uploadEligible(now: date(10))
+            let firstOutcome = try await fixture.uploader.uploadEligible(now: date(10))
             try await fixture.uploader.uploadEligible(now: date(10_000))
 
             let item = try await fixture.store.item(fixture.id)
@@ -72,6 +81,7 @@ final class OutboxUploaderTests: XCTestCase {
             XCTAssertEqual(item.attemptCount, 1)
             XCTAssertNil(item.nextRetryAt)
             XCTAssertEqual(item.failureCategory, category)
+            XCTAssertEqual(firstOutcome.failureCategories, [category])
         }
     }
 
@@ -197,7 +207,7 @@ final class OutboxUploaderTests: XCTestCase {
             return Self.response(request, status: 202, batchID: fixture.batch.batchID)
         }
         let task = Task {
-            try await fixture.uploader.uploadEligible(now: self.date(40))
+            _ = try await fixture.uploader.uploadEligible(now: self.date(40))
         }
         await fulfillment(of: [requestStarted], timeout: 2)
 
@@ -253,11 +263,11 @@ final class OutboxUploaderTests: XCTestCase {
         }
 
         let first = Task {
-            try await fixture.uploader.uploadEligible(now: self.date(40))
+            _ = try await fixture.uploader.uploadEligible(now: self.date(40))
         }
         await fulfillment(of: [requestStarted], timeout: 2)
         let second = Task {
-            try await fixture.uploader.uploadEligible(now: self.date(40))
+            _ = try await fixture.uploader.uploadEligible(now: self.date(40))
         }
 
         try await second.value
