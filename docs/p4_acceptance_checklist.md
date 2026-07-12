@@ -41,9 +41,9 @@ make test
 git diff --check
 ```
 
-- `test:openclaw-runtime` 在临时 HOME 中用固定 OpenClaw `2026.6.11` 执行 `plugins install --link` 和 `plugins inspect --runtime --json`，断言 native plugin loaded、四个 optional tools、typed `before_tool_call` / `reply_payload_sending` / `session_end` 三个 hooks 和空 diagnostics。这是 native entry 的 module-load/runtime inspection 证据，不等同于 live Gateway 会话。
-- `scripts/p4_acceptance.py` 启动可执行 Node mock plugin host，实际调用 production registration factories、optional tool execute 和 `before_tool_call` hook；随后把 package 产出的 report、ack、audit payload 交给 FastAPI TestClient。它验证 package-to-server 字段合同、审计与故障语义，但不会冒充 live Gateway。
-- health-server pytest 覆盖受控 report/provenance、audit metadata 边界、claim/redelivery concurrency、ack 原子性、poison event、context failed audit、DB-first artifact/commit failure、跨重启 event recovery 与 `already_written`、schema v2、并发与幂等；Node tests 覆盖 loopback local model/隔离配置、forbidden/output hooks、session/request 交错、precondition audit、模型字段伪造、bounded ack-only retry、report status fail-closed、批次隔离和 Today Brief snapshot/period。output gate 无 artifact、recovery `already_written`、audit 拒绝/失败/超时均 cancel，只有新/完全相同 `written` artifact 可 one-shot 发布。
+- `test:openclaw-runtime` 在临时 HOME 中用固定 OpenClaw `2026.6.11` 执行 `plugins install --link` 和 `plugins inspect --runtime --json`，断言 native plugin loaded、四个 optional tools、typed `before_agent_start` / `before_tool_call` / `reply_payload_sending` / `session_end` 四个 hooks 和空 diagnostics。这是 native entry 的 module-load/runtime inspection 证据，不等同于 live Gateway 会话。
+- `scripts/p4_acceptance.py` 启动可执行 Node mock plugin host，实际调用 production registration factories、optional tool execute、`before_agent_start` 与 `before_tool_call` hooks；随后把 package 产出的 report、ack、audit payload 交给 FastAPI TestClient。它验证 package-to-server 字段合同、审计与故障语义，但不会冒充 live Gateway。
+- health-server pytest 覆盖受控 report/provenance、audit metadata 边界、claim/redelivery concurrency、ack 原子性、poison event、context failed audit、DB-first artifact/commit failure、跨重启 event recovery 与 `already_written`、schema v2、并发与幂等；Node tests 覆盖 loopback local model/隔离配置、forbidden/output hooks、session/request 交错、precondition audit、模型字段伪造、bounded ack-only retry、report status fail-closed、批次隔离和 Today Brief snapshot/period。context success audit 拒绝/失败后不可复用，旧慢请求也不能覆盖较新的同 request attempt；output gate 只放行已知非健康 agent，未知、冲突、过期 ownership 以及 health-assistant 无 artifact、recovery `already_written`、audit 拒绝/失败/超时均 cancel，只有新/完全相同 `written` artifact 可 one-shot 发布。
 
 ## 部署时仍需执行
 

@@ -66,6 +66,29 @@ async function registerWithMockHost(client, options = {}) {
 }
 
 
+async function startAgentRun(hooks, context) {
+  const hook = hooks.find(({ name }) => name === "before_agent_start");
+  assert.ok(hook, "before_agent_start hook missing");
+  await hook.handler({}, context);
+}
+
+
+const startHealthRun = (hooks, sessionKey, runId) => startAgentRun(hooks, {
+  agentId: "health-assistant",
+  sessionKey,
+  runId,
+});
+
+
+const aggregatedContext = (contextId) => ({
+  context_id: contextId,
+  summary_version: "p3_summary_v1",
+  period: { days: 7, start_date: "2026-06-16", end_date: "2026-06-22" },
+  data_quality: {},
+  daily_metrics: [],
+});
+
+
 test("native manifest and health-assistant enforce the exact P4 tool boundary", async () => {
   const manifest = await readJson("openclaw.plugin.json");
   const packageJson = await readJson("package.json");
@@ -233,6 +256,150 @@ test("reply_payload_sending cancels model output without a validated artifact", 
 });
 
 
+test("reply_payload_sending passes through only known non-health agent runs", async () => {
+  const { hooks } = await registerWithMockHost({
+    audit: async () => ({ status: "accepted" }),
+  });
+  const beforeAgentStart = hooks.find(({ name }) => name === "before_agent_start");
+  const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
+  assert.ok(beforeAgentStart, "before_agent_start hook missing");
+
+  const context = {
+    agentId: "main",
+    sessionKey: "session-main",
+    runId: "run-main",
+  };
+  await beforeAgentStart.handler({}, context);
+
+  for (const kind of ["final", "tool", "block"]) {
+    assert.equal(
+      await outputGate.handler({
+        kind,
+        payload: { text: "ordinary agent output" },
+        sessionKey: context.sessionKey,
+        runId: context.runId,
+      }),
+      undefined,
+    );
+  }
+});
+
+
+test("run ownership is fail closed for missing identifiers and conflicting agents", async () => {
+  const { hooks } = await registerWithMockHost({
+    audit: async () => ({ status: "accepted" }),
+  });
+  const beforeAgentStart = hooks.find(({ name }) => name === "before_agent_start");
+  const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
+  assert.ok(beforeAgentStart, "before_agent_start hook missing");
+
+  for (const context of [
+    { sessionKey: "session-missing-agent", runId: "run-missing-agent" },
+    { agentId: "main", runId: "run-missing-session" },
+    { agentId: "main", sessionKey: "session-missing-run" },
+  ]) {
+    await beforeAgentStart.handler({}, context);
+  }
+  await beforeAgentStart.handler({}, {
+    agentId: "main",
+    sessionKey: "session-conflict",
+    runId: "run-conflict",
+  });
+  await beforeAgentStart.handler({}, {
+    agentId: "health-assistant",
+    sessionKey: "session-conflict",
+    runId: "run-conflict",
+  });
+
+  for (const [sessionKey, runId] of [
+    ["session-missing-agent", "run-missing-agent"],
+    ["session-unknown", "run-unknown"],
+    ["session-conflict", "run-conflict"],
+  ]) {
+    assert.deepEqual(
+      await outputGate.handler({
+        kind: "final",
+        payload: { text: SAFETY_GUIDANCE },
+        sessionKey,
+        runId,
+      }),
+      { cancel: true },
+    );
+  }
+});
+
+
+test("same-agent ownership is idempotent and health runs retain the strict gate", async () => {
+  const audits = [];
+  const { hooks } = await registerWithMockHost({
+    audit: async (record) => {
+      audits.push(record);
+      return { status: "accepted" };
+    },
+  });
+  const beforeAgentStart = hooks.find(({ name }) => name === "before_agent_start");
+  const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
+  const context = {
+    agentId: "health-assistant",
+    sessionKey: "session-health-idempotent",
+    runId: "run-health-idempotent",
+  };
+
+  await beforeAgentStart.handler({}, context);
+  await beforeAgentStart.handler({}, context);
+  const published = await outputGate.handler({
+    kind: "final",
+    payload: { text: SAFETY_GUIDANCE },
+    sessionKey: context.sessionKey,
+    runId: context.runId,
+  });
+
+  assert.deepEqual(published, { payload: { text: SAFETY_GUIDANCE } });
+  assert.equal(
+    audits.filter(({ tool_name }) => tool_name === "health_response_present").length,
+    1,
+  );
+});
+
+
+test("run ownership expires, stays bounded, and is cleared by session_end", async () => {
+  let clock = 0;
+  const { hooks } = await registerWithMockHost(
+    { audit: async () => ({ status: "accepted" }) },
+    { now: () => clock, outputStateTtlMs: 10, maxOutputState: 1 },
+  );
+  const beforeAgentStart = hooks.find(({ name }) => name === "before_agent_start");
+  const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
+  const sessionEnd = hooks.find(({ name }) => name === "session_end");
+  const startMain = (sessionKey, runId) => beforeAgentStart.handler({}, {
+    agentId: "main",
+    sessionKey,
+    runId,
+  });
+  const send = (sessionKey, runId) => outputGate.handler({
+    kind: "final",
+    payload: { text: "ordinary agent output" },
+    sessionKey,
+    runId,
+  });
+
+  await startMain("session-bounded-a", "run-a");
+  await startMain("session-bounded-b", "run-b");
+  assert.deepEqual(await send("session-bounded-a", "run-a"), { cancel: true });
+  assert.equal(await send("session-bounded-b", "run-b"), undefined);
+
+  await sessionEnd.handler({}, { sessionKey: "session-bounded-b" });
+  assert.deepEqual(await send("session-bounded-b", "run-b"), { cancel: true });
+
+  await startMain("session-expiring-owner", "run-expiring-owner");
+  clock = 11;
+  assert.deepEqual(
+    await send("session-expiring-owner", "run-expiring-owner"),
+    { cancel: true },
+  );
+});
+
+
 test("prompt-only exact safety guidance is audited and published", async () => {
   const audits = [];
   const { hooks } = await registerWithMockHost({
@@ -242,6 +409,7 @@ test("prompt-only exact safety guidance is audited and published", async () => {
     },
   });
   const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
+  await startHealthRun(hooks, "session-prompt-only-safety", "run-prompt-only-safety");
 
   const result = await outputGate.handler({
     kind: "final",
@@ -283,6 +451,11 @@ test("prompt-only exact safety guidance fails closed when output audit is unavai
         { outputAuditTimeoutMs: 10 },
       );
       const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
+      await startHealthRun(
+        hooks,
+        `session-prompt-only-${mode}`,
+        `run-prompt-only-${mode}`,
+      );
 
       const result = await outputGate.handler({
         kind: "final",
@@ -316,6 +489,7 @@ test("prompt-only safety fallback rejects every non-exact model response", async
   ];
 
   for (const [index, text] of texts.entries()) {
+    await startHealthRun(hooks, `session-non-exact-${index}`, `run-non-exact-${index}`);
     assert.deepEqual(
       await outputGate.handler({
         kind: "final",
@@ -351,6 +525,7 @@ test("prompt-only safety guidance wins over and consumes a validated report", as
   const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
   const runtime = { ...LOCAL_RUNTIME, sessionKey: "session-safety-wins" };
   const registered = (name) => tools.find(({ options }) => options.name === name).factory(runtime);
+  await startHealthRun(hooks, runtime.sessionKey, "run-safety-wins");
   await registered("health_context_get").execute("context", { request_id: "request-safety-wins" });
   await beforeToolCall.handler(
     {
@@ -409,6 +584,7 @@ test("reply_payload_sending replaces model text with the validated Today Brief a
   const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
   const runtime = { ...LOCAL_RUNTIME, sessionKey: "session-output-gate" };
   const registered = (name) => tools.find(({ options }) => options.name === name).factory(runtime);
+  await startHealthRun(hooks, runtime.sessionKey, "run-output-gate");
 
   await registered("health_context_get").execute("context", {
     request_id: "request-output-gate",
@@ -477,6 +653,7 @@ test("already_written event recovery never registers the new artifact for output
   const runtime = { ...LOCAL_RUNTIME, sessionKey: "session-restart-recovery" };
   const registered = (name) => tools.find(({ options }) => options.name === name).factory(runtime);
   const requestId = "event:evt-restart-recovery";
+  await startHealthRun(hooks, runtime.sessionKey, "run-restart-recovery");
   await registered("health_context_get").execute("context", {
     request_id: requestId,
     days: 7,
@@ -569,6 +746,7 @@ test("a rejected report success audit never creates a publishable artifact", asy
   const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
   const runtime = { ...LOCAL_RUNTIME, sessionKey: "session-rejected-success-audit" };
   const registered = (name) => tools.find(({ options }) => options.name === name).factory(runtime);
+  await startHealthRun(hooks, runtime.sessionKey, "run-rejected-success-audit");
   await registered("health_context_get").execute("context", {
     request_id: "request-rejected-success-audit",
   });
@@ -631,6 +809,7 @@ test("reply_payload_sending cancels instead of hanging when output audit times o
   const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
   const runtime = { ...LOCAL_RUNTIME, sessionKey: "session-timeout" };
   const registered = (name) => tools.find(({ options }) => options.name === name).factory(runtime);
+  await startHealthRun(hooks, runtime.sessionKey, "run-timeout");
   await registered("health_context_get").execute("context", { request_id: "request-timeout" });
   await beforeToolCall.handler(
     {
@@ -681,6 +860,7 @@ test("session_end clears a validated artifact before it can be published", async
   assert.ok(sessionEnd, "session_end hook missing");
   const runtime = { ...LOCAL_RUNTIME, sessionKey: "session-ended" };
   const registered = (name) => tools.find(({ options }) => options.name === name).factory(runtime);
+  await startHealthRun(hooks, runtime.sessionKey, "run-ended");
   await registered("health_context_get").execute("context", { request_id: "request-ended" });
   await beforeToolCall.handler(
     {
@@ -733,6 +913,7 @@ test("reply_payload_sending rejects an expired validated artifact", async () => 
   const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
   const runtime = { ...LOCAL_RUNTIME, sessionKey: "session-expired" };
   const registered = (name) => tools.find(({ options }) => options.name === name).factory(runtime);
+  await startHealthRun(hooks, runtime.sessionKey, "run-expired");
   await registered("health_context_get").execute("context", { request_id: "request-expired" });
   await beforeToolCall.handler(
     {
@@ -776,6 +957,7 @@ test("an audited forbidden request publishes only fixed safety guidance", async 
     sessionKey: "session-forbidden-output",
     runId: "run-forbidden-output",
   };
+  await startHealthRun(hooks, context.sessionKey, context.runId);
 
   const blocked = await beforeToolCall.handler(
     { toolName: "health.medical_diagnosis", params: { request_id: "request-forbidden" } },
@@ -816,6 +998,7 @@ test("a forbidden request publishes nothing when its blocked audit is unavailabl
     sessionKey: "session-forbidden-no-audit",
     runId: "run-forbidden-no-audit",
   };
+  await startHealthRun(hooks, context.sessionKey, context.runId);
 
   const blocked = await beforeToolCall.handler(
     { toolName: "health.medical_diagnosis", params: { request_id: "request-no-audit" } },
@@ -855,6 +1038,7 @@ test("output audit rejection and exceptions always cancel the payload", async (t
         sessionKey: `session-output-audit-${mode}`,
         runId: `run-output-audit-${mode}`,
       };
+      await startHealthRun(hooks, context.sessionKey, context.runId);
       await beforeToolCall.handler(
         { toolName: "health.medical_diagnosis", params: { request_id: `request-${mode}` } },
         context,
@@ -881,6 +1065,7 @@ test("ordinary tool and block payloads are cancelled", async () => {
     audit: async () => ({ status: "accepted" }),
   });
   const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
+  await startHealthRun(hooks, "session-ordinary", "run-ordinary");
   for (const kind of ["tool", "block"]) {
     assert.deepEqual(
       await outputGate.handler(
@@ -916,6 +1101,7 @@ test("output artifacts remain isolated across session, run, request, and concurr
   const runtime = { ...LOCAL_RUNTIME, sessionKey: "session-isolation" };
   const registered = (name) => tools.find(({ options }) => options.name === name).factory(runtime);
   const bindAndWrite = async (requestId, runId) => {
+    await startHealthRun(hooks, runtime.sessionKey, runId);
     await registered("health_context_get").execute(`context:${requestId}`, {
       request_id: requestId,
     });
@@ -947,6 +1133,7 @@ test("output artifacts remain isolated across session, run, request, and concurr
   await registered("health_context_get").execute("context:mismatch", {
     request_id: "request-mismatch",
   });
+  await startHealthRun(hooks, runtime.sessionKey, "run-mismatch");
   await beforeToolCall.handler(
     {
       toolName: "health_report_write",
@@ -962,6 +1149,7 @@ test("output artifacts remain isolated across session, run, request, and concurr
 
   await registered("health_context_get").execute("context:shared", { request_id: "request-shared" });
   for (const runId of ["run-shared-a", "run-shared-b"]) {
+    await startHealthRun(hooks, runtime.sessionKey, runId);
     await beforeToolCall.handler(
       {
         toolName: "health_report_write",
@@ -1452,6 +1640,100 @@ test("report context is isolated by request_id under interleaved calls", async (
       { request_id: "request-b", context_id: "sha256:request-b" },
     ],
   );
+});
+
+
+test("a failed replacement context attempt clears the older cached context", async (t) => {
+  for (const mode of ["rejected", "throw"]) {
+    await t.test(mode, async () => {
+      let failSuccessAudit = false;
+      let reads = 0;
+      let reportWrites = 0;
+      const tools = createHealthTools({
+        audit: async (record) => {
+          if (
+            failSuccessAudit &&
+            record.tool_name === "health_context_get" &&
+            record.status === "success"
+          ) {
+            if (mode === "throw") throw new Error("audit unavailable");
+            return { status: "rejected" };
+          }
+          return { status: "accepted" };
+        },
+        contextGet: async () => aggregatedContext(`sha256:${mode}:${++reads}`),
+        reportWrite: async () => {
+          reportWrites += 1;
+          return { report_id: "unexpected", status: "written" };
+        },
+      });
+
+      await tools.health_context_get({ request_id: `request-context-audit-${mode}` });
+      failSuccessAudit = true;
+      await assert.rejects(
+        tools.health_context_get({ request_id: `request-context-audit-${mode}` }),
+        /audit rejected|audit unavailable/,
+      );
+      await assert.rejects(
+        tools.health_report_write({
+          request_id: `request-context-audit-${mode}`,
+          report_type: "today_brief",
+        }),
+        /prior aggregated context/,
+      );
+      assert.equal(reportWrites, 0);
+    });
+  }
+});
+
+
+test("an older slow context attempt cannot refill cache after a newer failed attempt", async () => {
+  let releaseOld;
+  const oldContextReady = new Promise((resolve) => { releaseOld = resolve; });
+  let reads = 0;
+  let rejectNewSuccessAudit = false;
+  let reportWrites = 0;
+  const tools = createHealthTools({
+    audit: async (record) => {
+      if (
+        rejectNewSuccessAudit &&
+        record.tool_name === "health_context_get" &&
+        record.status === "success"
+      ) {
+        return { status: "rejected" };
+      }
+      return { status: "accepted" };
+    },
+    contextGet: async () => {
+      reads += 1;
+      if (reads === 1) return oldContextReady;
+      return aggregatedContext("sha256:new");
+    },
+    reportWrite: async () => {
+      reportWrites += 1;
+      return { report_id: "unexpected", status: "written" };
+    },
+  });
+
+  const oldAttempt = tools.health_context_get({ request_id: "request-generation" });
+  await new Promise((resolve) => setImmediate(resolve));
+  rejectNewSuccessAudit = true;
+  await assert.rejects(
+    tools.health_context_get({ request_id: "request-generation" }),
+    /audit rejected/,
+  );
+  rejectNewSuccessAudit = false;
+  releaseOld(aggregatedContext("sha256:old"));
+  await oldAttempt;
+
+  await assert.rejects(
+    tools.health_report_write({
+      request_id: "request-generation",
+      report_type: "today_brief",
+    }),
+    /prior aggregated context/,
+  );
+  assert.equal(reportWrites, 0);
 });
 
 
