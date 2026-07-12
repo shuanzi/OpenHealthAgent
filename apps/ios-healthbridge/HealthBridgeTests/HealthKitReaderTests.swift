@@ -3,6 +3,220 @@ import XCTest
 @testable import HealthBridge
 
 final class HealthKitReaderTests: XCTestCase {
+    func testProductionAdapterRequestsExactlyOneHundredObjectsPerPage() async throws {
+        let started = expectation(description: "anchored query started")
+        let executor = AnchoredQueryExecutorFake(started: started)
+        let adapter = HealthStoreAdapter(anchoredQueryExecutor: executor)
+        let sleepType = try XCTUnwrap(HKObjectType.categoryType(forIdentifier: .sleepAnalysis))
+        let anchor = HKQueryAnchor(fromValue: 9)
+        let resultAnchor = HKQueryAnchor(fromValue: 10)
+
+        let task = Task {
+            try await adapter.anchoredChanges(for: sleepType, anchor: anchor)
+        }
+        await fulfillment(of: [started], timeout: 1)
+
+        XCTAssertEqual(executor.requestedLimits, [100])
+        XCTAssertTrue(executor.requestedAnchors[0] === anchor)
+        executor.finish(newAnchor: resultAnchor)
+        let result = try await task.value
+        XCTAssertTrue(result.newAnchor === resultAnchor)
+    }
+
+    func testAdapterCancellationStopsInFlightQueryAndIgnoresLateCallback() async throws {
+        let started = expectation(description: "anchored query started")
+        let executor = AnchoredQueryExecutorFake(started: started)
+        let adapter = HealthStoreAdapter(anchoredQueryExecutor: executor)
+        let sleepType = try XCTUnwrap(HKObjectType.categoryType(forIdentifier: .sleepAnalysis))
+
+        let task = Task {
+            try await adapter.anchoredChanges(for: sleepType, anchor: nil)
+        }
+        await fulfillment(of: [started], timeout: 1)
+        task.cancel()
+
+        do {
+            _ = try await task.value
+            XCTFail("Expected CancellationError")
+        } catch is CancellationError {
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+        XCTAssertEqual(executor.cancelCount, 1)
+
+        executor.finish(newAnchor: HKQueryAnchor(fromValue: 1))
+        await Task.yield()
+        XCTAssertEqual(executor.cancelCount, 1)
+    }
+
+    func testAdapterCallbackWinningRaceDoesNotStopOrResumeAgainOnLateCancellation() async throws {
+        let started = expectation(description: "anchored query started")
+        let executor = AnchoredQueryExecutorFake(started: started)
+        let adapter = HealthStoreAdapter(anchoredQueryExecutor: executor)
+        let sleepType = try XCTUnwrap(HKObjectType.categoryType(forIdentifier: .sleepAnalysis))
+        let resultAnchor = HKQueryAnchor(fromValue: 1)
+
+        let task = Task {
+            try await adapter.anchoredChanges(for: sleepType, anchor: nil)
+        }
+        await fulfillment(of: [started], timeout: 1)
+        executor.finish(newAnchor: resultAnchor)
+        let result = try await task.value
+        task.cancel()
+        await Task.yield()
+
+        XCTAssertTrue(result.newAnchor === resultAnchor)
+        XCTAssertEqual(executor.cancelCount, 0)
+    }
+
+    func testCommitsAllSelectedTypeMutationsInOneAtomicStateCall() async throws {
+        let recorder = ReaderEventRecorder()
+        let healthStore = ReaderHealthStoreFake()
+        let state = ReaderStateStoreFake(recorder: recorder)
+        let outbox = ReaderOutboxFake(recorder: recorder)
+        let reader = makeReader(
+            healthStore: healthStore,
+            outbox: outbox,
+            state: state,
+            groups: [.activity]
+        )
+
+        try await reader.collectIncremental(deviceID: "device-1", now: instant)
+
+        let commits = recorder.events.filter { $0.hasPrefix("commit") }
+        XCTAssertEqual(commits, ["commitBatch:6"])
+    }
+
+    func testConcurrentCollectCoalescesWhileFirstQueryIsBlocked() async throws {
+        let started = expectation(description: "first query started")
+        let secondFinished = expectation(description: "coalesced collect returned")
+        let gate = ReaderAsyncGate()
+        let healthStore = BlockingReaderHealthStoreFake(
+            gate: gate,
+            started: started,
+            changes: AnchoredChanges(
+                records: [makeSleepRecord()],
+                deletedUUIDs: [],
+                newAnchor: HKQueryAnchor(fromValue: 1)
+            )
+        )
+        let state = ReaderStateStoreFake()
+        let outbox = ReaderOutboxFake()
+        let reader = makeReader(
+            healthStore: healthStore,
+            outbox: outbox,
+            state: state,
+            groups: [.sleep]
+        )
+
+        let first = Task {
+            try await reader.collectIncremental(deviceID: "device-1", now: instant)
+        }
+        await fulfillment(of: [started], timeout: 1)
+        let second = Task {
+            try await reader.collectIncremental(deviceID: "device-1", now: instant)
+            secondFinished.fulfill()
+        }
+
+        await fulfillment(of: [secondFinished], timeout: 0.2)
+        await gate.open()
+        try await first.value
+        try await second.value
+
+        XCTAssertEqual(healthStore.queryCount, 1)
+        let batches = await outbox.enqueuedBatches
+        let commitCount = await state.batchCommitCount
+        XCTAssertEqual(batches.count, 1)
+        XCTAssertEqual(commitCount, 1)
+    }
+
+    func testTwoCollectionsReadOneBoundedPageEachAndContinueFromPageAnchor() async throws {
+        let healthStore = ReaderHealthStoreFake()
+        let state = ReaderStateStoreFake()
+        let outbox = ReaderOutboxFake()
+        let identifier = HKCategoryTypeIdentifier.sleepAnalysis.rawValue
+        let firstAnchor = HKQueryAnchor(fromValue: 100)
+        let secondAnchor = HKQueryAnchor(fromValue: 101)
+        healthStore.pages[identifier] = [
+            AnchoredChanges(
+                records: (0..<100).map { _ in makeSleepRecord() },
+                deletedUUIDs: [],
+                newAnchor: firstAnchor
+            ),
+            AnchoredChanges(
+                records: [makeSleepRecord()],
+                deletedUUIDs: [],
+                newAnchor: secondAnchor
+            ),
+        ]
+        let reader = makeReader(
+            healthStore: healthStore,
+            outbox: outbox,
+            state: state,
+            groups: [.sleep]
+        )
+
+        try await reader.collectIncremental(deviceID: "device-1", now: instant)
+        try await reader.collectIncremental(deviceID: "device-1", now: instant)
+
+        let batches = await outbox.enqueuedBatches
+        XCTAssertEqual(batches.map { $0.sleepSegments.count }, [100, 1])
+        XCTAssertEqual(healthStore.queriedIdentifiers, [identifier, identifier])
+        let anchors = healthStore.anchors(for: identifier)
+        let storedAnchor = try await state.anchor(for: identifier)
+        XCTAssertNil(anchors[0])
+        XCTAssertTrue(anchors[1] === firstAnchor)
+        XCTAssertTrue(storedAnchor === secondAnchor)
+    }
+
+    func testCancellationAfterBlockedQueryDoesNotMutateAndReleasesSingleFlightForRetry() async throws {
+        let started = expectation(description: "query started")
+        let gate = ReaderAsyncGate()
+        let healthStore = BlockingReaderHealthStoreFake(
+            gate: gate,
+            started: started,
+            changes: AnchoredChanges(
+                records: [makeSleepRecord()],
+                deletedUUIDs: [],
+                newAnchor: HKQueryAnchor(fromValue: 1)
+            )
+        )
+        let state = ReaderStateStoreFake()
+        let outbox = ReaderOutboxFake()
+        let reader = makeReader(
+            healthStore: healthStore,
+            outbox: outbox,
+            state: state,
+            groups: [.sleep]
+        )
+
+        let cancelled = Task {
+            try await reader.collectIncremental(deviceID: "device-1", now: instant)
+        }
+        await fulfillment(of: [started], timeout: 1)
+        cancelled.cancel()
+        await gate.open()
+        do {
+            try await cancelled.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        let batchesAfterCancellation = await outbox.enqueuedBatches
+        let commitsAfterCancellation = await state.batchCommitCount
+        XCTAssertTrue(batchesAfterCancellation.isEmpty)
+        XCTAssertEqual(commitsAfterCancellation, 0)
+
+        try await reader.collectIncremental(deviceID: "device-1", now: instant)
+        let batchesAfterRetry = await outbox.enqueuedBatches
+        let commitsAfterRetry = await state.batchCommitCount
+        XCTAssertEqual(healthStore.queryCount, 2)
+        XCTAssertEqual(batchesAfterRetry.count, 1)
+        XCTAssertEqual(commitsAfterRetry, 1)
+    }
+
     func testQueriesEverySelectedAllowlistedTypeUsingStoredAnchor() async throws {
         let healthStore = ReaderHealthStoreFake()
         let state = ReaderStateStoreFake()
@@ -295,7 +509,7 @@ final class HealthKitReaderTests: XCTestCase {
     }
 
     private func makeReader(
-        healthStore: ReaderHealthStoreFake,
+        healthStore: any HealthStoreReading,
         outbox: ReaderOutboxFake,
         state: ReaderStateStoreFake,
         groups: Set<HealthDataGroup>,
@@ -323,13 +537,26 @@ final class HealthKitReaderTests: XCTestCase {
     private func date(_ value: String) -> Date {
         ISO8601DateFormatter().date(from: value)!
     }
+
+    private func makeSleepRecord() -> HealthStoreRecord {
+        .sleep(
+            SleepRecord(
+                uuid: UUID(),
+                value: HKCategoryValueSleepAnalysis.asleepREM.rawValue,
+                start: try! RFC3339Timestamp("2026-07-12T00:00:00+08:00"),
+                end: try! RFC3339Timestamp("2026-07-12T01:00:00+08:00"),
+                sourceName: "Watch"
+            )
+        )
+    }
 }
 
 private final class ReaderHealthStoreFake: HealthStoreReading {
     var isHealthDataAvailable = true
     var changes: [String: AnchoredChanges] = [:]
+    var pages: [String: [AnchoredChanges]] = [:]
     private(set) var queriedIdentifiers: [String] = []
-    private var queriedAnchors: [String: HKQueryAnchor?] = [:]
+    private var queriedAnchors: [String: [HKQueryAnchor?]] = [:]
 
     func requestAuthorization(
         toShare shareTypes: Set<HKSampleType>,
@@ -341,7 +568,12 @@ private final class ReaderHealthStoreFake: HealthStoreReading {
         anchor: HKQueryAnchor?
     ) async throws -> AnchoredChanges {
         queriedIdentifiers.append(type.identifier)
-        queriedAnchors[type.identifier] = anchor
+        queriedAnchors[type.identifier, default: []].append(anchor)
+        if var configuredPages = pages[type.identifier], !configuredPages.isEmpty {
+            let page = configuredPages.removeFirst()
+            pages[type.identifier] = configuredPages
+            return page
+        }
         return changes[type.identifier] ?? AnchoredChanges(
             records: [],
             deletedUUIDs: [],
@@ -350,7 +582,134 @@ private final class ReaderHealthStoreFake: HealthStoreReading {
     }
 
     func anchor(for identifier: String) -> HKQueryAnchor? {
-        queriedAnchors[identifier] ?? nil
+        queriedAnchors[identifier]?.first ?? nil
+    }
+
+    func anchors(for identifier: String) -> [HKQueryAnchor?] {
+        queriedAnchors[identifier] ?? []
+    }
+}
+
+private final class BlockingReaderHealthStoreFake: HealthStoreReading, @unchecked Sendable {
+    let isHealthDataAvailable = true
+    private let gate: ReaderAsyncGate
+    private let started: XCTestExpectation
+    private let changes: AnchoredChanges
+    private let lock = NSLock()
+    private var queryCountStorage = 0
+
+    var queryCount: Int {
+        lock.withLock { queryCountStorage }
+    }
+
+    init(gate: ReaderAsyncGate, started: XCTestExpectation, changes: AnchoredChanges) {
+        self.gate = gate
+        self.started = started
+        self.changes = changes
+    }
+
+    func requestAuthorization(
+        toShare shareTypes: Set<HKSampleType>,
+        read readTypes: Set<HKObjectType>
+    ) async throws {}
+
+    func anchoredChanges(
+        for type: HKSampleType,
+        anchor: HKQueryAnchor?
+    ) async throws -> AnchoredChanges {
+        let queryNumber = lock.withLock {
+            queryCountStorage += 1
+            return queryCountStorage
+        }
+        if queryNumber == 1 {
+            started.fulfill()
+        }
+        await gate.wait()
+        return changes
+    }
+}
+
+private actor ReaderAsyncGate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if isOpen {
+            return
+        }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    func open() {
+        isOpen = true
+        let pending = waiters
+        waiters.removeAll()
+        for waiter in pending {
+            waiter.resume()
+        }
+    }
+}
+
+private final class AnchoredQueryExecutorFake: HealthAnchoredQueryExecuting, @unchecked Sendable {
+    private final class Token: HealthAnchoredQueryCancelling, @unchecked Sendable {
+        private let onCancel: @Sendable () -> Void
+
+        init(onCancel: @escaping @Sendable () -> Void) {
+            self.onCancel = onCancel
+        }
+
+        func cancel() {
+            onCancel()
+        }
+    }
+
+    private let lock = NSLock()
+    private let started: XCTestExpectation
+    private var completion: HealthAnchoredQueryCompletion?
+    private var limitsStorage: [Int] = []
+    private var anchorsStorage: [HKQueryAnchor?] = []
+    private var cancelCountStorage = 0
+
+    var requestedLimits: [Int] {
+        lock.withLock { limitsStorage }
+    }
+
+    var requestedAnchors: [HKQueryAnchor?] {
+        lock.withLock { anchorsStorage }
+    }
+
+    var cancelCount: Int {
+        lock.withLock { cancelCountStorage }
+    }
+
+    init(started: XCTestExpectation) {
+        self.started = started
+    }
+
+    func execute(
+        type: HKSampleType,
+        anchor: HKQueryAnchor?,
+        limit: Int,
+        completion: @escaping HealthAnchoredQueryCompletion
+    ) -> any HealthAnchoredQueryCancelling {
+        lock.withLock {
+            limitsStorage.append(limit)
+            anchorsStorage.append(anchor)
+            self.completion = completion
+        }
+        started.fulfill()
+        return Token { [weak self] in
+            self?.lock.withLock {
+                self?.cancelCountStorage += 1
+            }
+        }
+    }
+
+    func finish(newAnchor: HKQueryAnchor) {
+        let completion = lock.withLock { self.completion }
+        completion?([], [], newAnchor, nil)
     }
 }
 
@@ -381,6 +740,7 @@ private actor ReaderStateStoreFake: HealthStatePersisting {
     private var anchors: [String: HKQueryAnchor] = [:]
     private var snapshots: [UUID: HealthObjectSnapshot] = [:]
     private let recorder: ReaderEventRecorder?
+    private(set) var batchCommitCount = 0
 
     init(recorder: ReaderEventRecorder? = nil) {
         self.recorder = recorder
@@ -402,19 +762,17 @@ private actor ReaderStateStoreFake: HealthStatePersisting {
         snapshots[uuid]
     }
 
-    func commit(
-        typeIdentifier: String,
-        anchor: HKQueryAnchor?,
-        snapshots newSnapshots: [HealthObjectSnapshot],
-        removedUUIDs: Set<UUID>
-    ) throws {
-        recorder?.append("commit:\(typeIdentifier)")
-        anchors[typeIdentifier] = anchor
-        for snapshot in newSnapshots {
-            snapshots[snapshot.uuid] = snapshot
-        }
-        for uuid in removedUUIDs {
-            snapshots.removeValue(forKey: uuid)
+    func commit(changes: [HealthStateChange]) throws {
+        batchCommitCount += 1
+        recorder?.append("commitBatch:\(changes.count)")
+        for change in changes {
+            anchors[change.typeIdentifier] = change.anchor
+            for snapshot in change.snapshots {
+                snapshots[snapshot.uuid] = snapshot
+            }
+            for uuid in change.removedUUIDs {
+                snapshots.removeValue(forKey: uuid)
+            }
         }
     }
 }
