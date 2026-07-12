@@ -129,6 +129,75 @@ final class PairingSecurityTests: XCTestCase {
         XCTAssertNil(try fixture.secretStore.load(for: "new-device"))
     }
 
+    func testSameDeviceConfigurationSaveFailureRestoresOldConfigurationAndSecret() async throws {
+        let oldConfiguration = PairingConfiguration(
+            serverURL: URL(string: "http://192.168.1.20:8000")!,
+            deviceID: "old-device"
+        )
+        let pairingStore = PairingSaveFailureFixtureStore(configuration: oldConfiguration)
+        let secretStore = PairingSecretFixtureStore()
+        try secretStore.save(Data("old-secret".utf8), for: "old-device")
+        pairingStore.failNextSave = true
+        let committer = SecurePairingCommitter(
+            pairingStore: pairingStore,
+            secretStore: secretStore,
+            pendingCount: { 0 }
+        )
+
+        do {
+            try await committer.commit(
+                PairingConfiguration(
+                    serverURL: URL(string: "http://192.168.1.22:8000")!,
+                    deviceID: "old-device"
+                ),
+                secret: Data("new-secret".utf8)
+            )
+            XCTFail("Expected injected pairing configuration save failure")
+        } catch {
+            XCTAssertEqual(error as? PairingSaveFixtureError, .saveFailed)
+        }
+
+        XCTAssertEqual(pairingStore.load(), oldConfiguration)
+        XCTAssertEqual(try secretStore.load(for: "old-device"), Data("old-secret".utf8))
+    }
+
+    func testChangedDeviceConfigurationSaveFailureRestoresBothDeviceSecrets() async throws {
+        let oldConfiguration = PairingConfiguration(
+            serverURL: URL(string: "http://192.168.1.20:8000")!,
+            deviceID: "old-device"
+        )
+        let pairingStore = PairingSaveFailureFixtureStore(configuration: oldConfiguration)
+        let secretStore = PairingSecretFixtureStore()
+        try secretStore.save(Data("old-secret".utf8), for: "old-device")
+        try secretStore.save(Data("candidate-old-secret".utf8), for: "new-device")
+        pairingStore.failNextSave = true
+        let committer = SecurePairingCommitter(
+            pairingStore: pairingStore,
+            secretStore: secretStore,
+            pendingCount: { 0 }
+        )
+
+        do {
+            try await committer.commit(
+                PairingConfiguration(
+                    serverURL: URL(string: "http://192.168.1.24:8000")!,
+                    deviceID: "new-device"
+                ),
+                secret: Data("new-secret".utf8)
+            )
+            XCTFail("Expected injected pairing configuration save failure")
+        } catch {
+            XCTAssertEqual(error as? PairingSaveFixtureError, .saveFailed)
+        }
+
+        XCTAssertEqual(pairingStore.load(), oldConfiguration)
+        XCTAssertEqual(try secretStore.load(for: "old-device"), Data("old-secret".utf8))
+        XCTAssertEqual(
+            try secretStore.load(for: "new-device"),
+            Data("candidate-old-secret".utf8)
+        )
+    }
+
     func testLocalServerURLValidatorAllowsHTTPOnlyForDirectLocalHosts() {
         XCTAssertNotNil(LocalServerURLValidator.validate("http://192.168.1.20:8787"))
         XCTAssertNotNil(LocalServerURLValidator.validate("http://health-mac.local:8787"))
@@ -441,6 +510,35 @@ private struct PairingCommitterFixture {
 private enum PairingSecretFixtureError: Error, Equatable {
     case saveFailed
     case deleteFailed
+}
+
+private enum PairingSaveFixtureError: Error, Equatable {
+    case saveFailed
+}
+
+private final class PairingSaveFailureFixtureStore: PairingStoring, @unchecked Sendable {
+    var failNextSave = false
+    private var configuration: PairingConfiguration?
+
+    init(configuration: PairingConfiguration?) {
+        self.configuration = configuration
+    }
+
+    func save(_ configuration: PairingConfiguration) throws {
+        if failNextSave {
+            failNextSave = false
+            throw PairingSaveFixtureError.saveFailed
+        }
+        self.configuration = configuration
+    }
+
+    func load() -> PairingConfiguration? {
+        configuration
+    }
+
+    func clear() {
+        configuration = nil
+    }
 }
 
 private final class PairingSecretFixtureStore: SecretStoring, @unchecked Sendable {

@@ -18,6 +18,8 @@ def write(root: Path, relative: str, text: str) -> None:
 def membership_project(
     *,
     root_children: str = "SOURCE_GROUP",
+    project_targets: str = "PROD_TARGET",
+    extra_objects: str = "",
     group_objects: str = """
         SOURCE_GROUP /* Sources */ = {
             isa = PBXGroup;
@@ -34,32 +36,42 @@ def membership_project(
         };
     """,
 ) -> str:
+    root_child_entries = f"{root_children}," if root_children else ""
+    project_target_entries = f"{project_targets}," if project_targets else ""
     return f"""
-        PROJECT /* Project object */ = {{
-            isa = PBXProject;
-            mainGroup = ROOT_GROUP;
-        }};
-        ROOT_GROUP /* Root */ = {{
-            isa = PBXGroup;
-            children = ( {root_children}, );
-            sourceTree = "<group>";
-        }};
-        PROD_TARGET /* HealthBridge */ = {{
-            isa = PBXNativeTarget;
-            buildPhases = ( PROD_SOURCES /* Sources */, );
-            name = HealthBridge;
-            productType = "com.apple.product-type.application";
-        }};
-        SOURCE_BUILD /* Source.swift in Sources */ = {{
-            isa = PBXBuildFile;
-            fileRef = SOURCE_FILE /* Source.swift */;
-        }};
-        PROD_SOURCES /* Sources */ = {{
-            isa = PBXSourcesBuildPhase;
-            files = ( SOURCE_BUILD /* Source.swift in Sources */, );
-        }};
-        {group_objects}
-        {file_object}
+        {{
+            archiveVersion = 1;
+            objects = {{
+                PROJECT /* Project object */ = {{
+                    isa = PBXProject;
+                    mainGroup = ROOT_GROUP;
+                    targets = ( {project_target_entries} );
+                }};
+                ROOT_GROUP /* Root */ = {{
+                    isa = PBXGroup;
+                    children = ( {root_child_entries} );
+                    sourceTree = "<group>";
+                }};
+                PROD_TARGET /* HealthBridge */ = {{
+                    isa = PBXNativeTarget;
+                    buildPhases = ( PROD_SOURCES /* Sources */, );
+                    name = HealthBridge;
+                    productType = "com.apple.product-type.application";
+                }};
+                SOURCE_BUILD /* Source.swift in Sources */ = {{
+                    isa = PBXBuildFile;
+                    fileRef = SOURCE_FILE /* Source.swift */;
+                }};
+                PROD_SOURCES /* Sources */ = {{
+                    isa = PBXSourcesBuildPhase;
+                    files = ( SOURCE_BUILD /* Source.swift in Sources */, );
+                }};
+                {group_objects}
+                {file_object}
+                {extra_objects}
+            }};
+            rootObject = PROJECT;
+        }}
     """
 
 
@@ -505,6 +517,176 @@ def test_verify_deliverables_accepts_checked_in_project_source_paths():
     assert _production_test_source_membership_findings(app_root, project) == []
 
 
+def test_verify_deliverables_ignores_comment_fields_in_build_file(tmp_path: Path):
+    write(tmp_path, "HealthBridge/Source.swift", "let value = 1")
+    project = membership_project().replace(
+        "fileRef = SOURCE_FILE /* Source.swift */;",
+        "/* fileRef = MISSING_FILE; */ fileRef = SOURCE_FILE /* Source.swift */;",
+        1,
+    )
+
+    assert _production_test_source_membership_findings(tmp_path, project) == []
+
+
+def test_verify_deliverables_ignores_nested_dictionary_fields(tmp_path: Path):
+    write(tmp_path, "HealthBridge/Source.swift", "let value = 1")
+    project = membership_project().replace(
+        "fileRef = SOURCE_FILE /* Source.swift */;",
+        "settings = { fileRef = MISSING_FILE; }; "
+        "fileRef = SOURCE_FILE /* Source.swift */;",
+        1,
+    )
+
+    assert _production_test_source_membership_findings(tmp_path, project) == []
+
+
+def test_verify_deliverables_uses_only_targets_reachable_from_root_project(
+    tmp_path: Path,
+):
+    write(tmp_path, "HealthBridge/Source.swift", "let value = 1")
+    project = membership_project(
+        extra_objects="""
+            ORPHAN_TARGET /* HealthBridge */ = {
+                isa = PBXNativeTarget;
+                buildPhases = ( ORPHAN_SOURCES, );
+                name = HealthBridge;
+                productType = "com.apple.product-type.application";
+            };
+            ORPHAN_SOURCES = {
+                isa = PBXSourcesBuildPhase;
+                files = ( );
+            };
+        """
+    )
+
+    assert _production_test_source_membership_findings(tmp_path, project) == []
+
+
+def test_verify_deliverables_accepts_quoted_production_target_name(tmp_path: Path):
+    write(tmp_path, "HealthBridge/Source.swift", "let value = 1")
+    project = membership_project().replace(
+        "name = HealthBridge;",
+        'name = "HealthBridge";',
+        1,
+    )
+
+    assert _production_test_source_membership_findings(tmp_path, project) == []
+
+
+def test_verify_deliverables_parses_arrays_without_trailing_commas(tmp_path: Path):
+    write(tmp_path, "HealthBridgeTests/Source.swift", "let value = 1")
+    project = membership_project(
+        group_objects="""
+            SOURCE_GROUP /* Sources */ = {
+                isa = PBXGroup;
+                children = ( SOURCE_FILE /* Source.swift */ );
+                path = HealthBridgeTests;
+                sourceTree = "<group>";
+            };
+        """
+    ).replace(
+        "files = ( SOURCE_BUILD /* Source.swift in Sources */, );",
+        "files = ( SOURCE_BUILD /* Source.swift in Sources */ );",
+        1,
+    )
+
+    findings = _production_test_source_membership_findings(tmp_path, project)
+
+    assert any("test-directory Swift belongs" in finding for finding in findings)
+
+
+def test_verify_deliverables_recognizes_uppercase_swift_extension(tmp_path: Path):
+    write(tmp_path, "HealthBridgeTests/Source.SWIFT", "let value = 1")
+    project = membership_project(
+        group_objects="""
+            SOURCE_GROUP /* Sources */ = {
+                isa = PBXGroup;
+                children = ( SOURCE_FILE /* Source.SWIFT */, );
+                path = HealthBridgeTests;
+                sourceTree = "<group>";
+            };
+        """,
+        file_object="""
+            SOURCE_FILE /* Source.SWIFT */ = {
+                isa = PBXFileReference;
+                lastKnownFileType = sourcecode.swift;
+                path = Source.SWIFT;
+                sourceTree = "<group>";
+            };
+        """,
+    )
+
+    findings = _production_test_source_membership_findings(tmp_path, project)
+
+    assert any("test-directory Swift belongs" in finding for finding in findings)
+
+
+def test_verify_deliverables_fails_closed_for_duplicate_file_ref_key(tmp_path: Path):
+    write(tmp_path, "HealthBridge/Source.swift", "let value = 1")
+    project = membership_project().replace(
+        "fileRef = SOURCE_FILE /* Source.swift */;",
+        "fileRef = SOURCE_FILE /* Source.swift */; fileRef = OTHER_FILE;",
+        1,
+    )
+
+    findings = _production_test_source_membership_findings(tmp_path, project)
+
+    assert any("duplicate critical field fileRef" in finding for finding in findings)
+
+
+def test_verify_deliverables_fails_closed_for_duplicate_path_key(tmp_path: Path):
+    write(tmp_path, "HealthBridge/Source.swift", "let value = 1")
+    project = membership_project().replace(
+        "path = Source.swift;",
+        "path = Source.swift; path = Other.swift;",
+        1,
+    )
+
+    findings = _production_test_source_membership_findings(tmp_path, project)
+
+    assert any("duplicate critical field path" in finding for finding in findings)
+
+
+def test_verify_deliverables_fails_closed_for_duplicate_object_id(tmp_path: Path):
+    write(tmp_path, "HealthBridge/Source.swift", "let value = 1")
+    project = membership_project(
+        extra_objects="""
+            SOURCE_FILE = {
+                isa = PBXFileReference;
+                path = Other.swift;
+                sourceTree = "<group>";
+            };
+        """
+    )
+
+    findings = _production_test_source_membership_findings(tmp_path, project)
+
+    assert any("duplicate object ID SOURCE_FILE" in finding for finding in findings)
+
+
+def test_verify_deliverables_checks_logical_path_before_resolving_root_symlink(
+    tmp_path: Path,
+):
+    write(tmp_path, "HealthBridge/Source.swift", "let value = 1")
+    link = tmp_path / "HealthBridgeTests/Source.swift"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(tmp_path / "HealthBridge/Source.swift")
+    project = membership_project(
+        group_objects="""
+            SOURCE_GROUP /* Sources */ = {
+                isa = PBXGroup;
+                children = ( SOURCE_FILE /* Source.swift */, );
+                path = HealthBridgeTests;
+                sourceTree = "<group>";
+            };
+        """
+    )
+
+    findings = _production_test_source_membership_findings(tmp_path, project)
+
+    assert any("test-directory Swift belongs" in finding for finding in findings)
+
+
 def test_verify_deliverables_rejects_casefolded_test_directory_in_production(
     tmp_path: Path,
 ):
@@ -702,23 +884,11 @@ def test_verify_deliverables_fails_closed_when_production_sources_phase_is_missi
     write(
         tmp_path,
         "HealthBridge.xcodeproj/project.pbxproj",
-        """
-        PROJECT /* Project object */ = {
-            isa = PBXProject;
-            mainGroup = ROOT_GROUP;
-        };
-        ROOT_GROUP /* Root */ = {
-            isa = PBXGroup;
-            children = ( );
-            sourceTree = "<group>";
-        };
-        PROD_TARGET /* HealthBridge */ = {
-            isa = PBXNativeTarget;
-            buildPhases = ( MISSING_SOURCES /* Sources */, );
-            name = HealthBridge;
-            productType = "com.apple.product-type.application";
-        };
-        """,
+        membership_project().replace(
+            "buildPhases = ( PROD_SOURCES /* Sources */, );",
+            "buildPhases = ( MISSING_SOURCES /* Sources */, );",
+            1,
+        ),
     )
 
     findings = verify_deliverables(tmp_path)
@@ -732,27 +902,11 @@ def test_verify_deliverables_fails_closed_for_broken_build_file_reference_chain(
     write(
         tmp_path,
         "HealthBridge.xcodeproj/project.pbxproj",
-        """
-        PROJECT /* Project object */ = {
-            isa = PBXProject;
-            mainGroup = ROOT_GROUP;
-        };
-        ROOT_GROUP /* Root */ = {
-            isa = PBXGroup;
-            children = ( );
-            sourceTree = "<group>";
-        };
-        PROD_TARGET /* HealthBridge */ = {
-            isa = PBXNativeTarget;
-            buildPhases = ( PROD_SOURCES /* Sources */, );
-            name = HealthBridge;
-            productType = "com.apple.product-type.application";
-        };
-        PROD_SOURCES /* Sources */ = {
-            isa = PBXSourcesBuildPhase;
-            files = ( MISSING_BUILD_FILE /* Missing.swift in Sources */, );
-        };
-        """,
+        membership_project().replace(
+            "files = ( SOURCE_BUILD /* Source.swift in Sources */, );",
+            "files = ( MISSING_BUILD_FILE /* Missing.swift in Sources */, );",
+            1,
+        ),
     )
 
     findings = verify_deliverables(tmp_path)
@@ -769,31 +923,11 @@ def test_verify_deliverables_fails_closed_for_missing_file_reference_object(
     write(
         tmp_path,
         "HealthBridge.xcodeproj/project.pbxproj",
-        """
-        PROJECT /* Project object */ = {
-            isa = PBXProject;
-            mainGroup = ROOT_GROUP;
-        };
-        ROOT_GROUP /* Root */ = {
-            isa = PBXGroup;
-            children = ( );
-            sourceTree = "<group>";
-        };
-        PROD_TARGET /* HealthBridge */ = {
-            isa = PBXNativeTarget;
-            buildPhases = ( PROD_SOURCES /* Sources */, );
-            name = HealthBridge;
-            productType = "com.apple.product-type.application";
-        };
-        PROD_SOURCES /* Sources */ = {
-            isa = PBXSourcesBuildPhase;
-            files = ( BUILD_FILE /* Missing.swift in Sources */, );
-        };
-        BUILD_FILE /* Missing.swift in Sources */ = {
-            isa = PBXBuildFile;
-            fileRef = MISSING_FILE_REF /* Missing.swift */;
-        };
-        """,
+        membership_project().replace(
+            "fileRef = SOURCE_FILE /* Source.swift */;",
+            "fileRef = MISSING_FILE_REF /* Missing.swift */;",
+            1,
+        ),
     )
 
     findings = verify_deliverables(tmp_path)

@@ -9,8 +9,10 @@ present without treating tests, comments, or documentation as production code.
 from __future__ import annotations
 
 import ipaddress
+import json
 import plistlib
 import re
+import subprocess
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -924,118 +926,89 @@ def verify_deliverables(root: Path) -> list[str]:
 
 
 def _production_test_source_membership_findings(root: Path, project: str) -> list[str]:
-    def closing_brace(opening: int) -> int | None:
-        depth = 1
-        index = opening + 1
-        state = "code"
-        while index < len(project):
-            current = project[index]
-            following = project[index + 1] if index + 1 < len(project) else ""
-            if state == "code":
-                if current == '"':
-                    state = "string"
-                elif current == "/" and following == "*":
-                    state = "block_comment"
-                    index += 1
-                elif current == "/" and following == "/":
-                    state = "line_comment"
-                    index += 1
-                elif current == "{":
-                    depth += 1
-                elif current == "}":
-                    depth -= 1
-                    if depth == 0:
-                        return index
-            elif state == "string":
-                if current == "\\" and following:
-                    index += 1
-                elif current == '"':
-                    state = "code"
-            elif state == "block_comment":
-                if current == "*" and following == "/":
-                    state = "code"
-                    index += 1
-            elif current == "\n":
-                state = "code"
-            index += 1
-        return None
+    raw_findings = _raw_pbx_duplicate_findings(project)
+    try:
+        conversion = subprocess.run(
+            ["plutil", "-convert", "json", "-o", "-", "--", "-"],
+            input=project,
+            text=True,
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return raw_findings + ["cannot parse Xcode project with plutil"]
+    if conversion.returncode != 0:
+        return raw_findings + ["cannot parse Xcode project with plutil"]
+    try:
+        parsed = json.loads(conversion.stdout)
+    except (json.JSONDecodeError, TypeError):
+        return raw_findings + ["cannot parse Xcode project with plutil"]
+    if not isinstance(parsed, dict):
+        return raw_findings + ["cannot parse Xcode project as a dictionary"]
 
-    objects: dict[str, tuple[str, str]] = {}
-    assignment_pattern = re.compile(
-        r"^[ \t]*([A-Za-z0-9_]+)(?:[ \t]*/\*[^\n]*?\*/)?[ \t]*=[ \t]*\{",
-        re.MULTILINE,
-    )
-    for match in assignment_pattern.finditer(project):
-        opening = match.end() - 1
-        closing = closing_brace(opening)
-        if closing is None:
-            continue
-        body = project[opening + 1 : closing]
-        isa_match = re.match(r"\s*isa\s*=\s*([A-Za-z0-9_]+)\s*;", body)
-        if isa_match:
-            objects[match.group(1)] = (isa_match.group(1), body[isa_match.end() :])
-
-    production_targets = [
-        body
-        for isa, body in objects.values()
-        if isa == "PBXNativeTarget"
-        and re.search(r"\bname\s*=\s*HealthBridge\s*;", body)
-        and 'productType = "com.apple.product-type.application";' in body
-    ]
-    if len(production_targets) != 1:
-        return ["cannot verify production HealthBridge target membership"]
-    production_target = production_targets[0]
-    phases_match = re.search(r"buildPhases\s*=\s*\((.*?)\);", production_target, re.DOTALL)
-    if phases_match is None:
-        return ["cannot verify production HealthBridge Sources phase"]
-    source_phase_ids = [
+    objects = parsed.get("objects")
+    root_object_id = parsed.get("rootObject")
+    if not isinstance(objects, dict) or not isinstance(root_object_id, str):
+        return raw_findings + ["cannot verify production HealthBridge target membership"]
+    project_ids = [
         identifier
-        for identifier in re.findall(r"\b([A-Za-z0-9_]+)\b", phases_match.group(1))
-        if objects.get(identifier, (None, None))[0] == "PBXSourcesBuildPhase"
+        for identifier, value in objects.items()
+        if isinstance(value, dict) and value.get("isa") == "PBXProject"
     ]
-    if len(source_phase_ids) != 1:
-        return ["cannot verify production HealthBridge Sources phase"]
-    source_phase_id = source_phase_ids[0]
-    files_match = re.search(
-        r"files\s*=\s*\((.*?)\);",
-        objects[source_phase_id][1],
-        re.DOTALL,
-    )
-    if files_match is None:
-        return ["cannot verify production HealthBridge Sources phase"]
+    if project_ids != [root_object_id]:
+        return raw_findings + ["cannot verify PBXProject rootObject"]
+    project_object = objects.get(root_object_id)
+    if not isinstance(project_object, dict):
+        return raw_findings + ["cannot verify PBXProject rootObject"]
 
-    project_objects = [
-        body for isa, body in objects.values() if isa == "PBXProject"
-    ]
-    if len(project_objects) != 1:
-        return ["cannot verify PBXProject mainGroup"]
-    main_group_match = re.search(
-        r"\bmainGroup\s*=\s*([A-Za-z0-9_]+)\b",
-        project_objects[0],
-    )
-    if main_group_match is None:
-        return ["cannot verify PBXProject mainGroup"]
-    main_group_id = main_group_match.group(1)
-    if objects.get(main_group_id, (None, None))[0] != "PBXGroup":
-        return ["cannot verify PBXProject mainGroup"]
+    target_ids = project_object.get("targets")
+    if not _is_string_list(target_ids):
+        return raw_findings + ["cannot verify production HealthBridge target membership"]
+    production_targets: list[dict] = []
+    for target_id in target_ids:
+        target = objects.get(target_id)
+        if not isinstance(target, dict) or target.get("isa") != "PBXNativeTarget":
+            return raw_findings + ["cannot verify PBXProject target chain"]
+        if (
+            target.get("name") == "HealthBridge"
+            and target.get("productType") == "com.apple.product-type.application"
+        ):
+            production_targets.append(target)
+    if len(production_targets) != 1:
+        return raw_findings + ["cannot verify production HealthBridge target membership"]
+    production_target = production_targets[0]
+
+    phase_ids = production_target.get("buildPhases")
+    if not _is_string_list(phase_ids):
+        return raw_findings + ["cannot verify production HealthBridge Sources phase"]
+    source_phases: list[dict] = []
+    for phase_id in phase_ids:
+        phase = objects.get(phase_id)
+        if not isinstance(phase, dict) or not isinstance(phase.get("isa"), str):
+            return raw_findings + ["cannot verify production HealthBridge Sources phase"]
+        if phase["isa"] == "PBXSourcesBuildPhase":
+            source_phases.append(phase)
+    if len(source_phases) != 1:
+        return raw_findings + ["cannot verify production HealthBridge Sources phase"]
+    build_file_ids = source_phases[0].get("files")
+    if not _is_string_list(build_file_ids):
+        return raw_findings + ["cannot verify production HealthBridge Sources phase"]
+
+    main_group_id = project_object.get("mainGroup")
+    main_group = objects.get(main_group_id) if isinstance(main_group_id, str) else None
+    if not isinstance(main_group, dict) or main_group.get("isa") != "PBXGroup":
+        return raw_findings + ["cannot verify PBXProject mainGroup"]
 
     parent_groups: dict[str, set[str]] = {}
-    for group_id, (isa, body) in objects.items():
-        if isa != "PBXGroup":
+    for group_id, value in objects.items():
+        if not isinstance(value, dict) or value.get("isa") != "PBXGroup":
             continue
-        children_match = re.search(r"children\s*=\s*\((.*?)\);", body, re.DOTALL)
-        if children_match:
-            for child_id in re.findall(r"\b([A-Za-z0-9_]+)\b\s*(?:/\*[^\n]*?\*/)?\s*,", children_match.group(1)):
-                parent_groups.setdefault(child_id, set()).add(group_id)
-
-    def setting(body: str, key: str) -> str | None:
-        match = re.search(
-            rf"\b{re.escape(key)}\s*=\s*(?:\"([^\"]*)\"|([^;\n]+))\s*;",
-            body,
-        )
-        if match is None:
-            return None
-        return match.group(1) if match.group(1) is not None else match.group(2).strip()
+        children = value.get("children")
+        if not _is_string_list(children):
+            return raw_findings + [f"cannot verify PBXGroup {group_id} children"]
+        for child_id in children:
+            parent_groups.setdefault(child_id, set()).add(group_id)
 
     root_resolved = root.resolve()
 
@@ -1055,108 +1028,290 @@ def _production_test_source_membership_findings(root: Path, project: str) -> lis
             return None, "escapes project root"
         return candidate, None
 
-    def resolved_path(file_ref_id: str, body: str) -> tuple[Path | None, str | None]:
+    def resolved_path(
+        file_ref_id: str,
+        file_reference: dict,
+    ) -> tuple[Path | None, Path | None, str | None]:
         chain: list[str] = []
         current = file_ref_id
         seen: set[str] = set()
         while current != main_group_id:
             if current in seen:
-                return None, "group cycle"
+                return None, None, "group cycle"
             seen.add(current)
             parents = parent_groups.get(current, set())
             if not parents:
-                return None, "missing parent group"
+                return None, None, "missing parent group"
             if len(parents) != 1:
-                return None, "ambiguous parent groups"
+                return None, None, "ambiguous parent groups"
             parent_id = next(iter(parents))
-            if objects.get(parent_id, (None, None))[0] != "PBXGroup":
-                return None, "invalid parent group"
+            parent = objects.get(parent_id)
+            if not isinstance(parent, dict) or parent.get("isa") != "PBXGroup":
+                return None, None, "invalid parent group"
             chain.append(parent_id)
             current = parent_id
         if parent_groups.get(main_group_id):
-            return None, "ambiguous mainGroup parent"
+            return None, None, "ambiguous mainGroup parent"
 
         base = root_resolved
         for group_id in reversed(chain):
-            group_body = objects[group_id][1]
-            source_tree = setting(group_body, "sourceTree")
+            group = objects[group_id]
+            source_tree = group.get("sourceTree")
             if source_tree not in {"<group>", "SOURCE_ROOT"}:
-                return None, f"unsupported sourceTree {source_tree or 'missing'}"
+                return None, None, f"unsupported sourceTree {source_tree or 'missing'}"
             if source_tree == "SOURCE_ROOT":
                 base = root_resolved
-            group_path = setting(group_body, "path")
-            if group_path:
+            group_path = group.get("path")
+            if group_path is not None:
+                if not isinstance(group_path, str) or not group_path:
+                    return None, None, "invalid group path"
                 base, error = append_component(base, group_path)
                 if error:
-                    return None, error
+                    return None, None, error
                 assert base is not None
 
-        source_tree = setting(body, "sourceTree")
+        source_tree = file_reference.get("sourceTree")
         if source_tree not in {"<group>", "SOURCE_ROOT"}:
-            return None, f"unsupported sourceTree {source_tree or 'missing'}"
-        raw_path = setting(body, "path")
-        if raw_path is None or not raw_path:
-            return None, "missing path"
+            return None, None, f"unsupported sourceTree {source_tree or 'missing'}"
+        raw_path = file_reference.get("path")
+        if not isinstance(raw_path, str) or not raw_path:
+            return None, None, "missing path"
         if source_tree == "SOURCE_ROOT":
             base = root_resolved
         candidate, error = append_component(base, raw_path)
         if error:
-            return None, error
+            return None, None, error
         assert candidate is not None
+        logical = candidate.relative_to(root_resolved)
         if not candidate.exists() or not candidate.is_file():
-            return None, "source file does not exist"
+            return None, None, "source file does not exist"
         try:
             resolved = candidate.resolve(strict=True)
         except (OSError, RuntimeError):
-            return None, "source file cannot be resolved"
+            return None, None, "source file cannot be resolved"
         if not within_root(resolved):
-            return None, "escapes project root through symlink"
-        return resolved.relative_to(root_resolved), None
+            return None, None, "escapes project root through symlink"
+        return logical, resolved.relative_to(root_resolved), None
 
-    findings: list[str] = []
-    for build_file_id in re.findall(
-        r"\b([A-Za-z0-9_]+)\b\s*(?:/\*[^\n]*?\*/)?\s*,",
-        files_match.group(1),
-    ):
-        build_object = objects.get(build_file_id)
-        if build_object is None or build_object[0] != "PBXBuildFile":
-            findings.append(
-                f"cannot verify production source build-file {build_file_id}"
-            )
+    findings = list(raw_findings)
+    test_directories = {"healthbridgetests", "healthbridgeuitests"}
+    for build_file_id in build_file_ids:
+        build_file = objects.get(build_file_id)
+        if not isinstance(build_file, dict) or build_file.get("isa") != "PBXBuildFile":
+            findings.append(f"cannot verify production source build-file {build_file_id}")
             continue
-        build_body = build_object[1]
-        reference_match = re.search(r"\bfileRef\s*=\s*([A-Za-z0-9_]+)\b", build_body)
-        if reference_match is None:
+        file_ref_id = build_file.get("fileRef")
+        if not isinstance(file_ref_id, str):
             findings.append(
                 f"cannot verify production source build-file {build_file_id} file-reference"
             )
             continue
-        reference_id = reference_match.group(1)
-        reference_object = objects.get(reference_id)
-        if reference_object is None or reference_object[0] != "PBXFileReference":
-            findings.append(
-                f"cannot verify production source file-reference {reference_id}"
-            )
+        file_reference = objects.get(file_ref_id)
+        if not isinstance(file_reference, dict) or file_reference.get("isa") != "PBXFileReference":
+            findings.append(f"cannot verify production source file-reference {file_ref_id}")
             continue
-        reference_body = reference_object[1]
-        path, path_error = resolved_path(reference_id, reference_body)
+        logical, resolved, path_error = resolved_path(file_ref_id, file_reference)
         if path_error:
             findings.append(
-                f"cannot verify production source file-reference {reference_id} path: "
+                f"cannot verify production source file-reference {file_ref_id} path: "
                 f"{path_error}"
             )
             continue
-        assert path is not None
-        if path.suffix != ".swift":
+        assert logical is not None and resolved is not None
+        is_swift = logical.suffix.casefold() == ".swift" or any(
+            file_reference.get(key) == "sourcecode.swift"
+            for key in ("lastKnownFileType", "explicitFileType")
+        )
+        if not is_swift:
             continue
         if any(
-            part.casefold() in {"healthbridgetests", "healthbridgeuitests"}
+            part.casefold() in test_directories
+            for path in (logical, resolved)
             for part in path.parts
         ):
             findings.append(
-                f"{path}: test-directory Swift belongs to production HealthBridge target"
+                f"{logical}: test-directory Swift belongs to production HealthBridge target"
             )
     return findings
+
+
+def _is_string_list(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _raw_pbx_duplicate_findings(project: str) -> list[str]:
+    tokens = _openstep_tokens(project)
+    if tokens is None:
+        return ["cannot defensively verify Xcode project structure"]
+    try:
+        root_opening = tokens.index("{")
+    except ValueError:
+        return ["cannot defensively verify Xcode project structure"]
+    root_entries = _direct_dictionary_entries(tokens, root_opening)
+    if root_entries is None:
+        return ["cannot defensively verify Xcode project structure"]
+
+    findings: list[str] = []
+    findings.extend(_duplicate_entry_findings(root_entries, {"objects", "rootObject"}, "root"))
+    object_values = [value for key, value in root_entries if key == "objects"]
+    if len(object_values) != 1 or tokens[object_values[0]] != "{":
+        return findings + ["cannot defensively verify Xcode project objects"]
+    object_entries = _direct_dictionary_entries(tokens, object_values[0])
+    if object_entries is None:
+        return findings + ["cannot defensively verify Xcode project objects"]
+
+    object_ids: set[str] = set()
+    critical_fields = {
+        "isa",
+        "fileRef",
+        "path",
+        "sourceTree",
+        "lastKnownFileType",
+        "explicitFileType",
+        "children",
+        "files",
+        "buildPhases",
+        "targets",
+        "mainGroup",
+        "name",
+        "productType",
+    }
+    for object_id, value_start in object_entries:
+        if object_id in object_ids:
+            findings.append(f"duplicate object ID {object_id}")
+        object_ids.add(object_id)
+        if tokens[value_start] != "{":
+            continue
+        entries = _direct_dictionary_entries(tokens, value_start)
+        if entries is None:
+            findings.append(f"cannot defensively verify object {object_id}")
+            continue
+        findings.extend(
+            _duplicate_entry_findings(entries, critical_fields, f"object {object_id}")
+        )
+    return findings
+
+
+def _duplicate_entry_findings(
+    entries: list[tuple[str, int]],
+    critical_fields: set[str],
+    owner: str,
+) -> list[str]:
+    counts: dict[str, int] = {}
+    for key, _ in entries:
+        counts[key] = counts.get(key, 0) + 1
+    return [
+        f"{owner}: duplicate critical field {key}"
+        for key in sorted(critical_fields)
+        if counts.get(key, 0) > 1
+    ]
+
+
+def _direct_dictionary_entries(
+    tokens: list[str],
+    opening: int,
+) -> list[tuple[str, int]] | None:
+    if opening >= len(tokens) or tokens[opening] != "{":
+        return None
+    entries: list[tuple[str, int]] = []
+    index = opening + 1
+    while index < len(tokens) and tokens[index] != "}":
+        if tokens[index] in {",", ";"}:
+            index += 1
+            continue
+        key = _openstep_key(tokens[index])
+        if index + 2 >= len(tokens) or tokens[index + 1] != "=":
+            return None
+        value_start = index + 2
+        index = value_start
+        stack: list[str] = []
+        while index < len(tokens):
+            token = tokens[index]
+            if token in {"{", "("}:
+                stack.append(token)
+            elif token in {"}", ")"}:
+                expected = "{" if token == "}" else "("
+                if not stack or stack[-1] != expected:
+                    return None
+                stack.pop()
+            elif token == ";" and not stack:
+                break
+            index += 1
+        if index >= len(tokens) or tokens[index] != ";":
+            return None
+        entries.append((key, value_start))
+        index += 1
+    if index >= len(tokens) or tokens[index] != "}":
+        return None
+    return entries
+
+
+def _openstep_key(token: str) -> str:
+    if len(token) >= 2 and token[0] == token[-1] == '"':
+        try:
+            value = json.loads(token)
+        except json.JSONDecodeError:
+            return token
+        if isinstance(value, str):
+            return value
+    return token
+
+
+def _openstep_tokens(project: str) -> list[str] | None:
+    tokens: list[str] = []
+    index = 0
+    punctuation = set("{}()=;,")
+    while index < len(project):
+        current = project[index]
+        following = project[index + 1] if index + 1 < len(project) else ""
+        if current.isspace():
+            index += 1
+            continue
+        if current == "/" and following == "*":
+            end = project.find("*/", index + 2)
+            if end < 0:
+                return None
+            index = end + 2
+            continue
+        if current == "/" and following == "/":
+            end = project.find("\n", index + 2)
+            index = len(project) if end < 0 else end + 1
+            continue
+        if current == '"':
+            start = index
+            index += 1
+            while index < len(project):
+                if project[index] == "\\":
+                    index += 2
+                    continue
+                if project[index] == '"':
+                    index += 1
+                    tokens.append(project[start:index])
+                    break
+                index += 1
+            else:
+                return None
+            continue
+        if current in punctuation:
+            tokens.append(current)
+            index += 1
+            continue
+        start = index
+        while index < len(project):
+            current = project[index]
+            following = project[index + 1] if index + 1 < len(project) else ""
+            if (
+                current.isspace()
+                or current in punctuation
+                or current == '"'
+                or (current == "/" and following in {"/", "*"})
+            ):
+                break
+            index += 1
+        if start == index:
+            return None
+        tokens.append(project[start:index])
+    return tokens
 
 
 def main() -> int:
