@@ -1,7 +1,17 @@
 import HealthKit
 
-enum HealthPayloadMappingError: Error, Equatable {
+enum HealthPayloadMappingError: Error, Equatable, LocalizedError {
     case unsupportedQuantityType(String)
+    case unitMismatch(metricType: String, expected: String, actual: String?)
+
+    var errorDescription: String? {
+        switch self {
+        case let .unsupportedQuantityType(identifier):
+            "Unsupported HealthKit quantity type: \(identifier)"
+        case let .unitMismatch(metricType, expected, actual):
+            "Quantity \(metricType) requires canonical unit \(expected), got \(actual ?? "nil")"
+        }
+    }
 }
 
 struct HealthPayloadMapper {
@@ -9,6 +19,13 @@ struct HealthPayloadMapper {
         let identifier = HKQuantityTypeIdentifier(rawValue: record.originalType)
         guard let definition = HealthDataCatalog.quantityMetrics[identifier] else {
             throw HealthPayloadMappingError.unsupportedQuantityType(record.originalType)
+        }
+        guard record.unit == definition.serverUnit else {
+            throw HealthPayloadMappingError.unitMismatch(
+                metricType: definition.metricType,
+                expected: definition.serverUnit,
+                actual: record.unit
+            )
         }
 
         return HealthSamplePayload(

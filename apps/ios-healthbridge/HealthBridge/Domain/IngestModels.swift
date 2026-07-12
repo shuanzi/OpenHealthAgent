@@ -19,6 +19,44 @@ enum SleepStage: String, Codable, Equatable {
     case unknown
 }
 
+enum RFC3339TimestampError: Error, Equatable {
+    case invalidFormat(String)
+}
+
+struct RFC3339Timestamp: Codable, Equatable {
+    let rawValue: String
+
+    init(_ rawValue: String) throws {
+        guard Self.isValid(rawValue) else {
+            throw RFC3339TimestampError.invalidFormat(rawValue)
+        }
+        self.rawValue = rawValue
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        try self.init(container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+
+    private static func isValid(_ value: String) -> Bool {
+        let pattern = #"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$"#
+        guard value.range(of: pattern, options: .regularExpression) != nil else {
+            return false
+        }
+
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = value.contains(".")
+            ? [.withInternetDateTime, .withFractionalSeconds]
+            : [.withInternetDateTime]
+        return formatter.date(from: value) != nil
+    }
+}
+
 enum JSONValue: Codable, Equatable {
     case string(String)
     case number(Double)
@@ -65,7 +103,7 @@ enum JSONValue: Codable, Equatable {
 struct IngestBatch: Codable, Equatable {
     let deviceID: String
     let batchID: String
-    let sentAt: Date
+    let sentAt: RFC3339Timestamp
     let source: IngestSource
     let samples: [HealthSamplePayload]
     let workouts: [WorkoutPayload]
@@ -89,8 +127,8 @@ struct HealthSamplePayload: Codable, Equatable {
     let operation: IngestOperation
     let value: Double?
     let unit: String?
-    let startTime: Date
-    let endTime: Date
+    let startTime: RFC3339Timestamp
+    let endTime: RFC3339Timestamp
     let sourceName: String?
     let sourceDevice: String?
     let metadata: [String: JSONValue]?
@@ -114,8 +152,8 @@ struct WorkoutPayload: Codable, Equatable {
     let externalUUID: String
     let workoutType: String
     let operation: IngestOperation
-    let startTime: Date
-    let endTime: Date
+    let startTime: RFC3339Timestamp
+    let endTime: RFC3339Timestamp
     let durationSec: Int?
     let totalEnergyKcal: Double?
     let distanceM: Double?
@@ -140,8 +178,8 @@ struct SleepSegmentPayload: Codable, Equatable {
     let externalUUID: String
     let stage: SleepStage
     let operation: IngestOperation
-    let startTime: Date
-    let endTime: Date
+    let startTime: RFC3339Timestamp
+    let endTime: RFC3339Timestamp
     let sourceName: String?
 
     enum CodingKeys: String, CodingKey {
@@ -159,8 +197,8 @@ struct QuantityRecord: Equatable {
     let originalType: String
     let value: Double?
     let unit: String?
-    let start: Date
-    let end: Date
+    let start: RFC3339Timestamp
+    let end: RFC3339Timestamp
     let sourceName: String?
     let sourceDevice: String?
     let operation: IngestOperation
@@ -170,8 +208,8 @@ struct QuantityRecord: Equatable {
         originalType: String,
         value: Double?,
         unit: String?,
-        start: Date,
-        end: Date,
+        start: RFC3339Timestamp,
+        end: RFC3339Timestamp,
         sourceName: String?,
         sourceDevice: String?,
         operation: IngestOperation = .upsert
@@ -191,8 +229,8 @@ struct QuantityRecord: Equatable {
 struct WorkoutRecord: Equatable {
     let uuid: UUID
     let workoutType: String
-    let start: Date
-    let end: Date
+    let start: RFC3339Timestamp
+    let end: RFC3339Timestamp
     let durationSec: Int?
     let totalEnergyKcal: Double?
     let distanceM: Double?
@@ -203,8 +241,8 @@ struct WorkoutRecord: Equatable {
     init(
         uuid: UUID,
         workoutType: String,
-        start: Date,
-        end: Date,
+        start: RFC3339Timestamp,
+        end: RFC3339Timestamp,
         durationSec: Int?,
         totalEnergyKcal: Double?,
         distanceM: Double?,
@@ -228,16 +266,16 @@ struct WorkoutRecord: Equatable {
 struct SleepRecord: Equatable {
     let uuid: UUID
     let value: Int
-    let start: Date
-    let end: Date
+    let start: RFC3339Timestamp
+    let end: RFC3339Timestamp
     let sourceName: String?
     let operation: IngestOperation
 
     init(
         uuid: UUID,
         value: Int,
-        start: Date,
-        end: Date,
+        start: RFC3339Timestamp,
+        end: RFC3339Timestamp,
         sourceName: String?,
         operation: IngestOperation = .upsert
     ) {
