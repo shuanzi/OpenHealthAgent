@@ -85,6 +85,35 @@ final class HealthServerClientTests: XCTestCase {
         XCTAssertEqual(status.serverStatus, "ok")
     }
 
+    func testFetchSyncStatusRejectsSameTimestampBeforeNetworkAndRecoversNextSecond() async throws {
+        let clock = MutableTimestamp(1_720_700_100)
+        var timestamps: [String] = []
+        MockURLProtocol.handler = { request in
+            timestamps.append(try XCTUnwrap(request.value(forHTTPHeaderField: "X-Timestamp")))
+            return Self.response(
+                request,
+                status: 200,
+                body: Data(
+                    #"{"device_id":"iphone-1","last_batch_at":null,"last_success_at":null,"pending_outbox_count":0,"server_status":"ok"}"#.utf8
+                )
+            )
+        }
+        let client = makeClient(timestamp: clock.read)
+
+        _ = try await client.fetchSyncStatus()
+        let collision = await captureFailure {
+            _ = try await client.fetchSyncStatus()
+        }
+
+        assertFailure(collision, category: .timestampCollision, retryable: true)
+        XCTAssertEqual(timestamps, ["1720700100"])
+
+        clock.set(1_720_700_101)
+        _ = try await client.fetchSyncStatus()
+
+        XCTAssertEqual(timestamps, ["1720700100", "1720700101"])
+    }
+
     func testUploadRejectsSameAndCrossOriginRedirectsWithoutForwardingBody() async throws {
         let body = Data(#"{"batch_id":"batch-redirect","health":"sensitive-health-body"}"#.utf8)
         try await verifyRedirectIsRejected(status: 307, crossOrigin: false, body: body)
@@ -508,6 +537,27 @@ private final class LockedCounter {
     func increment() {
         lock.lock()
         count += 1
+        lock.unlock()
+    }
+}
+
+private final class MutableTimestamp {
+    private let lock = NSLock()
+    private var timestamp: Int
+
+    init(_ timestamp: Int) {
+        self.timestamp = timestamp
+    }
+
+    func read() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return timestamp
+    }
+
+    func set(_ timestamp: Int) {
+        lock.lock()
+        self.timestamp = timestamp
         lock.unlock()
     }
 }

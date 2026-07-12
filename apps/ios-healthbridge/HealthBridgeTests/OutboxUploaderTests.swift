@@ -99,7 +99,10 @@ final class OutboxUploaderTests: XCTestCase {
             XCTAssertEqual(item.nextRetryAt, date(21))
         }
 
-        let capped = try await makeFixture()
+        let retryClock = UploaderTimestampSequence(
+            (0..<11).map { 1_720_700_000 + $0 }
+        )
+        let capped = try await makeFixture(timestamp: retryClock.next)
         defer { try? FileManager.default.removeItem(at: capped.root) }
         MockURLProtocol.handler = { request in
             Self.response(request, status: 503, batchID: capped.batch.batchID)
@@ -114,8 +117,10 @@ final class OutboxUploaderTests: XCTestCase {
         }
     }
 
-    func testLostResponseRetryAfterReloadPreservesBodyAndUsesNewPersistedTimestamp() async throws {
-        let fixture = try await makeFixture(timestamp: { 1_720_700_200 })
+    func testDeviceClockAtServerPlus300WaitsForNextRealSecondBeforeRetry() async throws {
+        let serverTimestamp = 1_720_700_200
+        let deviceTimestamp = serverTimestamp + 300
+        let fixture = try await makeFixture(timestamp: { deviceTimestamp })
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         let originalBody = try await fixture.store.body(for: fixture.id)
         var requests: [URLRequest] = []
@@ -133,12 +138,23 @@ final class OutboxUploaderTests: XCTestCase {
         let failed = try await fixture.store.item(fixture.id)
         let firstRetryAt = try XCTUnwrap(failed.nextRetryAt)
         let reloadedStore = try FileOutboxStore(root: fixture.root)
+        let clock = UploaderTimestampSequence([deviceTimestamp, deviceTimestamp + 1])
         let reloadedUploader = makeUploader(
             store: reloadedStore,
             deviceID: fixture.batch.deviceID,
-            timestamp: { 1_720_700_200 }
+            timestamp: clock.next
         )
         try await reloadedUploader.uploadEligible(now: firstRetryAt)
+        let collision = try await reloadedStore.item(fixture.id)
+        let collisionRetryAt = try XCTUnwrap(collision.nextRetryAt)
+
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(collision.state, .failed)
+        XCTAssertEqual(collision.failureCategory, .timestampCollision)
+        XCTAssertEqual(collision.lastAttemptTimestamp, deviceTimestamp)
+        XCTAssertEqual(collisionRetryAt.timeIntervalSince(firstRetryAt), 1)
+
+        try await reloadedUploader.uploadEligible(now: collisionRetryAt)
 
         XCTAssertEqual(requests.count, 2)
         XCTAssertEqual(bodies, [originalBody, originalBody])
@@ -146,9 +162,9 @@ final class OutboxUploaderTests: XCTestCase {
             bodies.compactMap { $0 }.compactMap(Self.batchID),
             [fixture.batch.batchID, fixture.batch.batchID]
         )
-        XCTAssertNotEqual(
-            requests[0].value(forHTTPHeaderField: "X-Timestamp"),
-            requests[1].value(forHTTPHeaderField: "X-Timestamp")
+        XCTAssertEqual(
+            requests.compactMap { $0.value(forHTTPHeaderField: "X-Timestamp") },
+            [String(deviceTimestamp), String(deviceTimestamp + 1)]
         )
         XCTAssertNotEqual(
             requests[0].value(forHTTPHeaderField: "X-Signature"),
@@ -157,8 +173,8 @@ final class OutboxUploaderTests: XCTestCase {
         let originalStoreView = try await fixture.store.item(fixture.id)
         let reloadedSent = try await reloadedStore.item(fixture.id)
         XCTAssertEqual(reloadedSent.state, .sent)
-        XCTAssertEqual(reloadedSent.attemptCount, 1)
-        XCTAssertEqual(reloadedSent.lastAttemptTimestamp, 1_720_700_201)
+        XCTAssertEqual(reloadedSent.attemptCount, 2)
+        XCTAssertEqual(reloadedSent.lastAttemptTimestamp, deviceTimestamp + 1)
         XCTAssertEqual(originalStoreView.state, .failed)
     }
 

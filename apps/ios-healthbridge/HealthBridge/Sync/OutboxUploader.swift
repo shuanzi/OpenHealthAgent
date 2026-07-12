@@ -32,10 +32,23 @@ actor OutboxUploader {
                 item = try await store.item(id)
             }
 
-            let prepared = try await store.prepareUpload(
-                id,
-                nowTimestamp: timestampSource()
-            )
+            let prepared: PreparedOutboxUpload
+            do {
+                prepared = try await store.prepareUpload(
+                    id,
+                    nowTimestamp: timestampSource()
+                )
+            } catch let error as OutboxStoreError {
+                guard case .timestampCollision = error else {
+                    throw error
+                }
+                try await store.markFailed(
+                    id,
+                    category: .timestampCollision,
+                    retryAt: now.addingTimeInterval(1)
+                )
+                continue
+            }
             do {
                 try await client.upload(
                     body: prepared.body,

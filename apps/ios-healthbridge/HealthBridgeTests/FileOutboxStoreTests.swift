@@ -85,7 +85,7 @@ final class FileOutboxStoreTests: XCTestCase {
         XCTAssertEqual(reloadedItem.lastAttemptTimestamp, 100)
     }
 
-    func testPrepareUploadAfterCrashInSameSecondUsesNextPersistedTimestamp() async throws {
+    func testPrepareUploadAfterCrashRejectsSameSecondAndRecoversAtNextRealSecond() async throws {
         let root = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let store = try FileOutboxStore(root: root)
@@ -93,11 +93,23 @@ final class FileOutboxStoreTests: XCTestCase {
         let first = try await store.prepareUpload(id, nowTimestamp: 100)
 
         let reloaded = try FileOutboxStore(root: root)
-        let second = try await reloaded.prepareUpload(id, nowTimestamp: 100)
+        do {
+            _ = try await reloaded.prepareUpload(id, nowTimestamp: 100)
+            XCTFail("Expected timestamp collision")
+        } catch {
+            XCTAssertEqual(
+                error as? OutboxStoreError,
+                .timestampCollision(now: 100, lastAttempt: 100)
+            )
+        }
+        let unchanged = try await reloaded.item(id)
+        let nextSecond = try await reloaded.prepareUpload(id, nowTimestamp: 101)
 
-        XCTAssertEqual([first.timestamp, second.timestamp], [100, 101])
-        XCTAssertEqual(first.body, second.body)
-        XCTAssertEqual(first.batchID, second.batchID)
+        XCTAssertEqual(unchanged.state, .pending)
+        XCTAssertEqual(unchanged.lastAttemptTimestamp, 100)
+        XCTAssertEqual([first.timestamp, nextSecond.timestamp], [100, 101])
+        XCTAssertEqual(first.body, nextSecond.body)
+        XCTAssertEqual(first.batchID, nextSecond.batchID)
     }
 
     func testMoreThan512OtherAttemptsCannotEvictPersistedReplayProtection() async throws {
@@ -112,32 +124,77 @@ final class FileOutboxStoreTests: XCTestCase {
         }
 
         let reloaded = try FileOutboxStore(root: root)
-        let retried = try await reloaded.prepareUpload(primary, nowTimestamp: 100)
+        do {
+            _ = try await reloaded.prepareUpload(primary, nowTimestamp: 100)
+            XCTFail("Expected timestamp collision")
+        } catch {
+            XCTAssertEqual(
+                error as? OutboxStoreError,
+                .timestampCollision(now: 100, lastAttempt: 100)
+            )
+        }
+        let retried = try await reloaded.prepareUpload(primary, nowTimestamp: 101)
 
         XCTAssertEqual(retried.timestamp, 101)
     }
 
-    func testPrepareUploadAllowsBoundedRollbackAndFailsClosedOutsideWindow() async throws {
+    func testPrepareUploadRejectsClockRollbackWithoutChangingPersistedTimestamp() async throws {
         let root = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let store = try FileOutboxStore(root: root)
         let id = try await store.enqueue(makeBatch())
         _ = try await store.prepareUpload(id, nowTimestamp: 1_000)
 
-        let bounded = try await store.prepareUpload(id, nowTimestamp: 701)
-        XCTAssertEqual(bounded.timestamp, 1_001)
-
         do {
             _ = try await store.prepareUpload(id, nowTimestamp: 701)
-            XCTFail("Expected timestamp window rejection")
+            XCTFail("Expected timestamp collision")
         } catch {
             XCTAssertEqual(
                 error as? OutboxStoreError,
-                .timestampOutsideAllowedWindow(now: 701, lastAttempt: 1_001)
+                .timestampCollision(now: 701, lastAttempt: 1_000)
             )
         }
         let unchanged = try await store.item(id)
-        XCTAssertEqual(unchanged.lastAttemptTimestamp, 1_001)
+        XCTAssertEqual(unchanged.state, .pending)
+        XCTAssertEqual(unchanged.lastAttemptTimestamp, 1_000)
+    }
+
+    func testReloadsExplicitLegacyJSONWithoutLastAttemptTimestamp() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let outboxRoot = root.appendingPathComponent("outbox", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: outboxRoot,
+            withIntermediateDirectories: true
+        )
+        let id = UUID(uuidString: "00000000-0000-0000-0000-000000000099")!
+        let fixture = Data(
+            #"""
+            {
+              "id": "00000000-0000-0000-0000-000000000099",
+              "batch": {
+                "device_id": "legacy-device",
+                "batch_id": "legacy-batch",
+                "sent_at": "2026-07-12T08:00:00+08:00",
+                "source": "healthkit",
+                "samples": [],
+                "workouts": [],
+                "sleep_segments": []
+              },
+              "state": "pending",
+              "createdAt": 0,
+              "attemptCount": 0
+            }
+            """#.utf8
+        )
+        try fixture.write(to: outboxRoot.appendingPathComponent("\(id.uuidString).json"))
+
+        let store = try FileOutboxStore(root: root)
+        let item = try await store.item(id)
+
+        XCTAssertEqual(item.batch.batchID, "legacy-batch")
+        XCTAssertEqual(item.state, .pending)
+        XCTAssertNil(item.lastAttemptTimestamp)
     }
 
     func testMarkSentPersistsStateAndRemovesHealthPayload() async throws {
