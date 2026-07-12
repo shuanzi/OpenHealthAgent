@@ -171,6 +171,70 @@ def test_baseline_builder_uses_requested_window(tmp_path):
     assert baseline["data_quality"]["missing_days"] == 0
 
 
+def test_openclaw_context_includes_personal_baselines_excluding_latest_day(tmp_path):
+    config = make_config(tmp_path)
+    create_app(config)
+    repository = SummaryRepository(config.db_path, config.inbox_dir)
+    for local_date, steps in [
+        ("2026-06-19", 6000),
+        ("2026-06-20", 8000),
+        ("2026-06-21", 10000),
+    ]:
+        payload = load_fixture()
+        payload["batch_id"] = "context-baseline-%s" % local_date
+        payload["sent_at"] = "%sT08:10:00+08:00" % local_date
+        payload["samples"] = [
+            {
+                "external_uuid": "context-baseline-steps-%s" % local_date,
+                "metric_type": "steps",
+                "original_type": "HKQuantityTypeIdentifierStepCount",
+                "operation": "upsert",
+                "value": steps,
+                "unit": "count",
+                "start_time": "%sT07:00:00+08:00" % local_date,
+                "end_time": "%sT08:00:00+08:00" % local_date,
+            }
+        ]
+        payload["workouts"] = []
+        payload["sleep_segments"] = []
+        IngestRepository(config.db_path).ingest_batch(payload)
+
+    context = repository.build_context(
+        days=3,
+        now="2026-06-22T00:00:00+00:00",
+        write_files=False,
+    )
+
+    assert context["personal_baselines"] == [
+        {
+            "metric": "steps",
+            "window": {"start_date": "2026-06-19", "end_date": "2026-06-20"},
+            "count": 2,
+            "mean": 7000.0,
+            "data_quality": {"missing_days": 0},
+            "version": "p3_summary_v1",
+        },
+        {
+            "metric": "sleep_duration_h",
+            "window": {"start_date": "2026-06-19", "end_date": "2026-06-20"},
+            "count": 0,
+            "mean": None,
+            "data_quality": {"missing_days": 2},
+            "version": "p3_summary_v1",
+        },
+        {
+            "metric": "workout_count",
+            "window": {"start_date": "2026-06-19", "end_date": "2026-06-20"},
+            "count": 0,
+            "mean": None,
+            "data_quality": {"missing_days": 2},
+            "version": "p3_summary_v1",
+        },
+    ]
+    assert context["daily_metrics"][-1]["date"] == "2026-06-21"
+    assert context["personal_baselines"][0]["mean"] != 10000
+
+
 def test_openclaw_context_is_aggregated_redacted_and_audited(tmp_path):
     config = make_config(tmp_path)
     client = TestClient(create_app(config))
@@ -180,6 +244,8 @@ def test_openclaw_context_is_aggregated_redacted_and_audited(tmp_path):
 
     assert response.status_code == 200
     payload = response.json()
+    assert payload["summary_version"] == "p3_summary_v1"
+    assert payload["context_id"].startswith("sha256:")
     assert payload["allowed_scope"] == "summary"
     assert payload["period"]["days"] == 7
     assert payload["period"]["start_date"] == "2026-06-16"
@@ -219,7 +285,16 @@ def test_openclaw_context_is_aggregated_redacted_and_audited(tmp_path):
     )
     assert len(audit_rows) == 1
     assert audit_rows[0][:3] == ("openclaw", "context.query", "openclaw_context")
-    assert json.loads(audit_rows[0][3]) == {"days": 7, "scope": "summary"}
+    assert json.loads(audit_rows[0][3]) == {
+        "query_scope": {
+            "scope": "summary",
+            "purpose": "interactive_context",
+            "metric": "core_metrics",
+            "granularity": "daily",
+            "days": 7,
+        },
+        "date_range": {"start_date": "2026-06-16", "end_date": "2026-06-22"},
+    }
     assert "sample_steps_001" not in audit_rows[0][4]
 
 
@@ -813,7 +888,7 @@ def test_ingest_stays_accepted_when_summary_rebuild_fails(tmp_path):
     ) == [("accepted",)]
 
 
-def test_openclaw_context_audits_authorized_attempt_before_inbox_failure(tmp_path):
+def test_openclaw_context_audits_failed_result_after_inbox_failure(tmp_path):
     config = make_config(tmp_path)
     app = create_app(config)
     ingest_fixture(config)
@@ -831,7 +906,10 @@ def test_openclaw_context_audits_authorized_attempt_before_inbox_failure(tmp_pat
         """,
     )
     assert len(audit_rows) == 1
-    assert json.loads(audit_rows[0][0])["authorization_status"] == "success"
+    metadata = json.loads(audit_rows[0][0])
+    assert metadata["authorization_status"] == "failed"
+    assert metadata["failure_reason"] == "context-build-failed"
+    assert "not a directory" not in json.dumps(metadata)
 
 
 def test_openclaw_context_requires_read_only_token(tmp_path):
@@ -883,3 +961,20 @@ def test_recent_workout_omits_unknown_optional_values(tmp_path):
     workout = get_context(client, query="days=1").json()["recent_workouts"][0]
 
     assert workout == {"date": "2026-06-22", "type": "running"}
+
+
+def test_context_id_is_stable_across_generation_timestamps(tmp_path):
+    config = make_config(tmp_path)
+    create_app(config)
+    ingest_fixture(config)
+    repository = SummaryRepository(config.db_path, config.inbox_dir)
+
+    first = repository.build_context(
+        days=7, now="2026-06-22T01:00:00+00:00", write_files=False
+    )
+    second = repository.build_context(
+        days=7, now="2026-06-22T02:00:00+00:00", write_files=False
+    )
+
+    assert first["generated_at"] != second["generated_at"]
+    assert first["context_id"] == second["context_id"]

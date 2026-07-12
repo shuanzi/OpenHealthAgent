@@ -1,25 +1,23 @@
 # OpenHealthAgent
 
-本仓库承载健康助手第一个 MVP 的工程实现。当前已完成 P0 仓库与契约启动、P1 health-server core store skeleton，以及 P2 ingest API 与 event_outbox。
+本仓库承载健康助手第一个 MVP 的工程实现。当前完成 P0–P4：仓库与契约、health-server 本地仓库、ingest/outbox、summary/context/文件输出，以及 OpenClaw health package。P5 iOS HealthBridge App 和 P6 端到端发布硬化尚未实现。
 
-版本来源：v0.7 confirmed 产品决策。
-阶段范围：
-- `mvp_task_package/phases/P0_repository_and_contract_bootstrap.md`
-- `mvp_task_package/phases/P1_health_server_core_store.md`
-- `mvp_task_package/phases/P2_ingest_api_and_outbox.md`
+版本来源：v0.7 confirmed 产品决策。当前阶段验收依据为 `mvp_task_package/phases/P4_openclaw_health_package.md`。
 
 ## 仓库入口
 
 ```text
-apps/ios-healthbridge/        iOS HealthBridge App 占位目录
-services/health-server/       本地 health-server P1/P2 skeleton
-packages/openclaw-health/     OpenClaw health package 占位目录
+apps/ios-healthbridge/        P5 iOS HealthBridge App 占位目录
+services/health-server/       P1–P4 本地 health-server 与 OpenClaw API
+packages/openclaw-health/     P4 native OpenClaw plugin、agent、skill 与 worker
 contracts/                    MVP 契约入口
 fixtures/                     MVP 验收 fixture 入口
-docs/                         决策链接、范围护栏和验收清单
-scripts/p0_acceptance.py      P0 smoke 校验脚本
-scripts/p1_acceptance.py      P1 health-server 验收脚本
-scripts/p2_acceptance.py      P2 ingest/outbox 验收脚本
+docs/                         决策链接、范围护栏和 P0–P4 验收清单
+scripts/p0_acceptance.py      P0 仓库与契约 smoke
+scripts/p1_acceptance.py      P1 core store 验收
+scripts/p2_acceptance.py      P2 ingest/outbox 验收
+scripts/p3_acceptance.py      P3 summary/context 验收
+scripts/p4_acceptance.py      P4 package-to-server 组合验收
 ```
 
 ## 契约与决策
@@ -28,9 +26,8 @@ scripts/p2_acceptance.py      P2 ingest/outbox 验收脚本
 - 决策日志：`source_decisions/decision_log_v0.7_confirmed.md`
 - MVP 范围冻结：`mvp_task_package/01_mvp_scope_freeze.md`
 - 架构契约：`mvp_task_package/02_architecture_contract.md`
-- P0 阶段验收：`docs/p0_acceptance_checklist.md`
-- P1 阶段验收：`docs/p1_acceptance_checklist.md`
-- P2 阶段验收：`docs/p2_acceptance_checklist.md`
+- 阶段计划：`mvp_task_package/00_mvp_execution_plan.md`
+- P4 验收清单：`docs/p4_acceptance_checklist.md`
 
 ## 本地校验
 
@@ -39,10 +36,15 @@ python3 -m pip install -r requirements-dev.txt
 make test
 ```
 
-`make test` 执行 P0 smoke、health-server pytest、P1 acceptance 和 P2 acceptance：解析 fixture JSON、解析 OpenAPI、用内存 SQLite 执行 schema、检查关键文档和范围护栏文本，并验证 health-server 的配置、DB 初始化、HMAC、防重放、diagnostics、ingest-batch、sync-status、幂等、去重、tombstone、event_outbox 和日志脱敏。
+`make test` 会验证根目录与 task package 的 OpenAPI/SQL schema mirrors，执行 P0–P4 acceptance、完整 health-server pytest、OpenClaw package tests/syntax/package dry-run，并在隔离临时 HOME 中用固定版本 OpenClaw 执行 plugin `install --link` 与 `inspect --runtime`。
 
-OpenAPI YAML 解析使用 `requirements-dev.txt` 中的 PyYAML。
+P4 组合验收包含两条互补证据：
+
+- `npm --prefix packages/openclaw-health run test:openclaw-runtime` 使用 OpenClaw `2026.6.11` 验证 native entry 实际加载、四个 optional tools，以及 typed `before_tool_call`、`reply_payload_sending`、`session_end` 三个 hooks。最终输出无已验证 artifact、output audit 被拒绝/失败/超时均 cancel；成功 artifact 只 one-shot 发布一次。
+- `python3 scripts/p4_acceptance.py` 使用可执行 mock plugin host 调用真实 tool factories/hook，再把 package 产出的 report、ack 和 audit payload 送入 FastAPI TestClient，验证 package-to-server 字段合同和故障语义；该脚本不会把 mock host 误称为 live Gateway。
+
+OpenClaw 隔离 profile 安装、专用 agent 配置、本地模型及 workspace prompt 步骤见 `packages/openclaw-health/README.md`。runtime 验证通过不代表用户机器上的 agent 配置、本地模型和 workspace 已安装；部署后仍应执行文档中的 profile-scoped `config validate`、runtime inspect 与 plugin inventory 检查。
 
 ## MVP 边界
 
-P0/P1/P2 保持 v0.7 confirmed 决策与 MVP boundaries：本地优先、OpenClaw 只读、HealthKit 第一版只读、不做云端 SaaS、不做 Event Bus、不做多用户、不做备份 / 恢复、不做医疗诊断、用药建议、紧急判断、自动分享或自动通知第三方。
+P0–P4 保持 v0.7 confirmed 决策与 MVP boundaries：本地优先、OpenClaw 只读且不直接读 DB/raw samples、只使用专用 `health-assistant` 与自研 `local-health-warehouse` skill、默认本地模型、不做云端 SaaS、Event Bus、多用户、备份 / 恢复、医疗诊断、用药建议、紧急判断、自动分享或自动通知第三方。

@@ -29,5 +29,7 @@ context_sample.json
 跨时区样本 local_date 正确
 睡眠补全后 daily summary 更新
 OpenClaw context 不含 external_uuid 列表或 raw sample dump
+context_sample 的 personal_baselines 仅含三个 Today Brief 指标且排除 latest day
 Today Brief snapshot 不含诊断 / 用药 / 紧急判断
+个人 baseline 样本不足时 snapshot 使用固定非诊断低置信度文案
 ```
