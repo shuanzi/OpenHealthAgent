@@ -1,23 +1,53 @@
 import Foundation
 
-protocol FileProtectionApplying {
-    func apply(_ protection: FileProtectionType, to file: URL) throws
+protocol FileSecurityApplying {
+    func applyCompleteProtection(to file: URL) throws
+    func excludeFromBackup(_ file: URL) throws
 }
 
-struct FileManagerProtectionApplier: FileProtectionApplying {
-    func apply(_ protection: FileProtectionType, to file: URL) throws {
+struct FileManagerSecurityApplier: FileSecurityApplying {
+    func applyCompleteProtection(to file: URL) throws {
         try FileManager.default.setAttributes(
-            [.protectionKey: protection],
+            [.protectionKey: FileProtectionType.complete],
             ofItemAtPath: file.path
         )
+    }
+
+    func excludeFromBackup(_ file: URL) throws {
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var mutableFile = file
+        try mutableFile.setResourceValues(values)
+    }
+}
+
+protocol FilePublishing {
+    func publish(_ stagedFile: URL, to destination: URL) throws
+}
+
+struct AtomicFilePublisher: FilePublishing {
+    func publish(_ stagedFile: URL, to destination: URL) throws {
+        if FileManager.default.fileExists(atPath: destination.path) {
+            _ = try FileManager.default.replaceItemAt(
+                destination,
+                withItemAt: stagedFile
+            )
+        } else {
+            try FileManager.default.moveItem(at: stagedFile, to: destination)
+        }
     }
 }
 
 struct ProtectedFileStore {
-    private let protectionApplier: any FileProtectionApplying
+    private let securityApplier: any FileSecurityApplying
+    private let publisher: any FilePublishing
 
-    init(protectionApplier: any FileProtectionApplying = FileManagerProtectionApplier()) {
-        self.protectionApplier = protectionApplier
+    init(
+        securityApplier: any FileSecurityApplying = FileManagerSecurityApplier(),
+        publisher: any FilePublishing = AtomicFilePublisher()
+    ) {
+        self.securityApplier = securityApplier
+        self.publisher = publisher
     }
 
     static func ensureDirectory(_ directory: URL) throws {
@@ -29,11 +59,14 @@ struct ProtectedFileStore {
 
     func write(_ data: Data, to file: URL) throws {
         try Self.ensureDirectory(file.deletingLastPathComponent())
-        try data.write(to: file, options: .atomic)
-        try protectionApplier.apply(.complete, to: file)
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        var mutableFile = file
-        try mutableFile.setResourceValues(values)
+        let stagedFile = file.deletingLastPathComponent().appendingPathComponent(
+            ".\(file.lastPathComponent).\(UUID().uuidString).tmp"
+        )
+        defer { try? FileManager.default.removeItem(at: stagedFile) }
+
+        try data.write(to: stagedFile, options: .atomic)
+        try securityApplier.applyCompleteProtection(to: stagedFile)
+        try securityApplier.excludeFromBackup(stagedFile)
+        try publisher.publish(stagedFile, to: file)
     }
 }

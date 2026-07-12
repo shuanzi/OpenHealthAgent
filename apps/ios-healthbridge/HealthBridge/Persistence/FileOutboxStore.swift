@@ -6,9 +6,10 @@ actor FileOutboxStore {
     private var items: [UUID: OutboxItem]
 
     init(root: URL) throws {
-        try ProtectedFileStore.ensureDirectory(root)
-        self.root = root
-        items = try Self.loadItems(from: root)
+        let outboxRoot = root.appendingPathComponent("outbox", isDirectory: true)
+        try ProtectedFileStore.ensureDirectory(outboxRoot)
+        self.root = outboxRoot
+        items = try Self.loadItems(from: outboxRoot)
     }
 
     func enqueue(_ batch: IngestBatch, now: Date = Date()) throws -> UUID {
