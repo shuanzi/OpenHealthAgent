@@ -3,6 +3,30 @@ import XCTest
 @testable import HealthBridge
 
 final class FileOutboxStoreTests: XCTestCase {
+    func testLocalPendingCountIncludesFailedAndManualRetryRequeuesTerminalFailure() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try FileOutboxStore(root: root)
+        let sentID = try await store.enqueue(makeBatch())
+        let failedID = try await store.enqueue(makeBatch(batchID: "batch-2"))
+        try await store.markFailed(failedID, category: .conflict, retryAt: nil)
+
+        var pendingCount = await store.localPendingCount()
+        XCTAssertEqual(pendingCount, 2)
+        try await store.markSent(sentID)
+        pendingCount = await store.localPendingCount()
+        XCTAssertEqual(pendingCount, 1)
+
+        try await store.retryAllFailed()
+
+        let retried = try await store.item(failedID)
+        XCTAssertEqual(retried.state, .pending)
+        XCTAssertNil(retried.failureCategory)
+        XCTAssertNil(retried.nextRetryAt)
+        pendingCount = await store.localPendingCount()
+        XCTAssertEqual(pendingCount, 1)
+    }
+
     func testEnqueuePersistsPendingItemAndReloads() async throws {
         let root = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -449,10 +473,10 @@ final class FileOutboxStoreTests: XCTestCase {
         XCTAssertEqual(replacer.stagedFiles, [staged])
     }
 
-    private func makeBatch() -> IngestBatch {
+    private func makeBatch(batchID: String = "batch-1") -> IngestBatch {
         IngestBatch(
             deviceID: "device-1",
-            batchID: "batch-1",
+            batchID: batchID,
             sentAt: try! RFC3339Timestamp("2026-07-12T08:00:00+08:00"),
             source: .healthkit,
             samples: [
