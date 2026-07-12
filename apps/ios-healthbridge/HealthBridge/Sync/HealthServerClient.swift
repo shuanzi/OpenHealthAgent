@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 actor HealthServerClient {
@@ -9,29 +8,29 @@ actor HealthServerClient {
     private let secretStore: SecretStoring
     private let transport: BoundedURLSessionTransport
     private let timestampSource: () -> Int
-    private var recentRequestTuples = RecentRequestTuples(capacity: 512)
 
     init(
         configuration: PairingConfiguration,
         secretStore: SecretStoring,
-        sessionConfiguration: URLSessionConfiguration = .ephemeral,
+        protocolClasses: [AnyClass]? = nil,
         timestampSource: @escaping () -> Int = { Int(Date().timeIntervalSince1970) }
     ) {
         self.configuration = configuration
         self.secretStore = secretStore
         transport = BoundedURLSessionTransport(
-            configuration: sessionConfiguration,
+            protocolClasses: protocolClasses,
             maximumResponseBytes: 64 * 1_024
         )
         self.timestampSource = timestampSource
     }
 
-    func upload(body: Data, batchID: String) async throws {
+    func upload(body: Data, batchID: String, timestamp: Int) async throws {
         let request = try signedRequest(
             method: "POST",
             target: Self.ingestTarget,
             body: body,
-            includesJSONBody: true
+            includesJSONBody: true,
+            timestamp: timestamp
         )
         let (responseBody, response) = try await send(request)
         switch response.statusCode {
@@ -61,7 +60,8 @@ actor HealthServerClient {
             method: "GET",
             target: target,
             body: Data(),
-            includesJSONBody: false
+            includesJSONBody: false,
+            timestamp: timestampSource()
         )
         let (responseBody, response) = try await send(request)
         switch response.statusCode {
@@ -85,7 +85,8 @@ actor HealthServerClient {
         method: String,
         target: String,
         body: Data,
-        includesJSONBody: Bool
+        includesJSONBody: Bool,
+        timestamp: Int
     ) throws -> URLRequest {
         guard let url = requestURL(target: target) else {
             throw failure(.contract, retryable: false)
@@ -102,16 +103,6 @@ actor HealthServerClient {
             throw failure(.pairing, retryable: false)
         }
 
-        let timestamp = timestampSource()
-        let requestTuple = SignedRequestTuple(
-            method: method.uppercased(),
-            target: target,
-            bodyHash: SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined(),
-            timestamp: timestamp
-        )
-        guard recentRequestTuples.insert(requestTuple) else {
-            throw failure(.timestampCollision, retryable: true)
-        }
         var request = URLRequest(url: url)
         request.httpMethod = method
         if includesJSONBody {
@@ -138,16 +129,26 @@ actor HealthServerClient {
             let response = try await transport.send(request)
             return (response.data, response.response)
         } catch let error as ResponseLimitExceeded {
-            if let statusCode = error.statusCode, (500...599).contains(statusCode) {
+            switch error.statusCode {
+            case 401:
+                throw failure(.pairing, retryable: false)
+            case 409:
+                throw failure(.conflict, retryable: false)
+            case let statusCode? where (500...599).contains(statusCode):
                 throw failure(.server, retryable: true)
+            default:
+                throw failure(.contract, retryable: false)
             }
-            throw failure(.contract, retryable: false)
         } catch SecureTransportError.invalidResponse {
             throw failure(.contract, retryable: false)
         } catch let error as HealthServerClientError {
             throw error
         } catch let error as URLError where error.code == .timedOut {
             throw failure(.timeout, retryable: true)
+        } catch let error as URLError where error.code == .cancelled && Task.isCancelled {
+            throw CancellationError()
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             throw failure(.network, retryable: true)
         }
@@ -196,35 +197,7 @@ private struct IngestAcceptedResponse: Decodable {
     }
 }
 
-private struct SignedRequestTuple: Hashable {
-    let method: String
-    let target: String
-    let bodyHash: String
-    let timestamp: Int
-}
-
-private struct RecentRequestTuples {
-    private let capacity: Int
-    private var members: Set<SignedRequestTuple> = []
-    private var insertionOrder: [SignedRequestTuple] = []
-
-    init(capacity: Int) {
-        self.capacity = capacity
-    }
-
-    mutating func insert(_ tuple: SignedRequestTuple) -> Bool {
-        guard members.insert(tuple).inserted else {
-            return false
-        }
-        insertionOrder.append(tuple)
-        if insertionOrder.count > capacity {
-            members.remove(insertionOrder.removeFirst())
-        }
-        return true
-    }
-}
-
-private struct BoundedTransportResponse {
+struct BoundedTransportResponse {
     let data: Data
     let response: HTTPURLResponse
 }
@@ -237,11 +210,17 @@ private enum SecureTransportError: Error {
     case invalidResponse
 }
 
-private final class BoundedURLSessionTransport {
+final class BoundedURLSessionTransport {
     private let delegate: RejectRedirectDelegate
     private let session: URLSession
 
-    init(configuration: URLSessionConfiguration, maximumResponseBytes: Int) {
+    var pendingRequestCount: Int {
+        delegate.pendingRequestCount
+    }
+
+    init(protocolClasses: [AnyClass]? = nil, maximumResponseBytes: Int) {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = protocolClasses
         let delegate = RejectRedirectDelegate(maximumResponseBytes: maximumResponseBytes)
         self.delegate = delegate
         session = URLSession(
@@ -256,11 +235,43 @@ private final class BoundedURLSessionTransport {
     }
 
     func send(_ request: URLRequest) async throws -> BoundedTransportResponse {
-        try await withCheckedThrowingContinuation { continuation in
-            let task = session.dataTask(with: request)
-            delegate.register(task: task, continuation: continuation)
-            task.resume()
+        let cancellation = URLSessionTaskCancellationBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let task = session.dataTask(with: request)
+                delegate.register(task: task, continuation: continuation)
+                if cancellation.setTask(task) {
+                    task.resume()
+                }
+            }
+        } onCancel: {
+            cancellation.cancel()
         }
+    }
+}
+
+private final class URLSessionTaskCancellationBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: URLSessionTask?
+    private var cancellationRequested = false
+
+    func setTask(_ task: URLSessionTask) -> Bool {
+        lock.lock()
+        self.task = task
+        let shouldCancel = cancellationRequested
+        lock.unlock()
+        if shouldCancel {
+            task.cancel()
+        }
+        return !shouldCancel
+    }
+
+    func cancel() {
+        lock.lock()
+        cancellationRequested = true
+        let task = task
+        lock.unlock()
+        task?.cancel()
     }
 }
 
@@ -278,6 +289,12 @@ private final class RejectRedirectDelegate: NSObject, URLSessionDataDelegate {
 
     init(maximumResponseBytes: Int) {
         self.maximumResponseBytes = maximumResponseBytes
+    }
+
+    var pendingRequestCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return pendingRequests.count
     }
 
     func register(

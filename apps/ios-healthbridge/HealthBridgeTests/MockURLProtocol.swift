@@ -5,10 +5,8 @@ final class MockURLProtocol: URLProtocol {
 
     static var handler: Handler?
 
-    static func makeConfiguration() -> URLSessionConfiguration {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [MockURLProtocol.self]
-        return configuration
+    static var protocolClasses: [AnyClass] {
+        [MockURLProtocol.self]
     }
 
     static func body(for request: URLRequest) -> Data? {

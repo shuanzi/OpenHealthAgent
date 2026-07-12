@@ -23,6 +23,32 @@ final class OutboxUploaderTests: XCTestCase {
         XCTAssertTrue(item.batch.samples.isEmpty)
     }
 
+    func testUploadTimestampIsPersistedBeforeNetworkStarts() async throws {
+        let fixture = try await makeFixture(timestamp: { 1_720_700_123 })
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        MockURLProtocol.handler = { request in
+            let file = fixture.root.appendingPathComponent("outbox", isDirectory: true)
+                .appendingPathComponent("\(fixture.id.uuidString).json")
+            let persisted = try JSONDecoder().decode(
+                OutboxItem.self,
+                from: Data(contentsOf: file)
+            )
+            let timestamp = try XCTUnwrap(
+                request.value(forHTTPHeaderField: "X-Timestamp")
+            )
+            XCTAssertEqual(
+                persisted.lastAttemptTimestamp,
+                Int(timestamp)
+            )
+            return Self.response(request, status: 202, batchID: fixture.batch.batchID)
+        }
+
+        try await fixture.uploader.uploadEligible(now: date(10))
+
+        let sent = try await fixture.store.item(fixture.id)
+        XCTAssertEqual(sent.state, .sent)
+    }
+
     func testTerminalFailuresStayFailedWithoutAutomaticRetry() async throws {
         for (status, category) in [
             (400, OutboxFailureCategory.contract),
@@ -88,9 +114,8 @@ final class OutboxUploaderTests: XCTestCase {
         }
     }
 
-    func testLostResponseRetryPreservesBodyAndBatchButRefreshesSignature() async throws {
-        let clock = UploaderTimestampSequence([1_720_700_200, 1_720_700_200, 1_720_700_201])
-        let fixture = try await makeFixture(timestamp: clock.next)
+    func testLostResponseRetryAfterReloadPreservesBodyAndUsesNewPersistedTimestamp() async throws {
+        let fixture = try await makeFixture(timestamp: { 1_720_700_200 })
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         let originalBody = try await fixture.store.body(for: fixture.id)
         var requests: [URLRequest] = []
@@ -107,10 +132,13 @@ final class OutboxUploaderTests: XCTestCase {
         try await fixture.uploader.uploadEligible(now: date(30))
         let failed = try await fixture.store.item(fixture.id)
         let firstRetryAt = try XCTUnwrap(failed.nextRetryAt)
-        try await fixture.uploader.uploadEligible(now: firstRetryAt)
-        let collided = try await fixture.store.item(fixture.id)
-        let secondRetryAt = try XCTUnwrap(collided.nextRetryAt)
-        try await fixture.uploader.uploadEligible(now: secondRetryAt)
+        let reloadedStore = try FileOutboxStore(root: fixture.root)
+        let reloadedUploader = makeUploader(
+            store: reloadedStore,
+            deviceID: fixture.batch.deviceID,
+            timestamp: { 1_720_700_200 }
+        )
+        try await reloadedUploader.uploadEligible(now: firstRetryAt)
 
         XCTAssertEqual(requests.count, 2)
         XCTAssertEqual(bodies, [originalBody, originalBody])
@@ -126,11 +154,70 @@ final class OutboxUploaderTests: XCTestCase {
             requests[0].value(forHTTPHeaderField: "X-Signature"),
             requests[1].value(forHTTPHeaderField: "X-Signature")
         )
-        let sent = try await fixture.store.item(fixture.id)
-        XCTAssertEqual(sent.state, .sent)
-        XCTAssertEqual(collided.failureCategory, .timestampCollision)
-        XCTAssertEqual(collided.attemptCount, 2)
-        XCTAssertEqual(secondRetryAt.timeIntervalSince(firstRetryAt), 2)
+        let originalStoreView = try await fixture.store.item(fixture.id)
+        let reloadedSent = try await reloadedStore.item(fixture.id)
+        XCTAssertEqual(reloadedSent.state, .sent)
+        XCTAssertEqual(reloadedSent.attemptCount, 1)
+        XCTAssertEqual(reloadedSent.lastAttemptTimestamp, 1_720_700_201)
+        XCTAssertEqual(originalStoreView.state, .failed)
+    }
+
+    func testCancellationStopsRemainingPayloadKeepsPendingAndReleasesSingleFlight() async throws {
+        let clock = UploaderTimestampSequence([100, 101, 100])
+        let fixture = try await makeFixture(timestamp: clock.next)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let secondID = try await fixture.store.enqueue(
+            makeBatch(id: "batch-2"),
+            now: date(1)
+        )
+        let requestStarted = expectation(description: "request started")
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let counter = LockedCounter()
+        MockURLProtocol.handler = { request in
+            counter.increment()
+            requestStarted.fulfill()
+            _ = release.wait(timeout: .now() + 5)
+            return Self.response(request, status: 202, batchID: fixture.batch.batchID)
+        }
+        let task = Task {
+            try await fixture.uploader.uploadEligible(now: self.date(40))
+        }
+        await fulfillment(of: [requestStarted], timeout: 2)
+
+        task.cancel()
+        release.signal()
+        do {
+            try await task.value
+            XCTFail("Expected cancellation")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+
+        let first = try await fixture.store.item(fixture.id)
+        let second = try await fixture.store.item(secondID)
+        XCTAssertEqual(counter.value, 1)
+        XCTAssertEqual(first.state, .pending)
+        XCTAssertEqual(first.lastAttemptTimestamp, 100)
+        XCTAssertEqual(second.state, .pending)
+        XCTAssertNil(second.lastAttemptTimestamp)
+
+        MockURLProtocol.handler = { request in
+            counter.increment()
+            let body = try XCTUnwrap(MockURLProtocol.body(for: request))
+            return Self.response(
+                request,
+                status: 202,
+                batchID: try XCTUnwrap(Self.batchID(from: body))
+            )
+        }
+        try await fixture.uploader.uploadEligible(now: date(41))
+
+        let retriedFirst = try await fixture.store.item(fixture.id)
+        let retriedSecond = try await fixture.store.item(secondID)
+        XCTAssertEqual(retriedFirst.state, .sent)
+        XCTAssertEqual(retriedSecond.state, .sent)
+        XCTAssertEqual(counter.value, 3)
     }
 
     func testConcurrentUploadEligibleCallsAreSingleFlight() async throws {
@@ -205,15 +292,38 @@ final class OutboxUploaderTests: XCTestCase {
                 deviceID: batch.deviceID
             ),
             secretStore: StubUploaderSecretStore(secret: Data("device-secret".utf8)),
-            sessionConfiguration: MockURLProtocol.makeConfiguration(),
-            timestampSource: timestamp
+            protocolClasses: MockURLProtocol.protocolClasses
         )
         return Fixture(
             root: root,
             store: store,
-            uploader: OutboxUploader(store: store, client: client),
+            uploader: OutboxUploader(
+                store: store,
+                client: client,
+                timestampSource: timestamp
+            ),
             batch: batch,
             id: id
+        )
+    }
+
+    private func makeUploader(
+        store: FileOutboxStore,
+        deviceID: String,
+        timestamp: @escaping () -> Int
+    ) -> OutboxUploader {
+        let client = HealthServerClient(
+            configuration: PairingConfiguration(
+                serverURL: URL(string: "https://health-mac.local:8443")!,
+                deviceID: deviceID
+            ),
+            secretStore: StubUploaderSecretStore(secret: Data("device-secret".utf8)),
+            protocolClasses: MockURLProtocol.protocolClasses
+        )
+        return OutboxUploader(
+            store: store,
+            client: client,
+            timestampSource: timestamp
         )
     }
 
@@ -305,6 +415,7 @@ private final class LockedCounter {
         return count
     }
 
+    @discardableResult
     func increment() -> Int {
         lock.lock()
         defer { lock.unlock() }

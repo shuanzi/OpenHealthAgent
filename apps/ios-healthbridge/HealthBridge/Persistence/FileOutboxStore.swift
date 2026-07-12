@@ -20,6 +20,7 @@ actor FileOutboxStore {
             state: .pending,
             createdAt: now,
             attemptCount: 0,
+            lastAttemptTimestamp: nil,
             nextRetryAt: nil,
             failureCategory: nil,
             sentAt: nil
@@ -38,6 +39,41 @@ actor FileOutboxStore {
 
     func body(for id: UUID) throws -> Data {
         try Self.makeEncoder().encode(item(id).batch)
+    }
+
+    func prepareUpload(_ id: UUID, nowTimestamp: Int) throws -> PreparedOutboxUpload {
+        var item = try item(id)
+        guard item.state == .pending else {
+            throw OutboxStoreError.invalidTransition(from: item.state, to: .pending)
+        }
+        let timestamp: Int
+        if let lastAttempt = item.lastAttemptTimestamp, nowTimestamp <= lastAttempt {
+            guard lastAttempt < Int.max else {
+                throw OutboxStoreError.timestampOutsideAllowedWindow(
+                    now: nowTimestamp,
+                    lastAttempt: lastAttempt
+                )
+            }
+            timestamp = lastAttempt + 1
+        } else {
+            timestamp = nowTimestamp
+        }
+        let latestAllowed = nowTimestamp > Int.max - 300 ? Int.max : nowTimestamp + 300
+        guard timestamp <= latestAllowed else {
+            throw OutboxStoreError.timestampOutsideAllowedWindow(
+                now: nowTimestamp,
+                lastAttempt: item.lastAttemptTimestamp ?? timestamp
+            )
+        }
+        let body = try Self.makeEncoder().encode(item.batch)
+        item.lastAttemptTimestamp = timestamp
+        try persist(item)
+        items[id] = item
+        return PreparedOutboxUpload(
+            body: body,
+            batchID: item.batch.batchID,
+            timestamp: timestamp
+        )
     }
 
     func eligibleItemIDs(now: Date) -> [UUID] {

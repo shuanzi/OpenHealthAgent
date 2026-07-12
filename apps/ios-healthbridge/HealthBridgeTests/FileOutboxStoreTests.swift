@@ -16,6 +16,7 @@ final class FileOutboxStoreTests: XCTestCase {
         XCTAssertEqual(item.batch, batch)
         XCTAssertEqual(item.state, .pending)
         XCTAssertEqual(item.attemptCount, 0)
+        XCTAssertNil(item.lastAttemptTimestamp)
         XCTAssertNil(item.nextRetryAt)
         XCTAssertNil(item.failureCategory)
 
@@ -65,6 +66,78 @@ final class FileOutboxStoreTests: XCTestCase {
         try await failedReload.markSent(id, at: Date(timeIntervalSince1970: 12))
         let sent = try await failedReload.item(id)
         XCTAssertEqual(sent.state, .sent)
+    }
+
+    func testPrepareUploadPersistsTimestampBeforeReturningStableBody() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try FileOutboxStore(root: root)
+        let id = try await store.enqueue(makeBatch())
+        let originalBody = try await store.body(for: id)
+
+        let prepared = try await store.prepareUpload(id, nowTimestamp: 100)
+
+        XCTAssertEqual(prepared.body, originalBody)
+        XCTAssertEqual(prepared.batchID, "batch-1")
+        XCTAssertEqual(prepared.timestamp, 100)
+        let reloaded = try FileOutboxStore(root: root)
+        let reloadedItem = try await reloaded.item(id)
+        XCTAssertEqual(reloadedItem.lastAttemptTimestamp, 100)
+    }
+
+    func testPrepareUploadAfterCrashInSameSecondUsesNextPersistedTimestamp() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try FileOutboxStore(root: root)
+        let id = try await store.enqueue(makeBatch())
+        let first = try await store.prepareUpload(id, nowTimestamp: 100)
+
+        let reloaded = try FileOutboxStore(root: root)
+        let second = try await reloaded.prepareUpload(id, nowTimestamp: 100)
+
+        XCTAssertEqual([first.timestamp, second.timestamp], [100, 101])
+        XCTAssertEqual(first.body, second.body)
+        XCTAssertEqual(first.batchID, second.batchID)
+    }
+
+    func testMoreThan512OtherAttemptsCannotEvictPersistedReplayProtection() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try FileOutboxStore(root: root)
+        let primary = try await store.enqueue(makeBatch())
+        _ = try await store.prepareUpload(primary, nowTimestamp: 100)
+        for _ in 0..<513 {
+            let other = try await store.enqueue(makeBatch())
+            _ = try await store.prepareUpload(other, nowTimestamp: 100)
+        }
+
+        let reloaded = try FileOutboxStore(root: root)
+        let retried = try await reloaded.prepareUpload(primary, nowTimestamp: 100)
+
+        XCTAssertEqual(retried.timestamp, 101)
+    }
+
+    func testPrepareUploadAllowsBoundedRollbackAndFailsClosedOutsideWindow() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try FileOutboxStore(root: root)
+        let id = try await store.enqueue(makeBatch())
+        _ = try await store.prepareUpload(id, nowTimestamp: 1_000)
+
+        let bounded = try await store.prepareUpload(id, nowTimestamp: 701)
+        XCTAssertEqual(bounded.timestamp, 1_001)
+
+        do {
+            _ = try await store.prepareUpload(id, nowTimestamp: 701)
+            XCTFail("Expected timestamp window rejection")
+        } catch {
+            XCTAssertEqual(
+                error as? OutboxStoreError,
+                .timestampOutsideAllowedWindow(now: 701, lastAttempt: 1_001)
+            )
+        }
+        let unchanged = try await store.item(id)
+        XCTAssertEqual(unchanged.lastAttemptTimestamp, 1_001)
     }
 
     func testMarkSentPersistsStateAndRemovesHealthPayload() async throws {

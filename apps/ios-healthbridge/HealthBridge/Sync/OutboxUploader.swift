@@ -3,11 +3,17 @@ import Foundation
 actor OutboxUploader {
     private let store: FileOutboxStore
     private let client: HealthServerClient
+    private let timestampSource: () -> Int
     private var uploadInProgress = false
 
-    init(store: FileOutboxStore, client: HealthServerClient) {
+    init(
+        store: FileOutboxStore,
+        client: HealthServerClient,
+        timestampSource: @escaping () -> Int = { Int(Date().timeIntervalSince1970) }
+    ) {
         self.store = store
         self.client = client
+        self.timestampSource = timestampSource
     }
 
     func uploadEligible(now: Date) async throws {
@@ -19,15 +25,24 @@ actor OutboxUploader {
 
         let eligibleIDs = await store.eligibleItemIDs(now: now)
         for id in eligibleIDs {
+            try Task.checkCancellation()
             var item = try await store.item(id)
             if item.state == .failed {
                 try await store.retry(id, now: now)
                 item = try await store.item(id)
             }
 
-            let body = try await store.body(for: id)
+            let prepared = try await store.prepareUpload(
+                id,
+                nowTimestamp: timestampSource()
+            )
             do {
-                try await client.upload(body: body, batchID: item.batch.batchID)
+                try await client.upload(
+                    body: prepared.body,
+                    batchID: prepared.batchID,
+                    timestamp: prepared.timestamp
+                )
+                try Task.checkCancellation()
                 try await store.markSent(id, at: now)
             } catch let error as HealthServerClientError {
                 let retryAt = error.isRetryable
