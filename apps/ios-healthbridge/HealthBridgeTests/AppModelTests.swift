@@ -22,6 +22,26 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(reloaded.authorizationStates()[.activity], .notRequested)
     }
 
+    func testAuthorizationRequestMergesHistoricalAndCurrentStatesAcrossRestart() async throws {
+        let defaults = try makeDefaults()
+        let store = HealthSelectionStore(userDefaults: defaults)
+        store.markAuthorizationRequested([.activity])
+        let recorder = AppModelRecorder()
+        let requester = PersistedAuthorizationRequester(selectionStore: store) { groups in
+            recorder.recordAuthorization(groups)
+            return Dictionary(uniqueKeysWithValues: groups.map { ($0, .requested) })
+        }
+
+        let states = try await requester.request(groups: [.sleep])
+
+        XCTAssertEqual(recorder.snapshot().authorizationRequests, [[.sleep]])
+        XCTAssertEqual(states[.activity], .requested)
+        XCTAssertEqual(states[.sleep], .requested)
+        XCTAssertEqual(states[.heart], .notRequested)
+        let reloaded = HealthSelectionStore(userDefaults: defaults)
+        XCTAssertEqual(reloaded.authorizationStates(), states)
+    }
+
     @MainActor
     func testAuthorizationPersistsAndRequestsExactlyTheSameSelectedGroups() async {
         let recorder = AppModelRecorder()
@@ -137,6 +157,25 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(recorder.snapshot().savedSelections, [[.sleep], [.heart]])
     }
 
+    func testDamagedEmptyPersistedSelectionFailsBeforeQuery() async throws {
+        let defaults = try makeDefaults()
+        defaults.set([String](), forKey: "health.selectedGroups")
+        let store = HealthSelectionStore(userDefaults: defaults)
+        let recorder = AppModelRecorder()
+        let collector = SelectedHealthCollector(selectionStore: store) { _, _, _ in
+            recorder.recordCollect()
+        }
+
+        do {
+            try await collector.collect(deviceID: "iphone-1", now: Date())
+            XCTFail("Expected empty selection to fail closed")
+        } catch {
+            XCTAssertEqual(error as? HealthSelectionStoreError, .emptySelection)
+        }
+        XCTAssertTrue(store.selectedGroups().isEmpty)
+        XCTAssertEqual(recorder.snapshot().collectCount, 0)
+    }
+
     func testTerminalUpload400Or409StopsBeforeSuccessfulStatusGET() async throws {
         for (statusCode, category) in [
             (400, ClientFailureCategory.contract),
@@ -151,7 +190,11 @@ final class AppModelTests: XCTestCase {
                 outboxStore: outbox,
                 secretStore: secretStore,
                 protocolClasses: MockURLProtocol.protocolClasses,
-                timestampSource: { 1_720_700_123 }
+                uploadTimestampSource: { 1_720_700_123 },
+                statusTimestamps: SyncStatusTimestampCoordinator(
+                    wallClock: { 1_720_700_123 },
+                    sleeper: {}
+                )
             )
             var methods: [String] = []
             MockURLProtocol.handler = { request in
@@ -211,7 +254,10 @@ final class AppModelTests: XCTestCase {
         }
         let validator = CandidatePairingValidator(
             protocolClasses: MockURLProtocol.protocolClasses,
-            timestampSource: { timestamp }
+            statusTimestamps: SyncStatusTimestampCoordinator(
+                wallClock: { timestamp },
+                sleeper: {}
+            )
         )
 
         _ = try await validator.validate(configuration: configuration, secret: secret)
@@ -235,11 +281,95 @@ final class AppModelTests: XCTestCase {
         XCTAssertFalse(String(data: request.httpBody ?? Data(), encoding: .utf8)?.contains("candidate-secret") == true)
     }
 
-    func testSharedTimestampSourceIncreasesWithinSameWallClockSecond() {
-        let source = MonotonicTimestampSource(wallClock: { 100 })
-        XCTAssertEqual(source.next(), 100)
-        XCTAssertEqual(source.next(), 101)
-        XCTAssertEqual(source.next(), 102)
+    func testStatusTimestampCoordinatorNeverEmitsFutureTimeAcross301Requests() async throws {
+        let clock = LockedTimestampClock(now: 100)
+        let coordinator = SyncStatusTimestampCoordinator(
+            wallClock: { clock.now() },
+            sleeper: { clock.advance() }
+        )
+        var emitted: [Int] = []
+        var observed: [Int] = []
+
+        for _ in 0..<301 {
+            emitted.append(try await coordinator.nextTimestamp(for: "iphone-1"))
+            observed.append(clock.now())
+        }
+
+        XCTAssertEqual(emitted.count, 301)
+        XCTAssertTrue(zip(emitted, observed).allSatisfy { $0 <= $1 })
+        XCTAssertEqual(emitted, Array(100...400))
+    }
+
+    func testStatusTimestampWaitIsCancellationAware() async {
+        let coordinator = SyncStatusTimestampCoordinator(
+            wallClock: { 100 },
+            sleeper: { try await Task.sleep(nanoseconds: 10_000_000_000) }
+        )
+        _ = try? await coordinator.nextTimestamp(for: "iphone-1")
+        let waiting = Task {
+            try await coordinator.nextTimestamp(for: "iphone-1")
+        }
+        await Task.yield()
+        waiting.cancel()
+
+        do {
+            _ = try await waiting.value
+            XCTFail("Expected cancellation")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+    }
+
+    func testCandidateThenUploadThenStatusUsesOnlyObservedWallClock() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clock = LockedTimestampClock(now: 100)
+        let statusTimestamps = SyncStatusTimestampCoordinator(
+            wallClock: { clock.now() },
+            sleeper: { clock.advance() }
+        )
+        let outbox = try FileOutboxStore(root: root)
+        _ = try await outbox.enqueue(makeBatch(batchID: "candidate-flow"))
+        let configuration = PairingConfiguration(
+            serverURL: URL(string: "http://192.168.1.20:8000")!,
+            deviceID: "iphone-1"
+        )
+        let secret = Data("stored-secret".utf8)
+        var methods: [String] = []
+        var timestamps: [Int] = []
+        MockURLProtocol.handler = { request in
+            methods.append(request.httpMethod ?? "")
+            timestamps.append(Int(request.value(forHTTPHeaderField: "X-Timestamp")!)!)
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: request.httpMethod == "POST" ? 202 : 200,
+                httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"]
+            )!
+            let body = request.httpMethod == "POST"
+                ? Data(#"{"status":"accepted","batch_id":"candidate-flow","affected_dates":[],"server_time":"2026-07-12T10:00:00Z"}"#.utf8)
+                : Data(#"{"device_id":"iphone-1","last_batch_at":null,"last_success_at":"2026-07-12T10:00:00Z","pending_outbox_count":0,"server_status":"ok"}"#.utf8)
+            return (response, body)
+        }
+        let validator = CandidatePairingValidator(
+            protocolClasses: MockURLProtocol.protocolClasses,
+            statusTimestamps: statusTimestamps
+        )
+        let pipeline = RemoteSyncPipeline(
+            outboxStore: outbox,
+            secretStore: AppModelSecretStore(),
+            protocolClasses: MockURLProtocol.protocolClasses,
+            uploadTimestampSource: { clock.now() },
+            statusTimestamps: statusTimestamps
+        )
+
+        _ = try await validator.validate(configuration: configuration, secret: secret)
+        _ = try await pipeline.synchronize(
+            configuration: configuration,
+            now: Date(timeIntervalSince1970: 10)
+        )
+
+        XCTAssertEqual(methods, ["GET", "POST", "GET"])
+        XCTAssertEqual(timestamps, [100, 100, 101])
+        XCTAssertTrue(timestamps.allSatisfy { $0 <= clock.now() })
     }
 
     @MainActor
@@ -369,4 +499,25 @@ private final class AppModelSecretStore: SecretStoring, @unchecked Sendable {
     func save(_ secret: Data, for deviceID: String) throws {}
     func load(for deviceID: String) throws -> Data? { Data("stored-secret".utf8) }
     func delete(for deviceID: String) throws {}
+}
+
+private final class LockedTimestampClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Int
+
+    init(now: Int) {
+        value = now
+    }
+
+    func now() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    func advance() {
+        lock.lock()
+        value += 1
+        lock.unlock()
+    }
 }

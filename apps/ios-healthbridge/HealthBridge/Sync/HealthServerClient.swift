@@ -56,8 +56,11 @@ actor HealthServerClient {
     }
 
     func fetchSyncStatus() async throws -> ServerSyncStatus {
+        try await fetchSyncStatus(timestamp: timestampSource())
+    }
+
+    func fetchSyncStatus(timestamp: Int) async throws -> ServerSyncStatus {
         let target = "\(Self.syncStatusPath)?device_id=\(Self.encodeQueryValue(configuration.deviceID))"
-        let timestamp = timestampSource()
         if let lastSyncStatusTimestamp, timestamp <= lastSyncStatusTimestamp {
             throw failure(.timestampCollision, retryable: true)
         }
