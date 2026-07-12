@@ -28,6 +28,11 @@
 		A10000000000000000000052 /* KeychainSecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000053 /* KeychainSecretStore.swift */; };
 		A10000000000000000000054 /* LocalServerURLValidator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000055 /* LocalServerURLValidator.swift */; };
 		A10000000000000000000056 /* HMACSigner.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000057 /* HMACSigner.swift */; };
+		A10000000000000000000059 /* HealthServerClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000005A /* HealthServerClient.swift */; };
+		A1000000000000000000005B /* OutboxUploader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000005C /* OutboxUploader.swift */; };
+		A1000000000000000000005D /* MockURLProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000005E /* MockURLProtocol.swift */; };
+		A1000000000000000000005F /* HealthServerClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000060 /* HealthServerClientTests.swift */; };
+		A10000000000000000000061 /* OutboxUploaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000062 /* OutboxUploaderTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -74,6 +79,11 @@
 		A10000000000000000000053 /* KeychainSecretStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainSecretStore.swift; sourceTree = "<group>"; };
 		A10000000000000000000055 /* LocalServerURLValidator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalServerURLValidator.swift; sourceTree = "<group>"; };
 		A10000000000000000000057 /* HMACSigner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HMACSigner.swift; sourceTree = "<group>"; };
+		A1000000000000000000005A /* HealthServerClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthServerClient.swift; sourceTree = "<group>"; };
+		A1000000000000000000005C /* OutboxUploader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutboxUploader.swift; sourceTree = "<group>"; };
+		A1000000000000000000005E /* MockURLProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MockURLProtocol.swift; sourceTree = "<group>"; };
+		A10000000000000000000060 /* HealthServerClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthServerClientTests.swift; sourceTree = "<group>"; };
+		A10000000000000000000062 /* OutboxUploaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutboxUploaderTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -179,6 +189,8 @@
 			children = (
 				A10000000000000000000055 /* LocalServerURLValidator.swift */,
 				A10000000000000000000057 /* HMACSigner.swift */,
+				A1000000000000000000005A /* HealthServerClient.swift */,
+				A1000000000000000000005C /* OutboxUploader.swift */,
 			);
 			path = Sync;
 			sourceTree = "<group>";
@@ -186,6 +198,9 @@
 		A10000000000000000000015 /* HealthBridgeTests */ = {
 			isa = PBXGroup;
 			children = (
+				A1000000000000000000005E /* MockURLProtocol.swift */,
+				A10000000000000000000060 /* HealthServerClientTests.swift */,
+				A10000000000000000000062 /* OutboxUploaderTests.swift */,
 				A10000000000000000000004 /* AppShellTests.swift */,
 				A10000000000000000000036 /* HealthDataCatalogTests.swift */,
 				A10000000000000000000038 /* HealthPayloadMapperTests.swift */,
@@ -368,6 +383,8 @@
 				A10000000000000000000052 /* KeychainSecretStore.swift in Sources */,
 				A10000000000000000000054 /* LocalServerURLValidator.swift in Sources */,
 				A10000000000000000000056 /* HMACSigner.swift in Sources */,
+				A10000000000000000000059 /* HealthServerClient.swift in Sources */,
+				A1000000000000000000005B /* OutboxUploader.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -381,6 +398,9 @@
 				A10000000000000000000041 /* FileOutboxStoreTests.swift in Sources */,
 				A10000000000000000000043 /* HealthStateStoreTests.swift in Sources */,
 				A1000000000000000000004E /* PairingSecurityTests.swift in Sources */,
+				A1000000000000000000005D /* MockURLProtocol.swift in Sources */,
+				A1000000000000000000005F /* HealthServerClientTests.swift in Sources */,
+				A10000000000000000000061 /* OutboxUploaderTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

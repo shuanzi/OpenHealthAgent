@@ -40,10 +40,34 @@ actor FileOutboxStore {
         try Self.makeEncoder().encode(item(id).batch)
     }
 
+    func eligibleItemIDs(now: Date) -> [UUID] {
+        items.values
+            .filter { item in
+                switch item.state {
+                case .pending:
+                    return true
+                case .failed:
+                    guard let retryAt = item.nextRetryAt else {
+                        return false
+                    }
+                    return retryAt <= now
+                case .sent:
+                    return false
+                }
+            }
+            .sorted { lhs, rhs in
+                if lhs.createdAt != rhs.createdAt {
+                    return lhs.createdAt < rhs.createdAt
+                }
+                return lhs.id.uuidString < rhs.id.uuidString
+            }
+            .map(\.id)
+    }
+
     func markFailed(
         _ id: UUID,
         category: OutboxFailureCategory,
-        retryAt: Date
+        retryAt: Date?
     ) throws {
         var item = try item(id)
         guard item.state == .pending else {
