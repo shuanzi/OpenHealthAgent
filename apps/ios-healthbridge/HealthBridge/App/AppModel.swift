@@ -175,7 +175,7 @@ extension AppModel {
             let secretStore = KeychainSecretStore()
             let selectionStore = HealthSelectionStore()
             let healthStore = HealthStoreAdapter()
-            let timestampSource = MonotonicTimestampSource()
+            let statusTimestamps = SyncStatusTimestampCoordinator()
             let selectedCollector = SelectedHealthCollector(
                 selectionStore: selectionStore
             ) { groups, deviceID, now in
@@ -190,10 +190,10 @@ extension AppModel {
             let remotePipeline = RemoteSyncPipeline(
                 outboxStore: outboxStore,
                 secretStore: secretStore,
-                timestampSource: { timestampSource.next() }
+                statusTimestamps: statusTimestamps
             )
             let pairingValidator = CandidatePairingValidator(
-                timestampSource: { timestampSource.next() }
+                statusTimestamps: statusTimestamps
             )
             let existingPairing = pairingStore.load()
             let hasCompletePairing: Bool
@@ -223,14 +223,18 @@ extension AppModel {
                 localPendingCount: { await outboxStore.localPendingCount() }
             )
             let authorizationManager = HealthAuthorizationManager(healthStore: healthStore)
+            let authorizationRequester = PersistedAuthorizationRequester(
+                selectionStore: selectionStore,
+                requester: { groups in
+                    try await authorizationManager.request(groups: groups)
+                }
+            )
             return AppModel(
                 coordinator: coordinator,
                 initialState: initialState,
                 selectedGroups: selectedGroups,
                 authorizationRequest: { groups in
-                    let states = try await authorizationManager.request(groups: groups)
-                    selectionStore.markAuthorizationRequested(groups)
-                    return states
+                    try await authorizationRequester.request(groups: groups)
                 },
                 selectionSave: { try selectionStore.saveSelectedGroups($0) },
                 pairingValidate: { configuration, candidateSecret in
@@ -343,18 +347,23 @@ actor RemoteSyncPipeline {
     private var client: HealthServerClient?
     private var uploader: OutboxUploader?
     private let protocolClasses: [AnyClass]?
-    private let timestampSource: () -> Int
+    private let uploadTimestampSource: () -> Int
+    private let statusTimestamps: SyncStatusTimestampCoordinator
 
     init(
         outboxStore: FileOutboxStore,
         secretStore: SecretStoring,
         protocolClasses: [AnyClass]? = nil,
-        timestampSource: @escaping () -> Int = { Int(Date().timeIntervalSince1970) }
+        uploadTimestampSource: @escaping () -> Int = {
+            Int(Date().timeIntervalSince1970)
+        },
+        statusTimestamps: SyncStatusTimestampCoordinator = SyncStatusTimestampCoordinator()
     ) {
         self.outboxStore = outboxStore
         self.secretStore = secretStore
         self.protocolClasses = protocolClasses
-        self.timestampSource = timestampSource
+        self.uploadTimestampSource = uploadTimestampSource
+        self.statusTimestamps = statusTimestamps
     }
 
     func synchronize(
@@ -366,14 +375,14 @@ actor RemoteSyncPipeline {
                 configuration: nextConfiguration,
                 secretStore: secretStore,
                 protocolClasses: protocolClasses,
-                timestampSource: timestampSource
+                timestampSource: uploadTimestampSource
             )
             configuration = nextConfiguration
             client = nextClient
             uploader = OutboxUploader(
                 store: outboxStore,
                 client: nextClient,
-                timestampSource: timestampSource
+                timestampSource: uploadTimestampSource
             )
         }
         guard let client, let uploader else {
@@ -383,7 +392,10 @@ actor RemoteSyncPipeline {
         if let failure = outcome.firstFailure {
             throw Self.clientError(for: failure)
         }
-        return try await client.fetchSyncStatus()
+        let timestamp = try await statusTimestamps.nextTimestamp(
+            for: nextConfiguration.deviceID
+        )
+        return try await client.fetchSyncStatus(timestamp: timestamp)
     }
 
     private static func clientError(
@@ -426,16 +438,14 @@ private final class CandidateSecretStore: SecretStoring, @unchecked Sendable {
 
 struct CandidatePairingValidator: Sendable {
     let protocolClasses: [AnyClass]?
-    let timestampSource: @Sendable () -> Int
+    let statusTimestamps: SyncStatusTimestampCoordinator
 
     init(
         protocolClasses: [AnyClass]? = nil,
-        timestampSource: @escaping @Sendable () -> Int = {
-            Int(Date().timeIntervalSince1970)
-        }
+        statusTimestamps: SyncStatusTimestampCoordinator = SyncStatusTimestampCoordinator()
     ) {
         self.protocolClasses = protocolClasses
-        self.timestampSource = timestampSource
+        self.statusTimestamps = statusTimestamps
     }
 
     func validate(
@@ -449,30 +459,62 @@ struct CandidatePairingValidator: Sendable {
         let client = HealthServerClient(
             configuration: configuration,
             secretStore: candidateStore,
-            protocolClasses: protocolClasses,
-            timestampSource: timestampSource
+            protocolClasses: protocolClasses
         )
-        return try await client.fetchSyncStatus()
+        let timestamp = try await statusTimestamps.nextTimestamp(
+            for: configuration.deviceID
+        )
+        return try await client.fetchSyncStatus(timestamp: timestamp)
     }
 }
 
-final class MonotonicTimestampSource: @unchecked Sendable {
-    private let lock = NSLock()
-    private var lastTimestamp: Int?
-    private let wallClock: @Sendable () -> Int
+actor SyncStatusTimestampCoordinator {
+    typealias Sleeper = @Sendable () async throws -> Void
 
-    init(wallClock: @escaping @Sendable () -> Int = {
-        Int(Date().timeIntervalSince1970)
-    }) {
+    private let wallClock: @Sendable () -> Int
+    private let sleeper: Sleeper
+    private var lastTimestampByDevice: [String: Int] = [:]
+
+    init(
+        wallClock: @escaping @Sendable () -> Int = {
+            Int(Date().timeIntervalSince1970)
+        },
+        sleeper: @escaping Sleeper = {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+    ) {
         self.wallClock = wallClock
+        self.sleeper = sleeper
     }
 
-    func next() -> Int {
-        lock.lock()
-        defer { lock.unlock() }
-        let now = wallClock()
-        let next = max(now, (lastTimestamp ?? (now - 1)) + 1)
-        lastTimestamp = next
-        return next
+    func nextTimestamp(for deviceID: String) async throws -> Int {
+        while true {
+            try Task.checkCancellation()
+            let now = wallClock()
+            if let lastTimestamp = lastTimestampByDevice[deviceID],
+               now <= lastTimestamp {
+                try await sleeper()
+                continue
+            }
+            lastTimestampByDevice[deviceID] = now
+            return now
+        }
+    }
+}
+
+struct PersistedAuthorizationRequester: Sendable {
+    typealias Requester = @Sendable (
+        Set<HealthDataGroup>
+    ) async throws -> [HealthDataGroup: AuthorizationGroupState]
+
+    let selectionStore: HealthSelectionStore
+    let requester: Requester
+
+    func request(
+        groups: Set<HealthDataGroup>
+    ) async throws -> [HealthDataGroup: AuthorizationGroupState] {
+        _ = try await requester(groups)
+        selectionStore.markAuthorizationRequested(groups)
+        return selectionStore.authorizationStates()
     }
 }
