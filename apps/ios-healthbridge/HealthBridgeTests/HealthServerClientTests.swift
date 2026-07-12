@@ -37,9 +37,9 @@ final class HealthServerClientTests: XCTestCase {
                 body: Self.acceptedBody(batchID: "batch-1")
             )
         }
-        let client = makeClient(timestamp: { timestamp })
+        let client = makeClient()
 
-        try await client.upload(body: body, batchID: "batch-1")
+        try await client.upload(body: body, batchID: "batch-1", timestamp: timestamp)
     }
 
     func testFetchSyncStatusSignsExactPercentEncodedRawQueryAndMirrorsServerFields() async throws {
@@ -102,7 +102,11 @@ final class HealthServerClientTests: XCTestCase {
         }
 
         let error = await captureFailure {
-            try await self.makeClient().upload(body: requestBody, batchID: "batch-1")
+            try await self.makeClient().upload(
+                body: requestBody,
+                batchID: "batch-1",
+                timestamp: 1_720_700_000
+            )
         }
 
         assertFailure(error, category: .contract, retryable: false)
@@ -126,7 +130,8 @@ final class HealthServerClientTests: XCTestCase {
             let error = await captureFailure {
                 try await self.makeClient().upload(
                     body: Data(#"{"source_name":"request-sensitive"}"#.utf8),
-                    batchID: "sensitive-batch"
+                    batchID: "sensitive-batch",
+                    timestamp: 1_720_700_000
                 )
             }
 
@@ -165,7 +170,8 @@ final class HealthServerClientTests: XCTestCase {
             let error = await captureFailure {
                 try await self.makeClient().upload(
                     body: Data(#"{"source_name":"request-sensitive"}"#.utf8),
-                    batchID: "sensitive-batch"
+                    batchID: "sensitive-batch",
+                    timestamp: 1_720_700_000
                 )
             }
 
@@ -182,90 +188,44 @@ final class HealthServerClientTests: XCTestCase {
         }
     }
 
-    func testSameCanonicalAndTimestampCollisionIsRetryableWithoutNetworkReplay() async throws {
+    func testUploadAcceptsPersistedTimestampFromOutboxBoundary() async throws {
         let body = Data(#"{"batch_id":"batch-1"}"#.utf8)
-        var requests: [URLRequest] = []
+        var timestamps: [String] = []
         MockURLProtocol.handler = { request in
-            requests.append(request)
+            timestamps.append(try XCTUnwrap(request.value(forHTTPHeaderField: "X-Timestamp")))
             return Self.response(
                 request,
                 status: 202,
                 body: Self.acceptedBody(batchID: "batch-1")
             )
         }
-        let client = makeClient(timestamp: { 1_720_700_100 })
+        let client = makeClient()
 
-        try await client.upload(body: body, batchID: "batch-1")
-        let error = await captureFailure {
-            try await client.upload(body: body, batchID: "batch-1")
-        }
+        try await client.upload(body: body, batchID: "batch-1", timestamp: 1_720_700_100)
+        try await client.upload(body: body, batchID: "batch-1", timestamp: 1_720_700_101)
 
-        assertFailure(error, category: .timestampCollision, retryable: true)
-        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(timestamps, ["1720700100", "1720700101"])
     }
 
-    func testDifferentCanonicalsReuseFixedClockWithoutTimestampDrift() async throws {
-        var timestamps: [String] = []
-        MockURLProtocol.handler = { request in
-            timestamps.append(request.value(forHTTPHeaderField: "X-Timestamp")!)
-            let body = try XCTUnwrap(MockURLProtocol.body(for: request))
-            let object = try XCTUnwrap(
-                JSONSerialization.jsonObject(with: body) as? [String: String]
-            )
-            let batchID = try XCTUnwrap(object["batch_id"])
-            return Self.response(
-                request,
-                status: 202,
-                body: Self.acceptedBody(batchID: batchID)
-            )
-        }
-        let client = makeClient(timestamp: { 1_720_700_300 })
-
-        for index in 0...300 {
-            let batchID = "batch-\(index)"
-            try await client.upload(
-                body: Data(#"{"batch_id":"\#(batchID)"}"#.utf8),
-                batchID: batchID
-            )
-        }
-
-        XCTAssertEqual(timestamps.count, 301)
-        XCTAssertEqual(Set(timestamps), ["1720700300"])
-    }
-
-    func testClockRollbackIsNotForcedIntoFutureForDifferentCanonical() async throws {
-        let clock = TimestampSequence([1_720_700_500, 1_720_700_100])
-        var timestamps: [String] = []
-        MockURLProtocol.handler = { request in
-            timestamps.append(request.value(forHTTPHeaderField: "X-Timestamp")!)
-            let body = try XCTUnwrap(MockURLProtocol.body(for: request))
-            let object = try XCTUnwrap(
-                JSONSerialization.jsonObject(with: body) as? [String: String]
-            )
-            return Self.response(
-                request,
-                status: 202,
-                body: Self.acceptedBody(batchID: try XCTUnwrap(object["batch_id"]))
-            )
-        }
-        let client = makeClient(timestamp: clock.next)
-
-        try await client.upload(
-            body: Data(#"{"batch_id":"batch-newer"}"#.utf8),
-            batchID: "batch-newer"
+    func testClientInitializerOnlyExposesNarrowProtocolClassHook() {
+        _ = HealthServerClient(
+            configuration: defaultConfiguration,
+            secretStore: StubSecretStore(secret: secret)
         )
-        try await client.upload(
-            body: Data(#"{"batch_id":"batch-rollback"}"#.utf8),
-            batchID: "batch-rollback"
+        _ = HealthServerClient(
+            configuration: defaultConfiguration,
+            secretStore: StubSecretStore(secret: secret),
+            protocolClasses: MockURLProtocol.protocolClasses
         )
-
-        XCTAssertEqual(timestamps, ["1720700500", "1720700100"])
     }
 
-    func testOversized202ContentLengthAndOversized5xxStreamAreBoundedAndSanitized() async throws {
+    func testOversizedResponsesAreBoundedCategorizedAndSanitized() async throws {
         let oversized = Data(repeating: Character("x").asciiValue!, count: 65_537)
         let cases = [
             (202, ClientFailureCategory.contract, false, ["Content-Length": "65537"]),
+            (400, ClientFailureCategory.contract, false, [String: String]()),
+            (401, ClientFailureCategory.pairing, false, ["Content-Length": "65537"]),
+            (409, ClientFailureCategory.conflict, false, [String: String]()),
             (503, ClientFailureCategory.server, true, [String: String]()),
         ]
 
@@ -277,7 +237,8 @@ final class HealthServerClientTests: XCTestCase {
             let error = await captureFailure {
                 try await self.makeClient().upload(
                     body: Data(#"{"batch_id":"bounded-response"}"#.utf8),
-                    batchID: "bounded-response"
+                    batchID: "bounded-response",
+                    timestamp: 1_720_700_000
                 )
             }
 
@@ -286,9 +247,84 @@ final class HealthServerClientTests: XCTestCase {
         }
     }
 
+    func testTransportCancellationBeforeTaskResumeDoesNotStartRequestAndCleansPending() async throws {
+        let requests = LockedCounter()
+        MockURLProtocol.handler = { request in
+            requests.increment()
+            return Self.response(request, status: 200, body: Data())
+        }
+        let transport = BoundedURLSessionTransport(
+            protocolClasses: MockURLProtocol.protocolClasses,
+            maximumResponseBytes: 64 * 1_024
+        )
+        let request = URLRequest(url: URL(string: "https://health-mac.local/cancel-before")!)
+
+        let task = Task {
+            try await transport.send(request)
+        }
+        task.cancel()
+
+        await assertCancelled(task)
+        await assertTransportBecomesIdle(transport)
+        XCTAssertEqual(requests.value, 0)
+    }
+
+    func testTransportInFlightCancellationCancelsTaskAndCleansPending() async throws {
+        let requestStarted = expectation(description: "request started")
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        MockURLProtocol.handler = { request in
+            requestStarted.fulfill()
+            _ = release.wait(timeout: .now() + 5)
+            return Self.response(request, status: 200, body: Data())
+        }
+        let transport = BoundedURLSessionTransport(
+            protocolClasses: MockURLProtocol.protocolClasses,
+            maximumResponseBytes: 64 * 1_024
+        )
+        let request = URLRequest(url: URL(string: "https://health-mac.local/cancel-in-flight")!)
+        let task = Task {
+            try await transport.send(request)
+        }
+        await fulfillment(of: [requestStarted], timeout: 2)
+
+        task.cancel()
+        release.signal()
+
+        await assertCancelled(task)
+        await assertTransportBecomesIdle(transport)
+    }
+
+    func testTransportCancelCompleteRaceResumesExactlyOnceAndCleansPending() async throws {
+        MockURLProtocol.handler = { request in
+            Self.response(request, status: 200, body: Data("ok".utf8))
+        }
+        let transport = BoundedURLSessionTransport(
+            protocolClasses: MockURLProtocol.protocolClasses,
+            maximumResponseBytes: 64 * 1_024
+        )
+
+        for index in 0..<32 {
+            let request = URLRequest(
+                url: URL(string: "https://health-mac.local/cancel-race-\(index)")!
+            )
+            let task = Task {
+                try await transport.send(request)
+            }
+            task.cancel()
+            switch await task.result {
+            case .success(let response):
+                XCTAssertEqual(response.data, Data("ok".utf8))
+            case .failure(let error):
+                XCTAssertTrue(Self.isCancellation(error), "Unexpected error: \(error)")
+            }
+        }
+
+        await assertTransportBecomesIdle(transport)
+    }
+
     private func makeClient(
         configuration: PairingConfiguration? = nil,
-        sessionConfiguration: URLSessionConfiguration? = nil,
         timestamp: @escaping () -> Int = { 1_720_700_000 }
     ) -> HealthServerClient {
         HealthServerClient(
@@ -297,7 +333,7 @@ final class HealthServerClientTests: XCTestCase {
                 deviceID: "iphone-1"
             ),
             secretStore: StubSecretStore(secret: secret),
-            sessionConfiguration: sessionConfiguration ?? MockURLProtocol.makeConfiguration(),
+            protocolClasses: MockURLProtocol.protocolClasses,
             timestampSource: timestamp
         )
     }
@@ -337,16 +373,17 @@ final class HealthServerClientTests: XCTestCase {
             serverURL: URL(string: "http://127.0.0.1:\(originPort)")!,
             deviceID: "iphone-1"
         )
-        let transportConfiguration = URLSessionConfiguration.ephemeral
-        transportConfiguration.timeoutIntervalForRequest = 2
-        transportConfiguration.timeoutIntervalForResource = 2
-        let client = makeClient(
+        let client = HealthServerClient(
             configuration: pairing,
-            sessionConfiguration: transportConfiguration
+            secretStore: StubSecretStore(secret: secret)
         )
 
         let error = await captureFailure {
-            try await client.upload(body: body, batchID: "batch-redirect")
+            try await client.upload(
+                body: body,
+                batchID: "batch-redirect",
+                timestamp: 1_720_700_000
+            )
         }
 
         assertFailure(error, category: .contract, retryable: false)
@@ -394,6 +431,39 @@ final class HealthServerClientTests: XCTestCase {
         XCTAssertFalse(description.lowercased().contains("signature"), file: file, line: line)
     }
 
+    private func assertCancelled(
+        _ task: Task<BoundedTransportResponse, Error>,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
+        switch await task.result {
+        case .success:
+            XCTFail("Expected cancellation", file: file, line: line)
+        case .failure(let error):
+            XCTAssertTrue(
+                Self.isCancellation(error),
+                "Unexpected error: \(error)",
+                file: file,
+                line: line
+            )
+        }
+    }
+
+    private func assertTransportBecomesIdle(
+        _ transport: BoundedURLSessionTransport,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
+        for _ in 0..<100 where transport.pendingRequestCount != 0 {
+            await Task.yield()
+        }
+        XCTAssertEqual(transport.pendingRequestCount, 0, file: file, line: line)
+    }
+
+    private static func isCancellation(_ error: Error) -> Bool {
+        error is CancellationError || (error as? URLError)?.code == .cancelled
+    }
+
     private static func response(
         _ request: URLRequest,
         status: Int,
@@ -416,19 +486,29 @@ final class HealthServerClientTests: XCTestCase {
             #"{"status":"accepted","batch_id":"\#(batchID)","affected_dates":["2026-07-12"],"server_time":"2026-07-12T00:10:01+00:00"}"#.utf8
         )
     }
+
+    private var defaultConfiguration: PairingConfiguration {
+        PairingConfiguration(
+            serverURL: URL(string: "https://health-mac.local:8443")!,
+            deviceID: "iphone-1"
+        )
+    }
 }
 
-private final class TimestampSequence {
-    private let values: [Int]
-    private var index = 0
+private final class LockedCounter {
+    private let lock = NSLock()
+    private var count = 0
 
-    init(_ values: [Int]) {
-        self.values = values
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
     }
 
-    func next() -> Int {
-        defer { index += 1 }
-        return values[min(index, values.count - 1)]
+    func increment() {
+        lock.lock()
+        count += 1
+        lock.unlock()
     }
 }
 

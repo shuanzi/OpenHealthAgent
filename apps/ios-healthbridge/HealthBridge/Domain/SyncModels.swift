@@ -59,6 +59,13 @@ enum OutboxStoreError: Error, Equatable {
     case itemNotFound(UUID)
     case invalidTransition(from: OutboxState, to: OutboxState)
     case retryNotReady(Date)
+    case timestampOutsideAllowedWindow(now: Int, lastAttempt: Int)
+}
+
+struct PreparedOutboxUpload: Equatable, Sendable {
+    let body: Data
+    let batchID: String
+    let timestamp: Int
 }
 
 struct OutboxItem: Codable, Equatable {
@@ -67,6 +74,7 @@ struct OutboxItem: Codable, Equatable {
     var state: OutboxState
     let createdAt: Date
     var attemptCount: Int
+    var lastAttemptTimestamp: Int? = nil
     var nextRetryAt: Date?
     var failureCategory: OutboxFailureCategory?
     var sentAt: Date?
