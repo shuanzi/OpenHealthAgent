@@ -109,6 +109,7 @@ export function registerOpenClawHealthPlugin(
   const reportBindings = new Map();
   const validatedReports = new Map();
   const safetyResponses = new Map();
+  const completedOutputs = new Map();
   const bindingKey = (sessionKey, requestId) => `${sessionKey}\u0000${requestId}`;
   const outputKey = (sessionKey, runId) => `${sessionKey}\u0000${runId}`;
   const pruneExpired = (map) => {
@@ -259,15 +260,20 @@ export function registerOpenClawHealthPlugin(
         return { cancel: true };
       }
       const key = outputKey(sessionKey, runId);
+      pruneExpired(completedOutputs);
+      if (completedOutputs.has(key)) return { cancel: true };
       pruneExpired(safetyResponses);
       pruneExpired(validatedReports);
       const safety = safetyResponses.get(key);
-      if (safety) {
+      const promptOnlySafety =
+        event.kind === "final" && event?.payload?.text === SAFETY_GUIDANCE;
+      if (safety || promptOnlySafety) {
         safetyResponses.delete(key);
         validatedReports.delete(key);
+        rememberBounded(completedOutputs, key, {});
         try {
           const audit = await auditOutput({
-            request_id: safety.requestId,
+            request_id: safety?.requestId || crypto.randomUUID(),
             agent_id: HEALTH_AGENT_ID,
             tool_name: OUTPUT_AUDIT_TOOL,
             query_scope: {},
@@ -288,6 +294,7 @@ export function registerOpenClawHealthPlugin(
       const validated = validatedReports.get(key);
       if (!validated) return { cancel: true };
       validatedReports.delete(key);
+      rememberBounded(completedOutputs, key, {});
       const artifact = validated.artifact;
       try {
         const audit = await auditOutput({
@@ -324,6 +331,9 @@ export function registerOpenClawHealthPlugin(
     }
     for (const key of safetyResponses.keys()) {
       if (key.startsWith(prefix)) safetyResponses.delete(key);
+    }
+    for (const key of completedOutputs.keys()) {
+      if (key.startsWith(prefix)) completedOutputs.delete(key);
     }
   });
 }

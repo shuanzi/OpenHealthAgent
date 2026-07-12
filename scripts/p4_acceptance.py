@@ -347,6 +347,10 @@ def test_p4_acceptance(root: Path) -> None:
     )
     require(package_result.get("optional_tool_count") == 4, "optional tool registration drift")
     require(package_result.get("forbidden_blocked") is True, "runtime hook did not block")
+    require(
+        package_result.get("prompt_only_safety_published") is True,
+        "prompt-only fixed safety guidance was not published",
+    )
     report = package_result["report"]
     ack = package_result["ack"]
     post_package_audits(client, package_result["audits"])
@@ -357,7 +361,9 @@ def test_p4_acceptance(root: Path) -> None:
     require(
         report["explanation"]
         == "个人 baseline 数据不足，因此暂不进行当前值对比；"
-        "这是一份基于可用聚合数据的非诊断性低置信度说明。",
+        "这是一份基于可用聚合数据的非诊断性低置信度说明。 "
+        "低置信度原因：个人 baseline 数据不足；部分健康数据授权未完成；"
+        "覆盖期缺失 6 天；missing hrv_ms；missing days in period。",
         "insufficient personal baseline copy drift",
     )
     require(report["confidence"] == "low", "insufficient baseline confidence drift")
