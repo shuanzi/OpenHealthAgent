@@ -25,14 +25,10 @@ struct HealthBridgeApp: App {
             RootView(model: model)
                 .onAppear {
                     model.startNetworkMonitoring()
-                    guard ProcessInfo.processInfo.arguments.contains("--ui-test-state") == false else {
-                        return
-                    }
-                    Task { await model.syncOnForeground() }
                 }
                 .onDisappear { model.stopNetworkMonitoring() }
         }
-        .onChange(of: scenePhase) { _, newPhase in
+        .onChange(of: scenePhase, initial: true) { _, newPhase in
             guard newPhase == .active,
                   ProcessInfo.processInfo.arguments.contains("--ui-test-state") == false else {
                 return

@@ -6,7 +6,7 @@ enum OutboxState: String, Codable, Equatable {
     case sent
 }
 
-enum OutboxFailureCategory: String, Codable, Equatable {
+enum OutboxFailureCategory: String, Codable, Equatable, Sendable {
     case network
     case timeout
     case server
