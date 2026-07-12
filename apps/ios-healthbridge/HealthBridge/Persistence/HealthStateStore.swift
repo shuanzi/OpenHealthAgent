@@ -8,12 +8,16 @@ actor HealthStateStore {
     }
 
     private let file: URL
-    private let protectedFileStore = ProtectedFileStore()
+    private let protectedFileStore: ProtectedFileStore
     private var state: PersistedState
 
-    init(root: URL) throws {
+    init(
+        root: URL,
+        protectedFileStore: ProtectedFileStore = ProtectedFileStore()
+    ) throws {
         try ProtectedFileStore.ensureDirectory(root)
         file = root.appendingPathComponent("health-state.json")
+        self.protectedFileStore = protectedFileStore
         if FileManager.default.fileExists(atPath: file.path) {
             state = try JSONDecoder().decode(
                 PersistedState.self,
@@ -27,7 +31,8 @@ actor HealthStateStore {
     func commit(
         typeIdentifier: String,
         anchor: HKQueryAnchor?,
-        snapshots: [HealthObjectSnapshot]
+        snapshots: [HealthObjectSnapshot],
+        removedUUIDs: Set<UUID> = []
     ) throws {
         var next = state
         if let anchor {
@@ -40,6 +45,9 @@ actor HealthStateStore {
         }
         for snapshot in snapshots {
             next.snapshots[snapshot.uuid.uuidString] = snapshot
+        }
+        for uuid in removedUUIDs {
+            next.snapshots.removeValue(forKey: uuid.uuidString)
         }
 
         let encoder = JSONEncoder()

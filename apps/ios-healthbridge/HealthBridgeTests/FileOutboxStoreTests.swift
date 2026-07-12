@@ -1,3 +1,4 @@
+import HealthKit
 import XCTest
 @testable import HealthBridge
 
@@ -84,7 +85,7 @@ final class FileOutboxStoreTests: XCTestCase {
         XCTAssertTrue(sent.batch.workouts.isEmpty)
         XCTAssertTrue(sent.batch.sleepSegments.isEmpty)
 
-        let file = root.appendingPathComponent("\(id.uuidString).json")
+        let file = outboxFile(root: root, id: id)
         let persisted = try String(contentsOf: file, encoding: .utf8)
         XCTAssertFalse(persisted.contains(batch.samples[0].externalUUID))
         XCTAssertFalse(persisted.contains("sensitive-source"))
@@ -109,44 +110,111 @@ final class FileOutboxStoreTests: XCTestCase {
         XCTAssertEqual(reloadedItem.createdAt, createdAt)
     }
 
+    func testReloadDoesNotDecodeHealthStateFileWhenStoresShareRoot() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let outbox = try FileOutboxStore(root: root)
+        let id = try await outbox.enqueue(makeBatch())
+        let state = try HealthStateStore(root: root)
+        try await state.commit(
+            typeIdentifier: HKQuantityTypeIdentifier.stepCount.rawValue,
+            anchor: HKQueryAnchor(fromValue: 1),
+            snapshots: []
+        )
+
+        let reloaded = try FileOutboxStore(root: root)
+        let reloadedItem = try await reloaded.item(id)
+
+        XCTAssertEqual(reloadedItem.batch.batchID, "batch-1")
+    }
+
     func testOutboxFileIsExcludedFromBackup() async throws {
         let root = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let store = try FileOutboxStore(root: root)
         let id = try await store.enqueue(makeBatch())
-        let file = root.appendingPathComponent("\(id.uuidString).json")
+        let file = outboxFile(root: root, id: id)
 
         let values = try file.resourceValues(forKeys: [.isExcludedFromBackupKey])
         XCTAssertEqual(values.isExcludedFromBackup, true)
     }
 
-    func testProtectedWriteCompletesBeforeRequestingCompleteProtection() throws {
+    func testProtectedWriteStagesAndSecuresBeforePublishing() throws {
         let root = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("protected.json")
         let data = Data("stable-body".utf8)
-        let applier = RecordingProtectionApplier(expectedData: data)
-        let store = ProtectedFileStore(protectionApplier: applier)
+        let applier = RecordingSecurityApplier(destination: file, expectedData: data)
+        let store = ProtectedFileStore(securityApplier: applier)
 
         try store.write(data, to: file)
 
-        XCTAssertEqual(applier.protections, [.complete])
-        XCTAssertEqual(applier.files, [file])
+        XCTAssertEqual(applier.steps, [.protection, .backup])
         XCTAssertEqual(try Data(contentsOf: file), data)
         let values = try file.resourceValues(forKeys: [.isExcludedFromBackupKey])
         XCTAssertEqual(values.isExcludedFromBackup, true)
     }
 
-    func testProtectedWritePropagatesProtectionFailure() throws {
+    func testProtectionFailureLeavesNoPublishedOrStagedPayload() throws {
         let root = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("protected.json")
-        let store = ProtectedFileStore(protectionApplier: ThrowingProtectionApplier())
+        let store = ProtectedFileStore(
+            securityApplier: FailingSecurityApplier(failure: .protection)
+        )
 
         XCTAssertThrowsError(try store.write(Data("body".utf8), to: file)) { error in
-            XCTAssertEqual(error as? ProtectionTestError, .failed)
+            XCTAssertEqual(error as? FileSecurityTestError, .protection)
         }
-        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
+    }
+
+    func testBackupExclusionFailurePreservesExistingDestinationAndCleansStage() throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let file = root.appendingPathComponent("protected.json")
+        let original = Data("original".utf8)
+        try original.write(to: file)
+        let store = ProtectedFileStore(
+            securityApplier: FailingSecurityApplier(failure: .backup)
+        )
+
+        XCTAssertThrowsError(try store.write(Data("body".utf8), to: file)) { error in
+            XCTAssertEqual(error as? FileSecurityTestError, .backup)
+        }
+        XCTAssertEqual(try Data(contentsOf: file), original)
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: root.path),
+            [file.lastPathComponent]
+        )
+    }
+
+    func testReplacementFailurePreservesExistingDestinationAndCleansStage() throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let file = root.appendingPathComponent("protected.json")
+        let original = Data("original".utf8)
+        try original.write(to: file)
+        let store = ProtectedFileStore(
+            securityApplier: RecordingSecurityApplier(
+                destination: file,
+                expectedData: Data("replacement".utf8),
+                expectsExistingDestination: true
+            ),
+            publisher: ThrowingFilePublisher()
+        )
+
+        XCTAssertThrowsError(try store.write(Data("replacement".utf8), to: file)) { error in
+            XCTAssertEqual(error as? FileSecurityTestError, .publish)
+        }
+        XCTAssertEqual(try Data(contentsOf: file), original)
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: root.path),
+            [file.lastPathComponent]
+        )
     }
 
     private func makeBatch() -> IngestBatch {
@@ -179,30 +247,82 @@ final class FileOutboxStoreTests: XCTestCase {
         FileManager.default.temporaryDirectory
             .appendingPathComponent("FileOutboxStoreTests-\(UUID().uuidString)", isDirectory: true)
     }
+
+    private func outboxFile(root: URL, id: UUID) -> URL {
+        root.appendingPathComponent("outbox", isDirectory: true)
+            .appendingPathComponent("\(id.uuidString).json")
+    }
 }
 
-private final class RecordingProtectionApplier: FileProtectionApplying {
+private enum FileSecurityStep: Equatable {
+    case protection
+    case backup
+}
+
+private final class RecordingSecurityApplier: FileSecurityApplying {
+    private let destination: URL
     private let expectedData: Data
-    private(set) var protections: [FileProtectionType] = []
-    private(set) var files: [URL] = []
+    private let expectsExistingDestination: Bool
+    private(set) var steps: [FileSecurityStep] = []
 
-    init(expectedData: Data) {
+    init(
+        destination: URL,
+        expectedData: Data,
+        expectsExistingDestination: Bool = false
+    ) {
+        self.destination = destination
         self.expectedData = expectedData
+        self.expectsExistingDestination = expectsExistingDestination
     }
 
-    func apply(_ protection: FileProtectionType, to file: URL) throws {
+    func applyCompleteProtection(to file: URL) throws {
+        try verifyStage(file)
+        steps.append(.protection)
+    }
+
+    func excludeFromBackup(_ file: URL) throws {
+        try verifyStage(file)
+        steps.append(.backup)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var mutableFile = file
+        try mutableFile.setResourceValues(values)
+    }
+
+    private func verifyStage(_ file: URL) throws {
+        XCTAssertNotEqual(file, destination)
         XCTAssertEqual(try Data(contentsOf: file), expectedData)
-        protections.append(protection)
-        files.append(file)
+        XCTAssertEqual(
+            FileManager.default.fileExists(atPath: destination.path),
+            expectsExistingDestination
+        )
     }
 }
 
-private enum ProtectionTestError: Error {
-    case failed
+private enum FileSecurityTestError: Error {
+    case protection
+    case backup
+    case publish
 }
 
-private struct ThrowingProtectionApplier: FileProtectionApplying {
-    func apply(_ protection: FileProtectionType, to file: URL) throws {
-        throw ProtectionTestError.failed
+private struct FailingSecurityApplier: FileSecurityApplying {
+    let failure: FileSecurityTestError
+
+    func applyCompleteProtection(to file: URL) throws {
+        if failure == .protection {
+            throw failure
+        }
+    }
+
+    func excludeFromBackup(_ file: URL) throws {
+        if failure == .backup {
+            throw failure
+        }
+    }
+}
+
+private struct ThrowingFilePublisher: FilePublishing {
+    func publish(_ stagedFile: URL, to destination: URL) throws {
+        throw FileSecurityTestError.publish
     }
 }

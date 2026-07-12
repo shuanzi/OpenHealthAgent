@@ -53,6 +53,83 @@ final class HealthStateStoreTests: XCTestCase {
         XCTAssertNil(reloadedUnknown)
     }
 
+    func testCommitRemovesKnownSnapshotAndPersistsRemoval() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let knownUUID = UUID(uuidString: "00000000-0000-0000-0000-000000000003")!
+        let snapshot = makeSnapshot(uuid: knownUUID)
+        let store = try HealthStateStore(root: root)
+        try await store.commit(
+            typeIdentifier: snapshot.typeIdentifier,
+            anchor: HKQueryAnchor(fromValue: 1),
+            snapshots: [snapshot]
+        )
+
+        try await store.commit(
+            typeIdentifier: snapshot.typeIdentifier,
+            anchor: HKQueryAnchor(fromValue: 2),
+            snapshots: [],
+            removedUUIDs: [knownUUID]
+        )
+
+        let removed = try await store.snapshot(for: knownUUID)
+        XCTAssertNil(removed)
+        let reloaded = try HealthStateStore(root: root)
+        let reloadedRemoved = try await reloaded.snapshot(for: knownUUID)
+        XCTAssertNil(reloadedRemoved)
+    }
+
+    func testCommitWriteFailureDoesNotAdvanceAnchorOrSnapshotIndex() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = makeSnapshot(
+            uuid: UUID(uuidString: "00000000-0000-0000-0000-000000000004")!
+        )
+        let added = makeSnapshot(
+            uuid: UUID(uuidString: "00000000-0000-0000-0000-000000000005")!
+        )
+        let firstAnchor = HKQueryAnchor(fromValue: 1)
+        let secondAnchor = HKQueryAnchor(fromValue: 2)
+        let security = SwitchableFileSecurityApplier()
+        let store = try HealthStateStore(
+            root: root,
+            protectedFileStore: ProtectedFileStore(securityApplier: security)
+        )
+        try await store.commit(
+            typeIdentifier: original.typeIdentifier,
+            anchor: firstAnchor,
+            snapshots: [original]
+        )
+        security.shouldFail = true
+
+        do {
+            try await store.commit(
+                typeIdentifier: original.typeIdentifier,
+                anchor: secondAnchor,
+                snapshots: [added],
+                removedUUIDs: [original.uuid]
+            )
+            XCTFail("Expected protected state write to fail")
+        } catch {
+            XCTAssertEqual(error as? StateSecurityTestError, .failed)
+        }
+
+        let inMemoryAnchor = try await store.anchor(for: original.typeIdentifier)
+        let inMemoryOriginal = try await store.snapshot(for: original.uuid)
+        let inMemoryAdded = try await store.snapshot(for: added.uuid)
+        XCTAssertEqual(inMemoryAnchor, firstAnchor)
+        XCTAssertEqual(inMemoryOriginal, original)
+        XCTAssertNil(inMemoryAdded)
+
+        let reloaded = try HealthStateStore(root: root)
+        let persistedAnchor = try await reloaded.anchor(for: original.typeIdentifier)
+        let persistedOriginal = try await reloaded.snapshot(for: original.uuid)
+        let persistedAdded = try await reloaded.snapshot(for: added.uuid)
+        XCTAssertEqual(persistedAnchor, firstAnchor)
+        XCTAssertEqual(persistedOriginal, original)
+        XCTAssertNil(persistedAdded)
+    }
+
     func testStateFileIsExcludedFromBackup() async throws {
         let root = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -93,5 +170,26 @@ final class HealthStateStoreTests: XCTestCase {
     private func temporaryDirectory() -> URL {
         FileManager.default.temporaryDirectory
             .appendingPathComponent("HealthStateStoreTests-\(UUID().uuidString)", isDirectory: true)
+    }
+}
+
+private enum StateSecurityTestError: Error {
+    case failed
+}
+
+private final class SwitchableFileSecurityApplier: FileSecurityApplying {
+    var shouldFail = false
+
+    func applyCompleteProtection(to file: URL) throws {
+        if shouldFail {
+            throw StateSecurityTestError.failed
+        }
+    }
+
+    func excludeFromBackup(_ file: URL) throws {
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var mutableFile = file
+        try mutableFile.setResourceValues(values)
     }
 }
