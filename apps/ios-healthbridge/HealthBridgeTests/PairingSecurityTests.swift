@@ -25,6 +25,31 @@ final class PairingSecurityTests: XCTestCase {
         XCTAssertNil(try fixture.secretStore.load(for: "new-device"))
     }
 
+    func testDeviceChangeIsRejectedWhileRealOutboxHasFailedBatch() async throws {
+        let fixture = try await makeCommitterFixture(
+            deviceID: "old-device",
+            pending: true,
+            failed: true
+        )
+        defer { fixture.cleanup() }
+
+        do {
+            try await fixture.committer.commit(
+                PairingConfiguration(
+                    serverURL: URL(string: "http://192.168.1.21:8000")!,
+                    deviceID: "new-device"
+                ),
+                secret: Data("new-secret".utf8)
+            )
+            XCTFail("Expected failed outbox to block device change")
+        } catch {
+            XCTAssertEqual(error as? SecurePairingCommitError, .pendingOutboxForPreviousDevice)
+        }
+        XCTAssertEqual(fixture.pairingStore.load()?.deviceID, "old-device")
+        XCTAssertEqual(try fixture.secretStore.load(for: "old-device"), Data("old-secret".utf8))
+        XCTAssertNil(try fixture.secretStore.load(for: "new-device"))
+    }
+
     func testSameDeviceServerAndSecretUpdateIsAllowedWithPendingOutbox() async throws {
         let fixture = try await makeCommitterFixture(deviceID: "old-device", pending: true)
         defer { fixture.cleanup() }
@@ -353,7 +378,8 @@ final class PairingSecurityTests: XCTestCase {
 
     private func makeCommitterFixture(
         deviceID: String,
-        pending: Bool
+        pending: Bool,
+        failed: Bool = false
     ) async throws -> PairingCommitterFixture {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("PairingCommitterTests-\(UUID().uuidString)", isDirectory: true)
@@ -370,7 +396,7 @@ final class PairingSecurityTests: XCTestCase {
         try secretStore.save(Data("old-secret".utf8), for: deviceID)
         let outbox = try FileOutboxStore(root: root)
         if pending {
-            _ = try await outbox.enqueue(
+            let id = try await outbox.enqueue(
                 IngestBatch(
                     deviceID: deviceID,
                     batchID: "pending-batch",
@@ -381,6 +407,9 @@ final class PairingSecurityTests: XCTestCase {
                     sleepSegments: []
                 )
             )
+            if failed {
+                try await outbox.markFailed(id, category: .network, retryAt: Date())
+            }
         }
         return PairingCommitterFixture(
             root: root,

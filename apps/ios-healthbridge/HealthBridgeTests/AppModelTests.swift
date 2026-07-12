@@ -185,6 +185,38 @@ final class AppModelTests: XCTestCase {
     }
 
     @MainActor
+    func testAddingUnrequestedSelectedGroupBlocksPairingAndForegroundCollectionUntilAllAreRequested() async {
+        let recorder = AppModelRecorder()
+        let model = makeModel(
+            selectedGroups: [.sleep],
+            recorder: recorder,
+            initialState: SyncViewState(
+                authorizationStates: [
+                    .sleep: .requested,
+                    .heart: .notRequested,
+                ]
+            )
+        )
+        model.setGroup(.heart, selected: true)
+
+        await model.savePairing(
+            serverURL: "http://192.168.1.20:8000",
+            deviceID: "iphone-1",
+            secret: "candidate-secret"
+        )
+        await model.syncOnForeground()
+
+        XCTAssertFalse(model.isOnboardingComplete)
+        XCTAssertEqual(recorder.snapshot().collectCount, 0)
+
+        await model.requestAuthorization()
+
+        XCTAssertTrue(model.isOnboardingComplete)
+        XCTAssertEqual(recorder.snapshot().authorizationRequests, [[.sleep, .heart]])
+        XCTAssertEqual(recorder.snapshot().collectCount, 1)
+    }
+
+    @MainActor
     func testPairingUpdateIsRejectedWhileSyncIsInProgress() async {
         let recorder = AppModelRecorder()
         let gate = AppModelCollectionGate()

@@ -14,7 +14,7 @@
 
 | P5 验收条件 | 状态 | 可执行证据 |
 | --- | --- | --- |
-| 用户可按组授权核心 HealthKit 数据 | 自动化通过 | `HealthAuthorizationManagerTests.testRequestsOnlySelectedCoreReadTypesThroughReadOnlyAPI`、AppModel 覆盖先配对/先授权两种顺序、UI smoke `testPairedWithoutAuthorizationRemainsOnAuthorizationOnboarding` |
+| 用户可按组授权核心 HealthKit 数据 | 自动化通过 | `HealthAuthorizationManagerTests.testRequestsOnlySelectedCoreReadTypesThroughReadOnlyAPI`、AppModel 覆盖先配对/先授权及新增未请求组、UI smoke 覆盖未授权与部分组已请求 |
 | App 不请求暂缓敏感数据的默认权限 | 自动化通过 | `HealthDataCatalogTests.testReadTypesExcludeAllDeferredHealthDataFamilies`；`scripts/p5_acceptance.py` 拒绝 deferred declarations |
 | App 不写 HealthKit | 自动化通过 | production adapter 的 HealthKit call 固定使用 `toShare: []`；`scripts/p5_acceptance.py` 拒绝 update usage、直接/别名 mutation 和任何非空 share call |
 | 断网时数据进入 Outbox | 自动化通过；真实设备待验 | reader 测试证明先 enqueue 后提交 anchor；`OutboxUploaderTests.testRetryableFailuresUseCappedExponentialScheduleAndCategories` 证明网络失败保留可重试 item |

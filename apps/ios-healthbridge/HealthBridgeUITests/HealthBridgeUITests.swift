@@ -36,6 +36,15 @@ final class HealthBridgeUITests: XCTestCase {
         XCTAssertFalse(element("sync-status-title", in: app).exists)
     }
 
+    func testPairedWithOnlySomeSelectedGroupsRequestedRemainsOnAuthorizationOnboarding() {
+        let app = launch(state: "paired-partial-authorization")
+
+        XCTAssertTrue(app.staticTexts["onboarding-title"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["paired-awaiting-authorization"].exists)
+        XCTAssertTrue(app.buttons["request-health-authorization"].exists)
+        XCTAssertFalse(element("sync-status-title", in: app).exists)
+    }
+
     func testStatusShowsDistinctQueuesAndSyncControls() {
         let app = launch(state: "status")
 
