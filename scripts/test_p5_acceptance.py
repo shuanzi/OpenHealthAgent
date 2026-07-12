@@ -381,6 +381,43 @@ def test_verify_deliverables_requires_protected_file_store(tmp_path: Path):
     assert "missing required deliverable: HealthBridge/Persistence/ProtectedFileStore.swift" in findings
 
 
+def test_verify_deliverables_rejects_test_directory_swift_in_production_sources(tmp_path: Path):
+    write(tmp_path, "HealthBridgeTests/Forbidden.swift", "HKHealthStore().save(sample)")
+    write(
+        tmp_path,
+        "HealthBridge.xcodeproj/project.pbxproj",
+        """
+        PROD_TARGET /* HealthBridge */ = {
+            isa = PBXNativeTarget;
+            buildPhases = ( PROD_SOURCES /* Sources */, );
+            name = HealthBridge;
+            productType = "com.apple.product-type.application";
+        };
+        TEST_FILE /* Forbidden.swift */ = {
+            isa = PBXFileReference;
+            path = HealthBridgeTests/Forbidden.swift;
+            sourceTree = "<group>";
+        };
+        TEST_BUILD /* Forbidden.swift in Sources */ = {
+            isa = PBXBuildFile;
+            fileRef = TEST_FILE /* Forbidden.swift */;
+        };
+        PROD_SOURCES /* Sources */ = {
+            isa = PBXSourcesBuildPhase;
+            files = ( TEST_BUILD /* Forbidden.swift in Sources */, );
+        };
+        """,
+    )
+
+    findings = verify_deliverables(tmp_path)
+
+    assert any(
+        "test-directory Swift belongs to production HealthBridge target" in finding
+        and "Forbidden.swift" in finding
+        for finding in findings
+    )
+
+
 def write_info_plist(root: Path, values: dict) -> None:
     path = root / "HealthBridge/Info.plist"
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -52,3 +52,57 @@ final class PairingStore: PairingStoring {
         userDefaults.removeObject(forKey: Key.deviceID)
     }
 }
+
+enum SecurePairingCommitError: Error, Equatable {
+    case pendingOutboxForPreviousDevice
+}
+
+struct SecurePairingCommitter: @unchecked Sendable {
+    typealias PendingCounter = @Sendable () async -> Int
+
+    let pairingStore: PairingStoring
+    let secretStore: SecretStoring
+    let pendingCount: PendingCounter
+
+    func commit(
+        _ configuration: PairingConfiguration,
+        secret: Data
+    ) async throws {
+        let previousConfiguration = pairingStore.load()
+        let changesDevice = previousConfiguration?.deviceID != configuration.deviceID
+        if changesDevice, await pendingCount() > 0 {
+            throw SecurePairingCommitError.pendingOutboxForPreviousDevice
+        }
+
+        let previousCandidateSecret = try secretStore.load(for: configuration.deviceID)
+        let previousDeviceSecret: Data?
+        if let previousConfiguration, changesDevice {
+            previousDeviceSecret = try secretStore.load(for: previousConfiguration.deviceID)
+        } else {
+            previousDeviceSecret = nil
+        }
+
+        do {
+            try secretStore.save(secret, for: configuration.deviceID)
+            try pairingStore.save(configuration)
+            if let previousConfiguration, changesDevice {
+                try secretStore.delete(for: previousConfiguration.deviceID)
+            }
+        } catch {
+            if let previousConfiguration {
+                try? pairingStore.save(previousConfiguration)
+            } else {
+                pairingStore.clear()
+            }
+            if let previousCandidateSecret {
+                try? secretStore.save(previousCandidateSecret, for: configuration.deviceID)
+            } else {
+                try? secretStore.delete(for: configuration.deviceID)
+            }
+            if let previousConfiguration, let previousDeviceSecret, changesDevice {
+                try? secretStore.save(previousDeviceSecret, for: previousConfiguration.deviceID)
+            }
+            throw error
+        }
+    }
+}

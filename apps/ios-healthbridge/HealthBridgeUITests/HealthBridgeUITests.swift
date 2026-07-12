@@ -27,6 +27,15 @@ final class HealthBridgeUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["device-secret"].exists)
     }
 
+    func testPairedWithoutAuthorizationRemainsOnAuthorizationOnboarding() {
+        let app = launch(state: "paired-unrequested")
+
+        XCTAssertTrue(app.staticTexts["onboarding-title"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["paired-awaiting-authorization"].exists)
+        XCTAssertTrue(app.buttons["request-health-authorization"].exists)
+        XCTAssertFalse(element("sync-status-title", in: app).exists)
+    }
+
     func testStatusShowsDistinctQueuesAndSyncControls() {
         let app = launch(state: "status")
 
@@ -51,6 +60,17 @@ final class HealthBridgeUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["sync-error-text"].label, "无法连接本地 Server，请检查同一网络")
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "device-secret")).firstMatch.exists)
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "X-Signature")).firstMatch.exists)
+    }
+
+    func testProductionUnavailableStateShowsSanitizedStorageFailureAndNoActions() {
+        let app = launch(state: "unavailable")
+
+        let message = app.staticTexts["production-unavailable-message"]
+        XCTAssertTrue(message.waitForExistence(timeout: 5))
+        XCTAssertTrue(message.label.contains("无法打开受保护的本地存储"))
+        XCTAssertFalse(app.buttons["request-health-authorization"].exists)
+        XCTAssertFalse(app.buttons["save-pairing-button"].exists)
+        XCTAssertFalse(app.buttons["manual-sync-button"].exists)
     }
 
     private func launch(state: String) -> XCUIApplication {

@@ -61,6 +61,27 @@ final class SyncCoordinatorTests: XCTestCase {
         XCTAssertNil(state.lastSuccessAt)
     }
 
+    func testPauseDuringRemoteCancellationRemainsVisibleAfterSyncFinishes() async {
+        let remoteGate = SyncGate()
+        let calls = SyncCallRecorder()
+        let coordinator = makeCoordinator(
+            calls: calls,
+            remoteGate: remoteGate,
+            remoteError: CancellationError()
+        )
+        let syncing = Task { await coordinator.sync(trigger: .manual) }
+        await remoteGate.waitUntilEntered()
+
+        coordinator.setPaused(true)
+        await remoteGate.open()
+        let state = await syncing.value
+        let snapshot = await calls.snapshot()
+
+        XCTAssertTrue(state.isPaused)
+        XCTAssertFalse(state.isSyncing)
+        XCTAssertEqual(snapshot, .init(collectCount: 1, remoteCount: 1))
+    }
+
     func testForegroundManualAndNetworkRestoredTriggersRunSync() async {
         let calls = SyncCallRecorder()
         let coordinator = makeCoordinator(calls: calls)
@@ -212,6 +233,7 @@ final class SyncCoordinatorTests: XCTestCase {
         secret: Data? = Data("device-secret".utf8),
         calls: SyncCallRecorder,
         gate: SyncGate? = nil,
+        remoteGate: SyncGate? = nil,
         localPending: Int = 0,
         serverBacklog: Int = 0,
         collectError: Error? = nil,
@@ -228,6 +250,7 @@ final class SyncCoordinatorTests: XCTestCase {
             },
             synchronizeRemote: { _, _ in
                 await calls.recordRemote()
+                if let remoteGate { await remoteGate.enter() }
                 if let remoteError { throw remoteError }
                 return ServerSyncStatus(
                     deviceID: "iphone-1",

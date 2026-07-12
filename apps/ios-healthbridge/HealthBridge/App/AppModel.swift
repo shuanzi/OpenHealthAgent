@@ -6,6 +6,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var syncState: SyncViewState
     @Published private(set) var pairingValidationMessage: String?
     @Published private(set) var selectedGroups: Set<HealthDataGroup>
+    let isAvailable: Bool
+    let unavailableMessage: String?
 
     private let coordinator: SyncCoordinator
     private let authorizationRequest: @Sendable (
@@ -22,6 +24,8 @@ final class AppModel: ObservableObject {
     ) async throws -> Void
     private let retryFailedItems: @Sendable () async throws -> Void
     private let networkMonitor: NetworkMonitor?
+    private var syncOperationActive = false
+    private var pairingOperationActive = false
 
     init(
         coordinator: SyncCoordinator,
@@ -40,7 +44,9 @@ final class AppModel: ObservableObject {
             Data
         ) async throws -> Void,
         retryFailedItems: @escaping @Sendable () async throws -> Void,
-        networkMonitor: NetworkMonitor? = nil
+        networkMonitor: NetworkMonitor? = nil,
+        isAvailable: Bool = true,
+        unavailableMessage: String? = nil
     ) {
         self.coordinator = coordinator
         syncState = initialState
@@ -51,6 +57,8 @@ final class AppModel: ObservableObject {
         self.pairingCommit = pairingCommit
         self.retryFailedItems = retryFailedItems
         self.networkMonitor = networkMonitor
+        self.isAvailable = isAvailable
+        self.unavailableMessage = unavailableMessage
         networkMonitor?.onNetworkRestored = { [weak self] in
             Task { @MainActor [weak self] in
                 await self?.sync(trigger: .networkRestored)
@@ -59,18 +67,21 @@ final class AppModel: ObservableObject {
     }
 
     var isOnboardingComplete: Bool {
-        syncState.isPaired
+        isAvailable && syncState.isPaired && hasRequestedSelectedGroup
     }
 
     func startNetworkMonitoring() {
+        guard isAvailable else { return }
         networkMonitor?.start()
     }
 
     func stopNetworkMonitoring() {
+        guard isAvailable else { return }
         networkMonitor?.stop()
     }
 
     func setGroup(_ group: HealthDataGroup, selected: Bool) {
+        guard isAvailable, !pairingOperationActive, !syncOperationActive else { return }
         var next = selectedGroups
         if selected {
             next.insert(group)
@@ -87,6 +98,7 @@ final class AppModel: ObservableObject {
     }
 
     func requestAuthorization() async {
+        guard isAvailable, !pairingOperationActive, !syncOperationActive else { return }
         let groups = selectedGroups
         guard !groups.isEmpty else {
             syncState.errorCategory = .healthData
@@ -97,6 +109,9 @@ final class AppModel: ObservableObject {
             let states = try await authorizationRequest(groups)
             await coordinator.setAuthorizationStates(states)
             syncState = await coordinator.currentState()
+            if syncState.isPaired, hasRequestedSelectedGroup {
+                await sync(trigger: .manual)
+            }
         } catch {
             var next = await coordinator.currentState()
             next.errorCategory = .healthData
@@ -105,6 +120,12 @@ final class AppModel: ObservableObject {
     }
 
     func savePairing(serverURL: String, deviceID: String, secret: String) async {
+        guard isAvailable else { return }
+        guard !syncOperationActive, !pairingOperationActive else {
+            pairingValidationMessage = "同步进行中，暂时无法更新配对"
+            return
+        }
+        pairingOperationActive = true
         do {
             let trimmedDeviceID = deviceID.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimmedSecret = secret.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -120,11 +141,20 @@ final class AppModel: ObservableObject {
             let secretData = Data(trimmedSecret.utf8)
             try await pairingValidate(configuration, secretData)
             try await pairingCommit(configuration, secretData)
+            pairingOperationActive = false
             pairingValidationMessage = nil
             await coordinator.setPaired(true)
-            syncState = await coordinator.sync(trigger: .manual)
+            syncState = await coordinator.currentState()
+            if hasRequestedSelectedGroup {
+                await sync(trigger: .manual)
+            }
         } catch {
-            pairingValidationMessage = "无法验证本地 Server 配对，请检查地址、device ID、secret 与设备时钟"
+            pairingOperationActive = false
+            if error as? SecurePairingCommitError == .pendingOutboxForPreviousDevice {
+                pairingValidationMessage = "仍有待上传数据，完成或清空当前设备队列后才能更换 device ID"
+            } else {
+                pairingValidationMessage = "无法验证本地 Server 配对，请检查地址、device ID、secret 与设备时钟"
+            }
         }
     }
 
@@ -137,6 +167,7 @@ final class AppModel: ObservableObject {
     }
 
     func retryFailed() async {
+        guard isAvailable, !pairingOperationActive, !syncOperationActive else { return }
         do {
             try await retryFailedItems()
             await sync(trigger: .manual)
@@ -148,18 +179,44 @@ final class AppModel: ObservableObject {
     }
 
     func setPaused(_ paused: Bool) {
+        guard isAvailable else { return }
         syncState.isPaused = paused
         coordinator.setPaused(paused)
     }
 
     private func sync(trigger: SyncTrigger) async {
+        guard isAvailable,
+              !pairingOperationActive,
+              !syncOperationActive,
+              hasRequestedSelectedGroup else {
+            return
+        }
+        syncOperationActive = true
+        defer { syncOperationActive = false }
         syncState = await coordinator.sync(trigger: trigger)
+    }
+
+    private var hasRequestedSelectedGroup: Bool {
+        selectedGroups.contains { group in
+            (syncState.authorizationStates[group] ?? .notRequested) != .notRequested
+        }
     }
 }
 
 extension AppModel {
     static func production() -> AppModel {
+        production(build: buildProduction)
+    }
+
+    static func production(build: () throws -> AppModel) -> AppModel {
         do {
+            return try build()
+        } catch {
+            return unavailable()
+        }
+    }
+
+    private static func buildProduction() throws -> AppModel {
             let fileManager = FileManager.default
             let applicationSupport = try fileManager.url(
                 for: .applicationSupportDirectory,
@@ -176,6 +233,7 @@ extension AppModel {
             let selectionStore = HealthSelectionStore()
             let healthStore = HealthStoreAdapter()
             let statusTimestamps = SyncStatusTimestampCoordinator()
+            let pauseState = SyncPauseState()
             let selectedCollector = SelectedHealthCollector(
                 selectionStore: selectionStore
             ) { groups, deviceID, now in
@@ -190,7 +248,8 @@ extension AppModel {
             let remotePipeline = RemoteSyncPipeline(
                 outboxStore: outboxStore,
                 secretStore: secretStore,
-                statusTimestamps: statusTimestamps
+                statusTimestamps: statusTimestamps,
+                pauseState: pauseState
             )
             let pairingValidator = CandidatePairingValidator(
                 statusTimestamps: statusTimestamps
@@ -220,7 +279,8 @@ extension AppModel {
                         now: now
                     )
                 },
-                localPendingCount: { await outboxStore.localPendingCount() }
+                localPendingCount: { await outboxStore.localPendingCount() },
+                pauseState: pauseState
             )
             let authorizationManager = HealthAuthorizationManager(healthStore: healthStore)
             let authorizationRequester = PersistedAuthorizationRequester(
@@ -228,6 +288,11 @@ extension AppModel {
                 requester: { groups in
                     try await authorizationManager.request(groups: groups)
                 }
+            )
+            let pairingCommitter = SecurePairingCommitter(
+                pairingStore: pairingStore,
+                secretStore: secretStore,
+                pendingCount: { await outboxStore.localPendingCount() }
             )
             return AppModel(
                 coordinator: coordinator,
@@ -244,15 +309,14 @@ extension AppModel {
                     )
                 },
                 pairingCommit: { configuration, candidateSecret in
-                    try secretStore.save(candidateSecret, for: configuration.deviceID)
-                    try pairingStore.save(configuration)
+                    try await pairingCommitter.commit(
+                        configuration,
+                        secret: candidateSecret
+                    )
                 },
                 retryFailedItems: { try await outboxStore.retryAllFailed() },
                 networkMonitor: NetworkMonitor()
             )
-        } catch {
-            return testFixture(state: SyncViewState(errorCategory: .unknown))
-        }
     }
 
     static func uiTest(stateName: String?) -> AppModel {
@@ -274,15 +338,46 @@ extension AppModel {
             testFixture(
                 state: SyncViewState(
                     isPaired: true,
+                    authorizationStates: Dictionary(
+                        uniqueKeysWithValues: HealthDataGroup.allCases.map { ($0, .requested) }
+                    ),
                     localPendingCount: 4,
                     serverProcessingBacklogCount: 2,
                     serverStatus: "unavailable",
                     errorCategory: .network
                 )
             )
+        case "unavailable":
+            unavailable()
+        case "paired-unrequested":
+            testFixture(state: SyncViewState(isPaired: true))
         default:
             testFixture(state: SyncViewState())
         }
+    }
+
+    private static func unavailable() -> AppModel {
+        let state = SyncViewState(errorCategory: .unknown)
+        let coordinator = SyncCoordinator(
+            initialState: state,
+            loadPairing: { nil },
+            loadSecret: { _ in nil },
+            collect: { _, _ in },
+            synchronizeRemote: { _, _ in throw CancellationError() },
+            localPendingCount: { 0 }
+        )
+        return AppModel(
+            coordinator: coordinator,
+            initialState: state,
+            selectedGroups: Set(HealthDataGroup.allCases),
+            authorizationRequest: { _ in throw CancellationError() },
+            selectionSave: { _ in throw CancellationError() },
+            pairingValidate: { _, _ in throw CancellationError() },
+            pairingCommit: { _, _ in throw CancellationError() },
+            retryFailedItems: { throw CancellationError() },
+            isAvailable: false,
+            unavailableMessage: "无法打开受保护的本地存储。为保护健康数据，HealthBridge 已停止授权、配对与同步。"
+        )
     }
 
     private static func testFixture(state: SyncViewState) -> AppModel {
@@ -349,6 +444,7 @@ actor RemoteSyncPipeline {
     private let protocolClasses: [AnyClass]?
     private let uploadTimestampSource: () -> Int
     private let statusTimestamps: SyncStatusTimestampCoordinator
+    private let pauseState: SyncPauseState
 
     init(
         outboxStore: FileOutboxStore,
@@ -357,13 +453,15 @@ actor RemoteSyncPipeline {
         uploadTimestampSource: @escaping () -> Int = {
             Int(Date().timeIntervalSince1970)
         },
-        statusTimestamps: SyncStatusTimestampCoordinator = SyncStatusTimestampCoordinator()
+        statusTimestamps: SyncStatusTimestampCoordinator = SyncStatusTimestampCoordinator(),
+        pauseState: SyncPauseState = SyncPauseState()
     ) {
         self.outboxStore = outboxStore
         self.secretStore = secretStore
         self.protocolClasses = protocolClasses
         self.uploadTimestampSource = uploadTimestampSource
         self.statusTimestamps = statusTimestamps
+        self.pauseState = pauseState
     }
 
     func synchronize(
@@ -382,13 +480,17 @@ actor RemoteSyncPipeline {
             uploader = OutboxUploader(
                 store: outboxStore,
                 client: nextClient,
-                timestampSource: uploadTimestampSource
+                timestampSource: uploadTimestampSource,
+                shouldContinue: { [pauseState] in !pauseState.isPaused() }
             )
         }
         guard let client, let uploader else {
             throw HealthServerClientError(category: .pairing, isRetryable: false)
         }
         let outcome = try await uploader.uploadEligible(now: now)
+        if outcome.stoppedEarly || pauseState.isPaused() {
+            throw CancellationError()
+        }
         if let failure = outcome.firstFailure {
             throw Self.clientError(for: failure)
         }

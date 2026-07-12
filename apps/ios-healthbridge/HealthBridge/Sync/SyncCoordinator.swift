@@ -187,6 +187,7 @@ actor SyncCoordinator {
             state.localPendingCount = await localPendingCount()
             state.errorCategory = Self.remoteCategory(for: error)
         }
+        state.isPaused = pauseState.isPaused()
         return finishSync()
     }
 
