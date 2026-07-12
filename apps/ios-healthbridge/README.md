@@ -29,7 +29,7 @@ python3 scripts/p5_acceptance.py
 
 P5 没有自动注册 endpoint。先在本地 `health-server` 配置同一组 device ID 和 secret，再在 App 的配对页输入：
 
-- Mac 的 loopback、LAN、`.local` 或 `.ts.net` URL；真实 iPhone 必须使用其可访问的 Mac 本地地址。
+- Mac 的 loopback、LAN、`.local` URL，或使用 **HTTPS** 的 `.ts.net` URL；真实 iPhone 必须使用其可访问的 Mac 本地地址。App 仅开启 ATS 的 `NSAllowsLocalNetworking`，不会放开任意明文网络；`.ts.net` 的 HTTP 地址会 fail closed。
 - 已在 server 注册的 device ID。
 - 对应 secret；App 验证成功后只把 secret 保存到此设备的 Keychain，不会回显。
 
@@ -66,6 +66,6 @@ PYTHONPATH=services/health-server python3 -m uvicorn health_server.app:app \
 - HealthKit share 集合始终为空；不存在 save/delete 等 mutation 调用。
 - 默认 allowlist 仅含四组核心数据；临床记录、药物、检验、ECG 细节、血糖、血压、月经周期、心理健康问卷、症状和定位全部暂缓。
 - 上传 endpoint 固定为 `POST /api/v1/mobile/ingest-batch`，状态 endpoint 固定为 `GET /api/v1/mobile/sync-status`。
-- 配对只接受显式本地主机 URL；重定向被拒绝。
+- 配对只接受显式本地主机 URL；loopback、LAN 与 `.local` 可使用本地 HTTP，`.ts.net` 强制 HTTPS，重定向被拒绝。
 - Outbox 和 HealthKit anchor/index 使用 complete file protection 并排除备份。
 - P5 不注册 BGTask；同步触发仅限 App 前台、手动操作和 App 运行期间的网络恢复。

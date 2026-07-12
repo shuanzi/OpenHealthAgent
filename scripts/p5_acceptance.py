@@ -9,6 +9,7 @@ present without treating tests, comments, or documentation as production code.
 from __future__ import annotations
 
 import ipaddress
+import plistlib
 import re
 import sys
 from pathlib import Path
@@ -309,6 +310,8 @@ def _is_local_url(value: str) -> bool:
     if parsed.username is not None or parsed.password is not None or parsed.fragment:
         return False
     if port is not None and not 1 <= port <= 65535:
+        return False
+    if parsed.hostname.lower().endswith(".ts.net") and parsed.scheme != "https":
         return False
     return _is_local_host(parsed.hostname)
 
@@ -805,6 +808,24 @@ def scan_forbidden(root: Path) -> list[str]:
 
 def verify_deliverables(root: Path) -> list[str]:
     findings = [f"missing required deliverable: {relative}" for relative in REQUIRED_FILES if not (root / relative).is_file()]
+
+    info_plist = root / "HealthBridge" / "Info.plist"
+    if info_plist.is_file():
+        try:
+            with info_plist.open("rb") as stream:
+                plist = plistlib.load(stream)
+        except (OSError, plistlib.InvalidFileException, ValueError, TypeError):
+            findings.append("Info.plist is not a valid property list")
+        else:
+            ats = plist.get("NSAppTransportSecurity") if isinstance(plist, dict) else None
+            if not isinstance(ats, dict) or ats.get("NSAllowsLocalNetworking") is not True:
+                findings.append("Info.plist does not enable ATS local networking")
+            if (
+                isinstance(ats, dict)
+                and "NSAllowsArbitraryLoads" in ats
+                and ats["NSAllowsArbitraryLoads"] is not False
+            ):
+                findings.append("Info.plist enables arbitrary ATS loads")
 
     project = root / "HealthBridge.xcodeproj" / "project.pbxproj"
     if project.is_file():

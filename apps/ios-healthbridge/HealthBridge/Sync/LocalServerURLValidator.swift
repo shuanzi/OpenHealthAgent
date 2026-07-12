@@ -15,7 +15,8 @@ enum LocalServerURLValidator {
               components.fragment == nil,
               let host = components.host,
               components.url != nil,
-              isLocalHost(host, percentEncodedHost: components.percentEncodedHost)
+              isLocalHost(host, percentEncodedHost: components.percentEncodedHost),
+              scheme == "https" || !isTailnetHost(host)
         else {
             return nil
         }
@@ -23,6 +24,12 @@ enum LocalServerURLValidator {
             return nil
         }
         return components.url
+    }
+
+    private static func isTailnetHost(_ rawHost: String) -> Bool {
+        rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            .lowercased()
+            .hasSuffix(".ts.net")
     }
 
     private static func rawAuthority(in rawValue: String) -> Substring? {
