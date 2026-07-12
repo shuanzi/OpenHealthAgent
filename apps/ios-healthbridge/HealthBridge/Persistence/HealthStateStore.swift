@@ -8,6 +8,53 @@ struct HealthStateChange {
     let removedUUIDs: Set<UUID>
 }
 
+enum HealthStateCheckpointError: Error {
+    case invalidAnchorData
+}
+
+extension HealthStateCheckpoint {
+    init(changes: [HealthStateChange]) throws {
+        self.init(
+            changes: try changes.map { change in
+                Change(
+                    typeIdentifier: change.typeIdentifier,
+                    anchorData: try change.anchor.map {
+                        try NSKeyedArchiver.archivedData(
+                            withRootObject: $0,
+                            requiringSecureCoding: true
+                        )
+                    },
+                    snapshots: change.snapshots,
+                    removedUUIDs: change.removedUUIDs
+                )
+            }
+        )
+    }
+
+    func stateChanges() throws -> [HealthStateChange] {
+        try changes.map { change in
+            let anchor: HKQueryAnchor?
+            if let anchorData = change.anchorData {
+                guard let decodedAnchor = try NSKeyedUnarchiver.unarchivedObject(
+                    ofClass: HKQueryAnchor.self,
+                    from: anchorData
+                ) else {
+                    throw HealthStateCheckpointError.invalidAnchorData
+                }
+                anchor = decodedAnchor
+            } else {
+                anchor = nil
+            }
+            return HealthStateChange(
+                typeIdentifier: change.typeIdentifier,
+                anchor: anchor,
+                snapshots: change.snapshots,
+                removedUUIDs: change.removedUUIDs
+            )
+        }
+    }
+}
+
 actor HealthStateStore {
     private struct PersistedState: Codable {
         var anchors: [String: Data] = [:]
@@ -80,6 +127,10 @@ actor HealthStateStore {
         encoder.outputFormatting = [.sortedKeys]
         try protectedFileStore.write(try encoder.encode(next), to: file)
         state = next
+    }
+
+    func commit(checkpoint: HealthStateCheckpoint) throws {
+        try commit(changes: checkpoint.stateChanges())
     }
 
     func anchor(for typeIdentifier: String) throws -> HKQueryAnchor? {

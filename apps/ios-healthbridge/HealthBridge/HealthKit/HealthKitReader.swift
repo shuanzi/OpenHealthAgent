@@ -3,7 +3,14 @@ import HealthKit
 import OSLog
 
 protocol HealthBatchEnqueuing: Actor {
-    func enqueue(_ batch: IngestBatch, now: Date) throws -> UUID
+    func enqueue(
+        batch: IngestBatch,
+        checkpoint: HealthStateCheckpoint,
+        now: Date
+    ) throws -> UUID
+    func checkpointedItemIDs() -> [UUID]
+    func checkpoint(for id: UUID) throws -> HealthStateCheckpoint?
+    func markCheckpointCommitted(_ id: UUID) throws
 }
 
 extension FileOutboxStore: HealthBatchEnqueuing {}
@@ -12,6 +19,7 @@ protocol HealthStatePersisting: Actor {
     func anchor(for typeIdentifier: String) throws -> HKQueryAnchor?
     func snapshot(for uuid: UUID) throws -> HealthObjectSnapshot?
     func commit(changes: [HealthStateChange]) throws
+    func commit(checkpoint: HealthStateCheckpoint) throws
 }
 
 extension HealthStateStore: HealthStatePersisting {}
@@ -69,6 +77,9 @@ actor HealthKitReader {
         isCollecting = true
         defer { isCollecting = false }
         try Task.checkCancellation()
+        if try await recoverExistingCheckpoints() {
+            return
+        }
 
         var samples: [HealthSamplePayload] = []
         var workouts: [WorkoutPayload] = []
@@ -132,11 +143,35 @@ actor HealthKitReader {
                 workouts: workouts,
                 sleepSegments: sleepSegments
             )
-            _ = try await outboxStore.enqueue(batch, now: now)
+            let checkpoint = try HealthStateCheckpoint(changes: pendingChanges)
+            let itemID = try await outboxStore.enqueue(
+                batch: batch,
+                checkpoint: checkpoint,
+                now: now
+            )
+            try await stateStore.commit(checkpoint: checkpoint)
+            try await outboxStore.markCheckpointCommitted(itemID)
+            return
         }
 
         try Task.checkCancellation()
         try await stateStore.commit(changes: pendingChanges)
+    }
+
+    private func recoverExistingCheckpoints() async throws -> Bool {
+        let itemIDs = await outboxStore.checkpointedItemIDs()
+        guard !itemIDs.isEmpty else {
+            return false
+        }
+
+        for itemID in itemIDs {
+            guard let checkpoint = try await outboxStore.checkpoint(for: itemID) else {
+                continue
+            }
+            try await stateStore.commit(checkpoint: checkpoint)
+            try await outboxStore.markCheckpointCommitted(itemID)
+        }
+        return true
     }
 
     private func map(_ record: HealthStoreRecord) throws -> HealthObjectPayload {

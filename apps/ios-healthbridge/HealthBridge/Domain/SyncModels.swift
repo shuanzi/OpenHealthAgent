@@ -71,6 +71,7 @@ struct PreparedOutboxUpload: Equatable, Sendable {
 struct OutboxItem: Codable, Equatable {
     let id: UUID
     var batch: IngestBatch
+    var checkpoint: HealthStateCheckpoint? = nil
     var state: OutboxState
     let createdAt: Date
     var attemptCount: Int
@@ -78,6 +79,17 @@ struct OutboxItem: Codable, Equatable {
     var nextRetryAt: Date?
     var failureCategory: OutboxFailureCategory?
     var sentAt: Date?
+}
+
+struct HealthStateCheckpoint: Codable, Equatable {
+    struct Change: Codable, Equatable {
+        let typeIdentifier: String
+        let anchorData: Data?
+        let snapshots: [HealthObjectSnapshot]
+        let removedUUIDs: Set<UUID>
+    }
+
+    let changes: [Change]
 }
 
 enum HealthObjectPayload: Codable, Equatable {
