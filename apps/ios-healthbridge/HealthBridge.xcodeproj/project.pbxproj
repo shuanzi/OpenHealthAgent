@@ -23,6 +23,11 @@
 		A10000000000000000000047 /* ProtectedFileStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000048 /* ProtectedFileStore.swift */; };
 		A10000000000000000000049 /* FileOutboxStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000004A /* FileOutboxStore.swift */; };
 		A1000000000000000000004B /* HealthStateStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000004C /* HealthStateStore.swift */; };
+		A1000000000000000000004E /* PairingSecurityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000004F /* PairingSecurityTests.swift */; };
+		A10000000000000000000050 /* PairingStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000051 /* PairingStore.swift */; };
+		A10000000000000000000052 /* KeychainSecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000053 /* KeychainSecretStore.swift */; };
+		A10000000000000000000054 /* LocalServerURLValidator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000055 /* LocalServerURLValidator.swift */; };
+		A10000000000000000000056 /* HMACSigner.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000057 /* HMACSigner.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -64,6 +69,11 @@
 		A10000000000000000000048 /* ProtectedFileStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProtectedFileStore.swift; sourceTree = "<group>"; };
 		A1000000000000000000004A /* FileOutboxStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileOutboxStore.swift; sourceTree = "<group>"; };
 		A1000000000000000000004C /* HealthStateStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthStateStore.swift; sourceTree = "<group>"; };
+		A1000000000000000000004F /* PairingSecurityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingSecurityTests.swift; sourceTree = "<group>"; };
+		A10000000000000000000051 /* PairingStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingStore.swift; sourceTree = "<group>"; };
+		A10000000000000000000053 /* KeychainSecretStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainSecretStore.swift; sourceTree = "<group>"; };
+		A10000000000000000000055 /* LocalServerURLValidator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalServerURLValidator.swift; sourceTree = "<group>"; };
+		A10000000000000000000057 /* HMACSigner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HMACSigner.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -110,6 +120,7 @@
 				A1000000000000000000003F /* Domain */,
 				A1000000000000000000004D /* Persistence */,
 				A10000000000000000000040 /* HealthKit */,
+				A10000000000000000000058 /* Sync */,
 				A10000000000000000000034 /* UI */,
 				A1000000000000000000000B /* Info.plist */,
 				A1000000000000000000000C /* HealthBridge.entitlements */,
@@ -148,6 +159,8 @@
 				A10000000000000000000048 /* ProtectedFileStore.swift */,
 				A1000000000000000000004A /* FileOutboxStore.swift */,
 				A1000000000000000000004C /* HealthStateStore.swift */,
+				A10000000000000000000051 /* PairingStore.swift */,
+				A10000000000000000000053 /* KeychainSecretStore.swift */,
 			);
 			path = Persistence;
 			sourceTree = "<group>";
@@ -161,6 +174,15 @@
 			path = HealthKit;
 			sourceTree = "<group>";
 		};
+		A10000000000000000000058 /* Sync */ = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000055 /* LocalServerURLValidator.swift */,
+				A10000000000000000000057 /* HMACSigner.swift */,
+			);
+			path = Sync;
+			sourceTree = "<group>";
+		};
 		A10000000000000000000015 /* HealthBridgeTests */ = {
 			isa = PBXGroup;
 			children = (
@@ -169,6 +191,7 @@
 				A10000000000000000000038 /* HealthPayloadMapperTests.swift */,
 				A10000000000000000000042 /* FileOutboxStoreTests.swift */,
 				A10000000000000000000044 /* HealthStateStoreTests.swift */,
+				A1000000000000000000004F /* PairingSecurityTests.swift */,
 			);
 			path = HealthBridgeTests;
 			sourceTree = "<group>";
@@ -341,6 +364,10 @@
 				A10000000000000000000047 /* ProtectedFileStore.swift in Sources */,
 				A10000000000000000000049 /* FileOutboxStore.swift in Sources */,
 				A1000000000000000000004B /* HealthStateStore.swift in Sources */,
+				A10000000000000000000050 /* PairingStore.swift in Sources */,
+				A10000000000000000000052 /* KeychainSecretStore.swift in Sources */,
+				A10000000000000000000054 /* LocalServerURLValidator.swift in Sources */,
+				A10000000000000000000056 /* HMACSigner.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -353,6 +380,7 @@
 				A10000000000000000000037 /* HealthPayloadMapperTests.swift in Sources */,
 				A10000000000000000000041 /* FileOutboxStoreTests.swift in Sources */,
 				A10000000000000000000043 /* HealthStateStoreTests.swift in Sources */,
+				A1000000000000000000004E /* PairingSecurityTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
