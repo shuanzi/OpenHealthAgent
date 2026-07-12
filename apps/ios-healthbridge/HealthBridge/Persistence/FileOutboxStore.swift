@@ -46,33 +46,20 @@ actor FileOutboxStore {
         guard item.state == .pending else {
             throw OutboxStoreError.invalidTransition(from: item.state, to: .pending)
         }
-        let timestamp: Int
         if let lastAttempt = item.lastAttemptTimestamp, nowTimestamp <= lastAttempt {
-            guard lastAttempt < Int.max else {
-                throw OutboxStoreError.timestampOutsideAllowedWindow(
-                    now: nowTimestamp,
-                    lastAttempt: lastAttempt
-                )
-            }
-            timestamp = lastAttempt + 1
-        } else {
-            timestamp = nowTimestamp
-        }
-        let latestAllowed = nowTimestamp > Int.max - 300 ? Int.max : nowTimestamp + 300
-        guard timestamp <= latestAllowed else {
-            throw OutboxStoreError.timestampOutsideAllowedWindow(
+            throw OutboxStoreError.timestampCollision(
                 now: nowTimestamp,
-                lastAttempt: item.lastAttemptTimestamp ?? timestamp
+                lastAttempt: lastAttempt
             )
         }
         let body = try Self.makeEncoder().encode(item.batch)
-        item.lastAttemptTimestamp = timestamp
+        item.lastAttemptTimestamp = nowTimestamp
         try persist(item)
         items[id] = item
         return PreparedOutboxUpload(
             body: body,
             batchID: item.batch.batchID,
-            timestamp: timestamp
+            timestamp: nowTimestamp
         )
     }
 

@@ -8,6 +8,7 @@ actor HealthServerClient {
     private let secretStore: SecretStoring
     private let transport: BoundedURLSessionTransport
     private let timestampSource: () -> Int
+    private var lastSyncStatusTimestamp: Int?
 
     init(
         configuration: PairingConfiguration,
@@ -56,13 +57,18 @@ actor HealthServerClient {
 
     func fetchSyncStatus() async throws -> ServerSyncStatus {
         let target = "\(Self.syncStatusPath)?device_id=\(Self.encodeQueryValue(configuration.deviceID))"
+        let timestamp = timestampSource()
+        if let lastSyncStatusTimestamp, timestamp <= lastSyncStatusTimestamp {
+            throw failure(.timestampCollision, retryable: true)
+        }
         let request = try signedRequest(
             method: "GET",
             target: target,
             body: Data(),
             includesJSONBody: false,
-            timestamp: timestampSource()
+            timestamp: timestamp
         )
+        lastSyncStatusTimestamp = timestamp
         let (responseBody, response) = try await send(request)
         switch response.statusCode {
         case 200:

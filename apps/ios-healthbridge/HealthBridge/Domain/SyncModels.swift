@@ -59,7 +59,7 @@ enum OutboxStoreError: Error, Equatable {
     case itemNotFound(UUID)
     case invalidTransition(from: OutboxState, to: OutboxState)
     case retryNotReady(Date)
-    case timestampOutsideAllowedWindow(now: Int, lastAttempt: Int)
+    case timestampCollision(now: Int, lastAttempt: Int)
 }
 
 struct PreparedOutboxUpload: Equatable, Sendable {
