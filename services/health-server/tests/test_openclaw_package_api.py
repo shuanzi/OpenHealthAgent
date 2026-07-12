@@ -810,6 +810,26 @@ def test_report_write_conflicts_when_valid_same_id_payload_changes_with_context(
     assert (config.inbox_dir / "openclaw" / "today-brief.json").read_bytes() == original_artifact
 
 
+def test_event_report_retry_with_matching_artifact_returns_already_written(tmp_path):
+    config, client = make_client(tmp_path)
+    seed_event(config, event_id="evt-matching-retry")
+    request_id = "event:evt-matching-retry"
+    report = today_brief_payload(config, request_id)
+
+    first = client.post("/api/v1/openclaw/reports", headers=HEADERS, json=report)
+    retry = client.post("/api/v1/openclaw/reports", headers=HEADERS, json=report)
+
+    assert first.status_code == retry.status_code == 201
+    assert first.json()["report_id"] == retry.json()["report_id"]
+    assert first.json()["status"] == "written"
+    assert retry.json()["status"] == "already_written"
+    with sqlite3.connect(config.db_path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM insights").fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT COUNT(*) FROM audit_log WHERE action = 'insight.generate'"
+        ).fetchone()[0] == 1
+
+
 def test_event_report_restart_recovers_existing_artifact_and_allows_ack(
     tmp_path, monkeypatch
 ):
