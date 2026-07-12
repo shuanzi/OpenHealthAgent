@@ -8,6 +8,49 @@ enum OutboxState: String, Codable, Equatable {
 
 enum OutboxFailureCategory: String, Codable, Equatable {
     case network
+    case timeout
+    case server
+    case contract
+    case pairing
+    case conflict
+}
+
+enum ClientFailureCategory: String, Equatable, Sendable {
+    case network
+    case timeout
+    case server
+    case contract
+    case pairing
+    case conflict
+}
+
+struct HealthServerClientError: Error, Equatable, CustomStringConvertible, LocalizedError {
+    let category: ClientFailureCategory
+    let isRetryable: Bool
+
+    var description: String {
+        "health-server request failed: \(category.rawValue)"
+    }
+
+    var errorDescription: String? {
+        description
+    }
+}
+
+struct ServerSyncStatus: Codable, Equatable, Sendable {
+    let deviceID: String
+    let lastBatchAt: String?
+    let lastSuccessAt: String?
+    let serverProcessingBacklogCount: Int
+    let serverStatus: String
+
+    enum CodingKeys: String, CodingKey {
+        case deviceID = "device_id"
+        case lastBatchAt = "last_batch_at"
+        case lastSuccessAt = "last_success_at"
+        case serverProcessingBacklogCount = "pending_outbox_count"
+        case serverStatus = "server_status"
+    }
 }
 
 enum OutboxStoreError: Error, Equatable {
