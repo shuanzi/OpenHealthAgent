@@ -1,5 +1,71 @@
 # iOS HealthBridge
 
-P0 仅创建 iOS HealthBridge App 的目录入口，用于后续阶段放置 SwiftUI、HealthKit 只读采集和本地 Outbox 相关实现。
+HealthBridge 是 iOS 17.0+ 的本地优先采集器。它按组请求四类核心 HealthKit 读取权限，将增量数据写入本机受保护 Outbox，并使用 HMAC 发送到用户明确配置的本地 `health-server`。
 
-本目录在 P0 不包含业务实现，不请求 HealthKit 权限，不实现同步流程，不提供 UI。
+它不是医疗诊断产品，不写入 HealthKit，不请求暂缓敏感数据，不连接云端或第三方服务，也不上传 telemetry。
+
+阶段沿革：P0 时本目录不包含业务实现；当前 P5 才加入下述 iOS App、测试与验收入口。
+
+## 自动化验证
+
+需要 Xcode、iOS 17.2 Simulator runtime 和名为 `iPhone 15 Pro` 的模拟器：
+
+```bash
+make ios-healthbridge-check
+```
+
+该命令运行 unit/UI tests、P5 scanner regression 和静态验收。单独执行方式：
+
+```bash
+xcodebuild test \
+  -project apps/ios-healthbridge/HealthBridge.xcodeproj \
+  -scheme HealthBridge \
+  -destination 'platform=iOS Simulator,OS=17.2,name=iPhone 15 Pro'
+PYTHONPATH=scripts python3 -m pytest scripts/test_p5_acceptance.py -v
+python3 scripts/p5_acceptance.py
+```
+
+## 本地配对
+
+P5 没有自动注册 endpoint。先在本地 `health-server` 配置同一组 device ID 和 secret，再在 App 的配对页输入：
+
+- Mac 的 loopback、LAN、`.local` 或 `.ts.net` URL；真实 iPhone 必须使用其可访问的 Mac 本地地址。
+- 已在 server 注册的 device ID。
+- 对应 secret；App 验证成功后只把 secret 保存到此设备的 Keychain，不会回显。
+
+仅用于明确的 dev/test 模式时，可按下面方式启动可从受信任 LAN 访问的 server。将示例地址、device ID 和 secret 替换为本地值，不要提交 secret：
+
+```bash
+export HEALTH_SERVER_ENV=dev
+export HEALTH_SERVER_ENCRYPTION_MODE=plaintext
+export HEALTH_SERVER_ALLOW_PLAINTEXT_STORAGE=true
+export HEALTH_SERVER_DB_PATH=/tmp/openhealthagent-health.db
+export HEALTH_SERVER_ALLOWED_DEVICES='{"iphone-main":"replace-with-local-secret"}'
+PYTHONPATH=services/health-server python3 -m uvicorn health_server.app:app \
+  --host 192.168.1.20 --port 8787
+```
+
+生产模式不得使用上述明文配置。只在受信任网络开放本地监听，并遵循 macOS 防火墙策略。
+
+## 真实设备人工验收
+
+需要 Apple Development signing、带 HealthKit capability 的真实 iPhone（iOS 17.0+）以及同一受信任本地网络。建议只使用少量核心数据：
+
+1. 在 Xcode 为 `HealthBridge` 选择本地 Team，安装到真实 iPhone。
+2. 启动已预注册 device ID/secret 的本地 `health-server`，完成 App 配对。
+3. 按组选择活动与运动、睡眠、心率与体能或身体指标，并请求读取权限；确认系统没有出现 HealthKit 写入或暂缓敏感类型请求。
+4. 触发一次手动同步，确认“本地待上传”和“Server 待处理”分别显示。
+5. 断开网络后再次手动同步，确认采集 batch 保留在本地 Outbox 且错误只显示脱敏分类。
+6. 恢复网络，等待网络恢复触发或点击“立即同步/重试失败项”，确认待上传数收敛且同一 batch 不重复入库。
+7. 暂停同步后确认不采集、不上传；恢复后再手动同步。
+
+截至 2026-07-12，本工作区没有处于 available 状态的已签名物理 iPhone，因此真实设备小数据同步仍为 **pending**，模拟器与 mock server 结果不能替代该人工门槛。详见 [`../../docs/p5_acceptance_checklist.md`](../../docs/p5_acceptance_checklist.md)。
+
+## 固定边界
+
+- HealthKit share 集合始终为空；不存在 save/delete 等 mutation 调用。
+- 默认 allowlist 仅含四组核心数据；临床记录、药物、检验、ECG 细节、血糖、血压、月经周期、心理健康问卷、症状和定位全部暂缓。
+- 上传 endpoint 固定为 `POST /api/v1/mobile/ingest-batch`，状态 endpoint 固定为 `GET /api/v1/mobile/sync-status`。
+- 配对只接受显式本地主机 URL；重定向被拒绝。
+- Outbox 和 HealthKit anchor/index 使用 complete file protection 并排除备份。
+- P5 不注册 BGTask；同步触发仅限 App 前台、手动操作和 App 运行期间的网络恢复。
