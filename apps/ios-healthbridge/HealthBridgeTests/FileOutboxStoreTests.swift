@@ -217,6 +217,48 @@ final class FileOutboxStoreTests: XCTestCase {
         )
     }
 
+    func testSuccessfulReplacementPublishesStagedSecurityMetadata() throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let file = root.appendingPathComponent("protected.json")
+        try Data("original".utf8).write(to: file)
+        var oldValues = URLResourceValues()
+        oldValues.isExcludedFromBackup = false
+        var mutableFile = file
+        try mutableFile.setResourceValues(oldValues)
+        XCTAssertEqual(
+            try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup,
+            false
+        )
+
+        try ProtectedFileStore().write(Data("replacement".utf8), to: file)
+
+        XCTAssertEqual(try Data(contentsOf: file), Data("replacement".utf8))
+        XCTAssertEqual(
+            try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup,
+            true
+        )
+    }
+
+    func testAtomicPublisherUsesNewMetadataOnlyForReplacement() throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let destination = root.appendingPathComponent("destination.json")
+        let staged = root.appendingPathComponent("staged.json")
+        try Data("old".utf8).write(to: destination)
+        try Data("new".utf8).write(to: staged)
+        let replacer = RecordingFileReplacer()
+        let publisher = AtomicFilePublisher(replacer: replacer)
+
+        try publisher.publish(staged, to: destination)
+
+        XCTAssertEqual(replacer.options, [.usingNewMetadataOnly])
+        XCTAssertEqual(replacer.destinations, [destination])
+        XCTAssertEqual(replacer.stagedFiles, [staged])
+    }
+
     private func makeBatch() -> IngestBatch {
         IngestBatch(
             deviceID: "device-1",
@@ -324,5 +366,21 @@ private struct FailingSecurityApplier: FileSecurityApplying {
 private struct ThrowingFilePublisher: FilePublishing {
     func publish(_ stagedFile: URL, to destination: URL) throws {
         throw FileSecurityTestError.publish
+    }
+}
+
+private final class RecordingFileReplacer: FileReplacing {
+    private(set) var options: [FileManager.ItemReplacementOptions] = []
+    private(set) var destinations: [URL] = []
+    private(set) var stagedFiles: [URL] = []
+
+    func replaceItem(
+        at destination: URL,
+        with stagedFile: URL,
+        options: FileManager.ItemReplacementOptions
+    ) throws {
+        self.options.append(options)
+        destinations.append(destination)
+        stagedFiles.append(stagedFile)
     }
 }
