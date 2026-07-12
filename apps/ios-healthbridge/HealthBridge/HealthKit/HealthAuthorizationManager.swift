@@ -1,6 +1,6 @@
 import HealthKit
 
-enum AuthorizationGroupState: String, CaseIterable, Equatable {
+enum AuthorizationGroupState: String, CaseIterable, Equatable, Sendable {
     case notRequested
     case requested
     case dataAvailable

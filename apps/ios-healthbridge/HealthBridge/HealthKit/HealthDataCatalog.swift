@@ -1,6 +1,6 @@
 import HealthKit
 
-enum HealthDataGroup: String, CaseIterable {
+enum HealthDataGroup: String, CaseIterable, Sendable {
     case activity
     case heart
     case body

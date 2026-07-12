@@ -123,6 +123,22 @@ actor FileOutboxStore {
             .map(\.id)
     }
 
+    func localPendingCount() -> Int {
+        items.values.filter { $0.state != .sent }.count
+    }
+
+    func retryAllFailed() throws {
+        let failedIDs = items.values.filter { $0.state == .failed }.map(\.id)
+        for id in failedIDs {
+            var item = try item(id)
+            item.state = .pending
+            item.nextRetryAt = nil
+            item.failureCategory = nil
+            try persist(item)
+            items[id] = item
+        }
+    }
+
     func markFailed(
         _ id: UUID,
         category: OutboxFailureCategory,

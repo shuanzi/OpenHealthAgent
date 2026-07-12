@@ -1,0 +1,178 @@
+import XCTest
+@testable import HealthBridge
+
+final class SyncCoordinatorTests: XCTestCase {
+    private let configuration = PairingConfiguration(
+        serverURL: URL(string: "http://192.168.1.20:8000")!,
+        deviceID: "iphone-1"
+    )
+
+    func testMissingPairingFailsBeforeHealthKitReadOrUpload() async {
+        let calls = SyncCallRecorder()
+        let coordinator = makeCoordinator(pairing: nil, calls: calls)
+
+        let state = await coordinator.sync(trigger: .manual)
+
+        XCTAssertEqual(state.errorCategory, .pairing)
+        XCTAssertEqual(state.errorText, "请先完成本地 Server 配对")
+        let snapshot = await calls.snapshot()
+        XCTAssertEqual(snapshot, .init())
+    }
+
+    func testMissingSecretFailsBeforeHealthKitReadOrUpload() async {
+        let calls = SyncCallRecorder()
+        let coordinator = makeCoordinator(secret: nil, calls: calls)
+
+        let state = await coordinator.sync(trigger: .foreground)
+
+        XCTAssertEqual(state.errorCategory, .pairing)
+        let snapshot = await calls.snapshot()
+        XCTAssertEqual(snapshot, .init())
+    }
+
+    func testPausedSyncBlocksReadsAndUploads() async {
+        let calls = SyncCallRecorder()
+        let coordinator = makeCoordinator(calls: calls)
+        await coordinator.setPaused(true)
+
+        let state = await coordinator.sync(trigger: .networkRestored)
+
+        XCTAssertTrue(state.isPaused)
+        let snapshot = await calls.snapshot()
+        XCTAssertEqual(snapshot, .init())
+    }
+
+    func testForegroundManualAndNetworkRestoredTriggersRunSync() async {
+        let calls = SyncCallRecorder()
+        let coordinator = makeCoordinator(calls: calls)
+
+        _ = await coordinator.sync(trigger: .foreground)
+        _ = await coordinator.sync(trigger: .manual)
+        _ = await coordinator.sync(trigger: .networkRestored)
+
+        let snapshot = await calls.snapshot()
+        XCTAssertEqual(snapshot, .init(collectCount: 3, remoteCount: 3))
+    }
+
+    func testConcurrentTriggersAreCoalescedIntoSinglePass() async {
+        let gate = SyncGate()
+        let calls = SyncCallRecorder()
+        let coordinator = makeCoordinator(calls: calls, gate: gate)
+
+        let first = Task { await coordinator.sync(trigger: .foreground) }
+        await gate.waitUntilEntered()
+        let others = (0..<8).map { _ in
+            Task { await coordinator.sync(trigger: .manual) }
+        }
+        await Task.yield()
+        await gate.open()
+        _ = await first.value
+        for task in others { _ = await task.value }
+
+        let snapshot = await calls.snapshot()
+        XCTAssertEqual(snapshot, .init(collectCount: 1, remoteCount: 1))
+    }
+
+    func testLocalPendingAndServerBacklogRemainDistinct() async {
+        let calls = SyncCallRecorder()
+        let coordinator = makeCoordinator(
+            calls: calls,
+            localPending: 7,
+            serverBacklog: 3
+        )
+
+        let state = await coordinator.sync(trigger: .manual)
+
+        XCTAssertEqual(state.localPendingCount, 7)
+        XCTAssertEqual(state.serverProcessingBacklogCount, 3)
+        XCTAssertEqual(state.serverStatus, "ok")
+        XCTAssertFalse(state.isSyncing)
+    }
+
+    func testClientFailureIsMappedToBoundedSanitizedCategory() async {
+        let calls = SyncCallRecorder()
+        let coordinator = makeCoordinator(
+            calls: calls,
+            remoteError: HealthServerClientError(category: .network, isRetryable: true)
+        )
+
+        let state = await coordinator.sync(trigger: .manual)
+
+        XCTAssertEqual(state.errorCategory, .network)
+        XCTAssertEqual(state.errorText, "无法连接本地 Server，请检查同一网络")
+        XCTAssertFalse(state.errorText?.contains("device-secret") == true)
+    }
+
+    private func makeCoordinator(
+        pairing: PairingConfiguration? = PairingConfiguration(
+            serverURL: URL(string: "http://192.168.1.20:8000")!,
+            deviceID: "iphone-1"
+        ),
+        secret: Data? = Data("device-secret".utf8),
+        calls: SyncCallRecorder,
+        gate: SyncGate? = nil,
+        localPending: Int = 0,
+        serverBacklog: Int = 0,
+        remoteError: Error? = nil
+    ) -> SyncCoordinator {
+        SyncCoordinator(
+            loadPairing: { pairing },
+            loadSecret: { _ in secret },
+            collect: { _, _ in
+                await calls.recordCollect()
+                if let gate { await gate.enter() }
+            },
+            synchronizeRemote: { _, _ in
+                await calls.recordRemote()
+                if let remoteError { throw remoteError }
+                return ServerSyncStatus(
+                    deviceID: "iphone-1",
+                    lastBatchAt: nil,
+                    lastSuccessAt: "2026-07-12T10:00:00Z",
+                    serverProcessingBacklogCount: serverBacklog,
+                    serverStatus: "ok"
+                )
+            },
+            localPendingCount: { localPending }
+        )
+    }
+}
+
+private struct SyncCallSnapshot: Equatable {
+    var collectCount = 0
+    var remoteCount = 0
+}
+
+private actor SyncCallRecorder {
+    private var value = SyncCallSnapshot()
+
+    func recordCollect() { value.collectCount += 1 }
+    func recordRemote() { value.remoteCount += 1 }
+    func snapshot() -> SyncCallSnapshot { value }
+}
+
+private actor SyncGate {
+    private var entered = false
+    private var isOpen = false
+    private var enteredContinuations: [CheckedContinuation<Void, Never>] = []
+    private var openContinuations: [CheckedContinuation<Void, Never>] = []
+
+    func enter() async {
+        entered = true
+        enteredContinuations.forEach { $0.resume() }
+        enteredContinuations.removeAll()
+        guard !isOpen else { return }
+        await withCheckedContinuation { openContinuations.append($0) }
+    }
+
+    func waitUntilEntered() async {
+        guard !entered else { return }
+        await withCheckedContinuation { enteredContinuations.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        openContinuations.forEach { $0.resume() }
+        openContinuations.removeAll()
+    }
+}
