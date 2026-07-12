@@ -246,6 +246,69 @@ final class OutboxUploaderTests: XCTestCase {
         XCTAssertEqual(counter.value, 3)
     }
 
+    func testPauseAfterCurrentRequestStopsBeforeNextBatchAndResumeContinues() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try FileOutboxStore(root: root)
+        let firstID = try await store.enqueue(makeBatch(id: "pause-first"), now: date(0))
+        let secondID = try await store.enqueue(makeBatch(id: "pause-second"), now: date(1))
+        let pauseState = SyncPauseState()
+        let requestStarted = expectation(description: "first request started")
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let counter = LockedCounter()
+        MockURLProtocol.handler = { request in
+            let count = counter.increment()
+            if count == 1 {
+                requestStarted.fulfill()
+                _ = release.wait(timeout: .now() + 5)
+            }
+            let body = try XCTUnwrap(MockURLProtocol.body(for: request))
+            return Self.response(
+                request,
+                status: 202,
+                batchID: try XCTUnwrap(Self.batchID(from: body))
+            )
+        }
+        let client = HealthServerClient(
+            configuration: PairingConfiguration(
+                serverURL: URL(string: "https://health-mac.local:8443")!,
+                deviceID: "iphone-1"
+            ),
+            secretStore: StubUploaderSecretStore(secret: Data("device-secret".utf8)),
+            protocolClasses: MockURLProtocol.protocolClasses
+        )
+        let timestamps = UploaderTimestampSequence([100, 101])
+        let uploader = OutboxUploader(
+            store: store,
+            client: client,
+            timestampSource: timestamps.next,
+            shouldContinue: { !pauseState.isPaused() }
+        )
+
+        let uploading = Task { try await uploader.uploadEligible(now: self.date(40)) }
+        await fulfillment(of: [requestStarted], timeout: 2)
+        pauseState.setPaused(true)
+        release.signal()
+        let pausedOutcome = try await uploading.value
+        let firstAfterPause = try await store.item(firstID)
+        let secondAfterPause = try await store.item(secondID)
+
+        XCTAssertTrue(pausedOutcome.stoppedEarly)
+        XCTAssertEqual(counter.value, 1)
+        XCTAssertEqual(firstAfterPause.state, .sent)
+        XCTAssertEqual(secondAfterPause.state, .pending)
+        XCTAssertNil(secondAfterPause.lastAttemptTimestamp)
+
+        pauseState.setPaused(false)
+        let resumedOutcome = try await uploader.uploadEligible(now: date(41))
+        let secondAfterResume = try await store.item(secondID)
+
+        XCTAssertFalse(resumedOutcome.stoppedEarly)
+        XCTAssertEqual(counter.value, 2)
+        XCTAssertEqual(secondAfterResume.state, .sent)
+    }
+
     func testConcurrentUploadEligibleCallsAreSingleFlight() async throws {
         let fixture = try await makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }

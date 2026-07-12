@@ -4,6 +4,7 @@ struct OutboxUploadOutcome: Equatable, Sendable {
     var attemptedCount = 0
     var sentCount = 0
     var failureCategories: [OutboxFailureCategory] = []
+    var stoppedEarly = false
 
     var firstFailure: OutboxFailureCategory? {
         failureCategories.first(where: { category in
@@ -16,16 +17,19 @@ actor OutboxUploader {
     private let store: FileOutboxStore
     private let client: HealthServerClient
     private let timestampSource: () -> Int
+    private let shouldContinue: @Sendable () -> Bool
     private var uploadInProgress = false
 
     init(
         store: FileOutboxStore,
         client: HealthServerClient,
-        timestampSource: @escaping () -> Int = { Int(Date().timeIntervalSince1970) }
+        timestampSource: @escaping () -> Int = { Int(Date().timeIntervalSince1970) },
+        shouldContinue: @escaping @Sendable () -> Bool = { true }
     ) {
         self.store = store
         self.client = client
         self.timestampSource = timestampSource
+        self.shouldContinue = shouldContinue
     }
 
     @discardableResult
@@ -40,6 +44,10 @@ actor OutboxUploader {
         var outcome = OutboxUploadOutcome()
         for id in eligibleIDs {
             try Task.checkCancellation()
+            guard shouldContinue() else {
+                outcome.stoppedEarly = true
+                break
+            }
             var item = try await store.item(id)
             if item.state == .failed {
                 try await store.retry(id, now: now)

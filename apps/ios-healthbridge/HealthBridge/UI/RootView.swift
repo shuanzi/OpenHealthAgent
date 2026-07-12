@@ -14,7 +14,18 @@ struct RootView: View {
     }
 
     var body: some View {
-        if model.isOnboardingComplete {
+        if !model.isAvailable {
+            VStack(spacing: 16) {
+                Image(systemName: "lock.trianglebadge.exclamationmark")
+                    .font(.largeTitle)
+                Text("HealthBridge 暂不可用")
+                    .font(.title2.bold())
+                Text(model.unavailableMessage ?? "无法打开受保护的本地存储。")
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("production-unavailable-message")
+            }
+            .padding()
+        } else if model.isOnboardingComplete {
             SyncStatusView(model: model)
         } else {
             OnboardingView(model: model)

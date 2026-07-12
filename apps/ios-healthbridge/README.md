@@ -14,7 +14,7 @@ HealthBridge 是 iOS 17.0+ 的本地优先采集器。它按组请求四类核�
 make ios-healthbridge-check
 ```
 
-该命令运行 unit/UI tests、P5 scanner regression 和静态验收。scanner 冻结核心 HealthKit identifier 与系统 framework/import allowlist，并拒绝 HealthKit store 别名写入、非空 share、dynamic identifier、package/binary/linker dependency，以及公网 literal/interpolation/拼接 origin。单独执行方式：
+该命令运行 unit/UI tests、P5 scanner regression 和静态验收。scanner 冻结核心 HealthKit identifier 与系统 framework/import allowlist，并拒绝 HealthKit store 别名写入、非空 share、dynamic identifier、package/binary/linker dependency、公网 literal/interpolation/拼接 origin，以及把测试目录 Swift 误加入 production Sources。单独执行方式：
 
 ```bash
 xcodebuild test \
@@ -32,6 +32,8 @@ P5 没有自动注册 endpoint。先在本地 `health-server` 配置同一组 de
 - Mac 的 loopback、LAN、`.local` URL，或使用 **HTTPS** 的 `.ts.net` URL；真实 iPhone 必须使用其可访问的 Mac 本地地址。App 仅开启 ATS 的 `NSAllowsLocalNetworking`，不会放开任意明文网络；`.ts.net` 的 HTTP 地址会 fail closed。
 - 已在 server 注册的 device ID。
 - 对应 secret；App 验证成功后只把 secret 保存到此设备的 Keychain，不会回显。
+
+首次采集必须同时满足“已完成配对”和“至少一个当前所选组已请求读取权限”；两步可按任意顺序完成，先配对不会提前读取 HealthKit。存在 pending/failed Outbox 时不能更换 device ID，避免用新身份上传旧设备 batch；同一 device ID 可安全更新本地地址或 secret。生产受保护存储初始化失败时 App 会进入不可用状态，不会回退到测试数据或继续授权、配对、同步。
 
 仅用于明确的 dev/test 模式时，可按下面方式启动可从受信任 LAN 访问的 server。将示例地址、device ID 和 secret 替换为本地值，不要提交 secret：
 

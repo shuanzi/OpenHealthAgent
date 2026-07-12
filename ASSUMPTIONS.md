@@ -54,5 +54,8 @@
 - HealthKit 不向读取型 App 披露每个类型真实的 granted/denied 结果；状态 UI 只报告请求事实、可见数据或需检查设置，不推断授权结论。
 - 每次同步为每个所选类型读取一个最多 100 对象的 anchored page；后续前台、手动或 App 运行期间网络恢复触发继续推进，不承诺 BGTask 或医疗级实时同步。
 - Outbox batch 与 HealthKit checkpoint 的原子边界采用 at-least-once 读取和稳定 batch 恢复；重复 sample 和重复请求由 external UUID 与 batch idempotency 收敛，失败时优先避免漏数据。
+- onboarding 完成只依据本地可证实事实：配对完整，且当前所选组中至少一组已持久化“请求过读取权限”；不推断 HealthKit granted/denied，先配对不会触发采集。
+- device ID 是 Outbox batch 的固定身份边界；存在 pending/failed batch 时 fail closed 拒绝换绑。队列为空时换绑会清理旧 device secret，提交失败则恢复原配对与 secret。
+- 生产受保护持久化初始化失败时使用独立不可用状态，所有授权、配对、同步、重试和网络监控入口均 no-op；只有显式 `--ui-test-state` 才能创建测试 fixture。
 - 自动化与本地人工联调可以显式使用 health-server dev/test plaintext mode；这不改变生产模式不得默认使用明文数据库的约束。
 - 真实设备 Data Protection 最终行为与小数据同步必须由已签名 iPhone 人工验证；模拟器测试只证明代码路径和 exclude-from-backup 属性，不冒充真实设备验收。

@@ -4,6 +4,106 @@ import XCTest
 @testable import HealthBridge
 
 final class PairingSecurityTests: XCTestCase {
+    func testDeviceChangeIsRejectedWhileRealOutboxHasPendingBatch() async throws {
+        let fixture = try await makeCommitterFixture(deviceID: "old-device", pending: true)
+        defer { fixture.cleanup() }
+
+        do {
+            try await fixture.committer.commit(
+                PairingConfiguration(
+                    serverURL: URL(string: "http://192.168.1.21:8000")!,
+                    deviceID: "new-device"
+                ),
+                secret: Data("new-secret".utf8)
+            )
+            XCTFail("Expected pending outbox to block device change")
+        } catch {
+            XCTAssertEqual(error as? SecurePairingCommitError, .pendingOutboxForPreviousDevice)
+        }
+        XCTAssertEqual(fixture.pairingStore.load()?.deviceID, "old-device")
+        XCTAssertEqual(try fixture.secretStore.load(for: "old-device"), Data("old-secret".utf8))
+        XCTAssertNil(try fixture.secretStore.load(for: "new-device"))
+    }
+
+    func testSameDeviceServerAndSecretUpdateIsAllowedWithPendingOutbox() async throws {
+        let fixture = try await makeCommitterFixture(deviceID: "old-device", pending: true)
+        defer { fixture.cleanup() }
+
+        try await fixture.committer.commit(
+            PairingConfiguration(
+                serverURL: URL(string: "http://192.168.1.22:8000")!,
+                deviceID: "old-device"
+            ),
+            secret: Data("updated-secret".utf8)
+        )
+
+        XCTAssertEqual(fixture.pairingStore.load()?.serverURL.host, "192.168.1.22")
+        XCTAssertEqual(try fixture.secretStore.load(for: "old-device"), Data("updated-secret".utf8))
+    }
+
+    func testDeviceChangeWithEmptyOutboxDeletesOldSecret() async throws {
+        let fixture = try await makeCommitterFixture(deviceID: "old-device", pending: false)
+        defer { fixture.cleanup() }
+
+        try await fixture.committer.commit(
+            PairingConfiguration(
+                serverURL: URL(string: "http://192.168.1.23:8000")!,
+                deviceID: "new-device"
+            ),
+            secret: Data("new-secret".utf8)
+        )
+
+        XCTAssertEqual(fixture.pairingStore.load()?.deviceID, "new-device")
+        XCTAssertNil(try fixture.secretStore.load(for: "old-device"))
+        XCTAssertEqual(try fixture.secretStore.load(for: "new-device"), Data("new-secret".utf8))
+    }
+
+    func testSecretCommitFailureLeavesExistingPairingAndSecretConsistent() async throws {
+        let fixture = try await makeCommitterFixture(deviceID: "old-device", pending: false)
+        defer { fixture.cleanup() }
+        fixture.secretStore.failSaveForDeviceID = "new-device"
+
+        do {
+            try await fixture.committer.commit(
+                PairingConfiguration(
+                    serverURL: URL(string: "http://192.168.1.24:8000")!,
+                    deviceID: "new-device"
+                ),
+                secret: Data("new-secret".utf8)
+            )
+            XCTFail("Expected injected secret failure")
+        } catch {
+            XCTAssertEqual(error as? PairingSecretFixtureError, .saveFailed)
+        }
+
+        XCTAssertEqual(fixture.pairingStore.load()?.deviceID, "old-device")
+        XCTAssertEqual(try fixture.secretStore.load(for: "old-device"), Data("old-secret".utf8))
+        XCTAssertNil(try fixture.secretStore.load(for: "new-device"))
+    }
+
+    func testOldSecretDeletionFailureRollsBackNewPairingAndSecret() async throws {
+        let fixture = try await makeCommitterFixture(deviceID: "old-device", pending: false)
+        defer { fixture.cleanup() }
+        fixture.secretStore.failDeleteForDeviceID = "old-device"
+
+        do {
+            try await fixture.committer.commit(
+                PairingConfiguration(
+                    serverURL: URL(string: "http://192.168.1.26:8000")!,
+                    deviceID: "new-device"
+                ),
+                secret: Data("new-secret".utf8)
+            )
+            XCTFail("Expected injected delete failure")
+        } catch {
+            XCTAssertEqual(error as? PairingSecretFixtureError, .deleteFailed)
+        }
+
+        XCTAssertEqual(fixture.pairingStore.load()?.deviceID, "old-device")
+        XCTAssertEqual(try fixture.secretStore.load(for: "old-device"), Data("old-secret".utf8))
+        XCTAssertNil(try fixture.secretStore.load(for: "new-device"))
+    }
+
     func testLocalServerURLValidatorAllowsHTTPOnlyForDirectLocalHosts() {
         XCTAssertNotNil(LocalServerURLValidator.validate("http://192.168.1.20:8787"))
         XCTAssertNotNil(LocalServerURLValidator.validate("http://health-mac.local:8787"))
@@ -249,5 +349,92 @@ final class PairingSecurityTests: XCTestCase {
             ),
             "783ed0e37b1bea12ede2a452bd4b2baa9c2315deb870eba9a8ba0953180fcf91"
         )
+    }
+
+    private func makeCommitterFixture(
+        deviceID: String,
+        pending: Bool
+    ) async throws -> PairingCommitterFixture {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PairingCommitterTests-\(UUID().uuidString)", isDirectory: true)
+        let defaultsName = "PairingCommitterTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        defaults.removePersistentDomain(forName: defaultsName)
+        let pairingStore = PairingStore(userDefaults: defaults)
+        let oldConfiguration = PairingConfiguration(
+            serverURL: URL(string: "http://192.168.1.20:8000")!,
+            deviceID: deviceID
+        )
+        try pairingStore.save(oldConfiguration)
+        let secretStore = PairingSecretFixtureStore()
+        try secretStore.save(Data("old-secret".utf8), for: deviceID)
+        let outbox = try FileOutboxStore(root: root)
+        if pending {
+            _ = try await outbox.enqueue(
+                IngestBatch(
+                    deviceID: deviceID,
+                    batchID: "pending-batch",
+                    sentAt: try RFC3339Timestamp("2026-07-12T08:00:00Z"),
+                    source: .healthkit,
+                    samples: [],
+                    workouts: [],
+                    sleepSegments: []
+                )
+            )
+        }
+        return PairingCommitterFixture(
+            root: root,
+            defaultsName: defaultsName,
+            pairingStore: pairingStore,
+            secretStore: secretStore,
+            committer: SecurePairingCommitter(
+                pairingStore: pairingStore,
+                secretStore: secretStore,
+                pendingCount: { await outbox.localPendingCount() }
+            )
+        )
+    }
+}
+
+private struct PairingCommitterFixture {
+    let root: URL
+    let defaultsName: String
+    let pairingStore: PairingStore
+    let secretStore: PairingSecretFixtureStore
+    let committer: SecurePairingCommitter
+
+    func cleanup() {
+        try? FileManager.default.removeItem(at: root)
+        UserDefaults(suiteName: defaultsName)?.removePersistentDomain(forName: defaultsName)
+    }
+}
+
+private enum PairingSecretFixtureError: Error, Equatable {
+    case saveFailed
+    case deleteFailed
+}
+
+private final class PairingSecretFixtureStore: SecretStoring, @unchecked Sendable {
+    var failSaveForDeviceID: String?
+    var failDeleteForDeviceID: String?
+    private var values: [String: Data] = [:]
+
+    func save(_ secret: Data, for deviceID: String) throws {
+        if failSaveForDeviceID == deviceID {
+            throw PairingSecretFixtureError.saveFailed
+        }
+        values[deviceID] = secret
+    }
+
+    func load(for deviceID: String) throws -> Data? {
+        values[deviceID]
+    }
+
+    func delete(for deviceID: String) throws {
+        if failDeleteForDeviceID == deviceID {
+            failDeleteForDeviceID = nil
+            throw PairingSecretFixtureError.deleteFailed
+        }
+        values.removeValue(forKey: deviceID)
     }
 }

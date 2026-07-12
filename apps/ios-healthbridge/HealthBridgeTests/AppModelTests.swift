@@ -116,7 +116,7 @@ final class AppModelTests: XCTestCase {
     }
 
     @MainActor
-    func testCandidatePairingIsValidatedBeforeCommitAndCollection() async {
+    func testPairingBeforeAuthorizationStaysInOnboardingAndDoesNotCollect() async {
         let recorder = AppModelRecorder()
         let model = makeModel(selectedGroups: [.sleep], recorder: recorder)
 
@@ -128,7 +128,133 @@ final class AppModelTests: XCTestCase {
 
         let snapshot = recorder.snapshot()
         XCTAssertTrue(model.syncState.isPaired)
-        XCTAssertEqual(snapshot.events.prefix(3), ["validate", "commit", "collect"])
+        XCTAssertFalse(model.isOnboardingComplete)
+        XCTAssertEqual(snapshot.events, ["validate", "commit"])
+        XCTAssertEqual(snapshot.collectCount, 0)
+    }
+
+    @MainActor
+    func testAuthorizationAfterPairingCompletesOnboardingAndStartsCollection() async {
+        let recorder = AppModelRecorder()
+        let model = makeModel(
+            selectedGroups: [.sleep],
+            recorder: recorder,
+            initialState: SyncViewState(isPaired: true)
+        )
+
+        await model.requestAuthorization()
+
+        XCTAssertTrue(model.isOnboardingComplete)
+        XCTAssertEqual(recorder.snapshot().events, ["authorize", "collect"])
+    }
+
+    @MainActor
+    func testAuthorizationBeforePairingStartsCollectionOnlyAfterPairingCommit() async {
+        let recorder = AppModelRecorder()
+        let model = makeModel(selectedGroups: [.sleep], recorder: recorder)
+
+        await model.requestAuthorization()
+        XCTAssertFalse(model.isOnboardingComplete)
+        XCTAssertEqual(recorder.snapshot().collectCount, 0)
+
+        await model.savePairing(
+            serverURL: "http://192.168.1.20:8000",
+            deviceID: "iphone-1",
+            secret: "candidate-secret"
+        )
+
+        XCTAssertTrue(model.isOnboardingComplete)
+        XCTAssertEqual(
+            recorder.snapshot().events,
+            ["authorize", "validate", "commit", "collect"]
+        )
+    }
+
+    @MainActor
+    func testForegroundSyncBeforeSelectedAuthorizationDoesNotCollect() async {
+        let recorder = AppModelRecorder()
+        let model = makeModel(
+            selectedGroups: [.sleep],
+            recorder: recorder,
+            initialState: SyncViewState(isPaired: true)
+        )
+
+        await model.syncOnForeground()
+
+        XCTAssertEqual(recorder.snapshot().collectCount, 0)
+    }
+
+    @MainActor
+    func testPairingUpdateIsRejectedWhileSyncIsInProgress() async {
+        let recorder = AppModelRecorder()
+        let gate = AppModelCollectionGate()
+        let requested = Dictionary(
+            uniqueKeysWithValues: HealthDataGroup.allCases.map { ($0, AuthorizationGroupState.requested) }
+        )
+        let model = makeModel(
+            selectedGroups: [.sleep],
+            recorder: recorder,
+            initialState: SyncViewState(isPaired: true, authorizationStates: requested),
+            collectGate: gate
+        )
+        let syncing = Task { await model.syncNow() }
+        await gate.waitUntilEntered()
+
+        await model.savePairing(
+            serverURL: "http://192.168.1.25:8000",
+            deviceID: "iphone-2",
+            secret: "new-secret"
+        )
+
+        XCTAssertEqual(model.pairingValidationMessage, "同步进行中，暂时无法更新配对")
+        XCTAssertEqual(recorder.snapshot().pairingValidations, 0)
+        await gate.open()
+        await syncing.value
+    }
+
+    @MainActor
+    func testProductionFailureCreatesUnavailableModelWithAllActionsDisabled() async {
+        let model = AppModel.production(build: { throw AppModelTestError.storageUnavailable })
+
+        XCTAssertFalse(model.isAvailable)
+        XCTAssertEqual(
+            model.unavailableMessage,
+            "无法打开受保护的本地存储。为保护健康数据，HealthBridge 已停止授权、配对与同步。"
+        )
+        model.startNetworkMonitoring()
+        model.setGroup(.sleep, selected: false)
+        await model.requestAuthorization()
+        await model.savePairing(
+            serverURL: "http://192.168.1.20:8000",
+            deviceID: "iphone-1",
+            secret: "candidate-secret"
+        )
+        await model.syncNow()
+        await model.retryFailed()
+        model.setPaused(true)
+
+        XCTAssertFalse(model.syncState.isPaired)
+        XCTAssertFalse(model.syncState.isPaused)
+        XCTAssertNil(model.pairingValidationMessage)
+    }
+
+    func testProductionCatchDoesNotUseUITestFixture() throws {
+        let testsFile = URL(fileURLWithPath: #filePath)
+        let source = testsFile
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("HealthBridge/App/AppModel.swift")
+        let text = try String(contentsOf: source)
+        let production = try XCTUnwrap(
+            text.range(of: "static func production")
+        )
+        let uiTest = try XCTUnwrap(
+            text.range(of: "static func uiTest", range: production.upperBound..<text.endIndex)
+        )
+        let productionBody = text[production.lowerBound..<uiTest.lowerBound]
+
+        XCTAssertFalse(productionBody.contains("testFixture"))
+        XCTAssertTrue(productionBody.contains("unavailable"))
     }
 
     func testHealthBridgeAppHasOneForegroundSyncCallSite() throws {
@@ -376,16 +502,22 @@ final class AppModelTests: XCTestCase {
     private func makeModel(
         selectedGroups: Set<HealthDataGroup>,
         recorder: AppModelRecorder,
-        validationError: Error? = nil
+        validationError: Error? = nil,
+        initialState: SyncViewState = SyncViewState(),
+        collectGate: AppModelCollectionGate? = nil
     ) -> AppModel {
         let configuration = PairingConfiguration(
             serverURL: URL(string: "http://192.168.1.20:8000")!,
             deviceID: "iphone-1"
         )
         let coordinator = SyncCoordinator(
+            initialState: initialState,
             loadPairing: { configuration },
             loadSecret: { _ in Data("stored-secret".utf8) },
-            collect: { _, _ in recorder.recordCollect() },
+            collect: { _, _ in
+                recorder.recordCollect()
+                if let collectGate { await collectGate.enter() }
+            },
             synchronizeRemote: { _, _ in
                 ServerSyncStatus(
                     deviceID: "iphone-1",
@@ -399,9 +531,10 @@ final class AppModelTests: XCTestCase {
         )
         return AppModel(
             coordinator: coordinator,
-            initialState: SyncViewState(),
+            initialState: initialState,
             selectedGroups: selectedGroups,
             authorizationRequest: { groups in
+                recorder.recordEvent("authorize")
                 recorder.recordAuthorization(groups)
                 return Dictionary(uniqueKeysWithValues: groups.map { ($0, .requested) })
             },
@@ -440,6 +573,36 @@ final class AppModelTests: XCTestCase {
             workouts: [],
             sleepSegments: []
         )
+    }
+}
+
+private enum AppModelTestError: Error {
+    case storageUnavailable
+}
+
+private actor AppModelCollectionGate {
+    private var entered = false
+    private var isOpen = false
+    private var enteredWaiters: [CheckedContinuation<Void, Never>] = []
+    private var openWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func enter() async {
+        entered = true
+        enteredWaiters.forEach { $0.resume() }
+        enteredWaiters.removeAll()
+        guard !isOpen else { return }
+        await withCheckedContinuation { openWaiters.append($0) }
+    }
+
+    func waitUntilEntered() async {
+        guard !entered else { return }
+        await withCheckedContinuation { enteredWaiters.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        openWaiters.forEach { $0.resume() }
+        openWaiters.removeAll()
     }
 }
 

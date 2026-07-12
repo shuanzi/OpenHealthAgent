@@ -22,6 +22,12 @@ struct OnboardingView: View {
                             .font(.headline)
                             .accessibilityIdentifier("onboarding-authorization-step")
                         Text("HealthBridge 只读取所选数据，不会写入 HealthKit。")
+                        if model.syncState.isPaired {
+                            Text("本地 Server 已配对，请先请求所选核心读取权限。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .accessibilityIdentifier("paired-awaiting-authorization")
+                        }
                         ForEach(HealthDataGroup.allCases, id: \.self) { group in
                             Toggle(
                                 isOn: Binding(
