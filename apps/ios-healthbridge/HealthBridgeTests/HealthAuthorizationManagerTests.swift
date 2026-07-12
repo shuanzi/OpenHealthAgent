@@ -3,14 +3,13 @@ import XCTest
 @testable import HealthBridge
 
 final class HealthAuthorizationManagerTests: XCTestCase {
-    func testRequestsOnlySelectedCoreReadTypesWithEmptyShareSet() async throws {
+    func testRequestsOnlySelectedCoreReadTypesThroughReadOnlyAPI() async throws {
         let healthStore = AuthorizationHealthStoreFake()
         let manager = HealthAuthorizationManager(healthStore: healthStore)
 
         let states = try await manager.request(groups: [.heart, .sleep])
 
         XCTAssertEqual(healthStore.requestCount, 1)
-        XCTAssertTrue(healthStore.requestedShareTypes.isEmpty)
         XCTAssertEqual(
             healthStore.requestedReadIdentifiers,
             Set(
@@ -58,15 +57,12 @@ final class HealthAuthorizationManagerTests: XCTestCase {
 private final class AuthorizationHealthStoreFake: HealthStoreReading {
     var isHealthDataAvailable = true
     private(set) var requestCount = 0
-    private(set) var requestedShareTypes: Set<HKSampleType> = []
     private(set) var requestedReadIdentifiers: Set<String> = []
 
-    func requestAuthorization(
-        toShare shareTypes: Set<HKSampleType>,
-        read readTypes: Set<HKObjectType>
+    func requestReadAuthorization(
+        readTypes: Set<HKObjectType>
     ) async throws {
         requestCount += 1
-        requestedShareTypes = shareTypes
         requestedReadIdentifiers = Set(readTypes.map(\.identifier))
     }
 

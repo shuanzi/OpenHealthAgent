@@ -82,10 +82,9 @@ final class SyncCoordinatorTests: XCTestCase {
         let others = (0..<8).map { _ in
             Task { await coordinator.sync(trigger: .manual) }
         }
-        await Task.yield()
+        for task in others { _ = await task.value }
         await gate.open()
         _ = await first.value
-        for task in others { _ = await task.value }
 
         let snapshot = await calls.snapshot()
         XCTAssertEqual(snapshot, .init(collectCount: 1, remoteCount: 1))

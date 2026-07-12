@@ -34,9 +34,8 @@ enum HealthStoreAdapterError: Error, Equatable {
 protocol HealthStoreReading {
     var isHealthDataAvailable: Bool { get }
 
-    func requestAuthorization(
-        toShare shareTypes: Set<HKSampleType>,
-        read readTypes: Set<HKObjectType>
+    func requestReadAuthorization(
+        readTypes: Set<HKObjectType>
     ) async throws
 
     func anchoredChanges(
@@ -104,11 +103,10 @@ final class HealthStoreAdapter: HealthStoreReading, @unchecked Sendable {
         timestampFormatter = RFC3339TimestampFormatter(timeZone: timeZone)
     }
 
-    func requestAuthorization(
-        toShare shareTypes: Set<HKSampleType>,
-        read readTypes: Set<HKObjectType>
+    func requestReadAuthorization(
+        readTypes: Set<HKObjectType>
     ) async throws {
-        try await healthStore.requestAuthorization(toShare: shareTypes, read: readTypes)
+        try await healthStore.requestAuthorization(toShare: [], read: readTypes)
     }
 
     func anchoredChanges(
