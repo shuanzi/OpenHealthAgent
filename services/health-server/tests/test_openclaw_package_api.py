@@ -684,10 +684,43 @@ def test_controlled_today_brief_uses_fixed_low_confidence_copy_when_baseline_is_
 
     assert brief["explanation"] == (
         "个人 baseline 数据不足，因此暂不进行当前值对比；"
-        "这是一份基于可用聚合数据的非诊断性低置信度说明。"
+        "这是一份基于可用聚合数据的非诊断性低置信度说明。 "
+        "低置信度原因：个人 baseline 数据不足。"
     )
     assert brief["confidence"] == "low"
     assert all("baseline" not in item["value"] for item in brief["evidence"])
+
+
+def test_controlled_today_brief_lists_all_low_confidence_reasons():
+    context = {
+        "period": {"days": 2, "start_date": "2026-06-20", "end_date": "2026-06-21"},
+        "daily_metrics": [{"date": "2026-06-21", "steps": 10000}],
+        "personal_baselines": [
+            {
+                "metric": "steps",
+                "window": {"start_date": "2026-06-20", "end_date": "2026-06-20"},
+                "count": 1,
+                "mean": 7000,
+                "data_quality": {"missing_days": 0},
+                "version": "p3_summary_v1",
+            }
+        ],
+        "data_quality": {
+            "partial_authorization": True,
+            "missing_days": 1,
+            "low_confidence_reasons": ["missing steps", "missing days in period"],
+        },
+    }
+
+    brief = build_controlled_today_brief(context)
+
+    assert brief["confidence"] == "low"
+    assert brief["explanation"] == (
+        "个人 baseline 数据不足，因此暂不进行当前值对比；"
+        "这是一份基于可用聚合数据的非诊断性低置信度说明。 "
+        "低置信度原因：个人 baseline 数据不足；部分健康数据授权未完成；"
+        "覆盖期缺失 1 天；missing steps；missing days in period。"
+    )
 
 
 def test_report_write_is_idempotent_for_the_same_request_id(tmp_path):

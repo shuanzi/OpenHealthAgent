@@ -676,6 +676,39 @@ def _usable_personal_baseline(
     )
 
 
+def _today_brief_low_confidence_reasons(
+    quality: Dict[str, Any], baseline_sufficient: bool
+) -> List[str]:
+    reasons: List[str] = []
+    if not baseline_sufficient:
+        reasons.append("个人 baseline 数据不足")
+    if quality.get("partial_authorization") is True:
+        reasons.append("部分健康数据授权未完成")
+    missing_days = float(quality.get("missing_days") or 0)
+    if missing_days > 0:
+        reasons.append("覆盖期缺失 %s 天" % _format_number(missing_days))
+    if isinstance(quality.get("low_confidence_reasons"), list):
+        for reason in quality["low_confidence_reasons"]:
+            if isinstance(reason, str) and reason.strip():
+                reasons.append(reason.strip())
+    return list(dict.fromkeys(reasons))
+
+
+def _today_brief_explanation(
+    baseline_sufficient: bool, quality_low_confidence: bool, quality: Dict[str, Any]
+) -> str:
+    base = (
+        "这是当前值与个人聚合 baseline 的非诊断性对比；baseline 不包含最新记录日。"
+        if baseline_sufficient
+        else "个人 baseline 数据不足，因此暂不进行当前值对比；"
+        "这是一份基于可用聚合数据的非诊断性低置信度说明。"
+    )
+    reasons = _today_brief_low_confidence_reasons(quality, baseline_sufficient)
+    if not quality_low_confidence and not reasons:
+        return base
+    return "%s 低置信度原因：%s。" % (base, "；".join(reasons))
+
+
 def build_controlled_today_brief(context: Dict[str, Any]) -> Dict[str, Any]:
     period = context.get("period") or {}
     daily = context.get("daily_metrics") or []
@@ -781,16 +814,8 @@ def build_controlled_today_brief(context: Dict[str, Any]) -> Dict[str, Any]:
         "title": "Today Brief · %s" % end_date,
         "observation": observation,
         "evidence": evidence,
-        "explanation": (
-            "个人 baseline 数据不足，因此暂不进行当前值对比；"
-            "这是一份基于可用聚合数据的非诊断性低置信度说明。"
-            if not baseline_sufficient
-            else (
-                "这是当前值与个人聚合 baseline 的非诊断性对比；"
-                "baseline 不包含最新记录日。当前仍有部分授权或日期缺失，因此信心较低。"
-                if quality_low_confidence
-                else "这是当前值与个人聚合 baseline 的非诊断性对比；baseline 不包含最新记录日。"
-            )
+        "explanation": _today_brief_explanation(
+            baseline_sufficient, quality_low_confidence, quality
         ),
         "suggestion": (
             "今天可以按舒适节奏保持日常活动，并继续观察睡眠与恢复趋势。"

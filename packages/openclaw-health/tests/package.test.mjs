@@ -953,10 +953,32 @@ test("Today Brief uses fixed low-confidence copy when personal baseline is insuf
 
   assert.equal(
     brief.explanation,
-    "个人 baseline 数据不足，因此暂不进行当前值对比；这是一份基于可用聚合数据的非诊断性低置信度说明。",
+    "个人 baseline 数据不足，因此暂不进行当前值对比；这是一份基于可用聚合数据的非诊断性低置信度说明。 低置信度原因：个人 baseline 数据不足。",
   );
   assert.equal(brief.confidence, "low");
   assert.equal(brief.evidence.some(({ value }) => value.includes("baseline")), false);
+});
+
+
+test("Today Brief lists every low-confidence reason when baseline and quality are both incomplete", () => {
+  const brief = buildTodayBrief({
+    period: { days: 2, start_date: "2026-06-20", end_date: "2026-06-21" },
+    data_quality: {
+      partial_authorization: true,
+      missing_days: 1,
+      low_confidence_reasons: ["missing steps", "missing days in period"],
+    },
+    daily_metrics: [{ date: "2026-06-21", steps: 10000 }],
+    personal_baselines: [
+      { metric: "steps", window: { start_date: "2026-06-20", end_date: "2026-06-20" }, count: 1, mean: 7000, data_quality: { missing_days: 0 }, version: "p3_summary_v1" },
+    ],
+  });
+
+  assert.equal(brief.confidence, "low");
+  assert.equal(
+    brief.explanation,
+    "个人 baseline 数据不足，因此暂不进行当前值对比；这是一份基于可用聚合数据的非诊断性低置信度说明。 低置信度原因：个人 baseline 数据不足；部分健康数据授权未完成；覆盖期缺失 1 天；missing steps；missing days in period。",
+  );
 });
 
 

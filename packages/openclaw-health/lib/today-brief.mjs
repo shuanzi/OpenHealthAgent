@@ -9,6 +9,29 @@ const TODAY_BRIEF_METRICS = [
   ["workout_count", ""],
 ];
 
+function buildLowConfidenceReasons(quality, baselineSufficient) {
+  const reasons = [];
+  if (!baselineSufficient) reasons.push("个人 baseline 数据不足");
+  if (quality?.partial_authorization === true) reasons.push("部分健康数据授权未完成");
+  const missingDays = Number(quality?.missing_days || 0);
+  if (missingDays > 0) reasons.push(`覆盖期缺失 ${formatNumber(missingDays)} 天`);
+  if (Array.isArray(quality?.low_confidence_reasons)) {
+    for (const reason of quality.low_confidence_reasons) {
+      if (typeof reason === "string" && reason.trim()) reasons.push(reason.trim());
+    }
+  }
+  return [...new Set(reasons)];
+}
+
+function buildExplanation(baselineSufficient, qualityLowConfidence, quality) {
+  const base = baselineSufficient
+    ? "这是当前值与个人聚合 baseline 的非诊断性对比；baseline 不包含最新记录日。"
+    : "个人 baseline 数据不足，因此暂不进行当前值对比；这是一份基于可用聚合数据的非诊断性低置信度说明。";
+  const reasons = buildLowConfidenceReasons(quality, baselineSufficient);
+  if (!qualityLowConfidence && reasons.length === 0) return base;
+  return `${base} 低置信度原因：${reasons.join("；")}。`;
+}
+
 function usablePersonalBaseline(baseline, latestDate) {
   return Boolean(
     baseline &&
@@ -90,11 +113,7 @@ export function buildTodayBrief(context) {
     title: `Today Brief · ${endDate}`,
     observation,
     evidence,
-    explanation: !baselineSufficient
-      ? "个人 baseline 数据不足，因此暂不进行当前值对比；这是一份基于可用聚合数据的非诊断性低置信度说明。"
-      : qualityLowConfidence
-        ? "这是当前值与个人聚合 baseline 的非诊断性对比；baseline 不包含最新记录日。当前仍有部分授权或日期缺失，因此信心较低。"
-        : "这是当前值与个人聚合 baseline 的非诊断性对比；baseline 不包含最新记录日。",
+    explanation: buildExplanation(baselineSufficient, qualityLowConfidence, quality),
     suggestion: latest
       ? "今天可以按舒适节奏保持日常活动，并继续观察睡眠与恢复趋势。"
       : "可先确认同步和授权状态，待有更多数据后再观察趋势。",
