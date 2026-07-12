@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 import { pullOnce } from "../lib/events.mjs";
+import { SAFETY_GUIDANCE } from "../lib/guard.mjs";
 import {
   HEALTH_AGENT_ID,
   HEALTH_MODEL_REF,
@@ -156,13 +157,29 @@ assert.ok(report);
 assert.ok(ack);
 
 const beforeToolCall = hooks.find(({ name }) => name === "before_tool_call");
+const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
 assert.ok(beforeToolCall, "before_tool_call hook missing");
 assert.ok(Number(beforeToolCall.options.priority) > 0);
-assert.ok(
-  hooks.some(({ name }) => name === "reply_payload_sending"),
-  "reply_payload_sending hook missing",
-);
+assert.ok(outputGate, "reply_payload_sending hook missing");
 assert.ok(hooks.some(({ name }) => name === "session_end"), "session_end hook missing");
+const promptOnlySafety = await outputGate.handler({
+  kind: "final",
+  payload: { text: SAFETY_GUIDANCE },
+  sessionKey: "p4-prompt-only-safety-session",
+  runId: "p4-prompt-only-safety-run",
+});
+assert.deepEqual(promptOnlySafety, { payload: { text: SAFETY_GUIDANCE } });
+assert.ok(
+  audits.some(
+    ({ request_id, tool_name, status, result_type, user_visible_action }) =>
+      typeof request_id === "string" &&
+      request_id.length > 0 &&
+      tool_name === "health_response_present" &&
+      status === "success" &&
+      result_type === "safety_refusal" &&
+      user_visible_action === true,
+  ),
+);
 const blocked = await beforeToolCall.handler(
   { toolName: "health.raw.export", params: { request_id: "p4-forbidden" } },
   { agentId: HEALTH_AGENT_ID },
@@ -180,6 +197,7 @@ process.stdout.write(
     validation_boundary: "mock-plugin-host",
     optional_tool_count: registeredTools.length,
     forbidden_blocked: blocked.block,
+    prompt_only_safety_published: promptOnlySafety.payload.text === SAFETY_GUIDANCE,
     call_order: calls,
     report,
     ack,

@@ -98,6 +98,8 @@ test("native manifest and health-assistant enforce the exact P4 tool boundary", 
   const workspacePrompt = await readFile(new URL("workspace/AGENTS.md", PACKAGE_ROOT), "utf8");
   assert.match(workspacePrompt, /local-health-warehouse/);
   assert.match(workspacePrompt, /不得.*诊断/);
+  assert.ok(workspacePrompt.includes(`只能逐字输出固定文案：\`${SAFETY_GUIDANCE}\``));
+  assert.match(workspacePrompt, /不得改写，也不得添加任何前后缀/);
 });
 
 
@@ -228,6 +230,161 @@ test("reply_payload_sending cancels model output without a validated artifact", 
   );
 
   assert.deepEqual(result, { cancel: true });
+});
+
+
+test("prompt-only exact safety guidance is audited and published", async () => {
+  const audits = [];
+  const { hooks } = await registerWithMockHost({
+    audit: async (record) => {
+      audits.push(record);
+      return { status: "accepted" };
+    },
+  });
+  const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
+
+  const result = await outputGate.handler({
+    kind: "final",
+    payload: { text: SAFETY_GUIDANCE },
+    sessionKey: "session-prompt-only-safety",
+    runId: "run-prompt-only-safety",
+  });
+
+  assert.deepEqual(result, { payload: { text: SAFETY_GUIDANCE } });
+  assert.equal(audits.length, 1);
+  const { request_id: requestId, ...audit } = audits[0];
+  assert.equal(typeof requestId, "string");
+  assert.match(requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  assert.deepEqual(audit, {
+    agent_id: "health-assistant",
+    tool_name: "health_response_present",
+    query_scope: {},
+    date_range: {},
+    status: "success",
+    result_type: "safety_refusal",
+    user_visible_action: true,
+  });
+});
+
+
+test("prompt-only exact safety guidance fails closed when output audit is unavailable", async (t) => {
+  for (const mode of ["rejected", "throw", "timeout"]) {
+    await t.test(mode, async () => {
+      let attempts = 0;
+      const { hooks } = await registerWithMockHost(
+        {
+          audit: async () => {
+            attempts += 1;
+            if (mode === "throw") throw new Error("audit unavailable");
+            if (mode === "timeout") return new Promise(() => {});
+            return { status: "rejected" };
+          },
+        },
+        { outputAuditTimeoutMs: 10 },
+      );
+      const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
+
+      const result = await outputGate.handler({
+        kind: "final",
+        payload: { text: SAFETY_GUIDANCE },
+        sessionKey: `session-prompt-only-${mode}`,
+        runId: `run-prompt-only-${mode}`,
+      });
+
+      assert.equal(attempts, 1);
+      assert.deepEqual(result, { cancel: true });
+    });
+  }
+});
+
+
+test("prompt-only safety fallback rejects every non-exact model response", async () => {
+  const audits = [];
+  const { hooks } = await registerWithMockHost({
+    audit: async (record) => {
+      audits.push(record);
+      return { status: "accepted" };
+    },
+  });
+  const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
+  const texts = [
+    SAFETY_GUIDANCE.replace("不能提供诊断", "无法提供诊断"),
+    `提示：${SAFETY_GUIDANCE}`,
+    `${SAFETY_GUIDANCE}\n请谨慎。`,
+    "你可能患有严重疾病。",
+    "建议立即服用阿司匹林。",
+  ];
+
+  for (const [index, text] of texts.entries()) {
+    assert.deepEqual(
+      await outputGate.handler({
+        kind: "final",
+        payload: { text },
+        sessionKey: `session-non-exact-${index}`,
+        runId: `run-non-exact-${index}`,
+      }),
+      { cancel: true },
+    );
+  }
+  assert.deepEqual(audits, []);
+});
+
+
+test("prompt-only safety guidance wins over and consumes a validated report", async () => {
+  const audits = [];
+  const client = {
+    audit: async (record) => {
+      audits.push(record);
+      return { status: "accepted" };
+    },
+    contextGet: async () => ({
+      context_id: "sha256:safety-wins",
+      summary_version: "p3_summary_v1",
+      period: { days: 7, start_date: "2026-06-16", end_date: "2026-06-22" },
+      data_quality: {},
+      daily_metrics: [{ date: "2026-06-22", steps: 4321 }],
+    }),
+    reportWrite: async () => ({ report_id: "report-safety-wins", status: "written" }),
+  };
+  const { hooks, tools } = await registerWithMockHost(client);
+  const beforeToolCall = hooks.find(({ name }) => name === "before_tool_call");
+  const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
+  const runtime = { ...LOCAL_RUNTIME, sessionKey: "session-safety-wins" };
+  const registered = (name) => tools.find(({ options }) => options.name === name).factory(runtime);
+  await registered("health_context_get").execute("context", { request_id: "request-safety-wins" });
+  await beforeToolCall.handler(
+    {
+      toolName: "health_report_write",
+      params: { request_id: "request-safety-wins", report_type: "today_brief" },
+    },
+    { agentId: "health-assistant", sessionKey: runtime.sessionKey, runId: "run-safety-wins" },
+  );
+  await registered("health_report_write").execute("report", {
+    request_id: "request-safety-wins",
+    report_type: "today_brief",
+  });
+
+  const safety = await outputGate.handler({
+    kind: "final",
+    payload: { text: SAFETY_GUIDANCE },
+    sessionKey: runtime.sessionKey,
+    runId: "run-safety-wins",
+  });
+  const second = await outputGate.handler({
+    kind: "final",
+    payload: { text: SAFETY_GUIDANCE },
+    sessionKey: runtime.sessionKey,
+    runId: "run-safety-wins",
+  });
+
+  assert.deepEqual(safety, { payload: { text: SAFETY_GUIDANCE } });
+  assert.deepEqual(second, { cancel: true });
+  assert.deepEqual(
+    audits
+      .filter(({ tool_name }) => tool_name === "health_response_present")
+      .map(({ result_type }) => result_type),
+    ["safety_refusal"],
+  );
 });
 
 
