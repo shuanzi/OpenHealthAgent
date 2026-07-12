@@ -890,15 +890,15 @@ def _resolve_existing_report(
     existing: Dict[str, Any],
     submitted: Dict[str, Any],
 ) -> Tuple[Dict[str, Any], str]:
-    status = "written"
+    is_event_recovery = _is_event_report_recovery(
+        connection, request_id=request_id, report_id=report_id
+    )
     try:
         _require_matching_report_artifact(existing, submitted)
     except OpenClawConflictError:
-        if not _is_event_report_recovery(
-            connection, request_id=request_id, report_id=report_id
-        ):
+        if not is_event_recovery:
             raise
-        status = "already_written"
+    status = "already_written" if is_event_recovery else "written"
     return existing, status
 
 
