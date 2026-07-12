@@ -418,6 +418,125 @@ def test_verify_deliverables_rejects_test_directory_swift_in_production_sources(
     )
 
 
+def test_verify_deliverables_rejects_checked_in_single_line_test_build_file_in_production_sources(
+    tmp_path: Path,
+):
+    repository = Path(__file__).resolve().parents[1]
+    project = (
+        repository / "apps/ios-healthbridge/HealthBridge.xcodeproj/project.pbxproj"
+    ).read_text(encoding="utf-8")
+    production_entry = (
+        "A1000000000000000000002F /* HealthBridgeApp.swift in Sources */,"
+    )
+    poisoned = project.replace(
+        production_entry,
+        production_entry
+        + "\n\t\t\t\tA1000000000000000000007B /* AppModelTests.swift in Sources */,",
+        1,
+    )
+    assert poisoned != project
+    write(tmp_path, "HealthBridge.xcodeproj/project.pbxproj", poisoned)
+
+    findings = verify_deliverables(tmp_path)
+
+    assert any(
+        "HealthBridgeTests/AppModelTests.swift" in finding
+        and "test-directory Swift belongs to production HealthBridge target" in finding
+        for finding in findings
+    )
+
+
+def test_verify_deliverables_fails_closed_when_production_target_cannot_be_parsed(
+    tmp_path: Path,
+):
+    write(tmp_path, "HealthBridge.xcodeproj/project.pbxproj", "objects = {};")
+
+    findings = verify_deliverables(tmp_path)
+
+    assert "cannot verify production HealthBridge target membership" in findings
+
+
+def test_verify_deliverables_fails_closed_when_production_sources_phase_is_missing(
+    tmp_path: Path,
+):
+    write(
+        tmp_path,
+        "HealthBridge.xcodeproj/project.pbxproj",
+        """
+        PROD_TARGET /* HealthBridge */ = {
+            isa = PBXNativeTarget;
+            buildPhases = ( MISSING_SOURCES /* Sources */, );
+            name = HealthBridge;
+            productType = "com.apple.product-type.application";
+        };
+        """,
+    )
+
+    findings = verify_deliverables(tmp_path)
+
+    assert "cannot verify production HealthBridge Sources phase" in findings
+
+
+def test_verify_deliverables_fails_closed_for_broken_build_file_reference_chain(
+    tmp_path: Path,
+):
+    write(
+        tmp_path,
+        "HealthBridge.xcodeproj/project.pbxproj",
+        """
+        PROD_TARGET /* HealthBridge */ = {
+            isa = PBXNativeTarget;
+            buildPhases = ( PROD_SOURCES /* Sources */, );
+            name = HealthBridge;
+            productType = "com.apple.product-type.application";
+        };
+        PROD_SOURCES /* Sources */ = {
+            isa = PBXSourcesBuildPhase;
+            files = ( MISSING_BUILD_FILE /* Missing.swift in Sources */, );
+        };
+        """,
+    )
+
+    findings = verify_deliverables(tmp_path)
+
+    assert any(
+        "cannot verify production source build-file MISSING_BUILD_FILE" in finding
+        for finding in findings
+    )
+
+
+def test_verify_deliverables_fails_closed_for_missing_file_reference_object(
+    tmp_path: Path,
+):
+    write(
+        tmp_path,
+        "HealthBridge.xcodeproj/project.pbxproj",
+        """
+        PROD_TARGET /* HealthBridge */ = {
+            isa = PBXNativeTarget;
+            buildPhases = ( PROD_SOURCES /* Sources */, );
+            name = HealthBridge;
+            productType = "com.apple.product-type.application";
+        };
+        PROD_SOURCES /* Sources */ = {
+            isa = PBXSourcesBuildPhase;
+            files = ( BUILD_FILE /* Missing.swift in Sources */, );
+        };
+        BUILD_FILE /* Missing.swift in Sources */ = {
+            isa = PBXBuildFile;
+            fileRef = MISSING_FILE_REF /* Missing.swift */;
+        };
+        """,
+    )
+
+    findings = verify_deliverables(tmp_path)
+
+    assert any(
+        "cannot verify production source file-reference MISSING_FILE_REF" in finding
+        for finding in findings
+    )
+
+
 def write_info_plist(root: Path, values: dict) -> None:
     path = root / "HealthBridge/Info.plist"
     path.parent.mkdir(parents=True, exist_ok=True)

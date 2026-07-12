@@ -33,7 +33,7 @@ P5 没有自动注册 endpoint。先在本地 `health-server` 配置同一组 de
 - 已在 server 注册的 device ID。
 - 对应 secret；App 验证成功后只把 secret 保存到此设备的 Keychain，不会回显。
 
-首次采集必须同时满足“已完成配对”和“至少一个当前所选组已请求读取权限”；两步可按任意顺序完成，先配对不会提前读取 HealthKit。存在 pending/failed Outbox 时不能更换 device ID，避免用新身份上传旧设备 batch；同一 device ID 可安全更新本地地址或 secret。生产受保护存储初始化失败时 App 会进入不可用状态，不会回退到测试数据或继续授权、配对、同步。
+首次采集必须同时满足“已完成配对”和“所有当前所选组都已请求读取权限”；两步可按任意顺序完成，先配对或新增尚未请求的选中组都不会提前读取 HealthKit。存在 pending/failed Outbox 时不能更换 device ID，避免用新身份上传旧设备 batch；同一 device ID 可安全更新本地地址或 secret。生产受保护存储初始化失败时 App 会进入不可用状态，不会回退到测试数据或继续授权、配对、同步。
 
 仅用于明确的 dev/test 模式时，可按下面方式启动可从受信任 LAN 访问的 server。将示例地址、device ID 和 secret 替换为本地值，不要提交 secret：
 

@@ -925,43 +925,47 @@ def verify_deliverables(root: Path) -> list[str]:
 
 def _production_test_source_membership_findings(root: Path, project: str) -> list[str]:
     object_pattern = re.compile(
-        r"^\s*([A-Za-z0-9_]+)(?:\s*/\*[^\n]*?\*/)?\s*=\s*\{(.*?)^\s*\};",
+        r"^\s*([A-Za-z0-9_]+)(?:\s*/\*[^\n]*?\*/)?\s*=\s*\{\s*"
+        r"isa\s*=\s*([A-Za-z0-9_]+)\s*;(.*?)\};",
         re.MULTILINE | re.DOTALL,
     )
-    objects = {identifier: body for identifier, body in object_pattern.findall(project)}
+    objects = {
+        identifier: (isa, body)
+        for identifier, isa, body in object_pattern.findall(project)
+    }
 
-    production_target = next(
-        (
-            body
-            for body in objects.values()
-            if "isa = PBXNativeTarget;" in body
-            and re.search(r"\bname\s*=\s*HealthBridge\s*;", body)
-            and 'productType = "com.apple.product-type.application";' in body
-        ),
-        None,
-    )
-    if production_target is None:
-        return []
+    production_targets = [
+        body
+        for isa, body in objects.values()
+        if isa == "PBXNativeTarget"
+        and re.search(r"\bname\s*=\s*HealthBridge\s*;", body)
+        and 'productType = "com.apple.product-type.application";' in body
+    ]
+    if len(production_targets) != 1:
+        return ["cannot verify production HealthBridge target membership"]
+    production_target = production_targets[0]
     phases_match = re.search(r"buildPhases\s*=\s*\((.*?)\);", production_target, re.DOTALL)
     if phases_match is None:
-        return []
-    source_phase_id = next(
-        (
-            identifier
-            for identifier in re.findall(r"\b([A-Za-z0-9_]+)\b", phases_match.group(1))
-            if "isa = PBXSourcesBuildPhase;" in objects.get(identifier, "")
-        ),
-        None,
+        return ["cannot verify production HealthBridge Sources phase"]
+    source_phase_ids = [
+        identifier
+        for identifier in re.findall(r"\b([A-Za-z0-9_]+)\b", phases_match.group(1))
+        if objects.get(identifier, (None, None))[0] == "PBXSourcesBuildPhase"
+    ]
+    if len(source_phase_ids) != 1:
+        return ["cannot verify production HealthBridge Sources phase"]
+    source_phase_id = source_phase_ids[0]
+    files_match = re.search(
+        r"files\s*=\s*\((.*?)\);",
+        objects[source_phase_id][1],
+        re.DOTALL,
     )
-    if source_phase_id is None:
-        return []
-    files_match = re.search(r"files\s*=\s*\((.*?)\);", objects[source_phase_id], re.DOTALL)
     if files_match is None:
-        return []
+        return ["cannot verify production HealthBridge Sources phase"]
 
     parent_groups: dict[str, tuple[str, str | None]] = {}
-    for group_id, body in objects.items():
-        if "isa = PBXGroup;" not in body:
+    for group_id, (isa, body) in objects.items():
+        if isa != "PBXGroup":
             continue
         path_match = re.search(r"\bpath\s*=\s*(?:\"([^\"]+)\"|([^;\n]+))\s*;", body)
         group_path = (path_match.group(1) or path_match.group(2).strip()) if path_match else None
@@ -974,10 +978,15 @@ def _production_test_source_membership_findings(root: Path, project: str) -> lis
         path_match = re.search(r"\bpath\s*=\s*(?:\"([^\"]+)\"|([^;\n]+))\s*;", body)
         if path_match is None:
             return None
-        components = [(path_match.group(1) or path_match.group(2).strip())]
+        raw_path = path_match.group(1) or path_match.group(2).strip()
+        if file_ref_id not in parent_groups and len(Path(raw_path).parts) == 1:
+            return None
+        components = [raw_path]
         current = file_ref_id
         seen: set[str] = set()
-        while current in parent_groups and current not in seen:
+        while current in parent_groups:
+            if current in seen:
+                return None
             seen.add(current)
             parent_id, parent_path = parent_groups[current]
             if parent_path:
@@ -990,14 +999,34 @@ def _production_test_source_membership_findings(root: Path, project: str) -> lis
         r"\b([A-Za-z0-9_]+)\b\s*(?:/\*[^\n]*?\*/)?\s*,",
         files_match.group(1),
     ):
-        build_body = objects.get(build_file_id, "")
+        build_object = objects.get(build_file_id)
+        if build_object is None or build_object[0] != "PBXBuildFile":
+            findings.append(
+                f"cannot verify production source build-file {build_file_id}"
+            )
+            continue
+        build_body = build_object[1]
         reference_match = re.search(r"\bfileRef\s*=\s*([A-Za-z0-9_]+)\b", build_body)
         if reference_match is None:
+            findings.append(
+                f"cannot verify production source build-file {build_file_id} file-reference"
+            )
             continue
         reference_id = reference_match.group(1)
-        reference_body = objects.get(reference_id, "")
+        reference_object = objects.get(reference_id)
+        if reference_object is None or reference_object[0] != "PBXFileReference":
+            findings.append(
+                f"cannot verify production source file-reference {reference_id}"
+            )
+            continue
+        reference_body = reference_object[1]
         path = resolved_path(reference_id, reference_body)
-        if path is None or path.suffix != ".swift":
+        if path is None:
+            findings.append(
+                f"cannot verify production source file-reference {reference_id} path"
+            )
+            continue
+        if path.suffix != ".swift":
             continue
         if any(part in {"HealthBridgeTests", "HealthBridgeUITests"} for part in path.parts):
             findings.append(

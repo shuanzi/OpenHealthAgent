@@ -67,7 +67,7 @@ final class AppModel: ObservableObject {
     }
 
     var isOnboardingComplete: Bool {
-        isAvailable && syncState.isPaired && hasRequestedSelectedGroup
+        isAvailable && syncState.isPaired && hasRequestedAllSelectedGroups
     }
 
     func startNetworkMonitoring() {
@@ -109,7 +109,7 @@ final class AppModel: ObservableObject {
             let states = try await authorizationRequest(groups)
             await coordinator.setAuthorizationStates(states)
             syncState = await coordinator.currentState()
-            if syncState.isPaired, hasRequestedSelectedGroup {
+            if syncState.isPaired, hasRequestedAllSelectedGroups {
                 await sync(trigger: .manual)
             }
         } catch {
@@ -145,7 +145,7 @@ final class AppModel: ObservableObject {
             pairingValidationMessage = nil
             await coordinator.setPaired(true)
             syncState = await coordinator.currentState()
-            if hasRequestedSelectedGroup {
+            if hasRequestedAllSelectedGroups {
                 await sync(trigger: .manual)
             }
         } catch {
@@ -188,7 +188,7 @@ final class AppModel: ObservableObject {
         guard isAvailable,
               !pairingOperationActive,
               !syncOperationActive,
-              hasRequestedSelectedGroup else {
+              hasRequestedAllSelectedGroups else {
             return
         }
         syncOperationActive = true
@@ -196,8 +196,8 @@ final class AppModel: ObservableObject {
         syncState = await coordinator.sync(trigger: trigger)
     }
 
-    private var hasRequestedSelectedGroup: Bool {
-        selectedGroups.contains { group in
+    private var hasRequestedAllSelectedGroups: Bool {
+        !selectedGroups.isEmpty && selectedGroups.allSatisfy { group in
             (syncState.authorizationStates[group] ?? .notRequested) != .notRequested
         }
     }
@@ -351,6 +351,13 @@ extension AppModel {
             unavailable()
         case "paired-unrequested":
             testFixture(state: SyncViewState(isPaired: true))
+        case "paired-partial-authorization":
+            testFixture(
+                state: SyncViewState(
+                    isPaired: true,
+                    authorizationStates: [.sleep: .requested]
+                )
+            )
         default:
             testFixture(state: SyncViewState())
         }
