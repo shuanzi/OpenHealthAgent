@@ -13,10 +13,27 @@ actor FileOutboxStore {
     }
 
     func enqueue(_ batch: IngestBatch, now: Date = Date()) throws -> UUID {
+        try enqueue(batch: batch, checkpoint: nil, now: now)
+    }
+
+    func enqueue(
+        batch: IngestBatch,
+        checkpoint: HealthStateCheckpoint,
+        now: Date = Date()
+    ) throws -> UUID {
+        try enqueue(batch: batch, checkpoint: Optional(checkpoint), now: now)
+    }
+
+    private func enqueue(
+        batch: IngestBatch,
+        checkpoint: HealthStateCheckpoint?,
+        now: Date
+    ) throws -> UUID {
         let id = UUID()
         let item = OutboxItem(
             id: id,
             batch: batch,
+            checkpoint: checkpoint,
             state: .pending,
             createdAt: now,
             attemptCount: 0,
@@ -28,6 +45,30 @@ actor FileOutboxStore {
         try persist(item)
         items[id] = item
         return id
+    }
+
+    func checkpointedItemIDs() -> [UUID] {
+        items.values
+            .filter { $0.checkpoint != nil }
+            .sorted(by: Self.createdOrder)
+            .map(\.id)
+    }
+
+    func checkpoint(for id: UUID) throws -> HealthStateCheckpoint? {
+        try item(id).checkpoint
+    }
+
+    func markCheckpointCommitted(_ id: UUID) throws {
+        var item = try item(id)
+        guard item.checkpoint != nil else {
+            return
+        }
+        item.checkpoint = nil
+        if item.state == .sent {
+            item.batch = Self.metadataOnlyBatch(from: item.batch)
+        }
+        try persist(item)
+        items[id] = item
     }
 
     func item(_ id: UUID) throws -> OutboxItem {
@@ -78,12 +119,7 @@ actor FileOutboxStore {
                     return false
                 }
             }
-            .sorted { lhs, rhs in
-                if lhs.createdAt != rhs.createdAt {
-                    return lhs.createdAt < rhs.createdAt
-                }
-                return lhs.id.uuidString < rhs.id.uuidString
-            }
+            .sorted(by: Self.createdOrder)
             .map(\.id)
     }
 
@@ -128,15 +164,9 @@ actor FileOutboxStore {
         item.sentAt = sentAt
         item.nextRetryAt = nil
         item.failureCategory = nil
-        item.batch = IngestBatch(
-            deviceID: item.batch.deviceID,
-            batchID: item.batch.batchID,
-            sentAt: item.batch.sentAt,
-            source: item.batch.source,
-            samples: [],
-            workouts: [],
-            sleepSegments: []
-        )
+        if item.checkpoint == nil {
+            item.batch = Self.metadataOnlyBatch(from: item.batch)
+        }
         try persist(item)
         items[id] = item
     }
@@ -144,6 +174,25 @@ actor FileOutboxStore {
     private func persist(_ item: OutboxItem) throws {
         let data = try Self.makeEncoder().encode(item)
         try protectedFileStore.write(data, to: Self.file(for: item.id, root: root))
+    }
+
+    private static func createdOrder(_ lhs: OutboxItem, _ rhs: OutboxItem) -> Bool {
+        if lhs.createdAt != rhs.createdAt {
+            return lhs.createdAt < rhs.createdAt
+        }
+        return lhs.id.uuidString < rhs.id.uuidString
+    }
+
+    private static func metadataOnlyBatch(from batch: IngestBatch) -> IngestBatch {
+        IngestBatch(
+            deviceID: batch.deviceID,
+            batchID: batch.batchID,
+            sentAt: batch.sentAt,
+            source: batch.source,
+            samples: [],
+            workouts: [],
+            sleepSegments: []
+        )
     }
 
     private static func loadItems(from root: URL) throws -> [UUID: OutboxItem] {

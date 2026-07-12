@@ -195,6 +195,66 @@ final class FileOutboxStoreTests: XCTestCase {
         XCTAssertEqual(item.batch.batchID, "legacy-batch")
         XCTAssertEqual(item.state, .pending)
         XCTAssertNil(item.lastAttemptTimestamp)
+        XCTAssertNil(item.checkpoint)
+    }
+
+    func testCheckpointedItemsReloadInCreatedOrderAndClearAtomically() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try FileOutboxStore(root: root)
+        let laterID = try await store.enqueue(
+            batch: makeBatch(),
+            checkpoint: makeCheckpoint(anchor: 2),
+            now: Date(timeIntervalSince1970: 2)
+        )
+        let earlierID = try await store.enqueue(
+            batch: makeBatch(),
+            checkpoint: makeCheckpoint(anchor: 1),
+            now: Date(timeIntervalSince1970: 1)
+        )
+        _ = try await store.enqueue(makeBatch(), now: Date(timeIntervalSince1970: 0))
+
+        let reloaded = try FileOutboxStore(root: root)
+        let ids = await reloaded.checkpointedItemIDs()
+
+        XCTAssertEqual(ids, [earlierID, laterID])
+        let earlierCheckpoint = try await reloaded.checkpoint(for: earlierID)
+        XCTAssertEqual(earlierCheckpoint, makeCheckpoint(anchor: 1))
+        try await reloaded.markCheckpointCommitted(earlierID)
+        let clearedItem = try await reloaded.item(earlierID)
+        let remainingIDs = await reloaded.checkpointedItemIDs()
+        XCTAssertNil(clearedItem.checkpoint)
+        XCTAssertEqual(clearedItem.batch.samples.count, 1)
+        XCTAssertEqual(remainingIDs, [laterID])
+    }
+
+    func testMarkSentRetainsRecoveryDataUntilCheckpointClearsThenRemovesHealthPayload() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let batch = makeBatch()
+        let store = try FileOutboxStore(root: root)
+        let id = try await store.enqueue(
+            batch: batch,
+            checkpoint: makeCheckpoint(anchor: 7)
+        )
+
+        try await store.markSent(id, at: Date(timeIntervalSince1970: 20))
+
+        var sent = try await store.item(id)
+        XCTAssertEqual(sent.state, .sent)
+        XCTAssertEqual(sent.batch.samples, batch.samples)
+        XCTAssertNotNil(sent.checkpoint)
+
+        try await store.markCheckpointCommitted(id)
+
+        sent = try await store.item(id)
+        XCTAssertNil(sent.checkpoint)
+        XCTAssertTrue(sent.batch.samples.isEmpty)
+        XCTAssertTrue(sent.batch.workouts.isEmpty)
+        XCTAssertTrue(sent.batch.sleepSegments.isEmpty)
+        let persisted = try String(contentsOf: outboxFile(root: root, id: id), encoding: .utf8)
+        XCTAssertFalse(persisted.contains(batch.samples[0].externalUUID))
+        XCTAssertFalse(persisted.contains("sensitive-source"))
     }
 
     func testMarkSentPersistsStateAndRemovesHealthPayload() async throws {
@@ -412,6 +472,22 @@ final class FileOutboxStoreTests: XCTestCase {
             ],
             workouts: [],
             sleepSegments: []
+        )
+    }
+
+    private func makeCheckpoint(anchor: Int) -> HealthStateCheckpoint {
+        HealthStateCheckpoint(
+            changes: [
+                HealthStateCheckpoint.Change(
+                    typeIdentifier: HKQuantityTypeIdentifier.stepCount.rawValue,
+                    anchorData: try! NSKeyedArchiver.archivedData(
+                        withRootObject: HKQueryAnchor(fromValue: anchor),
+                        requiringSecureCoding: true
+                    ),
+                    snapshots: [],
+                    removedUUIDs: []
+                ),
+            ]
         )
     }
 

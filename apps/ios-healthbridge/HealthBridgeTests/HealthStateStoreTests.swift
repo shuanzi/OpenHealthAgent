@@ -157,6 +157,46 @@ final class HealthStateStoreTests: XCTestCase {
         )
     }
 
+    func testCheckpointSecurelyArchivesAnchorAndRepeatedCommitIsIdempotent() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let identifier = HKQuantityTypeIdentifier.stepCount.rawValue
+        let anchor = HKQueryAnchor(fromValue: 43)
+        let snapshot = makeSnapshot(
+            uuid: UUID(uuidString: "30000000-0000-0000-0000-000000000001")!,
+            typeIdentifier: identifier
+        )
+        let store = try HealthStateStore(root: root)
+        let checkpoint = try HealthStateCheckpoint(
+            changes: [
+                HealthStateChange(
+                    typeIdentifier: identifier,
+                    anchor: anchor,
+                    snapshots: [snapshot],
+                    removedUUIDs: []
+                ),
+            ]
+        )
+
+        let anchorData = try XCTUnwrap(checkpoint.changes.first?.anchorData)
+        XCTAssertNotNil(
+            try NSKeyedUnarchiver.unarchivedObject(ofClass: HKQueryAnchor.self, from: anchorData)
+        )
+
+        try await store.commit(checkpoint: checkpoint)
+        try await store.commit(checkpoint: checkpoint)
+
+        let storedAnchor = try await store.anchor(for: identifier)
+        let storedSnapshot = try await store.snapshot(for: snapshot.uuid)
+        XCTAssertEqual(storedAnchor, anchor)
+        XCTAssertEqual(storedSnapshot, snapshot)
+        let reloaded = try HealthStateStore(root: root)
+        let reloadedAnchor = try await reloaded.anchor(for: identifier)
+        let reloadedSnapshot = try await reloaded.snapshot(for: snapshot.uuid)
+        XCTAssertEqual(reloadedAnchor, anchor)
+        XCTAssertEqual(reloadedSnapshot, snapshot)
+    }
+
     func testDeleteIndexReturnsKnownSnapshotAndNilForUnknownUUID() async throws {
         let root = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
