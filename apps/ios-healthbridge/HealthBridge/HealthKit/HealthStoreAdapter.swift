@@ -10,7 +10,21 @@ enum HealthStoreRecord: Equatable {
 struct AnchoredChanges {
     let records: [HealthStoreRecord]
     let deletedUUIDs: [UUID]
-    let newAnchor: HKQueryAnchor?
+    let pageAnchor: HKQueryAnchor?
+
+    init(
+        records: [HealthStoreRecord],
+        deletedUUIDs: [UUID],
+        newAnchor: HKQueryAnchor?
+    ) {
+        self.records = records
+        self.deletedUUIDs = deletedUUIDs
+        pageAnchor = newAnchor
+    }
+
+    var newAnchor: HKQueryAnchor? {
+        pageAnchor
+    }
 }
 
 enum HealthStoreAdapterError: Error, Equatable {
@@ -31,6 +45,26 @@ protocol HealthStoreReading {
     ) async throws -> AnchoredChanges
 }
 
+typealias HealthAnchoredQueryCompletion = @Sendable (
+    [HKSample]?,
+    [HKDeletedObject]?,
+    HKQueryAnchor?,
+    (any Error)?
+) -> Void
+
+protocol HealthAnchoredQueryCancelling: Sendable {
+    func cancel()
+}
+
+protocol HealthAnchoredQueryExecuting: Sendable {
+    func execute(
+        type: HKSampleType,
+        anchor: HKQueryAnchor?,
+        limit: Int,
+        completion: @escaping HealthAnchoredQueryCompletion
+    ) -> any HealthAnchoredQueryCancelling
+}
+
 struct RFC3339TimestampFormatter {
     private let formatter: DateFormatter
 
@@ -49,7 +83,10 @@ struct RFC3339TimestampFormatter {
 }
 
 final class HealthStoreAdapter: HealthStoreReading, @unchecked Sendable {
+    static let pageLimit = 100
+
     private let healthStore: HKHealthStore
+    private let anchoredQueryExecutor: any HealthAnchoredQueryExecuting
     private let timestampFormatter: RFC3339TimestampFormatter
 
     var isHealthDataAvailable: Bool {
@@ -58,9 +95,12 @@ final class HealthStoreAdapter: HealthStoreReading, @unchecked Sendable {
 
     init(
         healthStore: HKHealthStore = HKHealthStore(),
-        timeZone: TimeZone = .current
+        timeZone: TimeZone = .current,
+        anchoredQueryExecutor: (any HealthAnchoredQueryExecuting)? = nil
     ) {
         self.healthStore = healthStore
+        self.anchoredQueryExecutor = anchoredQueryExecutor
+            ?? HealthKitAnchoredQueryExecutor(healthStore: healthStore)
         timestampFormatter = RFC3339TimestampFormatter(timeZone: timeZone)
     }
 
@@ -75,36 +115,46 @@ final class HealthStoreAdapter: HealthStoreReading, @unchecked Sendable {
         for type: HKSampleType,
         anchor: HKQueryAnchor?
     ) async throws -> AnchoredChanges {
-        try await withCheckedThrowingContinuation { continuation in
-            let query = HKAnchoredObjectQuery(
-                type: type,
-                predicate: nil,
-                anchor: anchor,
-                limit: HKObjectQueryNoLimit
-            ) { [weak self] _, samples, deletedObjects, newAnchor, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                    return
-                }
-                guard let self else {
-                    continuation.resume(throwing: CancellationError())
+        let operation = HealthAnchoredQueryOperation()
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                guard operation.prepare(continuation) else {
                     return
                 }
 
-                do {
-                    let records = try (samples ?? []).map(self.record(for:))
-                    continuation.resume(
-                        returning: AnchoredChanges(
-                            records: records,
-                            deletedUUIDs: (deletedObjects ?? []).map(\.uuid),
-                            newAnchor: newAnchor
+                let cancellation = anchoredQueryExecutor.execute(
+                    type: type,
+                    anchor: anchor,
+                    limit: Self.pageLimit
+                ) { [weak self] samples, deletedObjects, pageAnchor, error in
+                    guard let self else {
+                        operation.finish(.failure(CancellationError()))
+                        return
+                    }
+                    if let error {
+                        operation.finish(.failure(error))
+                        return
+                    }
+
+                    do {
+                        operation.finish(
+                            .success(
+                                AnchoredChanges(
+                                    records: try (samples ?? []).map(self.record(for:)),
+                                    deletedUUIDs: (deletedObjects ?? []).map(\.uuid),
+                                    newAnchor: pageAnchor
+                                )
+                            )
                         )
-                    )
-                } catch {
-                    continuation.resume(throwing: error)
+                    } catch {
+                        operation.finish(.failure(error))
+                    }
                 }
+                operation.install(cancellation)
             }
-            healthStore.execute(query)
+        } onCancel: {
+            operation.cancel()
         }
     }
 
@@ -179,5 +229,135 @@ final class HealthStoreAdapter: HealthStoreReading, @unchecked Sendable {
         case .stairClimbing: "stair_climbing"
         default: "healthkit_activity_\(type.rawValue)"
         }
+    }
+}
+
+private final class HealthKitAnchoredQueryExecutor: HealthAnchoredQueryExecuting, @unchecked Sendable {
+    private let healthStore: HKHealthStore
+
+    init(healthStore: HKHealthStore) {
+        self.healthStore = healthStore
+    }
+
+    func execute(
+        type: HKSampleType,
+        anchor: HKQueryAnchor?,
+        limit: Int,
+        completion: @escaping HealthAnchoredQueryCompletion
+    ) -> any HealthAnchoredQueryCancelling {
+        let query = HKAnchoredObjectQuery(
+            type: type,
+            predicate: nil,
+            anchor: anchor,
+            limit: limit
+        ) { _, samples, deletedObjects, pageAnchor, error in
+            completion(samples, deletedObjects, pageAnchor, error)
+        }
+        healthStore.execute(query)
+        return HealthKitAnchoredQueryCancellation(
+            healthStore: healthStore,
+            query: query
+        )
+    }
+}
+
+private final class HealthKitAnchoredQueryCancellation: HealthAnchoredQueryCancelling, @unchecked Sendable {
+    private let healthStore: HKHealthStore
+    private let query: HKQuery
+    private let lock = NSLock()
+    private var didCancel = false
+
+    init(healthStore: HKHealthStore, query: HKQuery) {
+        self.healthStore = healthStore
+        self.query = query
+    }
+
+    func cancel() {
+        let shouldStop = lock.withLock {
+            guard !didCancel else {
+                return false
+            }
+            didCancel = true
+            return true
+        }
+        if shouldStop {
+            healthStore.stop(query)
+        }
+    }
+}
+
+private final class HealthAnchoredQueryOperation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<AnchoredChanges, any Error>?
+    private var cancellation: (any HealthAnchoredQueryCancelling)?
+    private var cancellationRequested = false
+    private var completed = false
+
+    func prepare(
+        _ continuation: CheckedContinuation<AnchoredChanges, any Error>
+    ) -> Bool {
+        let shouldStart = lock.withLock {
+            guard !cancellationRequested, !completed else {
+                completed = true
+                return false
+            }
+            self.continuation = continuation
+            return true
+        }
+        if !shouldStart {
+            continuation.resume(throwing: CancellationError())
+        }
+        return shouldStart
+    }
+
+    func install(_ cancellation: any HealthAnchoredQueryCancelling) {
+        let shouldCancel = lock.withLock {
+            if cancellationRequested {
+                return true
+            }
+            if !completed {
+                self.cancellation = cancellation
+            }
+            return false
+        }
+        if shouldCancel {
+            cancellation.cancel()
+        }
+    }
+
+    func finish(_ result: Result<AnchoredChanges, any Error>) {
+        let continuation = lock.withLock {
+            guard !completed, !cancellationRequested else {
+                return nil as CheckedContinuation<AnchoredChanges, any Error>?
+            }
+            completed = true
+            let continuation = self.continuation
+            self.continuation = nil
+            cancellation = nil
+            return continuation
+        }
+        continuation?.resume(with: result)
+    }
+
+    func cancel() {
+        let pending = lock.withLock { () -> (
+            CheckedContinuation<AnchoredChanges, any Error>?,
+            (any HealthAnchoredQueryCancelling)?
+        ) in
+            guard !completed else {
+                return (nil, nil)
+            }
+            cancellationRequested = true
+            guard let continuation else {
+                return (nil, nil)
+            }
+            completed = true
+            self.continuation = nil
+            let cancellation = self.cancellation
+            self.cancellation = nil
+            return (continuation, cancellation)
+        }
+        pending.1?.cancel()
+        pending.0?.resume(throwing: CancellationError())
     }
 }

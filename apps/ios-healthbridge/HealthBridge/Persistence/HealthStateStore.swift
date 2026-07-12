@@ -1,6 +1,13 @@
 import Foundation
 import HealthKit
 
+struct HealthStateChange {
+    let typeIdentifier: String
+    let anchor: HKQueryAnchor?
+    let snapshots: [HealthObjectSnapshot]
+    let removedUUIDs: Set<UUID>
+}
+
 actor HealthStateStore {
     private struct PersistedState: Codable {
         var anchors: [String: Data] = [:]
@@ -34,20 +41,39 @@ actor HealthStateStore {
         snapshots: [HealthObjectSnapshot],
         removedUUIDs: Set<UUID> = []
     ) throws {
+        try commit(
+            changes: [
+                HealthStateChange(
+                    typeIdentifier: typeIdentifier,
+                    anchor: anchor,
+                    snapshots: snapshots,
+                    removedUUIDs: removedUUIDs
+                ),
+            ]
+        )
+    }
+
+    func commit(changes: [HealthStateChange]) throws {
+        guard !changes.isEmpty else {
+            return
+        }
+
         var next = state
-        if let anchor {
-            next.anchors[typeIdentifier] = try NSKeyedArchiver.archivedData(
-                withRootObject: anchor,
-                requiringSecureCoding: true
-            )
-        } else {
-            next.anchors.removeValue(forKey: typeIdentifier)
-        }
-        for snapshot in snapshots {
-            next.snapshots[snapshot.uuid.uuidString] = snapshot
-        }
-        for uuid in removedUUIDs {
-            next.snapshots.removeValue(forKey: uuid.uuidString)
+        for change in changes {
+            if let anchor = change.anchor {
+                next.anchors[change.typeIdentifier] = try NSKeyedArchiver.archivedData(
+                    withRootObject: anchor,
+                    requiringSecureCoding: true
+                )
+            } else {
+                next.anchors.removeValue(forKey: change.typeIdentifier)
+            }
+            for snapshot in change.snapshots {
+                next.snapshots[snapshot.uuid.uuidString] = snapshot
+            }
+            for uuid in change.removedUUIDs {
+                next.snapshots.removeValue(forKey: uuid.uuidString)
+            }
         }
 
         let encoder = JSONEncoder()

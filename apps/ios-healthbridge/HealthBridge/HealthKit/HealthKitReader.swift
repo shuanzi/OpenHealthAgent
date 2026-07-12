@@ -11,12 +11,7 @@ extension FileOutboxStore: HealthBatchEnqueuing {}
 protocol HealthStatePersisting: Actor {
     func anchor(for typeIdentifier: String) throws -> HKQueryAnchor?
     func snapshot(for uuid: UUID) throws -> HealthObjectSnapshot?
-    func commit(
-        typeIdentifier: String,
-        anchor: HKQueryAnchor?,
-        snapshots: [HealthObjectSnapshot],
-        removedUUIDs: Set<UUID>
-    ) throws
+    func commit(changes: [HealthStateChange]) throws
 }
 
 extension HealthStateStore: HealthStatePersisting {}
@@ -39,13 +34,6 @@ actor HealthReaderLogger: HealthReaderWarningReporting {
 }
 
 actor HealthKitReader {
-    private struct PendingCommit {
-        let typeIdentifier: String
-        let anchor: HKQueryAnchor?
-        let snapshots: [HealthObjectSnapshot]
-        let removedUUIDs: Set<UUID>
-    }
-
     private let healthStore: any HealthStoreReading
     private let outboxStore: any HealthBatchEnqueuing
     private let stateStore: any HealthStatePersisting
@@ -54,6 +42,7 @@ actor HealthKitReader {
     private let batchIDGenerator: () -> UUID
     private let warningReporter: any HealthReaderWarningReporting
     private let mapper = HealthPayloadMapper()
+    private var isCollecting = false
 
     init(
         healthStore: any HealthStoreReading,
@@ -74,18 +63,27 @@ actor HealthKitReader {
     }
 
     func collectIncremental(deviceID: String, now: Date = Date()) async throws {
+        guard !isCollecting else {
+            return
+        }
+        isCollecting = true
+        defer { isCollecting = false }
+        try Task.checkCancellation()
+
         var samples: [HealthSamplePayload] = []
         var workouts: [WorkoutPayload] = []
         var sleepSegments: [SleepSegmentPayload] = []
-        var pendingCommits: [PendingCommit] = []
+        var pendingChanges: [HealthStateChange] = []
 
         let selectedTypes = Set(groups.flatMap { HealthDataCatalog.readTypes(for: $0) })
             .sorted { $0.identifier < $1.identifier }
 
         for type in selectedTypes {
+            try Task.checkCancellation()
             let typeIdentifier = type.identifier
             let oldAnchor = try await stateStore.anchor(for: typeIdentifier)
             let changes = try await healthStore.anchoredChanges(for: type, anchor: oldAnchor)
+            try Task.checkCancellation()
             var newSnapshots: [HealthObjectSnapshot] = []
             var removedUUIDs: Set<UUID> = []
 
@@ -113,16 +111,17 @@ actor HealthKitReader {
                 removedUUIDs.insert(uuid)
             }
 
-            pendingCommits.append(
-                PendingCommit(
+            pendingChanges.append(
+                HealthStateChange(
                     typeIdentifier: typeIdentifier,
-                    anchor: changes.newAnchor,
+                    anchor: changes.pageAnchor,
                     snapshots: newSnapshots,
                     removedUUIDs: removedUUIDs
                 )
             )
         }
 
+        try Task.checkCancellation()
         if !samples.isEmpty || !workouts.isEmpty || !sleepSegments.isEmpty {
             let batch = IngestBatch(
                 deviceID: deviceID,
@@ -136,14 +135,8 @@ actor HealthKitReader {
             _ = try await outboxStore.enqueue(batch, now: now)
         }
 
-        for pending in pendingCommits {
-            try await stateStore.commit(
-                typeIdentifier: pending.typeIdentifier,
-                anchor: pending.anchor,
-                snapshots: pending.snapshots,
-                removedUUIDs: pending.removedUUIDs
-            )
-        }
+        try Task.checkCancellation()
+        try await stateStore.commit(changes: pendingChanges)
     }
 
     private func map(_ record: HealthStoreRecord) throws -> HealthObjectPayload {

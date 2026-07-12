@@ -3,6 +3,135 @@ import XCTest
 @testable import HealthBridge
 
 final class HealthStateStoreTests: XCTestCase {
+    func testBatchCommitPersistsAllTypeMutationsWithOneProtectedWrite() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let security = SwitchableFileSecurityApplier()
+        let store = try HealthStateStore(
+            root: root,
+            protectedFileStore: ProtectedFileStore(securityApplier: security)
+        )
+        let stepIdentifier = HKQuantityTypeIdentifier.stepCount.rawValue
+        let bodyIdentifier = HKQuantityTypeIdentifier.bodyMass.rawValue
+        let stepSnapshot = makeSnapshot(
+            uuid: UUID(uuidString: "10000000-0000-0000-0000-000000000001")!,
+            typeIdentifier: stepIdentifier
+        )
+        let bodySnapshot = makeSnapshot(
+            uuid: UUID(uuidString: "10000000-0000-0000-0000-000000000002")!,
+            typeIdentifier: bodyIdentifier
+        )
+
+        try await store.commit(changes: [
+            HealthStateChange(
+                typeIdentifier: stepIdentifier,
+                anchor: HKQueryAnchor(fromValue: 10),
+                snapshots: [stepSnapshot],
+                removedUUIDs: []
+            ),
+            HealthStateChange(
+                typeIdentifier: bodyIdentifier,
+                anchor: HKQueryAnchor(fromValue: 20),
+                snapshots: [bodySnapshot],
+                removedUUIDs: []
+            ),
+        ])
+
+        XCTAssertEqual(security.applyCount, 1)
+        let reloaded = try HealthStateStore(root: root)
+        let stepAnchor = try await reloaded.anchor(for: stepIdentifier)
+        let bodyAnchor = try await reloaded.anchor(for: bodyIdentifier)
+        let storedStep = try await reloaded.snapshot(for: stepSnapshot.uuid)
+        let storedBody = try await reloaded.snapshot(for: bodySnapshot.uuid)
+        XCTAssertEqual(stepAnchor, HKQueryAnchor(fromValue: 10))
+        XCTAssertEqual(bodyAnchor, HKQueryAnchor(fromValue: 20))
+        XCTAssertEqual(storedStep, stepSnapshot)
+        XCTAssertEqual(storedBody, bodySnapshot)
+    }
+
+    func testBatchCommitWriteFailureLeavesEveryTypeUnchangedInMemoryAndOnReload() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let security = SwitchableFileSecurityApplier()
+        let store = try HealthStateStore(
+            root: root,
+            protectedFileStore: ProtectedFileStore(securityApplier: security)
+        )
+        let stepIdentifier = HKQuantityTypeIdentifier.stepCount.rawValue
+        let bodyIdentifier = HKQuantityTypeIdentifier.bodyMass.rawValue
+        let oldStep = makeSnapshot(
+            uuid: UUID(uuidString: "20000000-0000-0000-0000-000000000001")!,
+            typeIdentifier: stepIdentifier
+        )
+        let oldBody = makeSnapshot(
+            uuid: UUID(uuidString: "20000000-0000-0000-0000-000000000002")!,
+            typeIdentifier: bodyIdentifier
+        )
+        let newStep = makeSnapshot(
+            uuid: UUID(uuidString: "20000000-0000-0000-0000-000000000003")!,
+            typeIdentifier: stepIdentifier
+        )
+        let newBody = makeSnapshot(
+            uuid: UUID(uuidString: "20000000-0000-0000-0000-000000000004")!,
+            typeIdentifier: bodyIdentifier
+        )
+        try await store.commit(changes: [
+            HealthStateChange(
+                typeIdentifier: stepIdentifier,
+                anchor: HKQueryAnchor(fromValue: 1),
+                snapshots: [oldStep],
+                removedUUIDs: []
+            ),
+            HealthStateChange(
+                typeIdentifier: bodyIdentifier,
+                anchor: HKQueryAnchor(fromValue: 2),
+                snapshots: [oldBody],
+                removedUUIDs: []
+            ),
+        ])
+        security.shouldFail = true
+
+        do {
+            try await store.commit(changes: [
+                HealthStateChange(
+                    typeIdentifier: stepIdentifier,
+                    anchor: HKQueryAnchor(fromValue: 11),
+                    snapshots: [newStep],
+                    removedUUIDs: [oldStep.uuid]
+                ),
+                HealthStateChange(
+                    typeIdentifier: bodyIdentifier,
+                    anchor: HKQueryAnchor(fromValue: 12),
+                    snapshots: [newBody],
+                    removedUUIDs: [oldBody.uuid]
+                ),
+            ])
+            XCTFail("Expected the single protected write to fail")
+        } catch {
+            XCTAssertEqual(error as? StateSecurityTestError, .failed)
+        }
+
+        try await assertOldBatchState(
+            store: store,
+            stepIdentifier: stepIdentifier,
+            bodyIdentifier: bodyIdentifier,
+            oldStep: oldStep,
+            oldBody: oldBody,
+            newStep: newStep,
+            newBody: newBody
+        )
+        let reloaded = try HealthStateStore(root: root)
+        try await assertOldBatchState(
+            store: reloaded,
+            stepIdentifier: stepIdentifier,
+            bodyIdentifier: bodyIdentifier,
+            oldStep: oldStep,
+            oldBody: oldBody,
+            newStep: newStep,
+            newBody: newBody
+        )
+    }
+
     func testCommitSecurelyArchivesAnchorAndReloadsIt() async throws {
         let root = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -145,15 +274,43 @@ final class HealthStateStoreTests: XCTestCase {
         XCTAssertEqual(values.isExcludedFromBackup, true)
     }
 
-    private func makeSnapshot(uuid: UUID) -> HealthObjectSnapshot {
+    private func assertOldBatchState(
+        store: HealthStateStore,
+        stepIdentifier: String,
+        bodyIdentifier: String,
+        oldStep: HealthObjectSnapshot,
+        oldBody: HealthObjectSnapshot,
+        newStep: HealthObjectSnapshot,
+        newBody: HealthObjectSnapshot
+    ) async throws {
+        let stepAnchor = try await store.anchor(for: stepIdentifier)
+        let bodyAnchor = try await store.anchor(for: bodyIdentifier)
+        let storedOldStep = try await store.snapshot(for: oldStep.uuid)
+        let storedOldBody = try await store.snapshot(for: oldBody.uuid)
+        let storedNewStep = try await store.snapshot(for: newStep.uuid)
+        let storedNewBody = try await store.snapshot(for: newBody.uuid)
+        XCTAssertEqual(stepAnchor, HKQueryAnchor(fromValue: 1))
+        XCTAssertEqual(bodyAnchor, HKQueryAnchor(fromValue: 2))
+        XCTAssertEqual(storedOldStep, oldStep)
+        XCTAssertEqual(storedOldBody, oldBody)
+        XCTAssertNil(storedNewStep)
+        XCTAssertNil(storedNewBody)
+    }
+
+    private func makeSnapshot(
+        uuid: UUID,
+        typeIdentifier: String = HKQuantityTypeIdentifier.stepCount.rawValue
+    ) -> HealthObjectSnapshot {
         HealthObjectSnapshot(
             uuid: uuid,
-            typeIdentifier: HKQuantityTypeIdentifier.stepCount.rawValue,
+            typeIdentifier: typeIdentifier,
             payload: .sample(
                 HealthSamplePayload(
                     externalUUID: uuid.uuidString,
-                    metricType: "steps",
-                    originalType: HKQuantityTypeIdentifier.stepCount.rawValue,
+                    metricType: typeIdentifier == HKQuantityTypeIdentifier.bodyMass.rawValue
+                        ? "body_mass_kg"
+                        : "steps",
+                    originalType: typeIdentifier,
                     operation: .upsert,
                     value: 8,
                     unit: "count",
@@ -179,8 +336,10 @@ private enum StateSecurityTestError: Error {
 
 private final class SwitchableFileSecurityApplier: FileSecurityApplying {
     var shouldFail = false
+    private(set) var applyCount = 0
 
     func applyCompleteProtection(to file: URL) throws {
+        applyCount += 1
         if shouldFail {
             throw StateSecurityTestError.failed
         }
