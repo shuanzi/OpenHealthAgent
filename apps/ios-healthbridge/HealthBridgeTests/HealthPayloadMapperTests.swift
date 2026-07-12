@@ -62,6 +62,45 @@ final class HealthPayloadMapperTests: XCTestCase {
         XCTAssertThrowsError(try HealthPayloadMapper().mapQuantity(record))
     }
 
+    func testRejectsBodyMassWhenUnitIsNotCanonicalKilograms() {
+        let record = QuantityRecord(
+            uuid: uuid(7),
+            originalType: HKQuantityTypeIdentifier.bodyMass.rawValue,
+            value: 150,
+            unit: "lb",
+            start: iso("2026-06-22T08:00:00+08:00"),
+            end: iso("2026-06-22T09:00:00+08:00"),
+            sourceName: nil,
+            sourceDevice: nil
+        )
+
+        XCTAssertThrowsError(try HealthPayloadMapper().mapQuantity(record)) { error in
+            XCTAssertEqual(
+                error.localizedDescription,
+                "Quantity body_mass_kg requires canonical unit kg, got lb"
+            )
+        }
+    }
+
+    func testMapsBodyMassWhenUnitIsCanonicalKilograms() throws {
+        let record = QuantityRecord(
+            uuid: uuid(8),
+            originalType: HKQuantityTypeIdentifier.bodyMass.rawValue,
+            value: 68,
+            unit: "kg",
+            start: iso("2026-06-22T08:00:00+08:00"),
+            end: iso("2026-06-22T09:00:00+08:00"),
+            sourceName: nil,
+            sourceDevice: nil
+        )
+
+        let payload = try HealthPayloadMapper().mapQuantity(record)
+
+        XCTAssertEqual(payload.metricType, "body_mass_kg")
+        XCTAssertEqual(payload.value, 68)
+        XCTAssertEqual(payload.unit, "kg")
+    }
+
     func testMapsWorkoutRecordToContractPayload() {
         let record = WorkoutRecord(
             uuid: uuid(4),
@@ -136,7 +175,6 @@ final class HealthPayloadMapperTests: XCTestCase {
         )
 
         let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
         let object = try XCTUnwrap(
             JSONSerialization.jsonObject(with: encoder.encode(batch)) as? [String: Any]
         )
@@ -155,6 +193,72 @@ final class HealthPayloadMapperTests: XCTestCase {
         XCTAssertEqual(batch.samples, [sample])
     }
 
+    func testEncodesAllPayloadTimesWithoutDiscardingOriginalOffset() throws {
+        let startText = "2026-06-22T00:30:00+08:00"
+        let endText = "2026-06-22T01:00:00+08:00"
+        let start = iso(startText)
+        let end = iso(endText)
+        let mapper = HealthPayloadMapper()
+        let sample = try mapper.mapQuantity(
+            QuantityRecord(
+                uuid: uuid(9),
+                originalType: HKQuantityTypeIdentifier.stepCount.rawValue,
+                value: 10,
+                unit: "count",
+                start: start,
+                end: end,
+                sourceName: nil,
+                sourceDevice: nil
+            )
+        )
+        let workout = mapper.mapWorkout(
+            WorkoutRecord(
+                uuid: uuid(10),
+                workoutType: "walking",
+                start: start,
+                end: end,
+                durationSec: 1_800,
+                totalEnergyKcal: nil,
+                distanceM: nil,
+                averageHeartRate: nil,
+                maxHeartRate: nil
+            )
+        )
+        let sleep = mapper.mapSleep(
+            SleepRecord(
+                uuid: uuid(11),
+                value: HKCategoryValueSleepAnalysis.asleepCore.rawValue,
+                start: start,
+                end: end,
+                sourceName: "Apple Watch"
+            )
+        )
+        let batch = IngestBatch(
+            deviceID: "device-1",
+            batchID: "batch-offset",
+            sentAt: end,
+            source: .healthkit,
+            samples: [sample],
+            workouts: [workout],
+            sleepSegments: [sleep]
+        )
+
+        let encoder = JSONEncoder()
+        let object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: encoder.encode(batch)) as? [String: Any]
+        )
+        let encodedSample = try XCTUnwrap((object["samples"] as? [[String: Any]])?.first)
+        let encodedWorkout = try XCTUnwrap((object["workouts"] as? [[String: Any]])?.first)
+        let encodedSleep = try XCTUnwrap((object["sleep_segments"] as? [[String: Any]])?.first)
+
+        XCTAssertEqual(encodedSample["start_time"] as? String, startText)
+        XCTAssertEqual(encodedWorkout["start_time"] as? String, startText)
+        XCTAssertEqual(encodedSleep["start_time"] as? String, startText)
+        XCTAssertEqual(encodedSample["end_time"] as? String, endText)
+        XCTAssertEqual(encodedWorkout["end_time"] as? String, endText)
+        XCTAssertEqual(encodedSleep["end_time"] as? String, endText)
+    }
+
     func testRejectsBatchSourceOutsideHealthKitContract() throws {
         let data = Data(
             """
@@ -169,14 +273,11 @@ final class HealthPayloadMapperTests: XCTestCase {
             }
             """.utf8
         )
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-
-        XCTAssertThrowsError(try decoder.decode(IngestBatch.self, from: data))
+        XCTAssertThrowsError(try JSONDecoder().decode(IngestBatch.self, from: data))
     }
 
-    private func iso(_ value: String) -> Date {
-        ISO8601DateFormatter().date(from: value)!
+    private func iso(_ value: String) -> RFC3339Timestamp {
+        try! RFC3339Timestamp(value)
     }
 
     private func uuid(_ suffix: Int) -> UUID {
