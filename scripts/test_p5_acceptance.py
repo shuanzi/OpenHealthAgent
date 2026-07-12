@@ -245,6 +245,36 @@ def test_scanner_evaluates_interpolated_and_concatenated_url_constants(tmp_path:
     assert sum("non-local hard-coded origin" in finding for finding in findings) == 3
 
 
+def test_scanner_splits_semicolon_and_multiline_string_statements(tmp_path: Path):
+    write(
+        tmp_path,
+        "HealthBridge/StatementOrigins.swift",
+        r'''
+        let scheme = "https"; let semicolonURL = "\(scheme)://api.example.com"
+        let multilineURL =
+            "https"
+            + "://api.example.com"
+        ''',
+    )
+
+    findings = scan_forbidden(tmp_path)
+
+    assert sum("non-local hard-coded origin" in finding for finding in findings) == 2
+
+
+def test_scanner_uses_final_binding_value_for_known_local_interpolation(tmp_path: Path):
+    write(
+        tmp_path,
+        "HealthBridge/LocalBinding.swift",
+        r'''
+        let host = "health-mac.local"
+        let url = "https://\(host)/upload"
+        ''',
+    )
+
+    assert scan_forbidden(tmp_path) == []
+
+
 def test_static_local_url_boundary_matches_runtime_network_classes():
     allowed = [
         "http://localhost:8000",
@@ -293,6 +323,16 @@ def test_scanner_rejects_all_unapproved_binary_dependency_forms(tmp_path: Path):
     assert any("static library dependency" in item for item in findings)
     assert any("linker library dependency" in item for item in findings)
     assert any("unknown linker framework dependency" in item for item in findings)
+
+
+def test_scanner_allows_standard_xctest_framework_reference(tmp_path: Path):
+    write(
+        tmp_path,
+        "HealthBridge.xcodeproj/project.pbxproj",
+        "path = System/Library/Frameworks/XCTest.framework;",
+    )
+
+    assert scan_forbidden(tmp_path) == []
 
 
 def test_scanner_ignores_tests_comments_and_non_executable_documentation(tmp_path: Path):

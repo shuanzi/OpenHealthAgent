@@ -111,6 +111,7 @@ ALLOWED_EXPLICIT_FRAMEWORKS = {
     "OSLog",
     "Security",
     "SwiftUI",
+    "XCTest",
 }
 
 CORE_QUANTITY_IDENTIFIERS = {
@@ -403,21 +404,80 @@ def _evaluate_swift_string_expression(
     return "".join(values)
 
 
-def _swift_string_constants(source: str) -> list[tuple[int, str]]:
+def _swift_statements(source: str) -> list[tuple[int, int, str]]:
+    physical = []
+    buffer = []
+    line = 1
+    start_line = 1
+    in_string = False
+    escaped = False
+    for character in source:
+        if in_string:
+            buffer.append(character)
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+            if character == "\n":
+                line += 1
+            continue
+        if character == '"':
+            in_string = True
+            buffer.append(character)
+        elif character in {";", "\n"}:
+            physical.append((start_line, line, "".join(buffer).strip(), character))
+            buffer = []
+            if character == "\n":
+                line += 1
+            start_line = line
+        else:
+            buffer.append(character)
+    physical.append((start_line, line, "".join(buffer).strip(), "eof"))
+
+    statements: list[tuple[int, int, str]] = []
+    current: tuple[int, int, str, str] | None = None
+    for start, end, text, boundary in physical:
+        if not text:
+            if current and boundary == ";":
+                statements.append((current[0], current[1], current[2]))
+                current = None
+            continue
+        if current is None:
+            current = (start, end, text, boundary)
+            continue
+        should_continue = current[3] == "\n" and (
+            current[2].rstrip().endswith(("=", "+")) or text.lstrip().startswith("+")
+        )
+        if should_continue:
+            current = (current[0], end, current[2] + " " + text, boundary)
+        else:
+            statements.append((current[0], current[1], current[2]))
+            current = (start, end, text, boundary)
+    if current:
+        statements.append((current[0], current[1], current[2]))
+    return statements
+
+
+def _swift_string_constants(
+    source: str,
+) -> tuple[list[tuple[int, str]], set[int], set[int]]:
     bindings = []
     pattern = re.compile(
-        r"^\s*(?:(?:private|fileprivate|internal|public|static|class|final)\s+)*"
+        r"\s*(?:(?:private|fileprivate|internal|public|static|class|final)\s+)*"
         r"(?:let|var)\s+([A-Za-z_][A-Za-z0-9_]*)"
-        r"(?:\s*:\s*String)?\s*=\s*(.+?)\s*$",
-        re.MULTILINE,
+        r"(?:\s*:\s*String)?\s*=\s*(.+?)\s*"
     )
-    for match in pattern.finditer(source):
-        bindings.append((match.group(1), match.group(2), _line_number(source, match.start())))
+    for start, end, statement in _swift_statements(source):
+        match = pattern.fullmatch(statement)
+        if match:
+            bindings.append((match.group(1), match.group(2), start, end))
 
     constants: dict[str, str] = {}
     for _ in range(max(1, len(bindings))):
         changed = False
-        for name, expression, _ in bindings:
+        for name, expression, _, _ in bindings:
             value = _evaluate_swift_string_expression(expression, constants)
             if value is None:
                 continue
@@ -427,11 +487,18 @@ def _swift_string_constants(source: str) -> list[tuple[int, str]]:
         if not changed:
             break
     results: list[tuple[int, str]] = []
-    for _, expression, line in bindings:
+    binding_lines: set[int] = set()
+    unresolved_lines: set[int] = set()
+    for _, expression, start, end in bindings:
         value = _evaluate_swift_string_expression(expression, constants)
-        if value and value.startswith(("http://", "https://")):
-            results.append((line, value))
-    return sorted(set(results))
+        if value is None:
+            continue
+        binding_lines.update(range(start, end + 1))
+        if value.startswith(("http://", "https://")):
+            results.append((start, value))
+        elif "://" in value or "://" in expression:
+            unresolved_lines.add(start)
+    return sorted(set(results)), binding_lines, unresolved_lines
 
 
 def scan_forbidden(root: Path) -> list[str]:
@@ -701,7 +768,13 @@ def scan_forbidden(root: Path) -> list[str]:
                     )
 
         if path.suffix == ".swift":
+            evaluated_urls, binding_lines, unresolved_url_lines = _swift_string_constants(
+                uncommented
+            )
             for match in re.finditer(r'"(https?://(?:\\.|[^"\\])+)"', uncommented):
+                line = _line_number(uncommented, match.start())
+                if line in binding_lines:
+                    continue
                 value = match.group(1)
                 candidate = re.sub(r"\\\([^)]*\)", "x", value)
                 if not _is_local_url(candidate):
@@ -709,15 +782,19 @@ def scan_forbidden(root: Path) -> list[str]:
                         _finding(
                             path,
                             root,
-                            _line_number(uncommented, match.start()),
+                            line,
                             "non-local hard-coded origin",
                         )
                     )
-            for line, value in _swift_string_constants(uncommented):
+            for line, value in evaluated_urls:
                 if not _is_local_url(value):
                     findings.append(
                         _finding(path, root, line, "non-local hard-coded origin")
                     )
+            for line in unresolved_url_lines:
+                findings.append(
+                    _finding(path, root, line, "non-local hard-coded origin")
+                )
 
     for package_file in ("Package.swift", "Package.resolved"):
         for path in root.rglob(package_file):
