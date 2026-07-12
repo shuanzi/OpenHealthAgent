@@ -110,6 +110,7 @@ export function registerOpenClawHealthPlugin(
   const validatedReports = new Map();
   const safetyResponses = new Map();
   const completedOutputs = new Map();
+  const runOwnership = new Map();
   const bindingKey = (sessionKey, requestId) => `${sessionKey}\u0000${requestId}`;
   const outputKey = (sessionKey, runId) => `${sessionKey}\u0000${runId}`;
   const pruneExpired = (map) => {
@@ -183,6 +184,30 @@ export function registerOpenClawHealthPlugin(
     );
   }
 
+  api.on("before_agent_start", (_event, context) => {
+    const agentId = context?.agentId;
+    const sessionKey = context?.sessionKey;
+    const runId = context?.runId;
+    if (
+      typeof agentId !== "string" || !agentId ||
+      typeof sessionKey !== "string" || !sessionKey ||
+      typeof runId !== "string" || !runId
+    ) {
+      return undefined;
+    }
+    pruneExpired(runOwnership);
+    const key = outputKey(sessionKey, runId);
+    const existing = runOwnership.get(key);
+    rememberBounded(
+      runOwnership,
+      key,
+      existing?.ambiguous || (existing && existing.agentId !== agentId)
+        ? { ambiguous: true }
+        : { agentId, ambiguous: false },
+    );
+    return undefined;
+  });
+
   api.on(
     "before_tool_call",
     async (event, context) => {
@@ -253,13 +278,23 @@ export function registerOpenClawHealthPlugin(
       const sessionKey = event?.sessionKey;
       const runId = event?.runId;
       if (
-        !["block", "final"].includes(event?.kind) ||
         typeof sessionKey !== "string" ||
         typeof runId !== "string"
       ) {
         return { cancel: true };
       }
       const key = outputKey(sessionKey, runId);
+      pruneExpired(runOwnership);
+      const ownership = runOwnership.get(key);
+      if (ownership && !ownership.ambiguous && ownership.agentId !== HEALTH_AGENT_ID) {
+        return undefined;
+      }
+      if (
+        !ownership || ownership.ambiguous || ownership.agentId !== HEALTH_AGENT_ID ||
+        !["block", "final"].includes(event?.kind)
+      ) {
+        return { cancel: true };
+      }
       pruneExpired(completedOutputs);
       if (completedOutputs.has(key)) return { cancel: true };
       pruneExpired(safetyResponses);
@@ -334,6 +369,9 @@ export function registerOpenClawHealthPlugin(
     }
     for (const key of completedOutputs.keys()) {
       if (key.startsWith(prefix)) completedOutputs.delete(key);
+    }
+    for (const key of runOwnership.keys()) {
+      if (key.startsWith(prefix)) runOwnership.delete(key);
     }
   });
 }

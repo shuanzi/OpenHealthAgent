@@ -6,6 +6,7 @@ export const LOCAL_MODEL_PROFILE = "ollama/qwen3.5:9b";
 
 export function createHealthTools(client, { onValidatedReport } = {}) {
   const contexts = new Map();
+  const contextAttempts = new Map();
   const rememberContext = (requestId, context) => {
     contexts.delete(requestId);
     contexts.set(requestId, context);
@@ -19,7 +20,7 @@ export function createHealthTools(client, { onValidatedReport } = {}) {
     days,
   });
   return {
-    health_context_get: (params = {}) => {
+    health_context_get: async (params = {}) => {
       const days = Number.isInteger(params.days) ? params.days : 7;
       const requestId = params.request_id || crypto.randomUUID();
       const normalized = {
@@ -34,11 +35,31 @@ export function createHealthTools(client, { onValidatedReport } = {}) {
             : "interactive_context",
         ),
       };
-      return runAuditedTool("health_context_get", normalized, client, async () => {
-        const context = await client.contextGet(normalized);
-        rememberContext(requestId, context);
+      contexts.delete(requestId);
+      const attempt = Symbol(requestId);
+      contextAttempts.delete(requestId);
+      contextAttempts.set(requestId, attempt);
+      while (contextAttempts.size > 16) {
+        contextAttempts.delete(contextAttempts.keys().next().value);
+      }
+      try {
+        const context = await runAuditedTool(
+          "health_context_get",
+          normalized,
+          client,
+          () => client.contextGet(normalized),
+        );
+        if (contextAttempts.get(requestId) === attempt) {
+          contextAttempts.delete(requestId);
+          rememberContext(requestId, context);
+        }
         return context;
-      });
+      } catch (error) {
+        if (contextAttempts.get(requestId) === attempt) {
+          contextAttempts.delete(requestId);
+        }
+        throw error;
+      }
     },
     health_events_list: (params = {}) =>
       runAuditedTool("health_events_list", params, client, () => client.eventsList(params)),
@@ -92,6 +113,7 @@ export function createHealthTools(client, { onValidatedReport } = {}) {
         },
       );
       contexts.delete(requestId);
+      contextAttempts.delete(requestId);
       if (result.status === "written" && typeof onValidatedReport === "function") {
         await onValidatedReport({
           ...artifact,

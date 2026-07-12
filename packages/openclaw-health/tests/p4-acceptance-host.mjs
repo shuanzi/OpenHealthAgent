@@ -157,11 +157,18 @@ assert.ok(report);
 assert.ok(ack);
 
 const beforeToolCall = hooks.find(({ name }) => name === "before_tool_call");
+const beforeAgentStart = hooks.find(({ name }) => name === "before_agent_start");
 const outputGate = hooks.find(({ name }) => name === "reply_payload_sending");
 assert.ok(beforeToolCall, "before_tool_call hook missing");
 assert.ok(Number(beforeToolCall.options.priority) > 0);
+assert.ok(beforeAgentStart, "before_agent_start hook missing");
 assert.ok(outputGate, "reply_payload_sending hook missing");
 assert.ok(hooks.some(({ name }) => name === "session_end"), "session_end hook missing");
+await beforeAgentStart.handler({}, {
+  agentId: HEALTH_AGENT_ID,
+  sessionKey: "p4-prompt-only-safety-session",
+  runId: "p4-prompt-only-safety-run",
+});
 const promptOnlySafety = await outputGate.handler({
   kind: "final",
   payload: { text: SAFETY_GUIDANCE },

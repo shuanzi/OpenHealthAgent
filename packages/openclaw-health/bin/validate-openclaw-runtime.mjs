@@ -62,6 +62,7 @@ try {
   assert.deepEqual(runtime.plugin.toolNames, EXPECTED_TOOLS);
   assert.deepEqual(runtime.diagnostics, []);
   assert.deepEqual(runtime.typedHooks, [
+    { name: "before_agent_start" },
     { name: "before_tool_call", priority: 1_000 },
     { name: "reply_payload_sending", priority: 1_000 },
     { name: "session_end" },
