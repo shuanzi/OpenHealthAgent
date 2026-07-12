@@ -924,15 +924,56 @@ def verify_deliverables(root: Path) -> list[str]:
 
 
 def _production_test_source_membership_findings(root: Path, project: str) -> list[str]:
-    object_pattern = re.compile(
-        r"^\s*([A-Za-z0-9_]+)(?:\s*/\*[^\n]*?\*/)?\s*=\s*\{\s*"
-        r"isa\s*=\s*([A-Za-z0-9_]+)\s*;(.*?)\};",
-        re.MULTILINE | re.DOTALL,
+    def closing_brace(opening: int) -> int | None:
+        depth = 1
+        index = opening + 1
+        state = "code"
+        while index < len(project):
+            current = project[index]
+            following = project[index + 1] if index + 1 < len(project) else ""
+            if state == "code":
+                if current == '"':
+                    state = "string"
+                elif current == "/" and following == "*":
+                    state = "block_comment"
+                    index += 1
+                elif current == "/" and following == "/":
+                    state = "line_comment"
+                    index += 1
+                elif current == "{":
+                    depth += 1
+                elif current == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return index
+            elif state == "string":
+                if current == "\\" and following:
+                    index += 1
+                elif current == '"':
+                    state = "code"
+            elif state == "block_comment":
+                if current == "*" and following == "/":
+                    state = "code"
+                    index += 1
+            elif current == "\n":
+                state = "code"
+            index += 1
+        return None
+
+    objects: dict[str, tuple[str, str]] = {}
+    assignment_pattern = re.compile(
+        r"^[ \t]*([A-Za-z0-9_]+)(?:[ \t]*/\*[^\n]*?\*/)?[ \t]*=[ \t]*\{",
+        re.MULTILINE,
     )
-    objects = {
-        identifier: (isa, body)
-        for identifier, isa, body in object_pattern.findall(project)
-    }
+    for match in assignment_pattern.finditer(project):
+        opening = match.end() - 1
+        closing = closing_brace(opening)
+        if closing is None:
+            continue
+        body = project[opening + 1 : closing]
+        isa_match = re.match(r"\s*isa\s*=\s*([A-Za-z0-9_]+)\s*;", body)
+        if isa_match:
+            objects[match.group(1)] = (isa_match.group(1), body[isa_match.end() :])
 
     production_targets = [
         body
@@ -963,36 +1004,114 @@ def _production_test_source_membership_findings(root: Path, project: str) -> lis
     if files_match is None:
         return ["cannot verify production HealthBridge Sources phase"]
 
-    parent_groups: dict[str, tuple[str, str | None]] = {}
+    project_objects = [
+        body for isa, body in objects.values() if isa == "PBXProject"
+    ]
+    if len(project_objects) != 1:
+        return ["cannot verify PBXProject mainGroup"]
+    main_group_match = re.search(
+        r"\bmainGroup\s*=\s*([A-Za-z0-9_]+)\b",
+        project_objects[0],
+    )
+    if main_group_match is None:
+        return ["cannot verify PBXProject mainGroup"]
+    main_group_id = main_group_match.group(1)
+    if objects.get(main_group_id, (None, None))[0] != "PBXGroup":
+        return ["cannot verify PBXProject mainGroup"]
+
+    parent_groups: dict[str, set[str]] = {}
     for group_id, (isa, body) in objects.items():
         if isa != "PBXGroup":
             continue
-        path_match = re.search(r"\bpath\s*=\s*(?:\"([^\"]+)\"|([^;\n]+))\s*;", body)
-        group_path = (path_match.group(1) or path_match.group(2).strip()) if path_match else None
         children_match = re.search(r"children\s*=\s*\((.*?)\);", body, re.DOTALL)
         if children_match:
             for child_id in re.findall(r"\b([A-Za-z0-9_]+)\b\s*(?:/\*[^\n]*?\*/)?\s*,", children_match.group(1)):
-                parent_groups[child_id] = (group_id, group_path)
+                parent_groups.setdefault(child_id, set()).add(group_id)
 
-    def resolved_path(file_ref_id: str, body: str) -> Path | None:
-        path_match = re.search(r"\bpath\s*=\s*(?:\"([^\"]+)\"|([^;\n]+))\s*;", body)
-        if path_match is None:
+    def setting(body: str, key: str) -> str | None:
+        match = re.search(
+            rf"\b{re.escape(key)}\s*=\s*(?:\"([^\"]*)\"|([^;\n]+))\s*;",
+            body,
+        )
+        if match is None:
             return None
-        raw_path = path_match.group(1) or path_match.group(2).strip()
-        if file_ref_id not in parent_groups and len(Path(raw_path).parts) == 1:
-            return None
-        components = [raw_path]
+        return match.group(1) if match.group(1) is not None else match.group(2).strip()
+
+    root_resolved = root.resolve()
+
+    def within_root(path: Path) -> bool:
+        try:
+            path.relative_to(root_resolved)
+            return True
+        except ValueError:
+            return False
+
+    def append_component(base: Path, raw: str) -> tuple[Path | None, str | None]:
+        component = Path(raw)
+        if component.is_absolute() or ".." in component.parts:
+            return None, "escapes project root"
+        candidate = base / component
+        if not within_root(candidate):
+            return None, "escapes project root"
+        return candidate, None
+
+    def resolved_path(file_ref_id: str, body: str) -> tuple[Path | None, str | None]:
+        chain: list[str] = []
         current = file_ref_id
         seen: set[str] = set()
-        while current in parent_groups:
+        while current != main_group_id:
             if current in seen:
-                return None
+                return None, "group cycle"
             seen.add(current)
-            parent_id, parent_path = parent_groups[current]
-            if parent_path:
-                components.append(parent_path)
+            parents = parent_groups.get(current, set())
+            if not parents:
+                return None, "missing parent group"
+            if len(parents) != 1:
+                return None, "ambiguous parent groups"
+            parent_id = next(iter(parents))
+            if objects.get(parent_id, (None, None))[0] != "PBXGroup":
+                return None, "invalid parent group"
+            chain.append(parent_id)
             current = parent_id
-        return Path(*reversed(components))
+        if parent_groups.get(main_group_id):
+            return None, "ambiguous mainGroup parent"
+
+        base = root_resolved
+        for group_id in reversed(chain):
+            group_body = objects[group_id][1]
+            source_tree = setting(group_body, "sourceTree")
+            if source_tree not in {"<group>", "SOURCE_ROOT"}:
+                return None, f"unsupported sourceTree {source_tree or 'missing'}"
+            if source_tree == "SOURCE_ROOT":
+                base = root_resolved
+            group_path = setting(group_body, "path")
+            if group_path:
+                base, error = append_component(base, group_path)
+                if error:
+                    return None, error
+                assert base is not None
+
+        source_tree = setting(body, "sourceTree")
+        if source_tree not in {"<group>", "SOURCE_ROOT"}:
+            return None, f"unsupported sourceTree {source_tree or 'missing'}"
+        raw_path = setting(body, "path")
+        if raw_path is None or not raw_path:
+            return None, "missing path"
+        if source_tree == "SOURCE_ROOT":
+            base = root_resolved
+        candidate, error = append_component(base, raw_path)
+        if error:
+            return None, error
+        assert candidate is not None
+        if not candidate.exists() or not candidate.is_file():
+            return None, "source file does not exist"
+        try:
+            resolved = candidate.resolve(strict=True)
+        except (OSError, RuntimeError):
+            return None, "source file cannot be resolved"
+        if not within_root(resolved):
+            return None, "escapes project root through symlink"
+        return resolved.relative_to(root_resolved), None
 
     findings: list[str] = []
     for build_file_id in re.findall(
@@ -1020,15 +1139,20 @@ def _production_test_source_membership_findings(root: Path, project: str) -> lis
             )
             continue
         reference_body = reference_object[1]
-        path = resolved_path(reference_id, reference_body)
-        if path is None:
+        path, path_error = resolved_path(reference_id, reference_body)
+        if path_error:
             findings.append(
-                f"cannot verify production source file-reference {reference_id} path"
+                f"cannot verify production source file-reference {reference_id} path: "
+                f"{path_error}"
             )
             continue
+        assert path is not None
         if path.suffix != ".swift":
             continue
-        if any(part in {"HealthBridgeTests", "HealthBridgeUITests"} for part in path.parts):
+        if any(
+            part.casefold() in {"healthbridgetests", "healthbridgeuitests"}
+            for part in path.parts
+        ):
             findings.append(
                 f"{path}: test-directory Swift belongs to production HealthBridge target"
             )

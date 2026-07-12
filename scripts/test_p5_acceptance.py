@@ -1,13 +1,66 @@
 import plistlib
 from pathlib import Path
 
-from p5_acceptance import _is_local_url, scan_forbidden, verify_deliverables
+from p5_acceptance import (
+    _is_local_url,
+    _production_test_source_membership_findings,
+    scan_forbidden,
+    verify_deliverables,
+)
 
 
 def write(root: Path, relative: str, text: str) -> None:
     path = root / relative
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
+
+
+def membership_project(
+    *,
+    root_children: str = "SOURCE_GROUP",
+    group_objects: str = """
+        SOURCE_GROUP /* Sources */ = {
+            isa = PBXGroup;
+            children = ( SOURCE_FILE /* Source.swift */, );
+            path = HealthBridge;
+            sourceTree = "<group>";
+        };
+    """,
+    file_object: str = """
+        SOURCE_FILE /* Source.swift */ = {
+            isa = PBXFileReference;
+            path = Source.swift;
+            sourceTree = "<group>";
+        };
+    """,
+) -> str:
+    return f"""
+        PROJECT /* Project object */ = {{
+            isa = PBXProject;
+            mainGroup = ROOT_GROUP;
+        }};
+        ROOT_GROUP /* Root */ = {{
+            isa = PBXGroup;
+            children = ( {root_children}, );
+            sourceTree = "<group>";
+        }};
+        PROD_TARGET /* HealthBridge */ = {{
+            isa = PBXNativeTarget;
+            buildPhases = ( PROD_SOURCES /* Sources */, );
+            name = HealthBridge;
+            productType = "com.apple.product-type.application";
+        }};
+        SOURCE_BUILD /* Source.swift in Sources */ = {{
+            isa = PBXBuildFile;
+            fileRef = SOURCE_FILE /* Source.swift */;
+        }};
+        PROD_SOURCES /* Sources */ = {{
+            isa = PBXSourcesBuildPhase;
+            files = ( SOURCE_BUILD /* Source.swift in Sources */, );
+        }};
+        {group_objects}
+        {file_object}
+    """
 
 
 def test_scanner_rejects_healthkit_mutation(tmp_path: Path):
@@ -386,27 +439,23 @@ def test_verify_deliverables_rejects_test_directory_swift_in_production_sources(
     write(
         tmp_path,
         "HealthBridge.xcodeproj/project.pbxproj",
-        """
-        PROD_TARGET /* HealthBridge */ = {
-            isa = PBXNativeTarget;
-            buildPhases = ( PROD_SOURCES /* Sources */, );
-            name = HealthBridge;
-            productType = "com.apple.product-type.application";
-        };
-        TEST_FILE /* Forbidden.swift */ = {
-            isa = PBXFileReference;
-            path = HealthBridgeTests/Forbidden.swift;
-            sourceTree = "<group>";
-        };
-        TEST_BUILD /* Forbidden.swift in Sources */ = {
-            isa = PBXBuildFile;
-            fileRef = TEST_FILE /* Forbidden.swift */;
-        };
-        PROD_SOURCES /* Sources */ = {
-            isa = PBXSourcesBuildPhase;
-            files = ( TEST_BUILD /* Forbidden.swift in Sources */, );
-        };
-        """,
+        membership_project(
+            group_objects="""
+                SOURCE_GROUP /* Sources */ = {
+                    isa = PBXGroup;
+                    children = ( SOURCE_FILE /* Forbidden.swift */, );
+                    path = HealthBridgeTests;
+                    sourceTree = "<group>";
+                };
+            """,
+            file_object="""
+                SOURCE_FILE /* Forbidden.swift */ = {
+                    isa = PBXFileReference;
+                    path = Forbidden.swift;
+                    sourceTree = "<group>";
+                };
+            """,
+        ),
     )
 
     findings = verify_deliverables(tmp_path)
@@ -419,7 +468,6 @@ def test_verify_deliverables_rejects_test_directory_swift_in_production_sources(
 
 
 def test_verify_deliverables_rejects_checked_in_single_line_test_build_file_in_production_sources(
-    tmp_path: Path,
 ):
     repository = Path(__file__).resolve().parents[1]
     project = (
@@ -435,15 +483,207 @@ def test_verify_deliverables_rejects_checked_in_single_line_test_build_file_in_p
         1,
     )
     assert poisoned != project
-    write(tmp_path, "HealthBridge.xcodeproj/project.pbxproj", poisoned)
-
-    findings = verify_deliverables(tmp_path)
+    findings = _production_test_source_membership_findings(
+        repository / "apps/ios-healthbridge",
+        poisoned,
+    )
 
     assert any(
         "HealthBridgeTests/AppModelTests.swift" in finding
         and "test-directory Swift belongs to production HealthBridge target" in finding
         for finding in findings
     )
+
+
+def test_verify_deliverables_accepts_checked_in_project_source_paths():
+    repository = Path(__file__).resolve().parents[1]
+    app_root = repository / "apps/ios-healthbridge"
+    project = (app_root / "HealthBridge.xcodeproj/project.pbxproj").read_text(
+        encoding="utf-8"
+    )
+
+    assert _production_test_source_membership_findings(app_root, project) == []
+
+
+def test_verify_deliverables_rejects_casefolded_test_directory_in_production(
+    tmp_path: Path,
+):
+    write(tmp_path, "healthbridgetests/Source.swift", "let value = 1")
+    project = membership_project(
+        group_objects="""
+            SOURCE_GROUP /* Sources */ = {
+                isa = PBXGroup;
+                children = ( SOURCE_FILE /* Source.swift */, );
+                path = healthbridgetests;
+                sourceTree = "<group>";
+            };
+        """
+    )
+
+    findings = _production_test_source_membership_findings(tmp_path, project)
+
+    assert any(
+        "test-directory Swift belongs to production HealthBridge target" in finding
+        for finding in findings
+    )
+
+
+def test_verify_deliverables_fails_closed_when_source_file_has_multiple_parent_groups(
+    tmp_path: Path,
+):
+    write(tmp_path, "First/Source.swift", "let value = 1")
+    write(tmp_path, "Second/Source.swift", "let value = 1")
+    project = membership_project(
+        root_children="FIRST_GROUP, SECOND_GROUP",
+        group_objects="""
+            FIRST_GROUP /* First */ = {
+                isa = PBXGroup;
+                children = ( SOURCE_FILE /* Source.swift */, );
+                path = First;
+                sourceTree = "<group>";
+            };
+            SECOND_GROUP /* Second */ = {
+                isa = PBXGroup;
+                children = ( SOURCE_FILE /* Source.swift */, );
+                path = Second;
+                sourceTree = "<group>";
+            };
+        """,
+    )
+
+    findings = _production_test_source_membership_findings(tmp_path, project)
+
+    assert any("ambiguous parent groups" in finding for finding in findings)
+
+
+def test_verify_deliverables_fails_closed_when_source_file_has_no_parent_group(
+    tmp_path: Path,
+):
+    write(tmp_path, "Source.swift", "let value = 1")
+    project = membership_project(
+        root_children="",
+        group_objects="",
+        file_object="""
+            SOURCE_FILE /* Source.swift */ = {
+                isa = PBXFileReference;
+                path = Source.swift;
+                sourceTree = SOURCE_ROOT;
+            };
+        """,
+    )
+
+    findings = _production_test_source_membership_findings(tmp_path, project)
+
+    assert any("missing parent group" in finding for finding in findings)
+
+
+def test_verify_deliverables_fails_closed_when_source_file_path_is_missing(
+    tmp_path: Path,
+):
+    write(tmp_path, "HealthBridge/Source.swift", "let value = 1")
+    project = membership_project(
+        file_object="""
+            SOURCE_FILE /* Source.swift */ = {
+                isa = PBXFileReference;
+                sourceTree = "<group>";
+            };
+        """
+    )
+
+    findings = _production_test_source_membership_findings(tmp_path, project)
+
+    assert any("missing path" in finding for finding in findings)
+
+
+def test_verify_deliverables_fails_closed_for_parent_traversal_outside_project(
+    tmp_path: Path,
+):
+    outside_name = f"{tmp_path.name}-outside.swift"
+    outside = tmp_path.parent / outside_name
+    outside.write_text("let value = 1", encoding="utf-8")
+    project = membership_project(
+        file_object=f"""
+            SOURCE_FILE /* Source.swift */ = {{
+                isa = PBXFileReference;
+                path = ../{outside_name};
+                sourceTree = SOURCE_ROOT;
+            }};
+        """
+    )
+
+    findings = _production_test_source_membership_findings(tmp_path, project)
+
+    assert any("escapes project root" in finding for finding in findings)
+
+
+def test_verify_deliverables_fails_closed_for_symlink_outside_project(tmp_path: Path):
+    outside = tmp_path.parent / f"{tmp_path.name}-symlink-target.swift"
+    outside.write_text("let value = 1", encoding="utf-8")
+    link = tmp_path / "HealthBridge/Source.swift"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(outside)
+    project = membership_project()
+
+    findings = _production_test_source_membership_findings(tmp_path, project)
+
+    assert any("escapes project root through symlink" in finding for finding in findings)
+
+
+def test_verify_deliverables_accepts_source_root_file_with_proven_group_ownership(
+    tmp_path: Path,
+):
+    write(tmp_path, "Source.swift", "let value = 1")
+    project = membership_project(
+        file_object="""
+            SOURCE_FILE /* Source.swift */ = {
+                isa = PBXFileReference;
+                path = Source.swift;
+                sourceTree = SOURCE_ROOT;
+            };
+        """
+    )
+
+    assert _production_test_source_membership_findings(tmp_path, project) == []
+
+
+def test_verify_deliverables_fails_closed_for_unknown_source_tree(tmp_path: Path):
+    write(tmp_path, "HealthBridge/Source.swift", "let value = 1")
+    project = membership_project(
+        file_object="""
+            SOURCE_FILE /* Source.swift */ = {
+                isa = PBXFileReference;
+                path = Source.swift;
+                sourceTree = SDKROOT;
+            };
+        """
+    )
+
+    findings = _production_test_source_membership_findings(tmp_path, project)
+
+    assert any("unsupported sourceTree" in finding for finding in findings)
+
+
+def test_verify_deliverables_fails_closed_for_group_cycle(tmp_path: Path):
+    write(tmp_path, "Source.swift", "let value = 1")
+    project = membership_project(
+        root_children="",
+        group_objects="""
+            FIRST_GROUP /* First */ = {
+                isa = PBXGroup;
+                children = ( SECOND_GROUP /* Second */, SOURCE_FILE /* Source.swift */, );
+                sourceTree = "<group>";
+            };
+            SECOND_GROUP /* Second */ = {
+                isa = PBXGroup;
+                children = ( FIRST_GROUP /* First */, );
+                sourceTree = "<group>";
+            };
+        """,
+    )
+
+    findings = _production_test_source_membership_findings(tmp_path, project)
+
+    assert any("group cycle" in finding for finding in findings)
 
 
 def test_verify_deliverables_fails_closed_when_production_target_cannot_be_parsed(
@@ -463,6 +703,15 @@ def test_verify_deliverables_fails_closed_when_production_sources_phase_is_missi
         tmp_path,
         "HealthBridge.xcodeproj/project.pbxproj",
         """
+        PROJECT /* Project object */ = {
+            isa = PBXProject;
+            mainGroup = ROOT_GROUP;
+        };
+        ROOT_GROUP /* Root */ = {
+            isa = PBXGroup;
+            children = ( );
+            sourceTree = "<group>";
+        };
         PROD_TARGET /* HealthBridge */ = {
             isa = PBXNativeTarget;
             buildPhases = ( MISSING_SOURCES /* Sources */, );
@@ -484,6 +733,15 @@ def test_verify_deliverables_fails_closed_for_broken_build_file_reference_chain(
         tmp_path,
         "HealthBridge.xcodeproj/project.pbxproj",
         """
+        PROJECT /* Project object */ = {
+            isa = PBXProject;
+            mainGroup = ROOT_GROUP;
+        };
+        ROOT_GROUP /* Root */ = {
+            isa = PBXGroup;
+            children = ( );
+            sourceTree = "<group>";
+        };
         PROD_TARGET /* HealthBridge */ = {
             isa = PBXNativeTarget;
             buildPhases = ( PROD_SOURCES /* Sources */, );
@@ -512,6 +770,15 @@ def test_verify_deliverables_fails_closed_for_missing_file_reference_object(
         tmp_path,
         "HealthBridge.xcodeproj/project.pbxproj",
         """
+        PROJECT /* Project object */ = {
+            isa = PBXProject;
+            mainGroup = ROOT_GROUP;
+        };
+        ROOT_GROUP /* Root */ = {
+            isa = PBXGroup;
+            children = ( );
+            sourceTree = "<group>";
+        };
         PROD_TARGET /* HealthBridge */ = {
             isa = PBXNativeTarget;
             buildPhases = ( PROD_SOURCES /* Sources */, );
