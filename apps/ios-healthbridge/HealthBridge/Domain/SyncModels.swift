@@ -13,6 +13,7 @@ enum OutboxFailureCategory: String, Codable, Equatable {
     case contract
     case pairing
     case conflict
+    case timestampCollision = "timestamp_collision"
 }
 
 enum ClientFailureCategory: String, Equatable, Sendable {
@@ -22,6 +23,7 @@ enum ClientFailureCategory: String, Equatable, Sendable {
     case contract
     case pairing
     case conflict
+    case timestampCollision = "timestamp_collision"
 }
 
 struct HealthServerClientError: Error, Equatable, CustomStringConvertible, LocalizedError {

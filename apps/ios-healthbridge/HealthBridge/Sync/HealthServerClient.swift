@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 actor HealthServerClient {
@@ -6,19 +7,22 @@ actor HealthServerClient {
 
     private let configuration: PairingConfiguration
     private let secretStore: SecretStoring
-    private let session: URLSession
+    private let transport: BoundedURLSessionTransport
     private let timestampSource: () -> Int
-    private var lastTimestamp: Int?
+    private var recentRequestTuples = RecentRequestTuples(capacity: 512)
 
     init(
         configuration: PairingConfiguration,
         secretStore: SecretStoring,
-        session: URLSession = .shared,
+        sessionConfiguration: URLSessionConfiguration = .ephemeral,
         timestampSource: @escaping () -> Int = { Int(Date().timeIntervalSince1970) }
     ) {
         self.configuration = configuration
         self.secretStore = secretStore
-        self.session = session
+        transport = BoundedURLSessionTransport(
+            configuration: sessionConfiguration,
+            maximumResponseBytes: 64 * 1_024
+        )
         self.timestampSource = timestampSource
     }
 
@@ -98,7 +102,16 @@ actor HealthServerClient {
             throw failure(.pairing, retryable: false)
         }
 
-        let timestamp = nextTimestamp()
+        let timestamp = timestampSource()
+        let requestTuple = SignedRequestTuple(
+            method: method.uppercased(),
+            target: target,
+            bodyHash: SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined(),
+            timestamp: timestamp
+        )
+        guard recentRequestTuples.insert(requestTuple) else {
+            throw failure(.timestampCollision, retryable: true)
+        }
         var request = URLRequest(url: url)
         request.httpMethod = method
         if includesJSONBody {
@@ -122,11 +135,15 @@ actor HealthServerClient {
 
     private func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         do {
-            let (data, response) = try await session.data(for: request)
-            guard let httpResponse = response as? HTTPURLResponse else {
-                throw failure(.contract, retryable: false)
+            let response = try await transport.send(request)
+            return (response.data, response.response)
+        } catch let error as ResponseLimitExceeded {
+            if let statusCode = error.statusCode, (500...599).contains(statusCode) {
+                throw failure(.server, retryable: true)
             }
-            return (data, httpResponse)
+            throw failure(.contract, retryable: false)
+        } catch SecureTransportError.invalidResponse {
+            throw failure(.contract, retryable: false)
         } catch let error as HealthServerClientError {
             throw error
         } catch let error as URLError where error.code == .timedOut {
@@ -148,13 +165,6 @@ actor HealthServerClient {
         components.percentEncodedQuery = parts.count == 2 ? String(parts[1]) : nil
         components.fragment = nil
         return components.url
-    }
-
-    private func nextTimestamp() -> Int {
-        let candidate = timestampSource()
-        let timestamp = max(candidate, (lastTimestamp ?? (candidate - 1)) + 1)
-        lastTimestamp = timestamp
-        return timestamp
     }
 
     private func failure(
@@ -183,5 +193,185 @@ private struct IngestAcceptedResponse: Decodable {
         case batchID = "batch_id"
         case affectedDates = "affected_dates"
         case serverTime = "server_time"
+    }
+}
+
+private struct SignedRequestTuple: Hashable {
+    let method: String
+    let target: String
+    let bodyHash: String
+    let timestamp: Int
+}
+
+private struct RecentRequestTuples {
+    private let capacity: Int
+    private var members: Set<SignedRequestTuple> = []
+    private var insertionOrder: [SignedRequestTuple] = []
+
+    init(capacity: Int) {
+        self.capacity = capacity
+    }
+
+    mutating func insert(_ tuple: SignedRequestTuple) -> Bool {
+        guard members.insert(tuple).inserted else {
+            return false
+        }
+        insertionOrder.append(tuple)
+        if insertionOrder.count > capacity {
+            members.remove(insertionOrder.removeFirst())
+        }
+        return true
+    }
+}
+
+private struct BoundedTransportResponse {
+    let data: Data
+    let response: HTTPURLResponse
+}
+
+private struct ResponseLimitExceeded: Error {
+    let statusCode: Int?
+}
+
+private enum SecureTransportError: Error {
+    case invalidResponse
+}
+
+private final class BoundedURLSessionTransport {
+    private let delegate: RejectRedirectDelegate
+    private let session: URLSession
+
+    init(configuration: URLSessionConfiguration, maximumResponseBytes: Int) {
+        let delegate = RejectRedirectDelegate(maximumResponseBytes: maximumResponseBytes)
+        self.delegate = delegate
+        session = URLSession(
+            configuration: configuration,
+            delegate: delegate,
+            delegateQueue: nil
+        )
+    }
+
+    deinit {
+        session.invalidateAndCancel()
+    }
+
+    func send(_ request: URLRequest) async throws -> BoundedTransportResponse {
+        try await withCheckedThrowingContinuation { continuation in
+            let task = session.dataTask(with: request)
+            delegate.register(task: task, continuation: continuation)
+            task.resume()
+        }
+    }
+}
+
+private final class RejectRedirectDelegate: NSObject, URLSessionDataDelegate {
+    private struct PendingRequest {
+        let continuation: CheckedContinuation<BoundedTransportResponse, Error>
+        var response: HTTPURLResponse?
+        var data = Data()
+        var terminalError: Error?
+    }
+
+    private let maximumResponseBytes: Int
+    private let lock = NSLock()
+    private var pendingRequests: [Int: PendingRequest] = [:]
+
+    init(maximumResponseBytes: Int) {
+        self.maximumResponseBytes = maximumResponseBytes
+    }
+
+    func register(
+        task: URLSessionDataTask,
+        continuation: CheckedContinuation<BoundedTransportResponse, Error>
+    ) {
+        lock.lock()
+        pendingRequests[task.taskIdentifier] = PendingRequest(continuation: continuation)
+        lock.unlock()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        let httpResponse = response as? HTTPURLResponse
+        var disposition = URLSession.ResponseDisposition.allow
+        lock.lock()
+        if var pending = pendingRequests[dataTask.taskIdentifier] {
+            pending.response = httpResponse
+            if let httpResponse,
+               response.expectedContentLength > Int64(maximumResponseBytes) {
+                pending.terminalError = ResponseLimitExceeded(
+                    statusCode: httpResponse.statusCode
+                )
+                disposition = .cancel
+            } else if httpResponse == nil {
+                pending.terminalError = SecureTransportError.invalidResponse
+                disposition = .cancel
+            }
+            pendingRequests[dataTask.taskIdentifier] = pending
+        }
+        lock.unlock()
+        completionHandler(disposition)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive data: Data
+    ) {
+        var shouldCancel = false
+        lock.lock()
+        if var pending = pendingRequests[dataTask.taskIdentifier], pending.terminalError == nil {
+            if data.count > maximumResponseBytes - pending.data.count {
+                pending.terminalError = ResponseLimitExceeded(
+                    statusCode: pending.response?.statusCode
+                )
+                shouldCancel = true
+            } else {
+                pending.data.append(data)
+            }
+            pendingRequests[dataTask.taskIdentifier] = pending
+        }
+        lock.unlock()
+        if shouldCancel {
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didCompleteWithError error: Error?
+    ) {
+        lock.lock()
+        let pending = pendingRequests.removeValue(forKey: task.taskIdentifier)
+        lock.unlock()
+
+        guard let pending else {
+            return
+        }
+        if let terminalError = pending.terminalError {
+            pending.continuation.resume(throwing: terminalError)
+        } else if let error {
+            pending.continuation.resume(throwing: error)
+        } else if let response = pending.response {
+            pending.continuation.resume(
+                returning: BoundedTransportResponse(data: pending.data, response: response)
+            )
+        } else {
+            pending.continuation.resume(throwing: SecureTransportError.invalidResponse)
+        }
     }
 }

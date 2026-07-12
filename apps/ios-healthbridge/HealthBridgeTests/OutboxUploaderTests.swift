@@ -89,7 +89,8 @@ final class OutboxUploaderTests: XCTestCase {
     }
 
     func testLostResponseRetryPreservesBodyAndBatchButRefreshesSignature() async throws {
-        let fixture = try await makeFixture(timestamp: { 1_720_700_200 })
+        let clock = UploaderTimestampSequence([1_720_700_200, 1_720_700_200, 1_720_700_201])
+        let fixture = try await makeFixture(timestamp: clock.next)
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         let originalBody = try await fixture.store.body(for: fixture.id)
         var requests: [URLRequest] = []
@@ -105,8 +106,11 @@ final class OutboxUploaderTests: XCTestCase {
 
         try await fixture.uploader.uploadEligible(now: date(30))
         let failed = try await fixture.store.item(fixture.id)
-        let retryAt = try XCTUnwrap(failed.nextRetryAt)
-        try await fixture.uploader.uploadEligible(now: retryAt)
+        let firstRetryAt = try XCTUnwrap(failed.nextRetryAt)
+        try await fixture.uploader.uploadEligible(now: firstRetryAt)
+        let collided = try await fixture.store.item(fixture.id)
+        let secondRetryAt = try XCTUnwrap(collided.nextRetryAt)
+        try await fixture.uploader.uploadEligible(now: secondRetryAt)
 
         XCTAssertEqual(requests.count, 2)
         XCTAssertEqual(bodies, [originalBody, originalBody])
@@ -124,6 +128,43 @@ final class OutboxUploaderTests: XCTestCase {
         )
         let sent = try await fixture.store.item(fixture.id)
         XCTAssertEqual(sent.state, .sent)
+        XCTAssertEqual(collided.failureCategory, .timestampCollision)
+        XCTAssertEqual(collided.attemptCount, 2)
+        XCTAssertEqual(secondRetryAt.timeIntervalSince(firstRetryAt), 2)
+    }
+
+    func testConcurrentUploadEligibleCallsAreSingleFlight() async throws {
+        let fixture = try await makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let requestStarted = expectation(description: "first request started")
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let counter = LockedCounter()
+        MockURLProtocol.handler = { request in
+            let count = counter.increment()
+            if count == 1 {
+                requestStarted.fulfill()
+                _ = release.wait(timeout: .now() + 5)
+            }
+            return Self.response(request, status: 202, batchID: fixture.batch.batchID)
+        }
+
+        let first = Task {
+            try await fixture.uploader.uploadEligible(now: self.date(40))
+        }
+        await fulfillment(of: [requestStarted], timeout: 2)
+        let second = Task {
+            try await fixture.uploader.uploadEligible(now: self.date(40))
+        }
+
+        try await second.value
+        XCTAssertEqual(counter.value, 1)
+        release.signal()
+        try await first.value
+
+        let item = try await fixture.store.item(fixture.id)
+        XCTAssertEqual(item.state, .sent)
+        XCTAssertEqual(item.attemptCount, 0)
     }
 
     func testEligibleSelectionIsDeterministicAndSkipsFutureTerminalAndSentItems() async throws {
@@ -164,7 +205,7 @@ final class OutboxUploaderTests: XCTestCase {
                 deviceID: batch.deviceID
             ),
             secretStore: StubUploaderSecretStore(secret: Data("device-secret".utf8)),
-            session: MockURLProtocol.makeSession(),
+            sessionConfiguration: MockURLProtocol.makeConfiguration(),
             timestampSource: timestamp
         )
         return Fixture(
@@ -237,6 +278,38 @@ final class OutboxUploaderTests: XCTestCase {
 
     private func date(_ seconds: TimeInterval) -> Date {
         Date(timeIntervalSince1970: seconds)
+    }
+}
+
+private final class UploaderTimestampSequence {
+    private let values: [Int]
+    private var index = 0
+
+    init(_ values: [Int]) {
+        self.values = values
+    }
+
+    func next() -> Int {
+        defer { index += 1 }
+        return values[min(index, values.count - 1)]
+    }
+}
+
+private final class LockedCounter {
+    private let lock = NSLock()
+    private var count = 0
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+
+    func increment() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        count += 1
+        return count
     }
 }
 
