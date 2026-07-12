@@ -1,3 +1,4 @@
+import plistlib
 from pathlib import Path
 
 from p5_acceptance import _is_local_url, scan_forbidden, verify_deliverables
@@ -224,6 +225,19 @@ def test_scanner_rejects_public_hard_coded_origin_but_allows_local_origins(tmp_p
     assert sum("non-local hard-coded origin" in finding for finding in findings) == 1
 
 
+def test_scanner_rejects_insecure_tailnet_origin_but_allows_https_tailnet(tmp_path: Path):
+    write(
+        tmp_path,
+        "HealthBridge/Tailnet.swift",
+        'let insecure = "http://health-mac.example.ts.net"\n'
+        'let secure = "https://health-mac.example.ts.net"',
+    )
+
+    findings = scan_forbidden(tmp_path)
+
+    assert sum("non-local hard-coded origin" in finding for finding in findings) == 1
+
+
 def test_scanner_evaluates_interpolated_and_concatenated_url_constants(tmp_path: Path):
     write(
         tmp_path,
@@ -298,6 +312,7 @@ def test_static_local_url_boundary_matches_runtime_network_classes():
         "http://192.0.2.1",
         "http://[::]",
         "http://[2001:db8::1]",
+        "http://health-mac.example.ts.net",
     ]
 
     assert all(_is_local_url(value) for value in allowed)
@@ -364,6 +379,100 @@ def test_verify_deliverables_requires_protected_file_store(tmp_path: Path):
     findings = verify_deliverables(tmp_path)
 
     assert "missing required deliverable: HealthBridge/Persistence/ProtectedFileStore.swift" in findings
+
+
+def write_info_plist(root: Path, values: dict) -> None:
+    path = root / "HealthBridge/Info.plist"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as stream:
+        plistlib.dump(values, stream)
+
+
+def test_verify_deliverables_requires_narrow_local_network_ats_exception(tmp_path: Path):
+    write_info_plist(tmp_path, {})
+
+    findings = verify_deliverables(tmp_path)
+
+    assert "Info.plist does not enable ATS local networking" in findings
+
+
+def test_verify_deliverables_rejects_false_local_networking_ats_key(tmp_path: Path):
+    write_info_plist(
+        tmp_path,
+        {"NSAppTransportSecurity": {"NSAllowsLocalNetworking": False}},
+    )
+
+    findings = verify_deliverables(tmp_path)
+
+    assert "Info.plist does not enable ATS local networking" in findings
+
+
+def test_verify_deliverables_rejects_arbitrary_ats_loads(tmp_path: Path):
+    write_info_plist(
+        tmp_path,
+        {
+            "NSAppTransportSecurity": {
+                "NSAllowsLocalNetworking": True,
+                "NSAllowsArbitraryLoads": True,
+            }
+        },
+    )
+
+    findings = verify_deliverables(tmp_path)
+
+    assert "Info.plist enables arbitrary ATS loads" in findings
+
+
+def test_verify_deliverables_rejects_non_boolean_arbitrary_ats_loads(tmp_path: Path):
+    write_info_plist(
+        tmp_path,
+        {
+            "NSAppTransportSecurity": {
+                "NSAllowsLocalNetworking": True,
+                "NSAllowsArbitraryLoads": "false",
+            }
+        },
+    )
+
+    findings = verify_deliverables(tmp_path)
+
+    assert "Info.plist enables arbitrary ATS loads" in findings
+
+
+def test_verify_deliverables_accepts_only_local_networking_ats_key(tmp_path: Path):
+    write_info_plist(
+        tmp_path,
+        {
+            "NSAppTransportSecurity": {
+                "NSAllowsLocalNetworking": True,
+                "NSAllowsArbitraryLoads": False,
+            }
+        },
+    )
+
+    findings = verify_deliverables(tmp_path)
+
+    assert "Info.plist does not enable ATS local networking" not in findings
+    assert "Info.plist enables arbitrary ATS loads" not in findings
+
+
+def test_verify_deliverables_rejects_malformed_info_plist(tmp_path: Path):
+    write(tmp_path, "HealthBridge/Info.plist", "not a property list")
+
+    findings = verify_deliverables(tmp_path)
+
+    assert "Info.plist is not a valid property list" in findings
+
+
+def test_verify_deliverables_rejects_non_dictionary_info_plist(tmp_path: Path):
+    path = tmp_path / "HealthBridge/Info.plist"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as stream:
+        plistlib.dump([], stream)
+
+    findings = verify_deliverables(tmp_path)
+
+    assert "Info.plist does not enable ATS local networking" in findings
 
 
 def test_verify_deliverables_rejects_comment_only_protection_evidence(tmp_path: Path):

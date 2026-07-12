@@ -1,3 +1,4 @@
+import HealthKit
 import XCTest
 @testable import HealthBridge
 
@@ -142,6 +143,66 @@ final class SyncCoordinatorTests: XCTestCase {
         XCTAssertFalse(state.errorText?.contains("device-secret") == true)
     }
 
+    func testRawHealthKitCollectionFailureMapsToHealthDataWithoutRemoteCall() async {
+        let calls = SyncCallRecorder()
+        let coordinator = makeCoordinator(
+            calls: calls,
+            collectError: HKError(.errorHealthDataRestricted)
+        )
+
+        let state = await coordinator.sync(trigger: .manual)
+
+        XCTAssertEqual(state.errorCategory, .healthData)
+        XCTAssertEqual(state.errorText, "无法读取健康数据，请检查 Health 设置")
+        let snapshot = await calls.snapshot()
+        XCTAssertEqual(snapshot.collectCount, 1)
+        XCTAssertEqual(snapshot.remoteCount, 0)
+    }
+
+    func testProductionLikeCollectionMappingFailureMapsToHealthData() async {
+        let calls = SyncCallRecorder()
+        let coordinator = makeCoordinator(
+            calls: calls,
+            collectError: HealthPayloadMappingError.unsupportedQuantityType("private-type")
+        )
+
+        let state = await coordinator.sync(trigger: .manual)
+
+        XCTAssertEqual(state.errorCategory, .healthData)
+        XCTAssertFalse(state.errorText?.contains("private-type") == true)
+        let snapshot = await calls.snapshot()
+        XCTAssertEqual(snapshot.remoteCount, 0)
+    }
+
+    func testUnknownRemoteFailureRemainsUnknown() async {
+        let calls = SyncCallRecorder()
+        let coordinator = makeCoordinator(
+            calls: calls,
+            remoteError: SyncCoordinatorTestError.unexpectedRemoteFailure
+        )
+
+        let state = await coordinator.sync(trigger: .manual)
+
+        XCTAssertEqual(state.errorCategory, .unknown)
+        let snapshot = await calls.snapshot()
+        XCTAssertEqual(snapshot, .init(collectCount: 1, remoteCount: 1))
+    }
+
+    func testCollectionCancellationDoesNotSetErrorOrStartRemoteSync() async {
+        let calls = SyncCallRecorder()
+        let coordinator = makeCoordinator(
+            calls: calls,
+            collectError: CancellationError()
+        )
+
+        let state = await coordinator.sync(trigger: .manual)
+
+        XCTAssertNil(state.errorCategory)
+        XCTAssertFalse(state.isSyncing)
+        let snapshot = await calls.snapshot()
+        XCTAssertEqual(snapshot, .init(collectCount: 1, remoteCount: 0))
+    }
+
     private func makeCoordinator(
         initialState: SyncViewState = SyncViewState(),
         pairing: PairingConfiguration? = PairingConfiguration(
@@ -153,6 +214,7 @@ final class SyncCoordinatorTests: XCTestCase {
         gate: SyncGate? = nil,
         localPending: Int = 0,
         serverBacklog: Int = 0,
+        collectError: Error? = nil,
         remoteError: Error? = nil
     ) -> SyncCoordinator {
         SyncCoordinator(
@@ -162,6 +224,7 @@ final class SyncCoordinatorTests: XCTestCase {
             collect: { _, _ in
                 await calls.recordCollect()
                 if let gate { await gate.enter() }
+                if let collectError { throw collectError }
             },
             synchronizeRemote: { _, _ in
                 await calls.recordRemote()
@@ -177,6 +240,10 @@ final class SyncCoordinatorTests: XCTestCase {
             localPendingCount: { localPending }
         )
     }
+}
+
+private enum SyncCoordinatorTestError: Error {
+    case unexpectedRemoteFailure
 }
 
 private struct SyncCallSnapshot: Equatable {

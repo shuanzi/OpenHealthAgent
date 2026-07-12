@@ -4,6 +4,14 @@ import XCTest
 @testable import HealthBridge
 
 final class PairingSecurityTests: XCTestCase {
+    func testLocalServerURLValidatorAllowsHTTPOnlyForDirectLocalHosts() {
+        XCTAssertNotNil(LocalServerURLValidator.validate("http://192.168.1.20:8787"))
+        XCTAssertNotNil(LocalServerURLValidator.validate("http://health-mac.local:8787"))
+        XCTAssertNil(LocalServerURLValidator.validate("http://health-mac.example.ts.net:8787"))
+        XCTAssertNotNil(LocalServerURLValidator.validate("https://health-mac.example.ts.net:8787"))
+        XCTAssertNil(LocalServerURLValidator.validate("https://api.example.com"))
+    }
+
     func testPairingStorePersistsOnlyServerURLAndDeviceID() throws {
         let suiteName = "PairingSecurityTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))

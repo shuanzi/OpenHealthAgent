@@ -20,7 +20,7 @@
 | 断网时数据进入 Outbox | 自动化通过；真实设备待验 | reader 测试证明先 enqueue 后提交 anchor；`OutboxUploaderTests.testRetryableFailuresUseCappedExponentialScheduleAndCategories` 证明网络失败保留可重试 item |
 | 网络恢复或手动同步可上传 | 自动化通过；真实设备待验 | `SyncCoordinatorTests.testForegroundManualAndNetworkRestoredTriggersRunSync`；UI smoke 覆盖手动同步与重试控件 |
 | 重复上传不会造成 server 重复入库 | 自动化通过 | `FileOutboxStoreTests.testRetryKeepsStableBatchAndBody`、checkpoint recovery tests、mock upload tests，以及 P2 `make test` ingest batch idempotency |
-| 同步状态可解释失败原因 | 自动化通过 | `SyncCoordinatorTests.testClientFailureIsMappedToBoundedSanitizedCategory`、UI smoke `testErrorStateShowsOnlySanitizedCategory` |
+| 同步状态可解释失败原因 | 自动化通过 | `SyncCoordinatorTests.testRawHealthKitCollectionFailureMapsToHealthDataWithoutRemoteCall`、`testProductionLikeCollectionMappingFailureMapsToHealthData`、`testClientFailureIsMappedToBoundedSanitizedCategory`、UI smoke `testErrorStateShowsOnlySanitizedCategory` |
 
 ## 测试方式
 
@@ -35,12 +35,12 @@
 
 ## 静态合同证据
 
-- [x] `Info.plist` 只有 `NSHealthShareUsageDescription`，没有 `NSHealthUpdateUsageDescription`。
+- [x] `Info.plist` 只有 `NSHealthShareUsageDescription`，没有 `NSHealthUpdateUsageDescription`；ATS 仅设置 `NSAllowsLocalNetworking=true`，不存在 `NSAllowsArbitraryLoads`。
 - [x] adapter 调用 HealthKit 授权时使用显式 `toShare: []`；上层协议不暴露 share-capable API。
 - [x] scanner 使用冻结核心 identifier 与系统 framework/import allowlist，拒绝 HealthKit store 别名 mutation、非空 share、dynamic/typed shorthand 越界 identifier、cloud/analytics SDK、package/binary/linker dependency 和非本地 literal/interpolation/拼接 origin；只排除明确 test target root 或 fixture `Tests`/`UITests` component，并通过 comments/docs 误报回归。
 - [x] `ProtectedFileStore` 在发布文件前设置 `FileProtectionType.complete` 与 `isExcludedFromBackup = true`；unit tests 覆盖 Outbox/state 文件属性和失败原子性。
 - [x] client 的 request target 精确为 `/api/v1/mobile/ingest-batch` 与 `/api/v1/mobile/sync-status?device_id=...`，HMAC golden vector 与 Python server 一致。
-- [x] 本地 URL validator 接受 loopback、RFC1918、IPv6 local、`.local`、`.ts.net`，拒绝公网、畸形地址、credentials、fragment 与 redirects。
+- [x] 本地 URL validator 接受 loopback、RFC1918、IPv6 local、`.local` 和 HTTPS `.ts.net`；HTTP `.ts.net` fail closed；拒绝公网、畸形地址、credentials、fragment 与 redirects。scanner 与静态验收同时强制 ATS local-only 配置并拒绝任意加载。
 - [x] Xcode project 不包含 third-party package reference；App 只使用系统 frameworks。
 
 ## 结论

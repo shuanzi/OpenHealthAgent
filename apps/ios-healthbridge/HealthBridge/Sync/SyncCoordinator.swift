@@ -157,13 +157,22 @@ actor SyncCoordinator {
 
         do {
             try await collect(configuration.deviceID, now)
-            state.isPaused = pauseState.isPaused()
-            guard !state.isPaused else {
-                state.localPendingCount = await localPendingCount()
-                state.isSyncing = false
-                syncInProgress = false
-                return state
-            }
+        } catch is CancellationError {
+            state.localPendingCount = await localPendingCount()
+            return finishSync()
+        } catch {
+            state.localPendingCount = await localPendingCount()
+            state.errorCategory = .healthData
+            return finishSync()
+        }
+
+        state.isPaused = pauseState.isPaused()
+        guard !state.isPaused else {
+            state.localPendingCount = await localPendingCount()
+            return finishSync()
+        }
+
+        do {
             let serverStatus = try await synchronizeRemote(configuration, now)
             state.localPendingCount = await localPendingCount()
             state.serverProcessingBacklogCount = max(
@@ -176,14 +185,18 @@ actor SyncCoordinator {
             state.localPendingCount = await localPendingCount()
         } catch {
             state.localPendingCount = await localPendingCount()
-            state.errorCategory = Self.category(for: error)
+            state.errorCategory = Self.remoteCategory(for: error)
         }
+        return finishSync()
+    }
+
+    private func finishSync() -> SyncViewState {
         state.isSyncing = false
         syncInProgress = false
         return state
     }
 
-    private static func category(for error: Error) -> SyncErrorCategory {
+    private static func remoteCategory(for error: Error) -> SyncErrorCategory {
         if let clientError = error as? HealthServerClientError {
             switch clientError.category {
             case .network: .network
@@ -193,8 +206,6 @@ actor SyncCoordinator {
             case .pairing: .pairing
             case .conflict: .conflict
             }
-        } else if error is HealthAuthorizationError {
-            .healthData
         } else {
             .unknown
         }
