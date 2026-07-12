@@ -31,10 +31,7 @@ struct HealthAuthorizationManager {
                 .flatMap { HealthDataCatalog.readTypes(for: $0) }
                 .map { $0 as HKObjectType }
         )
-        try await healthStore.requestAuthorization(
-            toShare: Set<HKSampleType>(),
-            read: selectedTypes
-        )
+        try await healthStore.requestReadAuthorization(readTypes: selectedTypes)
         return Dictionary(uniqueKeysWithValues: groups.map { ($0, .requested) })
     }
 

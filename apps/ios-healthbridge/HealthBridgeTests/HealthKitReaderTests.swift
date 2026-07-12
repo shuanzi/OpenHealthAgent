@@ -714,9 +714,8 @@ private final class ReaderHealthStoreFake: HealthStoreReading {
     private(set) var queriedIdentifiers: [String] = []
     private var queriedAnchors: [String: [HKQueryAnchor?]] = [:]
 
-    func requestAuthorization(
-        toShare shareTypes: Set<HKSampleType>,
-        read readTypes: Set<HKObjectType>
+    func requestReadAuthorization(
+        readTypes: Set<HKObjectType>
     ) async throws {}
 
     func anchoredChanges(
@@ -764,9 +763,8 @@ private final class BlockingReaderHealthStoreFake: HealthStoreReading, @unchecke
         self.changes = changes
     }
 
-    func requestAuthorization(
-        toShare shareTypes: Set<HKSampleType>,
-        read readTypes: Set<HKObjectType>
+    func requestReadAuthorization(
+        readTypes: Set<HKObjectType>
     ) async throws {}
 
     func anchoredChanges(
