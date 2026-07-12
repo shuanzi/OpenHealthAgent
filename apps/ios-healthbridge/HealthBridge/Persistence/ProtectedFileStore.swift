@@ -25,12 +25,41 @@ protocol FilePublishing {
     func publish(_ stagedFile: URL, to destination: URL) throws
 }
 
+protocol FileReplacing {
+    func replaceItem(
+        at destination: URL,
+        with stagedFile: URL,
+        options: FileManager.ItemReplacementOptions
+    ) throws
+}
+
+struct FileManagerReplacer: FileReplacing {
+    func replaceItem(
+        at destination: URL,
+        with stagedFile: URL,
+        options: FileManager.ItemReplacementOptions
+    ) throws {
+        _ = try FileManager.default.replaceItemAt(
+            destination,
+            withItemAt: stagedFile,
+            options: options
+        )
+    }
+}
+
 struct AtomicFilePublisher: FilePublishing {
+    private let replacer: any FileReplacing
+
+    init(replacer: any FileReplacing = FileManagerReplacer()) {
+        self.replacer = replacer
+    }
+
     func publish(_ stagedFile: URL, to destination: URL) throws {
         if FileManager.default.fileExists(atPath: destination.path) {
-            _ = try FileManager.default.replaceItemAt(
-                destination,
-                withItemAt: stagedFile
+            try replacer.replaceItem(
+                at: destination,
+                with: stagedFile,
+                options: [.usingNewMetadataOnly]
             )
         } else {
             try FileManager.default.moveItem(at: stagedFile, to: destination)
