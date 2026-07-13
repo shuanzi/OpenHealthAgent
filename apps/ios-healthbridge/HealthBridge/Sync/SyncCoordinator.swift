@@ -161,9 +161,7 @@ actor SyncCoordinator {
             state.localPendingCount = await localPendingCount()
             return finishSync()
         } catch {
-            state.localPendingCount = await localPendingCount()
             state.errorCategory = .healthData
-            return finishSync()
         }
 
         state.isPaused = pauseState.isPaused()

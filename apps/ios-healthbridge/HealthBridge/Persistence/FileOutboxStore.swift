@@ -123,6 +123,13 @@ actor FileOutboxStore {
             .map(\.id)
     }
 
+    func failedItemCategories() -> [OutboxFailureCategory] {
+        items.values
+            .filter { $0.state == .failed }
+            .sorted(by: Self.createdOrder)
+            .compactMap(\.failureCategory)
+    }
+
     func localPendingCount() -> Int {
         items.values.filter { $0.state != .sent }.count
     }

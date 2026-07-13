@@ -389,6 +389,31 @@ final class AppModelTests: XCTestCase {
         }
     }
 
+    func testSkippedFutureRetryableFailureStopsBeforeStatusGET() async throws {
+        try await assertSkippedFailuresStopBeforeStatusGET(
+            [(.network, Date(timeIntervalSince1970: 100))],
+            expected: .network
+        )
+    }
+
+    func testSkippedTerminalFailureStopsBeforeStatusGET() async throws {
+        try await assertSkippedFailuresStopBeforeStatusGET(
+            [(.contract, nil)],
+            expected: .contract
+        )
+    }
+
+    func testReloadedSkippedTerminalFailureOutranksEarlierRetryableFailure() async throws {
+        try await assertSkippedFailuresStopBeforeStatusGET(
+            [
+                (.network, Date(timeIntervalSince1970: 100)),
+                (.conflict, nil),
+            ],
+            expected: .conflict,
+            reloadStore: true
+        )
+    }
+
     func testCandidatePairingUsesCandidateSecretForSignedStatusGET() async throws {
         let configuration = PairingConfiguration(
             serverURL: URL(string: "http://192.168.1.20:8000")!,
@@ -588,6 +613,68 @@ final class AppModelTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defaults.removePersistentDomain(forName: suite)
         return defaults
+    }
+
+    private func assertSkippedFailuresStopBeforeStatusGET(
+        _ failures: [(OutboxFailureCategory, Date?)],
+        expected: ClientFailureCategory,
+        reloadStore: Bool = false,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let initialStore = try FileOutboxStore(root: root)
+        for (index, failure) in failures.enumerated() {
+            let id = try await initialStore.enqueue(
+                makeBatch(batchID: "skipped-\(index)"),
+                now: Date(timeIntervalSince1970: TimeInterval(index))
+            )
+            try await initialStore.markFailed(
+                id,
+                category: failure.0,
+                retryAt: failure.1
+            )
+        }
+        let store = reloadStore ? try FileOutboxStore(root: root) : initialStore
+        let pipeline = RemoteSyncPipeline(
+            outboxStore: store,
+            secretStore: AppModelSecretStore(),
+            protocolClasses: MockURLProtocol.protocolClasses,
+            uploadTimestampSource: { 1_720_700_123 },
+            statusTimestamps: SyncStatusTimestampCoordinator(
+                wallClock: { 1_720_700_123 },
+                sleeper: {}
+            )
+        )
+        var methods: [String] = []
+        MockURLProtocol.handler = { request in
+            methods.append(request.httpMethod ?? "")
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            return (
+                response,
+                Data(#"{"device_id":"iphone-1","last_batch_at":null,"last_success_at":"2026-07-12T10:00:00Z","pending_outbox_count":0,"server_status":"ok"}"#.utf8)
+            )
+        }
+
+        do {
+            _ = try await pipeline.synchronize(
+                configuration: PairingConfiguration(
+                    serverURL: URL(string: "http://192.168.1.20:8000")!,
+                    deviceID: "iphone-1"
+                ),
+                now: Date(timeIntervalSince1970: 10)
+            )
+            XCTFail("Expected persisted Outbox failure", file: file, line: line)
+        } catch let error as HealthServerClientError {
+            XCTAssertEqual(error.category, expected, file: file, line: line)
+        }
+        XCTAssertEqual(methods, [], file: file, line: line)
     }
 
     private func temporaryDirectory() -> URL {
