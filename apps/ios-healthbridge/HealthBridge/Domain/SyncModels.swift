@@ -58,6 +58,7 @@ struct ServerSyncStatus: Codable, Equatable, Sendable {
 enum OutboxStoreError: Error, Equatable {
     case itemNotFound(UUID)
     case invalidTransition(from: OutboxState, to: OutboxState)
+    case missingFailureCategory(UUID)
     case retryNotReady(Date)
     case timestampCollision(now: Int, lastAttempt: Int)
 }
