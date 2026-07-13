@@ -625,6 +625,28 @@ final class HealthKitReaderTests: XCTestCase {
         XCTAssertEqual(record.end.rawValue, "2026-03-08T03:30:00-07:00")
     }
 
+    func testProductionAdapterConvertsBodyFatFractionToServerPercentage() throws {
+        let adapter = HealthStoreAdapter(timeZone: TimeZone(secondsFromGMT: 0)!)
+        let type = try XCTUnwrap(
+            HKObjectType.quantityType(forIdentifier: .bodyFatPercentage)
+        )
+        let sample = HKQuantitySample(
+            type: type,
+            quantity: HKQuantity(unit: .percent(), doubleValue: 0.18),
+            start: date("2026-07-12T00:00:00Z"),
+            end: date("2026-07-12T00:00:00Z")
+        )
+
+        guard case let .quantity(record) = try adapter.record(for: sample) else {
+            return XCTFail("Expected quantity record")
+        }
+
+        let payload = try HealthPayloadMapper().mapQuantity(record)
+        XCTAssertEqual(record.value, 18)
+        XCTAssertEqual(record.unit, "%")
+        XCTAssertEqual(payload.metricType, "body_fat_percentage")
+    }
+
     func testProductionAdapterMapsWorkoutAndSleepContractFields() throws {
         let adapter = HealthStoreAdapter(timeZone: try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai")))
         let start = date("2026-07-12T00:00:00Z")
