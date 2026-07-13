@@ -167,7 +167,8 @@ final class HealthStoreAdapter: HealthStoreReading, @unchecked Sendable {
                 QuantityRecord(
                     uuid: sample.uuid,
                     originalType: quantitySample.quantityType.identifier,
-                    value: quantitySample.quantity.doubleValue(for: definition.healthKitUnit),
+                    value: quantitySample.quantity.doubleValue(for: definition.healthKitUnit)
+                        * definition.healthKitToServerMultiplier,
                     unit: definition.serverUnit,
                     start: try timestampFormatter.timestamp(for: sample.startDate),
                     end: try timestampFormatter.timestamp(for: sample.endDate),

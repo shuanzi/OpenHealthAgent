@@ -11,6 +11,19 @@ struct MetricDefinition {
     let metricType: String
     let healthKitUnit: HKUnit
     let serverUnit: String
+    let healthKitToServerMultiplier: Double
+
+    init(
+        metricType: String,
+        healthKitUnit: HKUnit,
+        serverUnit: String,
+        healthKitToServerMultiplier: Double = 1
+    ) {
+        self.metricType = metricType
+        self.healthKitUnit = healthKitUnit
+        self.serverUnit = serverUnit
+        self.healthKitToServerMultiplier = healthKitToServerMultiplier
+    }
 }
 
 enum HealthDataCatalog {
@@ -27,7 +40,12 @@ enum HealthDataCatalog {
         .walkingHeartRateAverage: .init(metricType: "walking_heart_rate_avg_bpm", healthKitUnit: HKUnit.count().unitDivided(by: .minute()), serverUnit: "count/min"),
         .bodyMass: .init(metricType: "body_mass_kg", healthKitUnit: .gramUnit(with: .kilo), serverUnit: "kg"),
         .bodyMassIndex: .init(metricType: "bmi", healthKitUnit: .count(), serverUnit: "count"),
-        .bodyFatPercentage: .init(metricType: "body_fat_percentage", healthKitUnit: .percent(), serverUnit: "%"),
+        .bodyFatPercentage: .init(
+            metricType: "body_fat_percentage",
+            healthKitUnit: .percent(),
+            serverUnit: "%",
+            healthKitToServerMultiplier: 100
+        ),
     ]
 
     static func readTypes(for group: HealthDataGroup) -> Set<HKSampleType> {
