@@ -27,6 +27,37 @@ final class FileOutboxStoreTests: XCTestCase {
         XCTAssertEqual(pendingCount, 1)
     }
 
+    func testFailedItemCategoriesReloadInStableCreatedOrder() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try FileOutboxStore(root: root)
+        let later = try await store.enqueue(
+            makeBatch(batchID: "batch-later"),
+            now: Date(timeIntervalSince1970: 2)
+        )
+        let earlier = try await store.enqueue(
+            makeBatch(batchID: "batch-earlier"),
+            now: Date(timeIntervalSince1970: 1)
+        )
+        let terminal = try await store.enqueue(
+            makeBatch(batchID: "batch-terminal"),
+            now: Date(timeIntervalSince1970: 3)
+        )
+        let sent = try await store.enqueue(
+            makeBatch(batchID: "batch-sent"),
+            now: Date(timeIntervalSince1970: 0)
+        )
+        try await store.markFailed(later, category: .network, retryAt: Date.distantFuture)
+        try await store.markFailed(earlier, category: .timeout, retryAt: Date.distantFuture)
+        try await store.markFailed(terminal, category: .conflict, retryAt: nil)
+        try await store.markSent(sent)
+
+        let reloaded = try FileOutboxStore(root: root)
+        let categories = await reloaded.failedItemCategories()
+
+        XCTAssertEqual(categories, [.timeout, .network, .conflict])
+    }
+
     func testEnqueuePersistsPendingItemAndReloads() async throws {
         let root = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

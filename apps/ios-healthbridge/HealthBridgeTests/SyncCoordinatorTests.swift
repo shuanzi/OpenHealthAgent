@@ -43,10 +43,14 @@ final class SyncCoordinatorTests: XCTestCase {
         XCTAssertEqual(snapshot, .init())
     }
 
-    func testPauseDuringBlockedCollectionPreventsRemoteUpload() async {
+    func testPauseAfterBlockedCollectionFailurePreventsRemoteUploadAndKeepsHealthDataError() async {
         let gate = SyncGate()
         let calls = SyncCallRecorder()
-        let coordinator = makeCoordinator(calls: calls, gate: gate)
+        let coordinator = makeCoordinator(
+            calls: calls,
+            gate: gate,
+            collectError: HKError(.errorHealthDataRestricted)
+        )
         let syncing = Task { await coordinator.sync(trigger: .manual) }
         await gate.waitUntilEntered()
 
@@ -56,6 +60,7 @@ final class SyncCoordinatorTests: XCTestCase {
 
         let snapshot = await calls.snapshot()
         XCTAssertTrue(state.isPaused)
+        XCTAssertEqual(state.errorCategory, .healthData)
         XCTAssertEqual(snapshot.collectCount, 1)
         XCTAssertEqual(snapshot.remoteCount, 0)
         XCTAssertNil(state.lastSuccessAt)
@@ -164,10 +169,12 @@ final class SyncCoordinatorTests: XCTestCase {
         XCTAssertFalse(state.errorText?.contains("device-secret") == true)
     }
 
-    func testRawHealthKitCollectionFailureMapsToHealthDataWithoutRemoteCall() async {
+    func testRawHealthKitCollectionFailureKeepsHealthDataAfterRemoteSuccess() async {
         let calls = SyncCallRecorder()
         let coordinator = makeCoordinator(
             calls: calls,
+            localPending: 7,
+            serverBacklog: 3,
             collectError: HKError(.errorHealthDataRestricted)
         )
 
@@ -175,9 +182,16 @@ final class SyncCoordinatorTests: XCTestCase {
 
         XCTAssertEqual(state.errorCategory, .healthData)
         XCTAssertEqual(state.errorText, "无法读取健康数据，请检查 Health 设置")
+        XCTAssertEqual(state.localPendingCount, 7)
+        XCTAssertEqual(state.serverProcessingBacklogCount, 3)
+        XCTAssertEqual(state.serverStatus, "ok")
+        XCTAssertEqual(
+            state.lastSuccessAt,
+            ISO8601DateFormatter().date(from: "2026-07-12T10:00:00Z")
+        )
         let snapshot = await calls.snapshot()
         XCTAssertEqual(snapshot.collectCount, 1)
-        XCTAssertEqual(snapshot.remoteCount, 0)
+        XCTAssertEqual(snapshot.remoteCount, 1)
     }
 
     func testProductionLikeCollectionMappingFailureMapsToHealthData() async {
@@ -192,7 +206,22 @@ final class SyncCoordinatorTests: XCTestCase {
         XCTAssertEqual(state.errorCategory, .healthData)
         XCTAssertFalse(state.errorText?.contains("private-type") == true)
         let snapshot = await calls.snapshot()
-        XCTAssertEqual(snapshot.remoteCount, 0)
+        XCTAssertEqual(snapshot.remoteCount, 1)
+    }
+
+    func testRemoteFailureOverridesHealthDataCollectionFailure() async {
+        let calls = SyncCallRecorder()
+        let coordinator = makeCoordinator(
+            calls: calls,
+            collectError: HKError(.errorHealthDataRestricted),
+            remoteError: HealthServerClientError(category: .network, isRetryable: true)
+        )
+
+        let state = await coordinator.sync(trigger: .manual)
+
+        XCTAssertEqual(state.errorCategory, .network)
+        let snapshot = await calls.snapshot()
+        XCTAssertEqual(snapshot, .init(collectCount: 1, remoteCount: 1))
     }
 
     func testUnknownRemoteFailureRemainsUnknown() async {

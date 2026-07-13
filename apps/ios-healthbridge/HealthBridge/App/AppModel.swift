@@ -498,7 +498,10 @@ actor RemoteSyncPipeline {
         if outcome.stoppedEarly || pauseState.isPaused() {
             throw CancellationError()
         }
-        if let failure = outcome.firstFailure {
+        let persistedFailures = OutboxUploadOutcome(
+            failureCategories: await outboxStore.failedItemCategories()
+        )
+        if let failure = persistedFailures.firstFailure {
             throw Self.clientError(for: failure)
         }
         let timestamp = try await statusTimestamps.nextTimestamp(
