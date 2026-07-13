@@ -1,4 +1,5 @@
 import plistlib
+import subprocess
 from pathlib import Path
 
 from p5_acceptance import (
@@ -13,6 +14,15 @@ def write(root: Path, relative: str, text: str) -> None:
     path = root / relative
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
+
+
+def unimplemented_plutil(*args, **kwargs):
+    return subprocess.CompletedProcess(
+        args[0],
+        returncode=1,
+        stdout="",
+        stderr="Unimplemented",
+    )
 
 
 def membership_project(
@@ -515,6 +525,32 @@ def test_verify_deliverables_accepts_checked_in_project_source_paths():
     )
 
     assert _production_test_source_membership_findings(app_root, project) == []
+
+
+def test_membership_falls_back_when_plutil_is_unimplemented(
+    monkeypatch,
+):
+    repository = Path(__file__).resolve().parents[1]
+    app_root = repository / "apps/ios-healthbridge"
+    project = (app_root / "HealthBridge.xcodeproj/project.pbxproj").read_text(
+        encoding="utf-8"
+    )
+
+    monkeypatch.setattr("p5_acceptance.subprocess.run", unimplemented_plutil)
+
+    assert _production_test_source_membership_findings(app_root, project) == []
+
+
+def test_membership_fallback_accepts_implicit_root_dictionary(
+    tmp_path: Path,
+    monkeypatch,
+):
+    monkeypatch.setattr("p5_acceptance.subprocess.run", unimplemented_plutil)
+
+    findings = _production_test_source_membership_findings(tmp_path, "objects = {};")
+
+    assert "cannot verify production HealthBridge target membership" in findings
+    assert not any("cannot parse Xcode project" in finding for finding in findings)
 
 
 def test_verify_deliverables_ignores_comment_fields_in_build_file(tmp_path: Path):

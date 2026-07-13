@@ -927,6 +927,7 @@ def verify_deliverables(root: Path) -> list[str]:
 
 def _production_test_source_membership_findings(root: Path, project: str) -> list[str]:
     raw_findings = _raw_pbx_duplicate_findings(project)
+    parsed: dict | None = None
     try:
         conversion = subprocess.run(
             ["plutil", "-convert", "json", "-o", "-", "--", "-"],
@@ -937,15 +938,20 @@ def _production_test_source_membership_findings(root: Path, project: str) -> lis
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
-        return raw_findings + ["cannot parse Xcode project with plutil"]
-    if conversion.returncode != 0:
-        return raw_findings + ["cannot parse Xcode project with plutil"]
-    try:
-        parsed = json.loads(conversion.stdout)
-    except (json.JSONDecodeError, TypeError):
-        return raw_findings + ["cannot parse Xcode project with plutil"]
-    if not isinstance(parsed, dict):
-        return raw_findings + ["cannot parse Xcode project as a dictionary"]
+        pass
+    else:
+        if conversion.returncode == 0:
+            try:
+                converted = json.loads(conversion.stdout)
+            except (json.JSONDecodeError, TypeError):
+                pass
+            else:
+                if isinstance(converted, dict):
+                    parsed = converted
+    if parsed is None:
+        parsed = _parse_openstep_dictionary(project)
+    if parsed is None:
+        return raw_findings + ["cannot parse Xcode project"]
 
     objects = parsed.get("objects")
     root_object_id = parsed.get("rootObject")
@@ -1255,6 +1261,79 @@ def _openstep_key(token: str) -> str:
         if isinstance(value, str):
             return value
     return token
+
+
+def _parse_openstep_dictionary(project: str) -> dict | None:
+    tokens = _openstep_tokens(project)
+    if not tokens:
+        return None
+
+    def parse_value(index: int) -> tuple[object, int] | None:
+        if index >= len(tokens):
+            return None
+        token = tokens[index]
+        if token == "{":
+            return parse_dictionary(index + 1, explicit=True)
+        if token == "(":
+            values: list[object] = []
+            index += 1
+            if index < len(tokens) and tokens[index] == ")":
+                return values, index + 1
+            while index < len(tokens):
+                parsed = parse_value(index)
+                if parsed is None:
+                    return None
+                value, index = parsed
+                values.append(value)
+                if index < len(tokens) and tokens[index] == ",":
+                    index += 1
+                    if index < len(tokens) and tokens[index] == ")":
+                        return values, index + 1
+                    continue
+                if index < len(tokens) and tokens[index] == ")":
+                    return values, index + 1
+                return None
+            return None
+        if token in {"}", ")", "=", ";", ","}:
+            return None
+        return _openstep_key(token), index + 1
+
+    def parse_dictionary(
+        index: int,
+        *,
+        explicit: bool,
+    ) -> tuple[dict[str, object], int] | None:
+        values: dict[str, object] = {}
+        while index < len(tokens) and (not explicit or tokens[index] != "}"):
+            if tokens[index] in {"{", "(", ")", "=", ";", ","}:
+                return None
+            key = _openstep_key(tokens[index])
+            if key in values or index + 1 >= len(tokens) or tokens[index + 1] != "=":
+                return None
+            parsed = parse_value(index + 2)
+            if parsed is None:
+                return None
+            value, index = parsed
+            if index >= len(tokens) or tokens[index] != ";":
+                return None
+            values[key] = value
+            index += 1
+        if explicit:
+            if index >= len(tokens) or tokens[index] != "}":
+                return None
+            index += 1
+        return values, index
+
+    if tokens and tokens[0] == "{":
+        parsed = parse_value(0)
+    else:
+        parsed = parse_dictionary(0, explicit=False)
+    if parsed is None:
+        return None
+    value, index = parsed
+    if index != len(tokens) or not isinstance(value, dict):
+        return None
+    return value
 
 
 def _openstep_tokens(project: str) -> list[str] | None:
