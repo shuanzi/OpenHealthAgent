@@ -1,6 +1,6 @@
 # P5 iOS HealthBridge 验收清单
 
-验收依据仅为 `mvp_task_package/phases/P5_ios_healthbridge_app.md`。自动化证据记录于 2026-07-12；真实设备人工门槛单独记录，不由模拟器或 mock server 代替。
+验收依据仅为 `mvp_task_package/phases/P5_ios_healthbridge_app.md`。自动化证据于 2026-07-13 重新验证；真实设备人工门槛使用脱敏记录单独验证，不由模拟器或 mock server 代替。
 
 ## 阶段产物
 
@@ -14,13 +14,13 @@
 
 | P5 验收条件 | 状态 | 可执行证据 |
 | --- | --- | --- |
-| 用户可按组授权核心 HealthKit 数据 | 自动化通过 | `HealthAuthorizationManagerTests.testRequestsOnlySelectedCoreReadTypesThroughReadOnlyAPI`、AppModel 覆盖先配对/先授权及新增未请求组、UI smoke 覆盖未授权与部分组已请求 |
-| App 不请求暂缓敏感数据的默认权限 | 自动化通过 | `HealthDataCatalogTests.testReadTypesExcludeAllDeferredHealthDataFamilies`；`scripts/p5_acceptance.py` 拒绝 deferred declarations |
-| App 不写 HealthKit | 自动化通过 | production adapter 的 HealthKit call 固定使用 `toShare: []`；`scripts/p5_acceptance.py` 拒绝 update usage、直接/别名 mutation 和任何非空 share call |
-| 断网时数据进入 Outbox | 自动化通过；真实设备待验 | reader 测试证明先 enqueue 后提交 anchor；`OutboxUploaderTests.testRetryableFailuresUseCappedExponentialScheduleAndCategories` 证明网络失败保留可重试 item |
-| 网络恢复或手动同步可上传 | 自动化通过；真实设备待验 | `SyncCoordinatorTests.testForegroundManualAndNetworkRestoredTriggersRunSync`；UI smoke 覆盖手动同步与重试控件 |
-| 重复上传不会造成 server 重复入库 | 自动化通过 | `FileOutboxStoreTests.testRetryKeepsStableBatchAndBody`、checkpoint recovery tests、mock upload tests，以及 P2 `make test` ingest batch idempotency |
-| 同步状态可解释失败原因 | 自动化通过 | `SyncCoordinatorTests.testRawHealthKitCollectionFailureMapsToHealthDataWithoutRemoteCall`、`testProductionLikeCollectionMappingFailureMapsToHealthData`、`testClientFailureIsMappedToBoundedSanitizedCategory`、UI smoke `testErrorStateShowsOnlySanitizedCategory` |
+| 用户可按组授权核心 HealthKit 数据 | 自动化与真实设备通过 | `HealthAuthorizationManagerTests.testRequestsOnlySelectedCoreReadTypesThroughReadOnlyAPI`、AppModel 与 UI smoke；真机授权页显示四组核心读取类型 |
+| App 不请求暂缓敏感数据的默认权限 | 自动化与真实设备通过 | `HealthDataCatalogTests.testReadTypesExcludeAllDeferredHealthDataFamilies`、`scripts/p5_acceptance.py`；真机授权页未出现暂缓类型 |
+| App 不写 HealthKit | 自动化与真实设备通过 | production adapter 固定使用 `toShare: []`，静态检查拒绝 mutation 与非空 share；真机授权页没有写入开关 |
+| 断网时数据进入 Outbox | 自动化与真实设备通过 | reader 与 Outbox tests；真机 server 不可达时本地待上传从 0 增至 1，server backlog 不变 |
+| 网络恢复或手动同步可上传 | 自动化与真实设备通过 | `SyncCoordinatorTests.testForegroundManualAndNetworkRestoredTriggersRunSync` 与 UI smoke；真机恢复重试后本地待上传收敛至 0 |
+| 重复上传不会造成 server 重复入库 | 自动化与真实设备通过 | 稳定 batch、checkpoint recovery、mock upload 与 P2 ingest idempotency tests；真机验收的 5 个 server batch ID 与 5 个 payload hash 各自无重复 |
+| 同步状态可解释失败原因 | 自动化与真实设备通过 | 错误分类与脱敏 UI tests；真机 server 不可达时仅显示脱敏连接错误，最终状态为 server ok |
 
 ## 测试方式
 
@@ -31,7 +31,18 @@
 | integration: mock health-server upload | 通过 | `HealthServerClientTests`、`OutboxUploaderTests`、`SyncCoordinatorTests` |
 | UI smoke: onboarding / sync status | 通过 | `HealthBridgeUITests` 覆盖普通 onboarding、已配对待授权、状态页、脱敏错误和 production unavailable |
 | static: no HealthKit write / cloud SDK / third-party upload | 通过 | `PYTHONPATH=scripts python3 -m pytest scripts/test_p5_acceptance.py -v` 与 `python3 scripts/p5_acceptance.py` |
-| manual: real device small data sync | **待执行** | `xcrun devicectl list devices` 于 2026-07-12 仅返回 unavailable 物理设备；需 available 且已签名 iPhone 按 README 清单执行 |
+| manual: real device small data sync | **通过** | 2026-07-13 已完成 iOS 26.5.2 真机签名安装、只读授权、在线同步、断网 Outbox、恢复重试且未观察到重复入库、暂停与恢复及脱敏状态验证；见下方脱敏人工证据 |
+
+## 脱敏人工证据（2026-07-13）
+
+- 使用 Apple Development Personal Team 在 iOS 26.5.2 真机完成签名安装；不记录 Account/Team ID 或设备标识。
+- 系统授权页仅包含活动与运动、心率与体能、身体指标、睡眠四组核心读取类型；没有写入开关，也没有血压、血糖、ECG、药物、临床记录等暂缓类型。
+- 本地 server 配对、App 前台同步与手动上传通过。
+- server 不可达时，本地待上传从 0 增至 1，server backlog 不变，UI 仅显示脱敏连接错误。
+- 恢复连接并重试后，本地待上传收敛至 0，本次流程未观察到重复入库；5 个 server batch ID 与 5 个 payload hash 各自无重复，未记录其值。
+- 暂停同步时同步与重试入口禁用且 server 计数不变；恢复后手动同步成功。
+- 最终 UI 显示本地待上传为 0、server ok、四组权限均已请求。
+- 本记录不包含健康数值、设备标识、地址、Account/Team ID 或 secret。
 
 ## 静态合同证据
 
@@ -45,4 +56,4 @@
 
 ## 结论
 
-P5 自动化验收条件已覆盖。由于真实设备小数据同步尚未执行，**本阶段完整验收仍未满足**；完成 README 的真实设备步骤并记录结果后，才能把 P5 标记为完成。
+P5 自动化验收与真实设备小数据同步人工门槛均已通过，**本阶段完整验收条件已满足**。本结论仅覆盖 P5，不进入 P6。

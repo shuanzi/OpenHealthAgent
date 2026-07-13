@@ -61,7 +61,7 @@ PYTHONPATH=services/health-server python3 -m uvicorn health_server.app:app \
 6. 恢复网络，等待网络恢复触发或点击“立即同步/重试失败项”，确认待上传数收敛且同一 batch 不重复入库。
 7. 暂停同步后确认不采集、不上传；恢复后再手动同步。
 
-截至 2026-07-12，本工作区没有处于 available 状态的已签名物理 iPhone，因此真实设备小数据同步仍为 **pending**，模拟器与 mock server 结果不能替代该人工门槛。详见 [`../../docs/p5_acceptance_checklist.md`](../../docs/p5_acceptance_checklist.md)。
+截至 2026-07-13，已在 iOS 26.5.2 真机使用 Apple Development Personal Team 完成签名安装与小数据同步人工验收。系统授权页仅包含四组核心读取类型，没有 HealthKit 写入或暂缓敏感类型；本地 server 配对、前台与手动上传、断网 Outbox 保留、恢复重试后未观察到重复入库、暂停与恢复以及脱敏同步状态均符合预期。验收记录仅保留状态与计数，不记录健康数值、设备标识、地址、Account/Team ID 或 secret。详见 [`../../docs/p5_acceptance_checklist.md`](../../docs/p5_acceptance_checklist.md)。
 
 ## 固定边界
 
