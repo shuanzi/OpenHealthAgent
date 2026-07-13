@@ -123,11 +123,16 @@ actor FileOutboxStore {
             .map(\.id)
     }
 
-    func failedItemCategories() -> [OutboxFailureCategory] {
-        items.values
+    func failedItemCategories() throws -> [OutboxFailureCategory] {
+        try items.values
             .filter { $0.state == .failed }
             .sorted(by: Self.createdOrder)
-            .compactMap(\.failureCategory)
+            .map { item in
+                guard let category = item.failureCategory else {
+                    throw OutboxStoreError.missingFailureCategory(item.id)
+                }
+                return category
+            }
     }
 
     func localPendingCount() -> Int {

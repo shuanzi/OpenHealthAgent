@@ -414,6 +414,58 @@ final class AppModelTests: XCTestCase {
         )
     }
 
+    func testReloadedFailedItemWithoutCategoryStopsBeforeStatusGET() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let initialStore = try FileOutboxStore(root: root)
+        let id = try await initialStore.enqueue(makeBatch(batchID: "invalid-failed-item"))
+        var invalid = try await initialStore.item(id)
+        invalid.state = .failed
+        invalid.failureCategory = nil
+        let file = root.appendingPathComponent("outbox", isDirectory: true)
+            .appendingPathComponent("\(id.uuidString).json")
+        try JSONEncoder().encode(invalid).write(to: file)
+        let reloadedStore = try FileOutboxStore(root: root)
+        let pipeline = RemoteSyncPipeline(
+            outboxStore: reloadedStore,
+            secretStore: AppModelSecretStore(),
+            protocolClasses: MockURLProtocol.protocolClasses,
+            uploadTimestampSource: { 1_720_700_123 },
+            statusTimestamps: SyncStatusTimestampCoordinator(
+                wallClock: { 1_720_700_123 },
+                sleeper: {}
+            )
+        )
+        var methods: [String] = []
+        MockURLProtocol.handler = { request in
+            methods.append(request.httpMethod ?? "")
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            return (
+                response,
+                Data(#"{"device_id":"iphone-1","last_batch_at":null,"last_success_at":"2026-07-12T10:00:00Z","pending_outbox_count":0,"server_status":"ok"}"#.utf8)
+            )
+        }
+
+        do {
+            _ = try await pipeline.synchronize(
+                configuration: PairingConfiguration(
+                    serverURL: URL(string: "http://192.168.1.20:8000")!,
+                    deviceID: "iphone-1"
+                ),
+                now: Date(timeIntervalSince1970: 10)
+            )
+            XCTFail("Expected invalid persisted failed item to stop synchronization")
+        } catch {
+            XCTAssertEqual(error as? OutboxStoreError, .missingFailureCategory(id))
+        }
+        XCTAssertEqual(methods, [])
+    }
+
     func testCandidatePairingUsesCandidateSecretForSignedStatusGET() async throws {
         let configuration = PairingConfiguration(
             serverURL: URL(string: "http://192.168.1.20:8000")!,

@@ -53,9 +53,29 @@ final class FileOutboxStoreTests: XCTestCase {
         try await store.markSent(sent)
 
         let reloaded = try FileOutboxStore(root: root)
-        let categories = await reloaded.failedItemCategories()
+        let categories = try await reloaded.failedItemCategories()
 
         XCTAssertEqual(categories, [.timeout, .network, .conflict])
+    }
+
+    func testReloadedFailedItemWithoutCategoryFailsCategoryQuery() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try FileOutboxStore(root: root)
+        let id = try await store.enqueue(makeBatch())
+        var invalid = try await store.item(id)
+        invalid.state = .failed
+        invalid.failureCategory = nil
+        let file = outboxFile(root: root, id: id)
+        try JSONEncoder().encode(invalid).write(to: file)
+        let reloaded = try FileOutboxStore(root: root)
+
+        do {
+            _ = try await reloaded.failedItemCategories()
+            XCTFail("Expected invalid persisted failed item to be rejected")
+        } catch {
+            XCTAssertEqual(error as? OutboxStoreError, .missingFailureCategory(id))
+        }
     }
 
     func testEnqueuePersistsPendingItemAndReloads() async throws {

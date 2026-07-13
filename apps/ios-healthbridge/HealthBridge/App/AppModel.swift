@@ -499,7 +499,7 @@ actor RemoteSyncPipeline {
             throw CancellationError()
         }
         let persistedFailures = OutboxUploadOutcome(
-            failureCategories: await outboxStore.failedItemCategories()
+            failureCategories: try await outboxStore.failedItemCategories()
         )
         if let failure = persistedFailures.firstFailure {
             throw Self.clientError(for: failure)
