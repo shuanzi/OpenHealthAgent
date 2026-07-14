@@ -1,4 +1,6 @@
+import os
 import plistlib
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -14,6 +16,43 @@ def write(root: Path, relative: str, text: str) -> None:
     path = root / relative
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
+
+
+def test_ios_healthbridge_check_runs_python_acceptance_without_macos_or_xcode(
+    tmp_path: Path,
+):
+    repository = Path(__file__).resolve().parents[1]
+    make = shutil.which("make")
+    assert make is not None
+
+    write(tmp_path, "bin/uname", "#!/bin/sh\nprintf '%s\\n' Linux\n")
+    write(
+        tmp_path,
+        "bin/python3",
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$PYTHON_CALLS_LOG\"\n",
+    )
+    for executable in (tmp_path / "bin").iterdir():
+        executable.chmod(0o755)
+
+    calls_log = tmp_path / "python-calls.log"
+    environment = os.environ.copy()
+    environment["PATH"] = str(tmp_path / "bin")
+    environment["PYTHON_CALLS_LOG"] = str(calls_log)
+
+    result = subprocess.run(
+        [make, "ios-healthbridge-check"],
+        cwd=repository,
+        env=environment,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Skipping iOS Simulator tests" in result.stdout
+    assert calls_log.read_text(encoding="utf-8").splitlines() == [
+        "-m pytest scripts/test_p5_acceptance.py -v",
+        "scripts/p5_acceptance.py",
+    ]
 
 
 def unimplemented_plutil(*args, **kwargs):

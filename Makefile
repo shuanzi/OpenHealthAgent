@@ -15,7 +15,11 @@ openclaw-package-check:
 	npm pack ./packages/openclaw-health --dry-run
 
 ios-healthbridge-check:
-	xcodebuild test -project apps/ios-healthbridge/HealthBridge.xcodeproj -scheme HealthBridge -destination 'platform=iOS Simulator,OS=17.2,name=iPhone 15 Pro'
+	@if [ "$$(uname -s)" = "Darwin" ] && command -v xcodebuild >/dev/null 2>&1; then \
+		xcodebuild test -project apps/ios-healthbridge/HealthBridge.xcodeproj -scheme HealthBridge -destination 'platform=iOS Simulator,OS=17.2,name=iPhone 15 Pro'; \
+	else \
+		echo "Skipping iOS Simulator tests: requires macOS with xcodebuild."; \
+	fi
 	PYTHONPATH=scripts python3 -m pytest scripts/test_p5_acceptance.py -v
 	python3 scripts/p5_acceptance.py
 
