@@ -81,7 +81,8 @@ actor SyncCoordinator {
     typealias Collector = @Sendable (String, Date) async throws -> Void
     typealias RemoteSynchronizer = @Sendable (
         PairingConfiguration,
-        Date
+        Date,
+        SyncTrigger
     ) async throws -> ServerSyncStatus
     typealias LocalPendingCounter = @Sendable () async -> Int
 
@@ -171,7 +172,7 @@ actor SyncCoordinator {
         }
 
         do {
-            let serverStatus = try await synchronizeRemote(configuration, now)
+            let serverStatus = try await synchronizeRemote(configuration, now, trigger)
             state.localPendingCount = await localPendingCount()
             state.serverProcessingBacklogCount = max(
                 0,
@@ -185,11 +186,11 @@ actor SyncCoordinator {
             state.localPendingCount = await localPendingCount()
             state.errorCategory = Self.remoteCategory(for: error)
         }
-        state.isPaused = pauseState.isPaused()
         return finishSync()
     }
 
     private func finishSync() -> SyncViewState {
+        state.isPaused = pauseState.isPaused()
         state.isSyncing = false
         syncInProgress = false
         return state

@@ -151,6 +151,28 @@ actor FileOutboxStore {
         }
     }
 
+    func retryScheduledFailures() throws {
+        let retryableIDs = items.values.filter { item in
+            guard item.state == .failed, item.nextRetryAt != nil else {
+                return false
+            }
+            switch item.failureCategory {
+            case .network, .timeout, .server, .timestampCollision:
+                return true
+            case .contract, .pairing, .conflict, nil:
+                return false
+            }
+        }.map(\.id)
+        for id in retryableIDs {
+            var item = try item(id)
+            item.state = .pending
+            item.nextRetryAt = nil
+            item.failureCategory = nil
+            try persist(item)
+            items[id] = item
+        }
+    }
+
     func markFailed(
         _ id: UUID,
         category: OutboxFailureCategory,

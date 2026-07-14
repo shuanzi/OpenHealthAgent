@@ -87,7 +87,7 @@ final class SyncCoordinatorTests: XCTestCase {
         XCTAssertEqual(snapshot, .init(collectCount: 1, remoteCount: 1))
     }
 
-    func testForegroundManualAndNetworkRestoredTriggersRunSync() async {
+    func testForegroundManualAndNetworkRestoredTriggersReachRemoteBoundary() async {
         let calls = SyncCallRecorder()
         let coordinator = makeCoordinator(calls: calls)
 
@@ -97,6 +97,8 @@ final class SyncCoordinatorTests: XCTestCase {
 
         let snapshot = await calls.snapshot()
         XCTAssertEqual(snapshot, .init(collectCount: 3, remoteCount: 3))
+        let triggers = await calls.remoteTriggers()
+        XCTAssertEqual(triggers, [.foreground, .manual, .networkRestored])
     }
 
     func testConcurrentTriggersAreCoalescedIntoSinglePass() async {
@@ -253,6 +255,29 @@ final class SyncCoordinatorTests: XCTestCase {
         XCTAssertEqual(snapshot, .init(collectCount: 1, remoteCount: 0))
     }
 
+    func testPauseDuringBlockedCollectionCancellationRefreshesStateAndBlocksNextSync() async {
+        let gate = SyncGate()
+        let calls = SyncCallRecorder()
+        let coordinator = makeCoordinator(
+            calls: calls,
+            gate: gate,
+            collectError: CancellationError()
+        )
+        let syncing = Task { await coordinator.sync(trigger: .manual) }
+        await gate.waitUntilEntered()
+
+        coordinator.setPaused(true)
+        await gate.open()
+        let cancelledState = await syncing.value
+        let subsequentState = await coordinator.sync(trigger: .networkRestored)
+        let snapshot = await calls.snapshot()
+
+        XCTAssertTrue(cancelledState.isPaused)
+        XCTAssertFalse(cancelledState.isSyncing)
+        XCTAssertTrue(subsequentState.isPaused)
+        XCTAssertEqual(snapshot, .init(collectCount: 1, remoteCount: 0))
+    }
+
     private func makeCoordinator(
         initialState: SyncViewState = SyncViewState(),
         pairing: PairingConfiguration? = PairingConfiguration(
@@ -277,8 +302,8 @@ final class SyncCoordinatorTests: XCTestCase {
                 if let gate { await gate.enter() }
                 if let collectError { throw collectError }
             },
-            synchronizeRemote: { _, _ in
-                await calls.recordRemote()
+            synchronizeRemote: { _, _, trigger in
+                await calls.recordRemote(trigger: trigger)
                 if let remoteGate { await remoteGate.enter() }
                 if let remoteError { throw remoteError }
                 return ServerSyncStatus(
@@ -305,10 +330,15 @@ private struct SyncCallSnapshot: Equatable {
 
 private actor SyncCallRecorder {
     private var value = SyncCallSnapshot()
+    private var triggers: [SyncTrigger] = []
 
     func recordCollect() { value.collectCount += 1 }
-    func recordRemote() { value.remoteCount += 1 }
+    func recordRemote(trigger: SyncTrigger) {
+        value.remoteCount += 1
+        triggers.append(trigger)
+    }
     func snapshot() -> SyncCallSnapshot { value }
+    func remoteTriggers() -> [SyncTrigger] { triggers }
 }
 
 private actor SyncGate {
