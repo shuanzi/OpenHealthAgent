@@ -26,7 +26,9 @@ cp .env.example .env.p6.local
 1. 用 Xcode 打开 `apps/ios-healthbridge/HealthBridge.xcodeproj`，选择本地签名 Team 和 iOS 17+ 真机。
 2. 在 App 中只选择四组 MVP 核心读取权限；确认系统没有 HealthKit 写入请求。
 3. 输入上一步预注册的本地 server URL、device ID 和 secret，完成配对后手动同步。
-4. 本轮 P6 未执行真机复核；执行记录必须只保存状态、计数和时间，不保存健康值、地址、设备标识或 secret。
+4. 仓库验收报告必须只保存状态、计数和时间，不抄录健康值、地址、设备标识或 secret。2026-07-14 已完成既有已安装 HealthBridge 的真机链路 smoke，但当前 P6 commit 因本机缺少 Development Team/签名 identity 未重新签名安装，不能替代 current signed build gate。
+
+使用 iPhone Mirroring 或其他自动化输入配对信息时，每次输入前都要人工复核焦点，尤其不得在无法确认 SecureField 聚焦时注入 secret。若凭据误入明文字段或截图，应立即轮换使旧凭据失效，并仅记录脱敏处置结果。
 
 ## 只读诊断
 
