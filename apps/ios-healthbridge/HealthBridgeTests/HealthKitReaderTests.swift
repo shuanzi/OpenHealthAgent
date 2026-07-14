@@ -169,6 +169,135 @@ final class HealthKitReaderTests: XCTestCase {
         XCTAssertEqual(storedAnchor, secondAnchor)
     }
 
+    func testInitialEmptyPageRetainsNilAnchorSoLaterVisibleHistoryIsEnqueued() async throws {
+        let healthStore = ReaderHealthStoreFake()
+        let state = ReaderStateStoreFake()
+        let outbox = ReaderOutboxFake()
+        let identifier = HKCategoryTypeIdentifier.sleepAnalysis.rawValue
+        let invisibleAnchor = HKQueryAnchor(fromValue: 20)
+        let visibleAnchor = HKQueryAnchor(fromValue: 21)
+        healthStore.pages[identifier] = [
+            AnchoredChanges(
+                records: [],
+                deletedUUIDs: [],
+                newAnchor: invisibleAnchor
+            ),
+            AnchoredChanges(
+                records: [makeSleepRecord()],
+                deletedUUIDs: [],
+                newAnchor: visibleAnchor
+            ),
+        ]
+        let reader = makeReader(
+            healthStore: healthStore,
+            outbox: outbox,
+            state: state,
+            groups: [.sleep]
+        )
+
+        try await reader.collectIncremental(deviceID: "device-1", now: instant)
+        let anchorAfterEmptyPage = try await state.anchor(for: identifier)
+        XCTAssertNil(anchorAfterEmptyPage)
+
+        try await reader.collectIncremental(deviceID: "device-1", now: instant)
+
+        let queriedAnchors = healthStore.anchors(for: identifier)
+        let batches = await outbox.enqueuedBatches
+        let storedAnchor = try await state.anchor(for: identifier)
+        XCTAssertEqual(queriedAnchors.count, 2)
+        XCTAssertNil(queriedAnchors[0])
+        XCTAssertNil(queriedAnchors[1])
+        XCTAssertEqual(batches.map { $0.sleepSegments.count }, [1])
+        XCTAssertEqual(storedAnchor, visibleAnchor)
+    }
+
+    func testEmptyPageRetainsExistingAnchorUntilVisibleChangeReturns() async throws {
+        let healthStore = ReaderHealthStoreFake()
+        let state = ReaderStateStoreFake()
+        let outbox = ReaderOutboxFake()
+        let identifier = HKCategoryTypeIdentifier.sleepAnalysis.rawValue
+        let oldAnchor = HKQueryAnchor(fromValue: 30)
+        let invisibleAnchor = HKQueryAnchor(fromValue: 31)
+        let visibleAnchor = HKQueryAnchor(fromValue: 32)
+        await state.seed(anchor: oldAnchor, for: identifier)
+        healthStore.pages[identifier] = [
+            AnchoredChanges(
+                records: [],
+                deletedUUIDs: [],
+                newAnchor: invisibleAnchor
+            ),
+            AnchoredChanges(
+                records: [makeSleepRecord()],
+                deletedUUIDs: [],
+                newAnchor: visibleAnchor
+            ),
+        ]
+        let reader = makeReader(
+            healthStore: healthStore,
+            outbox: outbox,
+            state: state,
+            groups: [.sleep]
+        )
+
+        try await reader.collectIncremental(deviceID: "device-1", now: instant)
+        let anchorAfterEmptyPage = try await state.anchor(for: identifier)
+        XCTAssertEqual(anchorAfterEmptyPage, oldAnchor)
+
+        try await reader.collectIncremental(deviceID: "device-1", now: instant)
+
+        let queriedAnchors = healthStore.anchors(for: identifier)
+        let storedAnchor = try await state.anchor(for: identifier)
+        XCTAssertEqual(queriedAnchors, [oldAnchor, oldAnchor])
+        XCTAssertEqual(storedAnchor, visibleAnchor)
+    }
+
+    func testEmptyTypeRetainsOldAnchorWhenAnotherTypeCreatesCheckpoint() async throws {
+        let healthStore = ReaderHealthStoreFake()
+        let state = ReaderStateStoreFake()
+        let outbox = ReaderOutboxFake()
+        let emptyIdentifier = HKQuantityTypeIdentifier.distanceWalkingRunning.rawValue
+        let visibleIdentifier = HKQuantityTypeIdentifier.stepCount.rawValue
+        let oldAnchor = HKQueryAnchor(fromValue: 40)
+        let invisibleAnchor = HKQueryAnchor(fromValue: 41)
+        await state.seed(anchor: oldAnchor, for: emptyIdentifier)
+        healthStore.changes[emptyIdentifier] = AnchoredChanges(
+            records: [],
+            deletedUUIDs: [],
+            newAnchor: invisibleAnchor
+        )
+        healthStore.changes[visibleIdentifier] = AnchoredChanges(
+            records: [
+                .quantity(
+                    QuantityRecord(
+                        uuid: UUID(),
+                        originalType: visibleIdentifier,
+                        value: 123,
+                        unit: "count",
+                        start: try RFC3339Timestamp("2026-07-12T07:00:00+08:00"),
+                        end: try RFC3339Timestamp("2026-07-12T08:00:00+08:00"),
+                        sourceName: "Apple Watch",
+                        sourceDevice: "Watch"
+                    )
+                ),
+            ],
+            deletedUUIDs: [],
+            newAnchor: HKQueryAnchor(fromValue: 42)
+        )
+        let reader = makeReader(
+            healthStore: healthStore,
+            outbox: outbox,
+            state: state,
+            groups: [.activity]
+        )
+
+        try await reader.collectIncremental(deviceID: "device-1", now: instant)
+
+        let batches = await outbox.enqueuedBatches
+        let storedEmptyAnchor = try await state.anchor(for: emptyIdentifier)
+        XCTAssertEqual(batches.map { $0.samples.count }, [1])
+        XCTAssertEqual(storedEmptyAnchor, oldAnchor)
+    }
+
     func testCancellationAfterBlockedQueryDoesNotMutateAndReleasesSingleFlightForRetry() async throws {
         let started = expectation(description: "query started")
         let gate = ReaderAsyncGate()

@@ -52,6 +52,7 @@
 - 用户已确认 HealthBridge 最低系统版本为 iOS 17.0；可重复自动化固定使用当前已安装的 iOS 17.2 `iPhone 15 Pro` Simulator。
 - API contract 没有设备注册或自动配对 endpoint；P5 假设用户先在本地 health-server 注册 device ID/secret，再由 App 验证并保存配对。
 - HealthKit 不向读取型 App 披露每个类型真实的 granted/denied 结果；状态 UI 只报告请求事实、可见数据或需检查设置，不推断授权结论。
+- HealthKit 空结果无法区分无数据与读取被拒绝或撤销；P5 在返回可见 record 或 deletion 前保留该类型旧 anchor，以重复空查询换取避免遗漏恢复权限后的历史数据。
 - 每次同步为每个所选类型读取一个最多 100 对象的 anchored page；后续前台、手动或 App 运行期间网络恢复触发继续推进，不承诺 BGTask 或医疗级实时同步。
 - Outbox batch 与 HealthKit checkpoint 的原子边界采用 at-least-once 读取和稳定 batch 恢复；重复 sample 和重复请求由 external UUID 与 batch idempotency 收敛，失败时优先避免漏数据。
 - onboarding 完成只依据本地可证实事实：配对完整，且所有当前所选组都已持久化“请求过读取权限”；不推断 HealthKit granted/denied，先配对或新增尚未请求的选中组都不会触发采集。

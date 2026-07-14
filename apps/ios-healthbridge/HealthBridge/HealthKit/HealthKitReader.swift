@@ -94,6 +94,7 @@ actor HealthKitReader {
             let typeIdentifier = type.identifier
             let oldAnchor = try await stateStore.anchor(for: typeIdentifier)
             let changes = try await healthStore.anchoredChanges(for: type, anchor: oldAnchor)
+            let hasVisibleChanges = !changes.records.isEmpty || !changes.deletedUUIDs.isEmpty
             try Task.checkCancellation()
             var newSnapshots: [HealthObjectSnapshot] = []
             var removedUUIDs: Set<UUID> = []
@@ -125,7 +126,7 @@ actor HealthKitReader {
             pendingChanges.append(
                 HealthStateChange(
                     typeIdentifier: typeIdentifier,
-                    anchor: changes.pageAnchor,
+                    anchor: hasVisibleChanges ? changes.pageAnchor : oldAnchor,
                     snapshots: newSnapshots,
                     removedUUIDs: removedUUIDs
                 )
