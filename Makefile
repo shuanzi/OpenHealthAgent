@@ -1,4 +1,4 @@
-.PHONY: contract-mirrors openclaw-package-check test
+.PHONY: contract-mirrors openclaw-package-check ios-healthbridge-check test
 
 contract-mirrors:
 	cmp contracts/openapi_mvp.yaml mvp_task_package/contracts/openapi_mvp.yaml
@@ -14,6 +14,15 @@ openclaw-package-check:
 	npm --prefix packages/openclaw-health run test:openclaw-runtime
 	npm pack ./packages/openclaw-health --dry-run
 
+ios-healthbridge-check:
+	@if [ "$$(uname -s)" = "Darwin" ] && command -v xcodebuild >/dev/null 2>&1; then \
+		xcodebuild test -project apps/ios-healthbridge/HealthBridge.xcodeproj -scheme HealthBridge -destination 'platform=iOS Simulator,OS=17.2,name=iPhone 15 Pro'; \
+	else \
+		echo "Skipping iOS Simulator tests: requires macOS with xcodebuild."; \
+	fi
+	PYTHONPATH=scripts python3 -m pytest scripts/test_p5_acceptance.py -v
+	python3 scripts/p5_acceptance.py
+
 test:
 	$(MAKE) contract-mirrors
 	python3 scripts/p0_acceptance.py
@@ -23,3 +32,4 @@ test:
 	python3 scripts/p3_acceptance.py
 	$(MAKE) openclaw-package-check
 	python3 scripts/p4_acceptance.py
+	$(MAKE) ios-healthbridge-check
