@@ -46,3 +46,17 @@
 - report 以 DB 中的 insight 与两条 audit 为可重建 source of truth，提交后再原子物化 Inbox artifact；artifact 失败时保留 DB 记录并由重试重建文件，DB commit 失败时不会开始物化。并发写使用唯一临时文件；新/完全相同 `request_id` 返回 `written`。跨 worker 重启的 event-bound mismatched 重试只有在 DB 中同时存在真实 event 与对应 report 时才以 `already_written` 恢复原 artifact并继续 ack；wrapper 不把新 context 正文注册给 output gate，普通冲突仍返回 409。
 - worker 进程内 ack-only progress 默认限制为 5 分钟 / 128 条；状态过期或进程重启后，稳定 event request id 由 health-server DB 恢复，不依赖无限增长的内存 Map。
 - P4 不修改冻结的 `schema_contract_v1.sql`；insight provenance 字段通过 `schema_contract_v2.sql` 的显式迁移合同加入，当前 schema version 为 `schema_contract_v2`。
+
+## P5 iOS HealthBridge
+
+- 用户已确认 HealthBridge 最低系统版本为 iOS 17.0；可重复自动化固定使用当前已安装的 iOS 17.2 `iPhone 15 Pro` Simulator。
+- API contract 没有设备注册或自动配对 endpoint；P5 假设用户先在本地 health-server 注册 device ID/secret，再由 App 验证并保存配对。
+- HealthKit 不向读取型 App 披露每个类型真实的 granted/denied 结果；状态 UI 只报告请求事实、可见数据或需检查设置，不推断授权结论。
+- HealthKit 空结果无法区分无数据与读取被拒绝或撤销；P5 在返回可见 record 或 deletion 前保留该类型旧 anchor，以重复空查询换取避免遗漏恢复权限后的历史数据。
+- 每次同步为每个所选类型读取一个最多 100 对象的 anchored page；后续前台、手动或 App 运行期间网络恢复触发继续推进，不承诺 BGTask 或医疗级实时同步。
+- Outbox batch 与 HealthKit checkpoint 的原子边界采用 at-least-once 读取和稳定 batch 恢复；重复 sample 和重复请求由 external UUID 与 batch idempotency 收敛，失败时优先避免漏数据。
+- onboarding 完成只依据本地可证实事实：配对完整，且所有当前所选组都已持久化“请求过读取权限”；不推断 HealthKit granted/denied，先配对或新增尚未请求的选中组都不会触发采集。
+- device ID 是 Outbox batch 的固定身份边界；存在 pending/failed batch 时 fail closed 拒绝换绑。队列为空时换绑会清理旧 device secret，提交失败则恢复原配对与 secret。
+- 生产受保护持久化初始化失败时使用独立不可用状态，所有授权、配对、同步、重试和网络监控入口均 no-op；只有显式 `--ui-test-state` 才能创建测试 fixture。
+- 自动化与本地人工联调可以显式使用 health-server dev/test plaintext mode；这不改变生产模式不得默认使用明文数据库的约束。
+- 真实设备 Data Protection 最终行为与小数据同步必须由已签名 iPhone 人工验证；模拟器测试只证明代码路径和 exclude-from-backup 属性，不冒充真实设备验收。
