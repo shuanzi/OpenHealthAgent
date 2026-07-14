@@ -19,7 +19,9 @@ cp .env.example .env.p6.local
 
 脚本启动实际 `health-server` 与 `packages/openclaw-health` pull worker。OpenClaw 隔离 profile、agent、plugin allowlist 与本地 Ollama 配置继续以 [`../packages/openclaw-health/README.md`](../packages/openclaw-health/README.md) 为准。
 
-真实 iPhone 不能访问 Mac loopback。仅在受信任 LAN 人工复核时，显式把 `HEALTH_SERVER_BIND_HOST` 改为 Mac 的 LAN 地址或 `0.0.0.0`；`HEALTH_SERVER_BASE_URL` 仍保持 worker 使用的 loopback URL。在 App 配对页填写 iPhone 可达的 Mac LAN URL、同一 device ID 与 secret。不要向公网开放端口。
+真实 iPhone 不能访问 Mac loopback。仅在受信任 LAN 人工复核时，显式把 `HEALTH_SERVER_BIND_HOST` 改为 `0.0.0.0`；launcher 的 readiness 与 OpenClaw worker 仍通过 loopback 访问 server，在 App 配对页则填写 iPhone 可达的 Mac LAN URL、同一 device ID 与 secret。为保持 OpenClaw 的最小信任边界，launcher 不接受具体 LAN IP 或 IPv6 通配地址，遇到这些值会在启动任何进程前 fail closed；不要扩大 OpenClaw client allowlist，也不要依赖 `.env.p6.local` 中原有的 `HEALTH_SERVER_BASE_URL` 覆盖这一行为。
+
+`0.0.0.0` 会监听全部 IPv4 网络接口。使用该 LAN 模式前必须确认本机防火墙生效、路由器没有端口映射，测试结束后立即停止 launcher；不得在公共或不受信任网络使用，也不得向公网开放端口。
 
 ## iOS 配置
 
@@ -37,7 +39,7 @@ python3 scripts/p6_diagnostics.py --db ./var/p6/health.db
 python3 scripts/p6_diagnostics.py --db ./var/p6/health.db --json
 ```
 
-CLI 用 SQLite read-only 模式显示：iOS 最近成功同步、仓库/schema、持久化成功/失败 batch 计数、事件 backlog、最近 summary、OpenClaw 最近活动、最近 insight 与阻断审计。失败计数只包含已持久化 batch，**不代表所有被拒 HTTP**；OpenClaw `observed` 只表示观察到活动，**不代表持续连接**。输出不含健康值、raw record、device ID、请求体或 secret。未认证的 HTTP diagnostics endpoint 没有因此扩权。
+CLI 用 SQLite read-only 模式显示：iOS 最近成功同步、仓库/schema、已接受并持久化的 batch 计数、事件 backlog、最近 summary、OpenClaw 历史活动、最近 insight 与阻断审计。Ingest 计数不包含被拒 HTTP 或未完成 batch；OpenClaw 活动状态只表示历史中观察到过活动，**不代表 freshness 或持续连接**。输出不含健康值、raw record、device ID、请求体或 secret。未认证的 HTTP diagnostics endpoint 没有因此扩权。
 
 ## 停止、卸载与删除本地数据
 

@@ -27,10 +27,106 @@ ROOT = Path(__file__).resolve().parents[1]
 SERVER_ROOT = ROOT / "services" / "health-server"
 WORKER = ROOT / "packages" / "openclaw-health" / "bin" / "openclaw-health-worker.mjs"
 FIXTURE = ROOT / "fixtures" / "ingest_batch_sample.json"
+SYNTHETIC_HEALTH_VALUE_CANARY = 7319.4826
+HEALTH_PAYLOAD_FIELD_KEYS = frozenset(
+    {
+        "metric_type",
+        "original_type",
+        "value",
+        "unit",
+        "start_time",
+        "end_time",
+        "workout_type",
+        "duration_sec",
+        "total_energy_kcal",
+        "distance_m",
+        "avg_heart_rate",
+        "max_heart_rate",
+        "stage",
+    }
+)
+DISTINCTIVE_HEALTH_PAYLOAD_FIELD_KEYS = HEALTH_PAYLOAD_FIELD_KEYS - {
+    "value",
+    "unit",
+    "start_time",
+    "end_time",
+    "stage",
+}
 
 
 class E2EError(RuntimeError):
     pass
+
+
+class SubprocessPrivacyGuard:
+    """Fail closed when captured output contains a configured sensitive marker."""
+
+    def __init__(self, sensitive_markers) -> None:
+        self._markers = tuple(
+            marker.casefold()
+            for marker in sensitive_markers
+            if isinstance(marker, str) and marker
+        )
+        self._captured = []
+
+    def capture(self, *outputs) -> None:
+        for output in outputs:
+            if isinstance(output, bytes):
+                output = output.decode("utf-8", errors="replace")
+            if output:
+                self._captured.append(output)
+
+    def require_clean(self) -> None:
+        combined = "\n".join(self._captured).casefold()
+        if any(marker in combined for marker in self._markers):
+            raise E2EError("subprocess output violated privacy gate")
+
+
+def _privacy_markers(payload, *credentials: str) -> set[str]:
+    markers = {
+        *credentials,
+        "device_id",
+        "batch_id",
+        "context_id",
+        "event_id",
+        "report_id",
+        "external_uuid",
+        "source_device",
+        '"samples"',
+        '"workouts"',
+        '"sleep_segments"',
+        *(json.dumps(key) for key in DISTINCTIVE_HEALTH_PAYLOAD_FIELD_KEYS),
+    }
+
+    def collect(value) -> None:
+        if isinstance(value, dict):
+            for key, nested in value.items():
+                if key in {
+                    "device_id",
+                    "batch_id",
+                    "external_uuid",
+                    "source_device",
+                    "source_name",
+                } and isinstance(nested, str):
+                    markers.add(nested)
+                if key in HEALTH_PAYLOAD_FIELD_KEYS:
+                    # Match a minified JSON field/value pair without treating
+                    # common numbers or short units as standalone secrets.
+                    encoded_key = json.dumps(key)
+                    encoded_value = json.dumps(nested, separators=(",", ":"))
+                    markers.add(f"{encoded_key}:{encoded_value}")
+                    markers.add(f"{encoded_key}: {encoded_value}")
+                    if isinstance(nested, str) and len(nested) >= 8:
+                        markers.add(nested)
+                    if nested == SYNTHETIC_HEALTH_VALUE_CANARY:
+                        markers.add(str(SYNTHETIC_HEALTH_VALUE_CANARY))
+                collect(nested)
+        elif isinstance(value, list):
+            for nested in value:
+                collect(nested)
+
+    collect(payload)
+    return markers
 
 
 def _free_loopback_port() -> int:
@@ -133,7 +229,7 @@ def _wait_for_server(base_url: str, process: subprocess.Popen) -> None:
     raise E2EError("health-server startup timed out")
 
 
-def _run_worker(env) -> None:
+def _run_worker(env, privacy_guard: SubprocessPrivacyGuard) -> None:
     result = subprocess.run(
         ["node", str(WORKER), "--pull-once"],
         cwd=ROOT,
@@ -142,11 +238,13 @@ def _run_worker(env) -> None:
         text=True,
         timeout=30,
     )
+    privacy_guard.capture(result.stdout, result.stderr)
+    privacy_guard.require_clean()
     if result.returncode != 0:
         raise E2EError("OpenClaw worker recovery failed")
 
 
-def _run_forbidden_guard(env) -> None:
+def _run_forbidden_guard(env, privacy_guard: SubprocessPrivacyGuard) -> None:
     source = """
 import { guardCapability } from './packages/openclaw-health/lib/guard.mjs';
 import { clientFromEnv } from './packages/openclaw-health/lib/client.mjs';
@@ -171,6 +269,8 @@ if (!refused) throw new Error('guard did not refuse capability');
         text=True,
         timeout=15,
     )
+    privacy_guard.capture(result.stdout, result.stderr)
+    privacy_guard.require_clean()
     if result.returncode != 0:
         raise E2EError("high-risk guard verification failed")
 
@@ -227,6 +327,12 @@ def run() -> dict:
         happy_payload = json.loads(FIXTURE.read_text(encoding="utf-8"))
         happy_payload["device_id"] = device_id
         happy_payload["batch_id"] = "p6-happy"
+        happy_payload["samples"][0]["value"] = SYNTHETIC_HEALTH_VALUE_CANARY
+        privacy_guard = SubprocessPrivacyGuard(
+            _privacy_markers(
+                happy_payload, device_id, device_secret, openclaw_token, "p6-delete"
+            )
+        )
         simulated_ios.enqueue(happy_payload)
 
         offline_retry_observed = False
@@ -236,25 +342,32 @@ def run() -> dict:
             offline_retry_observed = str(exc) == "simulated iOS upload unavailable"
         _require(offline_retry_observed and len(simulated_ios.pending) == 1, "offline retry evidence missing")
 
-        process = subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "uvicorn",
-                "health_server.app:app",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                str(port),
-                "--log-level",
-                "warning",
-            ],
-            cwd=ROOT,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        server_stdout = tempfile.TemporaryFile()
+        server_stderr = tempfile.TemporaryFile()
+        try:
+            process = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "uvicorn",
+                    "health_server.app:app",
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(port),
+                    "--log-level",
+                    "warning",
+                ],
+                cwd=ROOT,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=server_stdout,
+                stderr=server_stderr,
+            )
+        except BaseException:
+            server_stdout.close()
+            server_stderr.close()
+            raise
         try:
             _wait_for_server(base_url, process)
             happy_response = simulated_ios.upload_next()
@@ -283,7 +396,7 @@ def run() -> dict:
                 db_path, "SELECT COUNT(*) FROM event_outbox WHERE status = 'pending'"
             )
             _require(backlog_before > 0, "offline OpenClaw backlog was not retained")
-            _run_worker(env)
+            _run_worker(env, privacy_guard)
             backlog_after_first_recovery = _db_scalar(
                 db_path, "SELECT COUNT(*) FROM event_outbox WHERE status = 'pending'"
             )
@@ -328,8 +441,8 @@ def run() -> dict:
                 and rebuilt_summary_time != previous_summary_time,
                 "summary was not rebuilt after delete",
             )
-            _run_worker(env)
-            _run_forbidden_guard(env)
+            _run_worker(env, privacy_guard)
+            _run_forbidden_guard(env, privacy_guard)
 
             final_backlog = _db_scalar(
                 db_path, "SELECT COUNT(*) FROM event_outbox WHERE status = 'pending'"
@@ -370,6 +483,7 @@ def run() -> dict:
                 "partial_authorization_visible": "passed",
                 "today_brief_ack_audit": "passed",
                 "high_risk_capability_refused": "passed",
+                "subprocess_output_privacy_scan": "passed",
                 "persisted_batch_count": accepted_batches,
                 "final_event_backlog_count": final_backlog,
                 "today_brief_count": insight_count,
@@ -383,6 +497,12 @@ def run() -> dict:
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=5)
+            for output in (server_stdout, server_stderr):
+                output.flush()
+                output.seek(0)
+                privacy_guard.capture(output.read())
+                output.close()
+            privacy_guard.require_clean()
 
 
 def main() -> int:

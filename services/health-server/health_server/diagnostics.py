@@ -40,7 +40,7 @@ def build_local_diagnostics(config: HealthServerConfig) -> Dict[str, Any]:
             backlog = _event_outbox_backlog(connection)
             last_summary_run_at = _last_summary_run_at(connection)
             ios_last_sync_at = _ios_last_sync_at(connection)
-            ingest_success_count, ingest_failure_count = _ingest_counts(connection)
+            ingest_success_count = _ingest_accepted_count(connection)
             openclaw_last_activity_at = _openclaw_last_activity_at(connection)
             last_insight_at = _last_insight_at(connection)
             blocked_audit_count, last_blocked_audit_at = (
@@ -53,7 +53,6 @@ def build_local_diagnostics(config: HealthServerConfig) -> Dict[str, Any]:
         last_summary_run_at = None
         ios_last_sync_at = None
         ingest_success_count = 0
-        ingest_failure_count = 0
         openclaw_last_activity_at = None
         last_insight_at = None
         blocked_audit_count = 0
@@ -67,15 +66,18 @@ def build_local_diagnostics(config: HealthServerConfig) -> Dict[str, Any]:
         "repository_status": "available" if db_status == "ok" else "unavailable",
         "ios_last_sync_at": ios_last_sync_at,
         "ingest_persisted_success_count": ingest_success_count,
-        "ingest_persisted_failure_count": ingest_failure_count,
-        "ingest_count_semantics": "persisted_batches_only_not_all_rejected_http",
+        "ingest_count_semantics": "accepted_batches_only",
         "event_outbox_backlog": backlog,
         "last_summary_run_at": last_summary_run_at,
         "openclaw_activity_status": (
-            "observed" if openclaw_last_activity_at else "not_observed"
+            "historical_activity_observed"
+            if openclaw_last_activity_at
+            else "no_historical_activity_observed"
         ),
         "openclaw_last_activity_at": openclaw_last_activity_at,
-        "openclaw_connection_semantics": "activity_observation_not_live_connection",
+        "openclaw_connection_semantics": (
+            "historical_activity_observation_not_freshness_or_live_connection"
+        ),
         "last_insight_at": last_insight_at,
         "recent_blocked_or_high_risk_audit_count": blocked_audit_count,
         "last_blocked_or_high_risk_audit_at": last_blocked_audit_at,
@@ -114,17 +116,11 @@ def _ios_last_sync_at(connection: sqlite3.Connection):
     return row[0]
 
 
-def _ingest_counts(connection: sqlite3.Connection):
-    rows = connection.execute(
-        """
-        SELECT status, COUNT(*)
-        FROM ingest_batches
-        WHERE status IN ('accepted', 'failed')
-        GROUP BY status
-        """
-    ).fetchall()
-    counts = {status: int(count) for status, count in rows}
-    return counts.get("accepted", 0), counts.get("failed", 0)
+def _ingest_accepted_count(connection: sqlite3.Connection) -> int:
+    row = connection.execute(
+        "SELECT COUNT(*) FROM ingest_batches WHERE status = 'accepted'"
+    ).fetchone()
+    return int(row[0])
 
 
 def _openclaw_last_activity_at(connection: sqlite3.Connection):
