@@ -273,10 +273,11 @@ extension AppModel {
                 collect: { deviceID, now in
                     try await selectedCollector.collect(deviceID: deviceID, now: now)
                 },
-                synchronizeRemote: { configuration, now in
+                synchronizeRemote: { configuration, now, trigger in
                     try await remotePipeline.synchronize(
                         configuration: configuration,
-                        now: now
+                        now: now,
+                        trigger: trigger
                     )
                 },
                 localPendingCount: { await outboxStore.localPendingCount() },
@@ -370,7 +371,7 @@ extension AppModel {
             loadPairing: { nil },
             loadSecret: { _ in nil },
             collect: { _, _ in },
-            synchronizeRemote: { _, _ in throw CancellationError() },
+            synchronizeRemote: { _, _, _ in throw CancellationError() },
             localPendingCount: { 0 }
         )
         return AppModel(
@@ -393,7 +394,7 @@ extension AppModel {
             loadPairing: { nil },
             loadSecret: { _ in nil },
             collect: { _, _ in },
-            synchronizeRemote: { _, _ in
+            synchronizeRemote: { _, _, _ in
                 ServerSyncStatus(
                     deviceID: "ui-test",
                     lastBatchAt: nil,
@@ -473,7 +474,8 @@ actor RemoteSyncPipeline {
 
     func synchronize(
         configuration nextConfiguration: PairingConfiguration,
-        now: Date
+        now: Date,
+        trigger: SyncTrigger
     ) async throws -> ServerSyncStatus {
         if configuration != nextConfiguration || client == nil || uploader == nil {
             let nextClient = HealthServerClient(
@@ -493,6 +495,9 @@ actor RemoteSyncPipeline {
         }
         guard let client, let uploader else {
             throw HealthServerClientError(category: .pairing, isRetryable: false)
+        }
+        if trigger == .networkRestored {
+            try await outboxStore.retryScheduledFailures()
         }
         let outcome = try await uploader.uploadEligible(now: now)
         if outcome.stoppedEarly || pauseState.isPaused() {

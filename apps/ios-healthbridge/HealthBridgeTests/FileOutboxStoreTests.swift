@@ -58,6 +58,51 @@ final class FileOutboxStoreTests: XCTestCase {
         XCTAssertEqual(categories, [.timeout, .network, .conflict])
     }
 
+    func testRetryScheduledFailuresRequeuesOnlyRetryableCategoriesWithSchedules() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try FileOutboxStore(root: root)
+        var retryableIDs: [UUID] = []
+        for (index, category) in [
+            OutboxFailureCategory.network,
+            .timeout,
+            .server,
+            .timestampCollision,
+        ].enumerated() {
+            let id = try await store.enqueue(
+                makeBatch(batchID: "retryable-\(index)")
+            )
+            try await store.markFailed(id, category: category, retryAt: .distantFuture)
+            retryableIDs.append(id)
+        }
+        var terminalIDs: [UUID] = []
+        for (index, category) in [
+            OutboxFailureCategory.contract,
+            .pairing,
+            .conflict,
+        ].enumerated() {
+            let id = try await store.enqueue(
+                makeBatch(batchID: "terminal-\(index)")
+            )
+            try await store.markFailed(id, category: category, retryAt: nil)
+            terminalIDs.append(id)
+        }
+
+        try await store.retryScheduledFailures()
+
+        for id in retryableIDs {
+            let item = try await store.item(id)
+            XCTAssertEqual(item.state, .pending)
+            XCTAssertNil(item.failureCategory)
+            XCTAssertNil(item.nextRetryAt)
+        }
+        for id in terminalIDs {
+            let item = try await store.item(id)
+            XCTAssertEqual(item.state, .failed)
+            XCTAssertNil(item.nextRetryAt)
+        }
+    }
+
     func testReloadedFailedItemWithoutCategoryFailsCategoryQuery() async throws {
         let root = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

@@ -378,7 +378,8 @@ final class AppModelTests: XCTestCase {
                         serverURL: URL(string: "http://192.168.1.20:8000")!,
                         deviceID: "iphone-1"
                     ),
-                    now: Date(timeIntervalSince1970: 10)
+                    now: Date(timeIntervalSince1970: 10),
+                    trigger: .manual
                 )
                 XCTFail("Expected terminal upload error")
             } catch let error as HealthServerClientError {
@@ -389,11 +390,100 @@ final class AppModelTests: XCTestCase {
         }
     }
 
-    func testSkippedFutureRetryableFailureStopsBeforeStatusGET() async throws {
-        try await assertSkippedFailuresStopBeforeStatusGET(
-            [(.network, Date(timeIntervalSince1970: 100))],
-            expected: .network
+    func testForegroundAndManualSkipFutureRetryableFailureBeforeStatusGET() async throws {
+        for trigger in [SyncTrigger.foreground, .manual] {
+            try await assertSkippedFailuresStopBeforeStatusGET(
+                [(.network, Date(timeIntervalSince1970: 100))],
+                expected: .network,
+                trigger: trigger
+            )
+        }
+    }
+
+    func testNetworkRestoredRetriesFutureRetryableFailureAndLeavesTerminalFailed() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let outbox = try FileOutboxStore(root: root)
+        let retryableID = try await outbox.enqueue(
+            makeBatch(batchID: "retryable-network"),
+            now: Date(timeIntervalSince1970: 0)
         )
+        let terminalID = try await outbox.enqueue(
+            makeBatch(batchID: "terminal-contract"),
+            now: Date(timeIntervalSince1970: 1)
+        )
+        try await outbox.markFailed(
+            retryableID,
+            category: .network,
+            retryAt: Date(timeIntervalSince1970: 100)
+        )
+        try await outbox.markFailed(terminalID, category: .contract, retryAt: nil)
+        let pipeline = RemoteSyncPipeline(
+            outboxStore: outbox,
+            secretStore: AppModelSecretStore(),
+            protocolClasses: MockURLProtocol.protocolClasses,
+            uploadTimestampSource: { 1_720_700_123 },
+            statusTimestamps: SyncStatusTimestampCoordinator(
+                wallClock: { 1_720_700_123 },
+                sleeper: {}
+            )
+        )
+        var postedBatchIDs: [String] = []
+        MockURLProtocol.handler = { request in
+            if request.httpMethod == "POST" {
+                let body = try XCTUnwrap(MockURLProtocol.body(for: request))
+                let batchID = try XCTUnwrap(
+                    (try JSONSerialization.jsonObject(with: body) as? [String: Any])?["batch_id"] as? String
+                )
+                postedBatchIDs.append(batchID)
+                let response = HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: 202,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"]
+                )!
+                return (
+                    response,
+                    Data(
+                        #"{"status":"accepted","batch_id":"\#(batchID)","affected_dates":[],"server_time":"2026-07-12T10:00:00Z"}"#.utf8
+                    )
+                )
+            }
+            XCTFail("Terminal failure must stop before status GET")
+            throw URLError(.badServerResponse)
+        }
+        let configuration = PairingConfiguration(
+            serverURL: URL(string: "http://192.168.1.20:8000")!,
+            deviceID: "iphone-1"
+        )
+        let coordinator = SyncCoordinator(
+            loadPairing: { configuration },
+            loadSecret: { _ in Data("stored-secret".utf8) },
+            collect: { _, _ in },
+            synchronizeRemote: { configuration, now, trigger in
+                try await pipeline.synchronize(
+                    configuration: configuration,
+                    now: now,
+                    trigger: trigger
+                )
+            },
+            localPendingCount: { await outbox.localPendingCount() }
+        )
+
+        let state = await coordinator.sync(
+            trigger: .networkRestored,
+            now: Date(timeIntervalSince1970: 10)
+        )
+
+        let retried = try await outbox.item(retryableID)
+        let terminal = try await outbox.item(terminalID)
+        XCTAssertEqual(postedBatchIDs, ["retryable-network"])
+        XCTAssertEqual(retried.state, .sent)
+        XCTAssertEqual(terminal.state, .failed)
+        XCTAssertEqual(terminal.attemptCount, 1)
+        XCTAssertEqual(terminal.failureCategory, .contract)
+        XCTAssertNil(terminal.nextRetryAt)
+        XCTAssertEqual(state.errorCategory, .contract)
     }
 
     func testSkippedTerminalFailureStopsBeforeStatusGET() async throws {
@@ -456,9 +546,10 @@ final class AppModelTests: XCTestCase {
                 configuration: PairingConfiguration(
                     serverURL: URL(string: "http://192.168.1.20:8000")!,
                     deviceID: "iphone-1"
-                ),
-                now: Date(timeIntervalSince1970: 10)
-            )
+                    ),
+                    now: Date(timeIntervalSince1970: 10),
+                    trigger: .manual
+                )
             XCTFail("Expected invalid persisted failed item to stop synchronization")
         } catch {
             XCTAssertEqual(error as? OutboxStoreError, .missingFailureCategory(id))
@@ -599,7 +690,8 @@ final class AppModelTests: XCTestCase {
         _ = try await validator.validate(configuration: configuration, secret: secret)
         _ = try await pipeline.synchronize(
             configuration: configuration,
-            now: Date(timeIntervalSince1970: 10)
+            now: Date(timeIntervalSince1970: 10),
+            trigger: .manual
         )
 
         XCTAssertEqual(methods, ["GET", "POST", "GET"])
@@ -627,7 +719,7 @@ final class AppModelTests: XCTestCase {
                 recorder.recordCollect()
                 if let collectGate { await collectGate.enter() }
             },
-            synchronizeRemote: { _, _ in
+            synchronizeRemote: { _, _, _ in
                 ServerSyncStatus(
                     deviceID: "iphone-1",
                     lastBatchAt: nil,
@@ -671,6 +763,7 @@ final class AppModelTests: XCTestCase {
         _ failures: [(OutboxFailureCategory, Date?)],
         expected: ClientFailureCategory,
         reloadStore: Bool = false,
+        trigger: SyncTrigger = .manual,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws {
@@ -719,9 +812,10 @@ final class AppModelTests: XCTestCase {
                 configuration: PairingConfiguration(
                     serverURL: URL(string: "http://192.168.1.20:8000")!,
                     deviceID: "iphone-1"
-                ),
-                now: Date(timeIntervalSince1970: 10)
-            )
+                    ),
+                    now: Date(timeIntervalSince1970: 10),
+                    trigger: trigger
+                )
             XCTFail("Expected persisted Outbox failure", file: file, line: line)
         } catch let error as HealthServerClientError {
             XCTAssertEqual(error.category, expected, file: file, line: line)
