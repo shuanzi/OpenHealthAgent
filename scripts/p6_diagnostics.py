@@ -27,7 +27,6 @@ LABELS = (
     ("schema_version", "Schema"),
     ("ios_last_sync_at", "iOS 最近成功同步"),
     ("ingest_persisted_success_count", "已持久化成功 batch 数"),
-    ("ingest_persisted_failure_count", "已持久化失败 batch 数"),
     ("event_outbox_backlog", "事件 backlog"),
     ("last_summary_run_at", "最近 summary"),
     ("openclaw_activity_status", "OpenClaw 活动状态"),
@@ -80,8 +79,8 @@ def main() -> int:
     for key, label in LABELS:
         value = status[key]
         print(f"{label}: {value if value is not None else '-'}")
-    print("Ingest 计数口径: 仅含已持久化 batch，不代表所有被拒 HTTP 请求")
-    print("OpenClaw connected 口径: 仅表示观察到近期活动，不是持续连接探针")
+    print("Ingest 计数口径: 仅含已接受并持久化的 batch")
+    print("OpenClaw 活动口径: 仅表示历史中观察到过活动，不代表近期活动或持续连接")
     return 0 if status["repository_status"] == "available" else 1
 
 

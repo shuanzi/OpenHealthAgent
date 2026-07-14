@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 
@@ -19,6 +20,14 @@ PUBLIC_RELEASE_RED_LINES = (
     "备份 / 恢复未被误标为已支持",
     "Event Bus / 多用户 / 云端 SaaS 未被误纳入 MVP",
 )
+PRIVATE_BETA_BLOCKERS = (
+    "SQLCipher driver/生产加密本地库尚未实现；`sqlcipher` 配置当前会 fail closed，不能以 dev/plaintext 替代。",
+    "current signed build 真机验证尚未完成：本机缺少 Development Team/签名 identity，当前 P6 commit 未重新签名安装。2026-07-14 使用既有已安装 HealthBridge 完成 LAN 配对、四批 ingest 与 worker offline recovery 的链路 smoke，但未重新执行网络断开/切换，不能替代此 gate。",
+    "iOS 一键删除/Keychain 清理 UX 与删除验证尚未闭合。",
+    "Privacy/App Review 草案尚未由发布负责人和法务复核。",
+)
+PUBLIC_RELEASE_HEADING = "## Public release gate"
+PUBLIC_RELEASE_NOT_READY = "结论：**NOT READY — 禁止标记 public release**。"
 
 
 def require_text(relative: str, snippets) -> None:
@@ -31,6 +40,65 @@ def require_text(relative: str, snippets) -> None:
             raise AssertionError(f"{relative} is missing required P6 gate text")
 
 
+def require_private_beta_not_ready(relative: str) -> None:
+    path = ROOT / relative
+    if not path.is_file():
+        raise AssertionError(f"missing P6 artifact: {relative}")
+    text = path.read_text(encoding="utf-8")
+    heading = "## Private Beta readiness"
+    if text.count(heading) != 1:
+        raise AssertionError("Private Beta gate must contain exactly one canonical section")
+    if "private beta ready" in text.replace("*", "").casefold():
+        raise AssertionError("Private Beta gate must not declare READY anywhere")
+    section = text.split(heading, 1)[1].split("\n## ", 1)[0]
+    lines = [line.strip() for line in section.splitlines() if line.strip()]
+    expected_lines = [
+        "结论：**NOT READY**。",
+        *(f"- [ ] {blocker}" for blocker in PRIVATE_BETA_BLOCKERS),
+    ]
+    if lines != expected_lines:
+        raise AssertionError(
+            "Private Beta gate must contain only the exact NOT READY conclusion "
+            "and complete unchecked blockers"
+        )
+
+
+def require_public_release_not_ready(relative: str) -> None:
+    path = ROOT / relative
+    if not path.is_file():
+        raise AssertionError(f"missing P6 artifact: {relative}")
+    text = path.read_text(encoding="utf-8")
+    if text.count(PUBLIC_RELEASE_HEADING) != 1:
+        raise AssertionError("Public release gate must contain exactly one canonical section")
+    if text.count(PUBLIC_RELEASE_NOT_READY) != 1:
+        raise AssertionError(
+            "Public release gate must contain exactly one canonical NOT READY conclusion"
+        )
+    plain_text = text.translate(str.maketrans("", "", "*_`")).casefold()
+    if "public release ready" in plain_text or "公开发布 ready" in plain_text:
+        raise AssertionError("Public release gate must not declare READY anywhere")
+    section = text.split(PUBLIC_RELEASE_HEADING, 1)[1].split("\n## ", 1)[0]
+    lines = [line.strip() for line in section.splitlines() if line.strip()]
+    if not lines or lines[0] != PUBLIC_RELEASE_NOT_READY:
+        raise AssertionError(
+            "Public release canonical section must start with the exact NOT READY conclusion"
+        )
+    conclusion_lines = [line for line in lines if line.startswith("结论")]
+    if conclusion_lines != [PUBLIC_RELEASE_NOT_READY]:
+        raise AssertionError(
+            "Public release canonical section must contain only its exact NOT READY "
+            "conclusion line"
+        )
+    plain_section = section.translate(str.maketrans("", "", "*_`"))
+    plain_section_without_not_ready = re.sub(
+        r"\bNOT\s+READY\b", "", plain_section, flags=re.IGNORECASE
+    )
+    if re.search(r"\bREADY\b", plain_section_without_not_ready, re.IGNORECASE):
+        raise AssertionError(
+            "Public release canonical section must not contain an independent READY token"
+        )
+
+
 def main() -> None:
     require_text(
         "docs/p6_local_runbook.md",
@@ -38,7 +106,8 @@ def main() -> None:
             "Internal Alpha dev/plaintext 技术预览",
             "health.db-wal",
             "audit_log",
-            "不代表所有被拒 HTTP",
+            "Ingest 计数不包含被拒 HTTP 或未完成 batch",
+            "不代表 freshness 或持续连接",
             "Keychain",
         ],
     )
@@ -63,13 +132,14 @@ def main() -> None:
     require_text(
         "docs/p6_release_gate_checklist.md",
         [
-            "Private Beta readiness",
             "SQLCipher",
             "NOT READY — 禁止标记 public release",
             "待人工确认",
             *PUBLIC_RELEASE_RED_LINES,
         ],
     )
+    require_private_beta_not_ready("docs/p6_release_gate_checklist.md")
+    require_public_release_not_ready("docs/p6_release_gate_checklist.md")
     require_text(
         "docs/p6_acceptance_checklist.md",
         ["唯一验收依据", "P6 自动化验收条件已满足", "public release gate 未满足"],

@@ -9,7 +9,7 @@
 | OpenClaw 拉 context 并生成 Today Brief | 通过 | 实际 `openclaw-health-worker.mjs --pull-once` 自动化；真机 smoke 的 context API 200、合同顶层字段齐全、forbidden raw path 计数为 0，并生成 4 条 insight |
 | 事件可 ack | 通过 | 自动化 backlog 收敛；真机 smoke 中 worker 离线时 pending=8，启动 `openclaw-health-worker.mjs --poll` 后 consumed=8、backlog=0 |
 | 诊断可见同步/outbox/summary/OpenClaw | 通过 | 本地只读 `scripts/p6_diagnostics.py`；真机 smoke 显示 server、DB/schema、iOS sync/summary、OpenClaw 均正常；HTTP endpoint 未扩权 |
-| 健康 payload 不进入外部 telemetry | 通过 | 无 telemetry/analytics 依赖；E2E 和诊断输出 redaction tests |
+| 健康 payload 不进入外部 telemetry | 通过 | 无 telemetry/analytics 依赖；E2E 捕获实际 uvicorn 与 OpenClaw worker 的 stdout/stderr，并扫描本次配置的明文标识、具有健康语义的字段/结构化值 markers 和 synthetic health-value canary；真实子进程只泄漏 synthetic metric/value/unit/time 时均 fail closed，通用 JSON 字段但值不匹配时不误报；诊断另有输出 redaction tests。此扫描不是通用 DLP，不覆盖未配置或编码变形后的内容 |
 | 高风险能力被拒绝 | 通过 | 实际 package guard + blocked audit |
 | 删除本地数据路径明确 | 通过（有限制） | `docs/p6_local_runbook.md` 列出 DB/WAL/SHM/Inbox、审计删除影响和 Keychain 限制 |
 | 红线未满足前不标记 public release | 通过 | release gate 固定为 **NOT READY**，并逐项映射 10 条公开发布红线；待人工确认项没有写成通过 |

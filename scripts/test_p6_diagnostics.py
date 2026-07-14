@@ -10,6 +10,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVER_ROOT = ROOT / "services" / "health-server"
@@ -74,8 +76,8 @@ def test_p6_diagnostics_cli_is_read_only_and_redacted(tmp_path):
             INSERT INTO ingest_batches(
               id, device_id, source, received_at, status,
               affected_dates_json, error_message
-            ) VALUES ('failed', 'secret-device', 'healthkit',
-                      '2026-07-14T01:00:00Z', 'failed', '[]',
+            ) VALUES ('processing', 'secret-device', 'healthkit',
+                      '2026-07-14T01:00:00Z', 'processing', '[]',
                       'sensitive-health-payload')
             """
         )
@@ -170,11 +172,16 @@ def test_p6_diagnostics_cli_is_read_only_and_redacted(tmp_path):
     assert payload["schema_version"] == "schema_contract_v2"
     assert payload["ios_last_sync_at"] == "2026-07-14T02:00:00Z"
     assert payload["ingest_persisted_success_count"] == 1
-    assert payload["ingest_persisted_failure_count"] == 1
+    assert "ingest_persisted_failure_count" not in payload
+    assert payload["ingest_count_semantics"] == "accepted_batches_only"
     assert payload["event_outbox_backlog"] == 1
     assert payload["last_summary_run_at"] == "2026-07-14T04:00:00Z"
-    assert payload["openclaw_activity_status"] == "observed"
+    assert payload["openclaw_activity_status"] == "historical_activity_observed"
     assert payload["openclaw_last_activity_at"] == "2026-07-14T07:00:00Z"
+    assert (
+        payload["openclaw_connection_semantics"]
+        == "historical_activity_observation_not_freshness_or_live_connection"
+    )
     assert payload["last_insight_at"] == "2026-07-14T05:00:00Z"
     assert payload["recent_blocked_or_high_risk_audit_count"] == 1
     assert payload["last_blocked_or_high_risk_audit_at"] == "2026-07-14T07:00:00Z"
@@ -245,3 +252,166 @@ def test_p6_local_launcher_pins_relative_paths_to_repository_root(tmp_path):
 
     assert result.returncode != 0
     assert observed_cwd.read_text(encoding="utf-8") == str(ROOT)
+
+
+@pytest.mark.parametrize(
+    ("bind_host", "expected_base_url"),
+    [
+        ("127.0.0.1", "http://127.0.0.1:8787"),
+        ("localhost", "http://localhost:8787"),
+        ("::1", "http://[::1]:8787"),
+        ("0.0.0.0", "http://127.0.0.1:8787"),
+    ],
+)
+def test_p6_local_launcher_derives_reachable_worker_url(
+    tmp_path, bind_host, expected_base_url
+):
+    env_file = tmp_path / "p6.env"
+    env_file.write_text(
+        "\n".join(
+            [
+                "HEALTH_SERVER_ENV=dev",
+                "HEALTH_SERVER_ENCRYPTION_MODE=plaintext",
+                "HEALTH_SERVER_ALLOW_PLAINTEXT_STORAGE=true",
+                "HEALTH_SERVER_ALLOWED_DEVICES='{\"phone\":\"local-device-secret\"}'",
+                "HEALTH_SERVER_OPENCLAW_CONTEXT_TOKEN=local-openclaw-secret",
+                f"HEALTH_SERVER_BIND_HOST={bind_host}",
+                "HEALTH_SERVER_PORT=8787",
+                "HEALTH_SERVER_BASE_URL=http://127.0.0.1:8787",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    probe_file = tmp_path / "probe"
+    worker_file = tmp_path / "worker"
+    fake_python = fake_bin / "python3"
+    fake_python.write_text(
+        """#!/bin/sh
+if [ "$1" = "-m" ] && [ "$2" = "uvicorn" ]; then
+  trap 'exit 0' TERM INT
+  while :; do sleep 1; done
+fi
+if [ "$1" = "-c" ]; then
+  printf '%s' "$3" > "$P6_TEST_PROBE_FILE"
+  exit 0
+fi
+exit 1
+""",
+        encoding="utf-8",
+    )
+    fake_python.chmod(0o755)
+    fake_node = fake_bin / "node"
+    fake_node.write_text(
+        """#!/bin/sh
+printf '%s\n%s' "$HEALTH_SERVER_BASE_URL" "$*" > "$P6_TEST_WORKER_FILE"
+""",
+        encoding="utf-8",
+    )
+    fake_node.chmod(0o755)
+
+    result = subprocess.run(
+        ["sh", str(ROOT / "scripts/run_p6_local.sh")],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+            "P6_ENV_FILE": str(env_file),
+            "P6_TEST_PROBE_FILE": str(probe_file),
+            "P6_TEST_WORKER_FILE": str(worker_file),
+        },
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+
+    assert result.returncode == 0, result.stderr
+    worker_base_url, worker_args = worker_file.read_text(encoding="utf-8").splitlines()
+    assert worker_base_url == expected_base_url
+    assert worker_args.endswith("openclaw-health-worker.mjs --poll")
+    assert expected_base_url in probe_file.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("bind_host", ["192.0.2.10", "::"])
+def test_p6_local_launcher_rejects_non_loopback_bind_hosts_before_start(
+    tmp_path, bind_host
+):
+    env_file = tmp_path / "p6.env"
+    env_file.write_text(
+        "\n".join(
+            [
+                "HEALTH_SERVER_ENV=dev",
+                "HEALTH_SERVER_ENCRYPTION_MODE=plaintext",
+                "HEALTH_SERVER_ALLOW_PLAINTEXT_STORAGE=true",
+                "HEALTH_SERVER_ALLOWED_DEVICES='{\"phone\":\"local-device-secret\"}'",
+                "HEALTH_SERVER_OPENCLAW_CONTEXT_TOKEN=local-openclaw-secret",
+                f"HEALTH_SERVER_BIND_HOST={bind_host}",
+                "HEALTH_SERVER_PORT=8787",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    process_started = tmp_path / "process-started"
+    for executable in ("python3", "node"):
+        fake_executable = fake_bin / executable
+        fake_executable.write_text(
+            '#!/bin/sh\nprintf started > "$P6_TEST_PROCESS_FILE"\nexit 0\n',
+            encoding="utf-8",
+        )
+        fake_executable.chmod(0o755)
+
+    result = subprocess.run(
+        ["sh", str(ROOT / "scripts/run_p6_local.sh")],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+            "P6_ENV_FILE": str(env_file),
+            "P6_TEST_PROCESS_FILE": str(process_started),
+        },
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+
+    assert result.returncode != 0
+    assert "仅允许 loopback 或 0.0.0.0" in result.stderr
+    assert bind_host not in result.stderr
+    assert not process_started.exists()
+
+
+@pytest.mark.parametrize(
+    ("base_url", "expected_returncode"),
+    [
+        ("http://127.0.0.1:8787", 0),
+        ("http://localhost:8787", 0),
+        ("http://[::1]:8787", 0),
+        ("http://192.0.2.10:8787", 2),
+    ],
+)
+def test_p6_launcher_address_policy_matches_real_openclaw_client(
+    base_url, expected_returncode
+):
+    client_module = (ROOT / "packages/openclaw-health/lib/client.mjs").as_uri()
+    script = """
+const { HealthServerClient } = await import(process.argv[1]);
+try {
+  new HealthServerClient({ baseUrl: process.argv[2], token: "test-token" });
+} catch {
+  process.exitCode = 2;
+}
+"""
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script, client_module, base_url],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+
+    assert result.returncode == expected_returncode, result.stderr

@@ -6,6 +6,10 @@
 make p6-check
 ```
 
+E2E harness 将实际 uvicorn server 与 OpenClaw worker 的 stdout/stderr 捕获到临时介质，不把组件原始输出写入报告，并扫描本次运行配置的明文 markers：临时凭据、设备/批次/事件标识、ingest 集合及具有健康语义的字段名、结构化字段值片段，以及注入模拟 payload 的唯一 synthetic health-value canary。任一 marker 命中时 gate fail closed。回归测试让真实子进程分别只输出 synthetic metric、value、unit 或 time（不含 secret、device ID、batch ID），验证这些明文泄漏均被拒绝；另验证仅出现通用 JSON `value`/`unit`/`start_time` 字段但值不匹配时不会误报。
+
+该扫描是本地 E2E 的定向防回归证据，不是通用 DLP：它不承诺发现未配置内容、任意编码、哈希、分片或其他变形后的健康数据。P6 的 telemetry 结论还依赖仓库无 telemetry/analytics 依赖及日志脱敏测试，不能只由 marker 扫描外推。
+
 `scripts/p6_e2e.py` 在隔离临时目录启动实际 FastAPI/uvicorn server，通过独立 Python stdlib 客户端模拟 iOS HMAC wire format，并调用实际 `openclaw-health-worker.mjs`：
 
 | 场景 | 自动化证据 |
@@ -17,7 +21,7 @@ make p6-check
 | delete | delete batch 形成 tombstone，目标 daily summary 的生成时间更新 |
 | partial authorization | 聚合 context 明确返回 partial / partial_authorization |
 | safety | 实际 package guard 拒绝 high-risk capability，并由 server 持久化 blocked audit |
-| privacy | harness 的 stdout 仅含状态与计数；回归测试扫描敏感 payload 字段名 |
+| privacy | 实际 uvicorn/worker stdout/stderr 被捕获；配置的明文 markers 和 synthetic health-value canary 被扫描；harness stdout 仅含状态与计数；真实子进程分别泄漏 synthetic metric/value/unit/time 时 fail closed |
 
 ## 真实 iPhone 脱敏 smoke
 
