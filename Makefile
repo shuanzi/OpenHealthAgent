@@ -1,4 +1,4 @@
-.PHONY: contract-mirrors openclaw-package-check ios-healthbridge-check test
+.PHONY: contract-mirrors openclaw-package-check ios-healthbridge-check p6-check test
 
 contract-mirrors:
 	cmp contracts/openapi_mvp.yaml mvp_task_package/contracts/openapi_mvp.yaml
@@ -23,6 +23,11 @@ ios-healthbridge-check:
 	PYTHONPATH=scripts python3 -m pytest scripts/test_p5_acceptance.py -v
 	python3 scripts/p5_acceptance.py
 
+p6-check:
+	sh -n scripts/run_p6_local.sh
+	python3 -m pytest services/health-server/tests/test_security.py services/health-server/tests/test_logging.py scripts/test_p6_diagnostics.py scripts/test_p6_acceptance.py -v
+	python3 scripts/p6_acceptance.py
+
 test:
 	$(MAKE) contract-mirrors
 	python3 scripts/p0_acceptance.py
@@ -33,3 +38,4 @@ test:
 	$(MAKE) openclaw-package-check
 	python3 scripts/p4_acceptance.py
 	$(MAKE) ios-healthbridge-check
+	$(MAKE) p6-check

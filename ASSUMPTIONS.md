@@ -60,3 +60,13 @@
 - 生产受保护持久化初始化失败时使用独立不可用状态，所有授权、配对、同步、重试和网络监控入口均 no-op；只有显式 `--ui-test-state` 才能创建测试 fixture。
 - 自动化与本地人工联调可以显式使用 health-server dev/test plaintext mode；这不改变生产模式不得默认使用明文数据库的约束。
 - 真实设备 Data Protection 最终行为与小数据同步必须由已签名 iPhone 人工验证；模拟器测试只证明代码路径和 exclude-from-backup 属性，不冒充真实设备验收。
+
+## P6 E2E hardening and release gate
+
+- P6 的“模拟 iOS”由独立 Python stdlib 客户端实现与 Swift signer 相同的 HMAC wire contract，并经真实 loopback HTTP 调用实际 uvicorn server；它不是 Swift/HealthKit 真机执行证据。
+- OpenClaw offline recovery 指 worker 停止期间 server 的 event backlog 被保留，并在实际 package worker 恢复后收敛；不新增消息总线或后台服务。
+- P6 扩展诊断只提供本机 SQLite read-only CLI；不扩大未认证 HTTP diagnostics endpoint，也不改变 OpenClaw 禁止直接读 DB 的边界。
+- 诊断中的失败计数只统计已持久化为 failed 的 batch，不代表所有在 HTTP/auth/validation 层被拒请求；OpenClaw 状态仅表示观察到审计活动，不宣称持续连接。
+- `scripts/run_p6_local.sh` 只允许显式 dev/plaintext Internal Alpha 技术预览，默认 loopback，并继续依赖 server 的 production plaintext fail-closed guard；SQLCipher 未落地前 Private Beta 为 NOT READY。
+- 2026-07-13 的 P5 真机记录是历史证据。本轮 P6 没有重新执行真机 smoke，当前构建仍需人工复核，不用自动化或旧记录冒充。
+- 删除路径文档覆盖 server DB/WAL/SHM/Inbox 与审计影响；当前 iOS 没有一键 Keychain 清理 UX，该限制是 Private Beta/public release blocker，不在 P6 允许范围内修改 iOS 核心业务。
