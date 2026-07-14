@@ -1,13 +1,13 @@
 # OpenHealthAgent
 
-本仓库承载健康助手第一个 MVP 的工程实现。当前完成 P0–P4：仓库与契约、health-server 本地仓库、ingest/outbox、summary/context/文件输出，以及 OpenClaw health package。P5 iOS HealthBridge App 和 P6 端到端发布硬化尚未实现。
+本仓库承载健康助手第一个 MVP 的工程实现。当前已完成 P0–P5 与 P6 自动化验收闭环：iOS HealthBridge、health-server、OpenClaw worker、E2E failure paths、本地只读诊断和 release gate 材料。Private Beta 因 SQLCipher 与本轮真机复核等阻断项仍为 **NOT READY**，public release 也为 **NOT READY**。
 
-版本来源：v0.7 confirmed 产品决策。当前阶段验收依据为 `mvp_task_package/phases/P4_openclaw_health_package.md`。
+版本来源：v0.7 confirmed 产品决策。当前阶段验收依据为 `mvp_task_package/phases/P6_e2e_hardening_and_release_gate.md`。
 
 ## 仓库入口
 
 ```text
-apps/ios-healthbridge/        P5 iOS HealthBridge App 占位目录
+apps/ios-healthbridge/        P5 iOS HealthBridge App
 services/health-server/       P1–P4 本地 health-server 与 OpenClaw API
 packages/openclaw-health/     P4 native OpenClaw plugin、agent、skill 与 worker
 contracts/                    MVP 契约入口
@@ -18,6 +18,9 @@ scripts/p1_acceptance.py      P1 core store 验收
 scripts/p2_acceptance.py      P2 ingest/outbox 验收
 scripts/p3_acceptance.py      P3 summary/context 验收
 scripts/p4_acceptance.py      P4 package-to-server 组合验收
+scripts/p6_e2e.py             P6 实际 HTTP/server/worker 隔离 E2E
+scripts/p6_diagnostics.py     P6 本地只读诊断 CLI
+scripts/p6_acceptance.py      P6 privacy/release gate 静态验收
 ```
 
 ## 契约与决策
@@ -27,16 +30,19 @@ scripts/p4_acceptance.py      P4 package-to-server 组合验收
 - MVP 范围冻结：`mvp_task_package/01_mvp_scope_freeze.md`
 - 架构契约：`mvp_task_package/02_architecture_contract.md`
 - 阶段计划：`mvp_task_package/00_mvp_execution_plan.md`
-- P4 验收清单：`docs/p4_acceptance_checklist.md`
+- P6 验收清单：`docs/p6_acceptance_checklist.md`
+- P6 本地运行与删除：`docs/p6_local_runbook.md`
+- P6 release gate：`docs/p6_release_gate_checklist.md`
 
 ## 本地校验
 
 ```bash
 python3 -m pip install -r requirements-dev.txt
 make test
+make p6-check
 ```
 
-`make test` 会验证根目录与 task package 的 OpenAPI/SQL schema mirrors，执行 P0–P4 acceptance、完整 health-server pytest、OpenClaw package tests/syntax/package dry-run，并在隔离临时 HOME 中用固定版本 OpenClaw 执行 plugin `install --link` 与 `inspect --runtime`。
+`make test` 会验证根目录与 task package 的 OpenAPI/SQL schema mirrors，执行 P0–P6 acceptance、完整 health-server pytest、OpenClaw package tests/syntax/package dry-run、iOS tests，并在隔离临时 HOME 中用固定版本 OpenClaw 执行 plugin `install --link` 与 `inspect --runtime`。`make p6-check` 单独运行 P6 E2E、诊断、安全回归、隐私和 release gate 检查。
 
 P4 组合验收包含两条互补证据：
 
@@ -45,6 +51,8 @@ P4 组合验收包含两条互补证据：
 
 OpenClaw 隔离 profile 安装、专用 agent 配置、本地模型及 workspace prompt 步骤见 `packages/openclaw-health/README.md`。runtime 验证通过不代表用户机器上的 agent 配置、本地模型和 workspace 已安装；部署后仍应执行文档中的 profile-scoped `config validate`、runtime inspect 与 plugin inventory 检查。
 
+P6 的 `scripts/p6_e2e.py` 使用模拟 iOS 的真实 HMAC HTTP wire format、实际 uvicorn health-server 和实际 OpenClaw worker，覆盖 offline recovery、重复 batch、delete/summary rebuild、partial authorization、Today Brief、ack/audit 与高风险拒绝。它不冒充本轮真机测试；2026-07-13 的 P5 真机证据只作历史参考，当前构建仍需人工复核。
+
 ## MVP 边界
 
-P0–P4 保持 v0.7 confirmed 决策与 MVP boundaries：本地优先、OpenClaw 只读且不直接读 DB/raw samples、只使用专用 `health-assistant` 与自研 `local-health-warehouse` skill、默认本地模型、不做云端 SaaS、Event Bus、多用户、备份 / 恢复、医疗诊断、用药建议、紧急判断、自动分享或自动通知第三方。
+P0–P6 保持 v0.7 confirmed 决策与 MVP boundaries：本地优先、OpenClaw 只读且不直接读 DB/raw samples、只使用专用 `health-assistant` 与自研 `local-health-warehouse` skill、默认本地模型、不做云端 SaaS、Event Bus、多用户、备份 / 恢复、医疗诊断、用药建议、紧急判断、自动分享或自动通知第三方，也不作商业化或公开发布承诺。
