@@ -39,6 +39,9 @@ mvp_task_package/
     P4_openclaw_health_package.md
     P5_ios_healthbridge_app.md
     P6_e2e_hardening_and_release_gate.md
+  post_p6/
+    WP1_production_security_hardening.md
+    WP2_private_beta_release_candidate_gate.md
   contracts/
     openapi_mvp.yaml
     schema_contract_v1.sql
@@ -60,6 +63,17 @@ mvp_task_package/
     PHASE_ACCEPTANCE.md
     RELEASE_GATE.md
 ```
+
+## Post-P6 工作包
+
+`post_p6/` 只收录用户明确授权的 P6 follow-up 工作包，不属于 P7/P8，也不修改 `P0 → P6` 执行顺序。当前依赖顺序为：
+
+```text
+WP1 Production Security Hardening
+  → WP2 Private Beta Release Candidate Gate
+```
+
+每个工作包必须单独明确进入并以自身文档作为验收依据；创建工作包不代表已经开始实现、Private Beta READY、TestFlight 已获授权或 public release 可用。
 
 ## 当前冻结边界
 

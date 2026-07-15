@@ -60,3 +60,13 @@
 - 生产受保护持久化初始化失败时使用独立不可用状态，所有授权、配对、同步、重试和网络监控入口均 no-op；只有显式 `--ui-test-state` 才能创建测试 fixture。
 - 自动化与本地人工联调可以显式使用 health-server dev/test plaintext mode；这不改变生产模式不得默认使用明文数据库的约束。
 - 真实设备 Data Protection 最终行为与小数据同步必须由已签名 iPhone 人工验证；模拟器测试只证明代码路径和 exclude-from-backup 属性，不冒充真实设备验收。
+
+## P6 E2E hardening and release gate
+
+- P6 的“模拟 iOS”由独立 Python stdlib 客户端实现与 Swift signer 相同的 HMAC wire contract，并经真实 loopback HTTP 调用实际 uvicorn server；它不是 Swift/HealthKit 真机执行证据。
+- OpenClaw offline recovery 指 worker 停止期间 server 的 event backlog 被保留，并在实际 package worker 恢复后收敛；不新增消息总线或后台服务。
+- P6 扩展诊断只提供本机 SQLite read-only CLI；不扩大未认证 HTTP diagnostics endpoint，也不改变 OpenClaw 禁止直接读 DB 的边界。
+- 诊断只统计生产 ingest 路径已接受并持久化的 batch，不包含被拒 HTTP 或未完成 batch；OpenClaw 状态仅表示历史中观察到过活动，不宣称 freshness 或持续连接。
+- `scripts/run_p6_local.sh` 只允许显式 dev/plaintext Internal Alpha 技术预览，默认 loopback，并继续依赖 server 的 production plaintext fail-closed guard；SQLCipher 未落地前 Private Beta 为 NOT READY。
+- 2026-07-13 的 P5 真机记录是历史证据。2026-07-14 的 P6 验证使用既有已安装 HealthBridge 完成了真机链路 smoke；该 App 没有对应当前 P6 commit 的 current signed build provenance，且本轮未重新执行网络断开/切换，因此不能替代 current signed build 与完整断网恢复 gate。
+- 删除路径文档覆盖 server DB/WAL/SHM/Inbox 与审计影响；当前 iOS 没有一键 Keychain 清理 UX，该限制是 Private Beta/public release blocker，不在 P6 允许范围内修改 iOS 核心业务。
