@@ -4,6 +4,8 @@
 
 **状态：方案草案，尚未在目标机实施。** 本文定义受控部署、验证和回滚路径，不是已部署证明、Private Beta、production 或公开发布说明。
 
+2026-10-26 已整理[可执行工作包草案与待确认事项](../mvp_task_package/post_p6/mac_mini_cloud/README.md)。用户要求先审阅计划，确认或调整后再进入实施；工作包创建不代表部署或云模式已经开始。
+
 已评估用户希望直接复用正在运行的 `openclaw-tools-openclaw-1`/`127.0.0.1:18789`。对“云健康调用”这一目标，**不批准复用运行中的共享 Gateway 进程**：
 
 - `--profile` 是 Gateway 进程启动级隔离；单 Gateway 不能同时加载 default 与 `openhealthagent` profile。
