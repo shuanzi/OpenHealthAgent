@@ -1,86 +1,59 @@
-# openclaw-health v3
+# OpenHealthAgent
 
-v3 修正了 v2 的安装边界：OpenClaw 的 `AGENTS.md`、`IDENTITY.md`、`TOOLS.md`、`SOUL.md`、`USER.md`、`HEARTBEAT.md`、`MEMORY.md` 等 bootstrap 文件必须位于目标 agent 的 **workspace 根目录**，而不是 `~/.openclaw/modules/openclaw-health/`。
+本仓库承载健康助手第一个 MVP 的工程实现。当前已完成 P0–P5 与 P6 自动化验收闭环：iOS HealthBridge、health-server、OpenClaw worker、E2E failure paths、本地只读诊断和 release gate 材料。Private Beta 因 SQLCipher 与本轮真机复核等阻断项仍为 **NOT READY**，public release 也为 **NOT READY**。
 
-本包按 OpenClaw 当前 workspace / agentId / cron 规范改为：
+版本来源：v0.7 confirmed 产品决策。当前阶段验收依据为 `mvp_task_package/phases/P6_e2e_hardening_and_release_gate.md`。
+
+## 仓库入口
 
 ```text
-OpenClaw agent workspace
-├─ AGENTS.md                 # agent 工作规则，session 启动时加载
-├─ SOUL.md                   # persona / tone / boundaries
-├─ IDENTITY.md               # agent 可见身份，可被 set-identity 读取
-├─ TOOLS.md                  # 本地工具使用约定；不注册真实工具
-├─ USER.md                   # 用户长期上下文，默认最小化
-├─ HEARTBEAT.md              # heartbeat 小检查清单
-├─ MEMORY.md                 # curated long-term memory
-├─ skills/openclaw-health/   # workspace skill，教 agent 使用 healthctl
-├─ bin/healthctl.py          # 无依赖本地 API client
-└─ openclaw-health/          # 模块文档、模板、参考 tool spec、routine 文案
+apps/ios-healthbridge/        P5 iOS HealthBridge App
+services/health-server/       P1–P4 本地 health-server 与 OpenClaw API
+packages/openclaw-health/     P4 native OpenClaw plugin、agent、skill 与 worker
+contracts/                    MVP 契约入口
+fixtures/                     MVP 验收 fixture 入口
+docs/                         决策链接、范围护栏和 P0–P4 验收清单
+scripts/p0_acceptance.py      P0 仓库与契约 smoke
+scripts/p1_acceptance.py      P1 core store 验收
+scripts/p2_acceptance.py      P2 ingest/outbox 验收
+scripts/p3_acceptance.py      P3 summary/context 验收
+scripts/p4_acceptance.py      P4 package-to-server 组合验收
+scripts/p6_e2e.py             P6 实际 HTTP/server/worker 隔离 E2E
+scripts/p6_diagnostics.py     P6 本地只读诊断 CLI
+scripts/p6_acceptance.py      P6 privacy/release gate 静态验收
 ```
 
-## 主要变化
+## 契约与决策
 
-1. 安装脚本必须指定或推断 `--workspace`。
-2. 安装脚本支持 `--agent-id`，默认 `main`。
-3. bootstrap 文件只安装到 workspace 根目录。
-4. `~/.openclaw/modules` 不再作为激活路径，只可作为归档/包缓存。
-5. `health_tools.json` 改成 reference，不再声称可以自动注册工具。
-6. 真正可执行路径是 workspace skill + `bin/healthctl.py` + OpenClaw 内置 `exec` 工具。
-7. routine 通过 `openclaw cron add ... --agent <agentId>` 注册，不再假设 workflow YAML 会被自动加载。
+- 产品决策：`source_decisions/product_plan_v0.7_confirmed.md`
+- 决策日志：`source_decisions/decision_log_v0.7_confirmed.md`
+- MVP 范围冻结：`mvp_task_package/01_mvp_scope_freeze.md`
+- 架构契约：`mvp_task_package/02_architecture_contract.md`
+- 阶段计划：`mvp_task_package/00_mvp_execution_plan.md`
+- P6 验收清单：`docs/p6_acceptance_checklist.md`
+- P6 本地运行与删除：`docs/p6_local_runbook.md`
+- P6 release gate：`docs/p6_release_gate_checklist.md`
+- mac-mini-m1 Docker + 云模型部署方案（尚未实施）：`docs/mac_mini_m1_docker_cloud_model_deployment_plan.md`
 
-## 快速安装：补丁安装到现有 main workspace
+## 本地校验
 
 ```bash
-cd openclaw-health-v3
-cp .env.example .env
-# 编辑 .env 里的 OPENCLAW_HEALTH_API_KEY
-make install
+python3 -m pip install -r requirements-dev.txt
+make test
+make p6-check
 ```
 
-等价于：
+`make test` 会验证根目录与 task package 的 OpenAPI/SQL schema mirrors，执行 P0–P6 acceptance、完整 health-server pytest、OpenClaw package tests/syntax/package dry-run、iOS tests，并在隔离临时 HOME 中用固定版本 OpenClaw 执行 plugin `install --link` 与 `inspect --runtime`。`make p6-check` 单独运行 P6 E2E、诊断、安全回归、隐私和 release gate 检查。
 
-```bash
-scripts/install-openclaw-health.sh \
-  --agent-id main \
-  --workspace "$HOME/.openclaw/workspace" \
-  --mode patch
-```
+P4 组合验收包含两条互补证据：
 
-## 快速安装：创建专用 health agent workspace
+- `npm --prefix packages/openclaw-health run test:openclaw-runtime` 使用 OpenClaw `2026.6.11` 验证 native entry 实际加载、四个 optional tools，以及 typed `before_tool_call`、`reply_payload_sending`、`session_end` 三个 hooks。最终输出无已验证 artifact、output audit 被拒绝/失败/超时均 cancel；成功 artifact 只 one-shot 发布一次。
+- `python3 scripts/p4_acceptance.py` 使用可执行 mock plugin host 调用真实 tool factories/hook，再把 package 产出的 report、ack 和 audit payload 送入 FastAPI TestClient，验证 package-to-server 字段合同和故障语义；该脚本不会把 mock host 误称为 live Gateway。
 
-```bash
-scripts/install-openclaw-health.sh \
-  --agent-id health \
-  --workspace "$HOME/.openclaw/workspace-health" \
-  --mode dedicated \
-  --create-agent
-```
+OpenClaw 隔离 profile 安装、专用 agent 配置、本地模型及 workspace prompt 步骤见 `packages/openclaw-health/README.md`。runtime 验证通过不代表用户机器上的 agent 配置、本地模型和 workspace 已安装；部署后仍应执行文档中的 profile-scoped `config validate`、runtime inspect 与 plugin inventory 检查。
 
-## 注册 cron routine
+P6 的 `scripts/p6_e2e.py` 使用模拟 iOS 的真实 HMAC HTTP wire format、实际 uvicorn health-server 和实际 OpenClaw worker，覆盖 offline recovery、重复 batch、delete/summary rebuild、partial authorization、Today Brief、ack/audit 与高风险拒绝。它不冒充本轮真机测试；2026-07-13 的 P5 真机证据只作历史参考，当前构建仍需人工复核。
 
-```bash
-scripts/register-openclaw-health-cron.sh \
-  --agent-id main \
-  --tz Asia/Singapore \
-  --announce \
-  --channel telegram \
-  --to "<target>"
-```
+## MVP 边界
 
-先 dry-run：
-
-```bash
-scripts/register-openclaw-health-cron.sh --agent-id main --tz Asia/Singapore --dry-run
-```
-
-## 校验
-
-```bash
-make validate
-```
-
-或指定 workspace：
-
-```bash
-scripts/validate-openclaw-health.py --workspace "$HOME/.openclaw/workspace" --agent-id main
-```
+P0–P6 保持 v0.7 confirmed 决策与 MVP boundaries：本地优先、OpenClaw 只读且不直接读 DB/raw samples、只使用专用 `health-assistant` 与自研 `local-health-warehouse` skill、默认本地模型、不做云端 SaaS、Event Bus、多用户、备份 / 恢复、医疗诊断、用药建议、紧急判断、自动分享或自动通知第三方，也不作商业化或公开发布承诺。

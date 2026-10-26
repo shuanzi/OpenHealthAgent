@@ -1,0 +1,84 @@
+{
+  "context_id": "sha256:9a870639c2f6f9036142999dbc85f004762c5054bd417331079300870c9d943d",
+  "generated_at": "2026-06-22T21:30:00+08:00",
+  "summary_version": "p3_summary_v1",
+  "period": {
+    "days": 7,
+    "start_date": "2026-06-16",
+    "end_date": "2026-06-22"
+  },
+  "allowed_scope": "summary",
+  "data_quality": {
+    "authorization_status": "partial",
+    "partial_authorization": true,
+    "observed_days": 1,
+    "missing_days": 6,
+    "low_confidence_reasons": [
+      "missing hrv_ms",
+      "missing days in period"
+    ]
+  },
+  "daily_metrics": [
+    {
+      "date": "2026-06-22",
+      "steps": 1234,
+      "sleep_duration_h": 7.17,
+      "resting_hr": 58,
+      "workout_count": 1,
+      "workout_duration_min": 42,
+      "workout_energy_kcal": 420,
+      "workout_distance_km": 6.2
+    }
+  ],
+  "personal_baselines": [
+    {
+      "metric": "steps",
+      "window": {
+        "start_date": "2026-06-16",
+        "end_date": "2026-06-21"
+      },
+      "count": 0,
+      "mean": null,
+      "data_quality": {
+        "missing_days": 6
+      },
+      "version": "p3_summary_v1"
+    },
+    {
+      "metric": "sleep_duration_h",
+      "window": {
+        "start_date": "2026-06-16",
+        "end_date": "2026-06-21"
+      },
+      "count": 0,
+      "mean": null,
+      "data_quality": {
+        "missing_days": 6
+      },
+      "version": "p3_summary_v1"
+    },
+    {
+      "metric": "workout_count",
+      "window": {
+        "start_date": "2026-06-16",
+        "end_date": "2026-06-21"
+      },
+      "count": 0,
+      "mean": null,
+      "data_quality": {
+        "missing_days": 6
+      },
+      "version": "p3_summary_v1"
+    }
+  ],
+  "recent_workouts": [
+    {
+      "date": "2026-06-22",
+      "type": "running",
+      "duration_min": 42,
+      "distance_km": 6.2,
+      "avg_heart_rate": 148
+    }
+  ],
+  "insights": []
+}

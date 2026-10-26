@@ -1,0 +1,72 @@
+# 实现假设
+
+本文件只记录阶段实现假设，不新增任何产品能力。
+
+- P0 的根 `contracts/` 与 `fixtures/` 是后续阶段的稳定入口，内容来自 `mvp_task_package/contracts/` 和 `mvp_task_package/fixtures/`。
+- P0 smoke 使用 Python 3 标准库执行 JSON、SQLite 和文档文本检查；OpenAPI YAML 解析依赖当前环境已有的 PyYAML。
+- 测试环境允许用普通内存 SQLite 执行 schema smoke；生产存储仍遵循 SQLite / SQLCipher 本地加密路线。
+- P0 时三个实现目录只放 README 占位；当前 P1–P4 已在 `services/health-server` 和 `packages/openclaw-health` 加入阶段内实现，iOS 目录仍留待 P5。
+- `make test` 当前覆盖 contract mirrors、P0–P4 acceptance、health-server pytest、OpenClaw package/runtime/package dry-run；仍不代表 P5/P6 或发布门槛完成。
+
+## P1 health-server core store
+
+- `sqlcipher` 在 P1 中仅表示配置层面的加密模式抽象；本阶段不声明已启用 SQLCipher driver，初始化会 fail-closed 且不会创建普通 SQLite 明文库。
+- device secret 来自配置或环境变量，`registered_devices` 只保存 `secret_ref` 元数据。
+- P1 diagnostics 只报告本地状态字段，不暴露 raw health payload。
+
+## P2 ingest API and event_outbox
+
+- P2 只实现 `ingest-batch`、`sync-status`、本地仓库写入和轻事件 outbox；不调用 OpenClaw，不生成 summary / baseline。
+- `event_outbox.payload_json` 只保存 batch、counts、affected_dates 和 changed_metrics 等轻事件元数据，不保存 raw samples 或 external_uuid。
+- `sqlcipher` fail-closed 状态保持不变；P2 测试仍显式使用 test/plaintext 模式。
+
+## P3 summary / context / 文件输出
+
+- P3 尚未引入独立授权状态表；`data_quality.authorization_status` 暂由核心 summary 维度缺失情况保守推断为 `complete` 或 `partial`，并通过 `low_confidence_reasons` 说明原因。
+- P3 的最小 scheduled rebuild 机制采用 ingest 成功后的同步重建与 Inbox 写入；不引入后台 scheduler、队列服务或 OpenClaw agent。
+- OpenClaw context API 使用只读 `X-OpenClaw-Token` 本地访问门禁；缺少或空白 `HEALTH_SERVER_OPENCLAW_CONTEXT_TOKEN` 时 fail closed。
+- 相对 `inbox_dir` 解析到 `db_path.parent` 下，避免 test/dev 默认文件输出污染仓库根目录。
+
+## P4 OpenClaw health package
+
+- “只读 tools”指 OpenClaw 不写 HealthKit、健康事实或原始仓库；`health_event_ack` 只更新事件消费元数据，`health_report_write` 只保存受控派生 insight/report artifact。
+- MVP 只有单一 consumer `health-assistant`；不为 `event_outbox` 增加多消费者状态模型。
+- event pull 复用 `next_retry_at` 实现 60 秒 visibility lease，每次原子 claim 增加 `attempts`；消费语义为 at-least-once，可能重复投递，consumer 必须使用稳定 `event:{event_id}` 通过幂等 report/ack 收敛，不宣称 exactly-once。
+- OpenClaw events API 只暴露 allowlisted 轻事件并固定返回相对 context URL；package 不使用事件提供的 URL，而使用配置的本地 health-server origin。
+- `health_report_write` 以 `request_id` 派生稳定 report id，重复处理同一事件不会重复插入 insight；调用方不能提供任意文件路径。
+- health-server 为聚合 context 生成稳定 `context_id`；tool wrapper 从最近一次可信 context 构造固定 Today Brief，忽略模型提交的报告正文与 provenance，server 再按当前 context 逐字段验证。
+- Today Brief 个人 baseline 只使用 context 窗口中 latest day 之前的本地日汇总；当前展示指标的 baseline 均至少有 2 个聚合日值时才做对比，否则使用固定非诊断低置信度文案。`days=1` 时 baseline window 为空且不做对比。
+- tool factory 按可信 `sessionKey` 隔离状态，同一 session 内再按 `request_id` 绑定 context/report；缺失匹配 context 时 fail closed 并记录 requested/failed audit，成功写 report 后清理该 context。
+- webhook receiver 仅监听 `127.0.0.1`，使用独立共享 token；pull 和 webhook 共用同一事件校验与处理管线。
+- native OpenClaw package 使用 Node ESM、内建 `fetch` 和 `node:test`，不引入新的 npm runtime 依赖；实际加载仍要求兼容的 OpenClaw host。
+- `health-assistant` 固定使用本地 `ollama/qwen3.5:9b` 且 `fallbacks: []`；P4 不实现 cloud mode，也不允许调用方覆盖审计中的本地 model profile。
+- OpenClaw 部署固定使用隔离 profile `openhealthagent`，`plugins.allow` 只包含 `openclaw-health`，且 tool factory 要求 Ollama `baseUrl` 为 loopback；不与承载第三方 plugin 的默认 Gateway 合并。
+- `scripts/p4_acceptance.py` 的 mock plugin host 负责可重复的 package-to-server 字段与失败语义验证；它会调用真实 registration factory 和 `before_tool_call` hook，但不冒充 live OpenClaw Gateway。
+- `npm run test:openclaw-runtime` 固定以 OpenClaw `2026.6.11` 在临时 HOME 执行 link install 与 runtime inspect，证明 native entry、optional tools 和 typed hook 可被该版本加载；它不证明用户机器已安装专用 agent、本地模型或 workspace prompt。
+- report 以 DB 中的 insight 与两条 audit 为可重建 source of truth，提交后再原子物化 Inbox artifact；artifact 失败时保留 DB 记录并由重试重建文件，DB commit 失败时不会开始物化。并发写使用唯一临时文件；新/完全相同 `request_id` 返回 `written`。跨 worker 重启的 event-bound mismatched 重试只有在 DB 中同时存在真实 event 与对应 report 时才以 `already_written` 恢复原 artifact并继续 ack；wrapper 不把新 context 正文注册给 output gate，普通冲突仍返回 409。
+- worker 进程内 ack-only progress 默认限制为 5 分钟 / 128 条；状态过期或进程重启后，稳定 event request id 由 health-server DB 恢复，不依赖无限增长的内存 Map。
+- P4 不修改冻结的 `schema_contract_v1.sql`；insight provenance 字段通过 `schema_contract_v2.sql` 的显式迁移合同加入，当前 schema version 为 `schema_contract_v2`。
+
+## P5 iOS HealthBridge
+
+- 用户已确认 HealthBridge 最低系统版本为 iOS 17.0；可重复自动化固定使用当前已安装的 iOS 17.2 `iPhone 15 Pro` Simulator。
+- API contract 没有设备注册或自动配对 endpoint；P5 假设用户先在本地 health-server 注册 device ID/secret，再由 App 验证并保存配对。
+- HealthKit 不向读取型 App 披露每个类型真实的 granted/denied 结果；状态 UI 只报告请求事实、可见数据或需检查设置，不推断授权结论。
+- HealthKit 空结果无法区分无数据与读取被拒绝或撤销；P5 在返回可见 record 或 deletion 前保留该类型旧 anchor，以重复空查询换取避免遗漏恢复权限后的历史数据。
+- 每次同步为每个所选类型读取一个最多 100 对象的 anchored page；后续前台、手动或 App 运行期间网络恢复触发继续推进，不承诺 BGTask 或医疗级实时同步。
+- Outbox batch 与 HealthKit checkpoint 的原子边界采用 at-least-once 读取和稳定 batch 恢复；重复 sample 和重复请求由 external UUID 与 batch idempotency 收敛，失败时优先避免漏数据。
+- onboarding 完成只依据本地可证实事实：配对完整，且所有当前所选组都已持久化“请求过读取权限”；不推断 HealthKit granted/denied，先配对或新增尚未请求的选中组都不会触发采集。
+- device ID 是 Outbox batch 的固定身份边界；存在 pending/failed batch 时 fail closed 拒绝换绑。队列为空时换绑会清理旧 device secret，提交失败则恢复原配对与 secret。
+- 生产受保护持久化初始化失败时使用独立不可用状态，所有授权、配对、同步、重试和网络监控入口均 no-op；只有显式 `--ui-test-state` 才能创建测试 fixture。
+- 自动化与本地人工联调可以显式使用 health-server dev/test plaintext mode；这不改变生产模式不得默认使用明文数据库的约束。
+- 真实设备 Data Protection 最终行为与小数据同步必须由已签名 iPhone 人工验证；模拟器测试只证明代码路径和 exclude-from-backup 属性，不冒充真实设备验收。
+
+## P6 E2E hardening and release gate
+
+- P6 的“模拟 iOS”由独立 Python stdlib 客户端实现与 Swift signer 相同的 HMAC wire contract，并经真实 loopback HTTP 调用实际 uvicorn server；它不是 Swift/HealthKit 真机执行证据。
+- OpenClaw offline recovery 指 worker 停止期间 server 的 event backlog 被保留，并在实际 package worker 恢复后收敛；不新增消息总线或后台服务。
+- P6 扩展诊断只提供本机 SQLite read-only CLI；不扩大未认证 HTTP diagnostics endpoint，也不改变 OpenClaw 禁止直接读 DB 的边界。
+- 诊断只统计生产 ingest 路径已接受并持久化的 batch，不包含被拒 HTTP 或未完成 batch；OpenClaw 状态仅表示历史中观察到过活动，不宣称 freshness 或持续连接。
+- `scripts/run_p6_local.sh` 只允许显式 dev/plaintext Internal Alpha 技术预览，默认 loopback，并继续依赖 server 的 production plaintext fail-closed guard；SQLCipher 未落地前 Private Beta 为 NOT READY。
+- 2026-07-13 的 P5 真机记录是历史证据。2026-07-14 的 P6 验证使用既有已安装 HealthBridge 完成了真机链路 smoke；该 App 没有对应当前 P6 commit 的 current signed build provenance，且本轮未重新执行网络断开/切换，因此不能替代 current signed build 与完整断网恢复 gate。
+- 删除路径文档覆盖 server DB/WAL/SHM/Inbox 与审计影响；当前 iOS 没有一键 Keychain 清理 UX，该限制是 Private Beta/public release blocker，不在 P6 允许范围内修改 iOS 核心业务。

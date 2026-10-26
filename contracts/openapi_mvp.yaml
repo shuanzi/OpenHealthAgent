@@ -1,0 +1,488 @@
+openapi: 3.0.3
+info:
+  title: Health Assistant MVP API
+  version: 0.1.0
+  description: Local-first API contract for iOS HealthBridge, health-server, and OpenClaw health package.
+servers:
+  - url: http://127.0.0.1:8787
+paths:
+  /healthz:
+    get:
+      summary: Health check
+      responses:
+        '200':
+          description: OK
+  /api/v1/mobile/ingest-batch:
+    post:
+      summary: Accept a HealthKit batch from iOS HealthBridge
+      security:
+        - DeviceIdHeader: []
+          DeviceTimestampHeader: []
+          DeviceHmac: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IngestBatch'
+      responses:
+        '202':
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngestAccepted'
+        '400': { description: Invalid payload }
+        '401': { description: Invalid device signature }
+        '409': { description: Conflicting batch state }
+  /api/v1/mobile/sync-status:
+    get:
+      summary: Return sync status for a device
+      security:
+        - DeviceIdHeader: []
+          DeviceTimestampHeader: []
+          DeviceHmac: []
+      parameters:
+        - in: query
+          name: device_id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Sync status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncStatus'
+  /api/v1/openclaw/context:
+    get:
+      summary: Return scoped aggregated context for OpenClaw
+      security:
+        - OpenClawTokenHeader: []
+      parameters:
+        - in: query
+          name: days
+          schema: { type: integer, default: 7, minimum: 1, maximum: 90 }
+        - in: query
+          name: scope
+          schema: { type: string, default: summary }
+      responses:
+        '200':
+          description: Aggregated context only; no raw sample dump.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenClawContext'
+        '400': { description: Invalid context scope or date range }
+        '401': { description: Invalid OpenClaw token }
+  /api/v1/openclaw/events:
+    get:
+      summary: Pull pending events for OpenClaw
+      description: Atomically claims eligible events with a 60-second visibility lease. Delivery is at-least-once and may repeat; consumers must use stable `event:{event_id}` request IDs for idempotent report and ack recovery.
+      security:
+        - OpenClawTokenHeader: []
+      parameters:
+        - in: query
+          name: consumer
+          required: true
+          schema: { type: string, enum: [health-assistant] }
+        - in: query
+          name: limit
+          schema: { type: integer, default: 10, minimum: 1, maximum: 100 }
+      responses:
+        '200':
+          description: Pending events
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [events]
+                additionalProperties: false
+                properties:
+                  events:
+                    type: array
+                    items: { $ref: '#/components/schemas/OpenClawEvent' }
+        '400': { description: Invalid consumer or limit }
+        '401': { description: Invalid OpenClaw token }
+  /api/v1/openclaw/events/{event_id}/ack:
+    post:
+      summary: Acknowledge an OpenClaw event
+      security:
+        - OpenClawTokenHeader: []
+      parameters:
+        - in: path
+          name: event_id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [consumer, request_id]
+              additionalProperties: false
+              properties:
+                consumer: { type: string, enum: [health-assistant] }
+                request_id:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+                  pattern: '^event:.+$'
+                  description: Must equal `event:{event_id}` for the path event.
+      responses:
+        '200':
+          description: Acked
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [event_id, status]
+                properties:
+                  event_id: { type: string }
+                  status: { type: string, enum: [acked] }
+        '400': { description: 'Invalid ack payload, missing matching Today Brief, or event state' }
+        '401': { description: Invalid OpenClaw token }
+        '404': { description: Event not found }
+  /api/v1/openclaw/audit:
+    post:
+      summary: Record a bounded OpenClaw tool audit entry
+      security:
+        - OpenClawTokenHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OpenClawToolAudit' }
+      responses:
+        '202':
+          description: Audit accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [audit_id, status]
+                additionalProperties: false
+                properties:
+                  audit_id: { type: string }
+                  status: { type: string, enum: [accepted] }
+        '400': { description: Invalid audit metadata }
+        '401': { description: Invalid OpenClaw token }
+  /api/v1/openclaw/reports:
+    post:
+      summary: Persist a controlled OpenClaw Today Brief insight artifact
+      security:
+        - OpenClawTokenHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TodayBriefReport' }
+      responses:
+        '201':
+          description: Report written
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [report_id, status]
+                additionalProperties: false
+                properties:
+                  report_id: { type: string }
+                  status: { type: string, enum: [written, already_written] }
+        '400': { description: Invalid or unsafe report }
+        '401': { description: Invalid OpenClaw token }
+        '409': { description: Request ID conflicts with an existing report artifact }
+        '500': { description: Report persistence failed }
+  /api/v1/admin/diagnostics:
+    get:
+      summary: Local diagnostics without raw health payload
+      responses:
+        '200':
+          description: Diagnostics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Diagnostics'
+components:
+  securitySchemes:
+    DeviceIdHeader:
+      type: apiKey
+      in: header
+      name: X-Device-Id
+    DeviceTimestampHeader:
+      type: apiKey
+      in: header
+      name: X-Timestamp
+    DeviceHmac:
+      type: apiKey
+      in: header
+      name: X-Signature
+    OpenClawTokenHeader:
+      type: apiKey
+      in: header
+      name: X-OpenClaw-Token
+  schemas:
+    IngestBatch:
+      type: object
+      required: [device_id, batch_id, sent_at, source]
+      properties:
+        device_id: { type: string }
+        batch_id: { type: string }
+        sent_at: { type: string, format: date-time }
+        source: { type: string, enum: [healthkit] }
+        samples:
+          type: array
+          items: { $ref: '#/components/schemas/HealthSample' }
+        workouts:
+          type: array
+          items: { $ref: '#/components/schemas/Workout' }
+        sleep_segments:
+          type: array
+          items: { $ref: '#/components/schemas/SleepSegment' }
+    HealthSample:
+      type: object
+      required: [external_uuid, metric_type, original_type, operation, start_time, end_time]
+      properties:
+        external_uuid: { type: string }
+        metric_type: { type: string }
+        original_type: { type: string }
+        operation: { type: string, enum: [upsert, delete], default: upsert }
+        value: { type: number, nullable: true }
+        unit: { type: string, nullable: true }
+        start_time: { type: string, format: date-time }
+        end_time: { type: string, format: date-time }
+        source_name: { type: string, nullable: true }
+        source_device: { type: string, nullable: true }
+        metadata: { type: object, additionalProperties: true }
+    Workout:
+      type: object
+      required: [external_uuid, workout_type, operation, start_time, end_time]
+      properties:
+        external_uuid: { type: string }
+        workout_type: { type: string }
+        operation: { type: string, enum: [upsert, delete], default: upsert }
+        start_time: { type: string, format: date-time }
+        end_time: { type: string, format: date-time }
+        duration_sec: { type: integer, nullable: true }
+        total_energy_kcal: { type: number, nullable: true }
+        distance_m: { type: number, nullable: true }
+        avg_heart_rate: { type: number, nullable: true }
+        max_heart_rate: { type: number, nullable: true }
+    SleepSegment:
+      type: object
+      required: [external_uuid, stage, operation, start_time, end_time]
+      properties:
+        external_uuid: { type: string }
+        stage: { type: string }
+        operation: { type: string, enum: [upsert, delete], default: upsert }
+        start_time: { type: string, format: date-time }
+        end_time: { type: string, format: date-time }
+        source_name: { type: string, nullable: true }
+    IngestAccepted:
+      type: object
+      properties:
+        status: { type: string, example: accepted }
+        batch_id: { type: string }
+        affected_dates:
+          type: array
+          items: { type: string, format: date }
+        server_time: { type: string, format: date-time }
+    SyncStatus:
+      type: object
+      properties:
+        device_id: { type: string }
+        last_batch_at: { type: string, nullable: true }
+        last_success_at: { type: string, nullable: true }
+        pending_outbox_count: { type: integer }
+        server_status: { type: string }
+    OpenClawContext:
+      type: object
+      required: [context_id, generated_at, summary_version, period, allowed_scope, data_quality, daily_metrics, personal_baselines, recent_workouts, insights]
+      properties:
+        context_id: { type: string, pattern: '^sha256:[0-9a-f]{64}$' }
+        generated_at: { type: string, format: date-time }
+        summary_version: { type: string }
+        period:
+          type: object
+          required: [days, start_date, end_date]
+          properties:
+            days: { type: integer }
+            start_date: { type: string, format: date }
+            end_date: { type: string, format: date }
+        allowed_scope: { type: string }
+        data_quality:
+          type: object
+          required: [authorization_status, partial_authorization, observed_days, missing_days, low_confidence_reasons]
+          properties:
+            authorization_status: { type: string, enum: [complete, partial] }
+            partial_authorization: { type: boolean }
+            observed_days: { type: integer }
+            missing_days: { type: integer }
+            low_confidence_reasons:
+              type: array
+              items: { type: string }
+        daily_metrics:
+          type: array
+          items:
+            type: object
+            required: [date]
+            properties:
+              date: { type: string, format: date }
+              steps: { type: number, nullable: true }
+              sleep_duration_h: { type: number, nullable: true }
+              resting_hr: { type: number, nullable: true }
+              hrv_ms: { type: number, nullable: true }
+              active_energy_kcal: { type: number, nullable: true }
+              exercise_minutes: { type: number, nullable: true }
+              walking_running_distance_km: { type: number, nullable: true }
+              stand_hours: { type: number, nullable: true }
+              heart_rate_avg_bpm: { type: number, nullable: true }
+              walking_heart_rate_avg_bpm: { type: number, nullable: true }
+              vo2_max_ml_kg_min: { type: number, nullable: true }
+              body_mass_kg: { type: number, nullable: true }
+              bmi: { type: number, nullable: true }
+              body_fat_percentage: { type: number, nullable: true }
+              workout_count: { type: integer, nullable: true }
+              workout_duration_min: { type: number, nullable: true }
+              workout_energy_kcal: { type: number, nullable: true }
+              workout_distance_km: { type: number, nullable: true }
+        personal_baselines:
+          type: array
+          description: 仅由本地日汇总构建的个人聚合 baseline；窗口不包含最新记录日，不表示医学阈值或诊断。
+          items:
+            type: object
+            required: [metric, window, count, mean, data_quality, version]
+            additionalProperties: false
+            properties:
+              metric: { type: string, enum: [steps, sleep_duration_h, workout_count] }
+              window:
+                type: object
+                required: [start_date, end_date]
+                additionalProperties: false
+                properties:
+                  start_date: { type: string, format: date, nullable: true }
+                  end_date: { type: string, format: date, nullable: true }
+              count: { type: integer, minimum: 0 }
+              mean: { type: number, nullable: true }
+              data_quality:
+                type: object
+                required: [missing_days]
+                additionalProperties: false
+                properties:
+                  missing_days: { type: integer, minimum: 0 }
+              version: { type: string }
+        recent_workouts:
+          type: array
+          items:
+            type: object
+            required: [date, type]
+            properties:
+              date: { type: string, format: date }
+              type: { type: string }
+              duration_min: { type: number, nullable: true }
+              distance_km: { type: number, nullable: true }
+              avg_heart_rate: { type: number, nullable: true }
+        insights:
+          type: array
+          items: { type: object, additionalProperties: true }
+    OpenClawEvent:
+      type: object
+      required: [event_id, event_type, affected_dates, changed_metrics, context_url, created_at]
+      properties:
+        event_id: { type: string }
+        event_type: { type: string }
+        affected_dates:
+          type: array
+          items: { type: string, format: date }
+        changed_metrics:
+          type: array
+          items: { type: string }
+        context_url: { type: string }
+        created_at: { type: string, format: date-time }
+    OpenClawToolAudit:
+      type: object
+      required: [request_id, agent_id, tool_name, status]
+      additionalProperties: false
+      properties:
+        request_id: { type: string }
+        agent_id: { type: string, enum: [health-assistant] }
+        tool_name: { type: string }
+        status: { type: string, enum: [requested, success, failed, blocked] }
+        query_scope: { $ref: '#/components/schemas/OpenClawQueryScope' }
+        date_range: { $ref: '#/components/schemas/OpenClawDateRange' }
+        result_type: { type: string }
+        user_visible_action: { type: boolean }
+    InsightEvidence:
+      type: object
+      required: [metric, period, value]
+      additionalProperties: false
+      properties:
+        metric: { type: string }
+        period: { type: string }
+        value: { type: string }
+    TodayBriefReport:
+      type: object
+      required: [request_id, agent_id, report_type, title, observation, evidence, explanation, suggestion, confidence, feedback_hint, data_range, source_context_hash, model_profile, query_scope, used_summary_version, data_quality, context_id]
+      additionalProperties: false
+      properties:
+        request_id: { type: string }
+        agent_id: { type: string, enum: [health-assistant] }
+        report_type: { type: string, enum: [today_brief] }
+        title: { type: string }
+        observation: { type: string }
+        evidence:
+          type: array
+          items: { $ref: '#/components/schemas/InsightEvidence' }
+        explanation: { type: string }
+        suggestion: { type: string }
+        confidence: { type: string, enum: [low, medium, high] }
+        feedback_hint: { type: string }
+        data_range: { $ref: '#/components/schemas/TodayBriefDateRange' }
+        source_context_hash: { type: string }
+        model_profile: { type: string, enum: ['ollama/qwen3.5:9b'] }
+        query_scope: { $ref: '#/components/schemas/TodayBriefQueryScope' }
+        used_summary_version: { type: string }
+        data_quality: { type: object, additionalProperties: true }
+        context_id: { type: string, pattern: '^sha256:[0-9a-f]{64}$' }
+    OpenClawQueryScope:
+      type: object
+      additionalProperties: false
+      properties:
+        scope: { type: string, enum: [summary] }
+        purpose: { type: string, enum: [interactive_context, today_brief] }
+        metric: { type: string, enum: [core_metrics] }
+        granularity: { type: string, enum: [daily] }
+        days: { type: integer, minimum: 1, maximum: 90 }
+    OpenClawDateRange:
+      type: object
+      additionalProperties: false
+      properties:
+        start_date: { type: string, format: date }
+        end_date: { type: string, format: date }
+    TodayBriefQueryScope:
+      type: object
+      required: [scope, purpose, metric, granularity, days]
+      additionalProperties: false
+      properties:
+        scope: { type: string, enum: [summary] }
+        purpose: { type: string, enum: [today_brief] }
+        metric: { type: string, enum: [core_metrics] }
+        granularity: { type: string, enum: [daily] }
+        days: { type: integer, minimum: 1, maximum: 90 }
+    TodayBriefDateRange:
+      type: object
+      required: [start_date, end_date]
+      additionalProperties: false
+      properties:
+        start_date: { type: string, format: date }
+        end_date: { type: string, format: date }
+    Diagnostics:
+      type: object
+      properties:
+        server_status: { type: string }
+        schema_version: { type: string }
+        db_status: { type: string }
+        event_outbox_backlog: { type: integer }
+        last_summary_run_at: { type: string, nullable: true }
+        openclaw_status: { type: string }
