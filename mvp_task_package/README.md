@@ -75,6 +75,10 @@ WP1 Production Security Hardening
 
 每个工作包必须单独明确进入并以自身文档作为验收依据；创建工作包不代表已经开始实现、Private Beta READY、TestFlight 已获授权或 public release 可用。
 
+## Mac mini＋云模型 follow-up 草案
+
+用户已选择继续规划 Mac mini＋云模型方向，并要求先汇报计划、确认后再实施。具体顺序、验收和待决事项见 [MC0–MC5 工作包](post_p6/mac_mini_cloud/README.md)。这些工作包尚未开始，不修改 WP1/WP2 或 P0–P6 的既有验收结论。
+
 ## 当前冻结边界
 
 MVP 只做：
