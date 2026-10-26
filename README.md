@@ -33,6 +33,7 @@ scripts/p6_acceptance.py      P6 privacy/release gate 静态验收
 - P6 验收清单：`docs/p6_acceptance_checklist.md`
 - P6 本地运行与删除：`docs/p6_local_runbook.md`
 - P6 release gate：`docs/p6_release_gate_checklist.md`
+- mac-mini-m1 Docker + 云模型部署方案（尚未实施）：`docs/mac_mini_m1_docker_cloud_model_deployment_plan.md`
 
 ## 本地校验
 
