@@ -1,0 +1,694 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A10000000000000000000001 /* HealthKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A10000000000000000000002 /* HealthKit.framework */; };
+		A10000000000000000000003 /* AppShellTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000004 /* AppShellTests.swift */; };
+		A10000000000000000000005 /* HealthBridgeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000006 /* HealthBridgeUITests.swift */; };
+		A1000000000000000000002F /* HealthBridgeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000030 /* HealthBridgeApp.swift */; };
+		A10000000000000000000031 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000032 /* RootView.swift */; };
+		A10000000000000000000035 /* HealthDataCatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000036 /* HealthDataCatalogTests.swift */; };
+		A10000000000000000000037 /* HealthPayloadMapperTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000038 /* HealthPayloadMapperTests.swift */; };
+		A10000000000000000000039 /* IngestModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000003A /* IngestModels.swift */; };
+		A1000000000000000000003B /* HealthDataCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000003C /* HealthDataCatalog.swift */; };
+		A1000000000000000000003D /* HealthPayloadMapper.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000003E /* HealthPayloadMapper.swift */; };
+		A10000000000000000000041 /* FileOutboxStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000042 /* FileOutboxStoreTests.swift */; };
+		A10000000000000000000043 /* HealthStateStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000044 /* HealthStateStoreTests.swift */; };
+		A10000000000000000000045 /* SyncModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000046 /* SyncModels.swift */; };
+		A10000000000000000000047 /* ProtectedFileStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000048 /* ProtectedFileStore.swift */; };
+		A10000000000000000000049 /* FileOutboxStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000004A /* FileOutboxStore.swift */; };
+		A1000000000000000000004B /* HealthStateStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000004C /* HealthStateStore.swift */; };
+		A1000000000000000000004E /* PairingSecurityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000004F /* PairingSecurityTests.swift */; };
+		A10000000000000000000050 /* PairingStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000051 /* PairingStore.swift */; };
+		A10000000000000000000052 /* KeychainSecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000053 /* KeychainSecretStore.swift */; };
+		A10000000000000000000054 /* LocalServerURLValidator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000055 /* LocalServerURLValidator.swift */; };
+		A10000000000000000000056 /* HMACSigner.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000057 /* HMACSigner.swift */; };
+		A10000000000000000000059 /* HealthServerClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000005A /* HealthServerClient.swift */; };
+		A1000000000000000000005B /* OutboxUploader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000005C /* OutboxUploader.swift */; };
+		A1000000000000000000005D /* MockURLProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000005E /* MockURLProtocol.swift */; };
+		A1000000000000000000005F /* HealthServerClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000060 /* HealthServerClientTests.swift */; };
+		A10000000000000000000061 /* OutboxUploaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000062 /* OutboxUploaderTests.swift */; };
+		A10000000000000000000063 /* HealthAuthorizationManagerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000064 /* HealthAuthorizationManagerTests.swift */; };
+		A10000000000000000000065 /* HealthAuthorizationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000066 /* HealthAuthorizationManager.swift */; };
+		A10000000000000000000067 /* HealthStoreAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000068 /* HealthStoreAdapter.swift */; };
+		A10000000000000000000069 /* HealthKitReaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000006A /* HealthKitReaderTests.swift */; };
+		A1000000000000000000006B /* HealthKitReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000006C /* HealthKitReader.swift */; };
+		A1000000000000000000006D /* SyncCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000006E /* SyncCoordinatorTests.swift */; };
+		A1000000000000000000006F /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000070 /* AppModel.swift */; };
+		A10000000000000000000071 /* NetworkMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000072 /* NetworkMonitor.swift */; };
+		A10000000000000000000073 /* SyncCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000074 /* SyncCoordinator.swift */; };
+		A10000000000000000000075 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000076 /* OnboardingView.swift */; };
+		A10000000000000000000077 /* PairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000078 /* PairingView.swift */; };
+		A10000000000000000000079 /* SyncStatusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007A /* SyncStatusView.swift */; };
+		A1000000000000000000007B /* AppModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007C /* AppModelTests.swift */; };
+		A1000000000000000000007D /* HealthSelectionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007E /* HealthSelectionStore.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		A10000000000000000000007 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A10000000000000000000008 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A10000000000000000000009;
+			remoteInfo = HealthBridge;
+		};
+		A1000000000000000000000A /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A10000000000000000000008 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A10000000000000000000009;
+			remoteInfo = HealthBridge;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		A10000000000000000000002 /* HealthKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = HealthKit.framework; path = System/Library/Frameworks/HealthKit.framework; sourceTree = SDKROOT; };
+		A10000000000000000000004 /* AppShellTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppShellTests.swift; sourceTree = "<group>"; };
+		A10000000000000000000006 /* HealthBridgeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthBridgeUITests.swift; sourceTree = "<group>"; };
+		A1000000000000000000000B /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A1000000000000000000000C /* HealthBridge.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = HealthBridge.entitlements; sourceTree = "<group>"; };
+		A1000000000000000000000D /* HealthBridge.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = HealthBridge.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A1000000000000000000000E /* HealthBridgeTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = HealthBridgeTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A1000000000000000000000F /* HealthBridgeUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = HealthBridgeUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000000000000000000030 /* HealthBridgeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthBridgeApp.swift; sourceTree = "<group>"; };
+		A10000000000000000000032 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
+		A10000000000000000000036 /* HealthDataCatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthDataCatalogTests.swift; sourceTree = "<group>"; };
+		A10000000000000000000038 /* HealthPayloadMapperTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthPayloadMapperTests.swift; sourceTree = "<group>"; };
+		A1000000000000000000003A /* IngestModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IngestModels.swift; sourceTree = "<group>"; };
+		A1000000000000000000003C /* HealthDataCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthDataCatalog.swift; sourceTree = "<group>"; };
+		A1000000000000000000003E /* HealthPayloadMapper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthPayloadMapper.swift; sourceTree = "<group>"; };
+		A10000000000000000000042 /* FileOutboxStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileOutboxStoreTests.swift; sourceTree = "<group>"; };
+		A10000000000000000000044 /* HealthStateStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthStateStoreTests.swift; sourceTree = "<group>"; };
+		A10000000000000000000046 /* SyncModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncModels.swift; sourceTree = "<group>"; };
+		A10000000000000000000048 /* ProtectedFileStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProtectedFileStore.swift; sourceTree = "<group>"; };
+		A1000000000000000000004A /* FileOutboxStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileOutboxStore.swift; sourceTree = "<group>"; };
+		A1000000000000000000004C /* HealthStateStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthStateStore.swift; sourceTree = "<group>"; };
+		A1000000000000000000004F /* PairingSecurityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingSecurityTests.swift; sourceTree = "<group>"; };
+		A10000000000000000000051 /* PairingStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingStore.swift; sourceTree = "<group>"; };
+		A10000000000000000000053 /* KeychainSecretStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainSecretStore.swift; sourceTree = "<group>"; };
+		A10000000000000000000055 /* LocalServerURLValidator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalServerURLValidator.swift; sourceTree = "<group>"; };
+		A10000000000000000000057 /* HMACSigner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HMACSigner.swift; sourceTree = "<group>"; };
+		A1000000000000000000005A /* HealthServerClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthServerClient.swift; sourceTree = "<group>"; };
+		A1000000000000000000005C /* OutboxUploader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutboxUploader.swift; sourceTree = "<group>"; };
+		A1000000000000000000005E /* MockURLProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MockURLProtocol.swift; sourceTree = "<group>"; };
+		A10000000000000000000060 /* HealthServerClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthServerClientTests.swift; sourceTree = "<group>"; };
+		A10000000000000000000062 /* OutboxUploaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutboxUploaderTests.swift; sourceTree = "<group>"; };
+		A10000000000000000000064 /* HealthAuthorizationManagerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthAuthorizationManagerTests.swift; sourceTree = "<group>"; };
+		A10000000000000000000066 /* HealthAuthorizationManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthAuthorizationManager.swift; sourceTree = "<group>"; };
+		A10000000000000000000068 /* HealthStoreAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthStoreAdapter.swift; sourceTree = "<group>"; };
+		A1000000000000000000006A /* HealthKitReaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthKitReaderTests.swift; sourceTree = "<group>"; };
+		A1000000000000000000006C /* HealthKitReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthKitReader.swift; sourceTree = "<group>"; };
+		A1000000000000000000006E /* SyncCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncCoordinatorTests.swift; sourceTree = "<group>"; };
+		A10000000000000000000070 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
+		A10000000000000000000072 /* NetworkMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkMonitor.swift; sourceTree = "<group>"; };
+		A10000000000000000000074 /* SyncCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncCoordinator.swift; sourceTree = "<group>"; };
+		A10000000000000000000076 /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
+		A10000000000000000000078 /* PairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingView.swift; sourceTree = "<group>"; };
+		A1000000000000000000007A /* SyncStatusView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncStatusView.swift; sourceTree = "<group>"; };
+		A1000000000000000000007C /* AppModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModelTests.swift; sourceTree = "<group>"; };
+		A1000000000000000000007E /* HealthSelectionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthSelectionStore.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A10000000000000000000010 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000000000000000000001 /* HealthKit.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A10000000000000000000011 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A10000000000000000000012 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A10000000000000000000013 = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000014 /* HealthBridge */,
+				A10000000000000000000015 /* HealthBridgeTests */,
+				A10000000000000000000016 /* HealthBridgeUITests */,
+				A10000000000000000000017 /* Frameworks */,
+				A10000000000000000000018 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A10000000000000000000014 /* HealthBridge */ = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000033 /* App */,
+				A1000000000000000000003F /* Domain */,
+				A1000000000000000000004D /* Persistence */,
+				A10000000000000000000040 /* HealthKit */,
+				A10000000000000000000058 /* Sync */,
+				A10000000000000000000034 /* UI */,
+				A1000000000000000000000B /* Info.plist */,
+				A1000000000000000000000C /* HealthBridge.entitlements */,
+			);
+			path = HealthBridge;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000033 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000030 /* HealthBridgeApp.swift */,
+				A10000000000000000000070 /* AppModel.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000034 /* UI */ = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000032 /* RootView.swift */,
+				A10000000000000000000076 /* OnboardingView.swift */,
+				A10000000000000000000078 /* PairingView.swift */,
+				A1000000000000000000007A /* SyncStatusView.swift */,
+			);
+			path = UI;
+			sourceTree = "<group>";
+		};
+		A1000000000000000000003F /* Domain */ = {
+			isa = PBXGroup;
+			children = (
+				A1000000000000000000003A /* IngestModels.swift */,
+				A10000000000000000000046 /* SyncModels.swift */,
+			);
+			path = Domain;
+			sourceTree = "<group>";
+		};
+		A1000000000000000000004D /* Persistence */ = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000048 /* ProtectedFileStore.swift */,
+				A1000000000000000000004A /* FileOutboxStore.swift */,
+				A1000000000000000000004C /* HealthStateStore.swift */,
+				A10000000000000000000051 /* PairingStore.swift */,
+				A10000000000000000000053 /* KeychainSecretStore.swift */,
+				A1000000000000000000007E /* HealthSelectionStore.swift */,
+			);
+			path = Persistence;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000040 /* HealthKit */ = {
+			isa = PBXGroup;
+			children = (
+				A1000000000000000000003C /* HealthDataCatalog.swift */,
+				A1000000000000000000003E /* HealthPayloadMapper.swift */,
+				A10000000000000000000066 /* HealthAuthorizationManager.swift */,
+				A10000000000000000000068 /* HealthStoreAdapter.swift */,
+				A1000000000000000000006C /* HealthKitReader.swift */,
+			);
+			path = HealthKit;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000058 /* Sync */ = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000055 /* LocalServerURLValidator.swift */,
+				A10000000000000000000057 /* HMACSigner.swift */,
+				A1000000000000000000005A /* HealthServerClient.swift */,
+				A1000000000000000000005C /* OutboxUploader.swift */,
+				A10000000000000000000072 /* NetworkMonitor.swift */,
+				A10000000000000000000074 /* SyncCoordinator.swift */,
+			);
+			path = Sync;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000015 /* HealthBridgeTests */ = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000064 /* HealthAuthorizationManagerTests.swift */,
+				A1000000000000000000006A /* HealthKitReaderTests.swift */,
+				A1000000000000000000005E /* MockURLProtocol.swift */,
+				A10000000000000000000060 /* HealthServerClientTests.swift */,
+				A10000000000000000000062 /* OutboxUploaderTests.swift */,
+				A10000000000000000000004 /* AppShellTests.swift */,
+				A10000000000000000000036 /* HealthDataCatalogTests.swift */,
+				A10000000000000000000038 /* HealthPayloadMapperTests.swift */,
+				A10000000000000000000042 /* FileOutboxStoreTests.swift */,
+				A10000000000000000000044 /* HealthStateStoreTests.swift */,
+				A1000000000000000000004F /* PairingSecurityTests.swift */,
+				A1000000000000000000006E /* SyncCoordinatorTests.swift */,
+				A1000000000000000000007C /* AppModelTests.swift */,
+			);
+			path = HealthBridgeTests;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000016 /* HealthBridgeUITests */ = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000006 /* HealthBridgeUITests.swift */,
+			);
+			path = HealthBridgeUITests;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000017 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000002 /* HealthKit.framework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000018 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A1000000000000000000000D /* HealthBridge.app */,
+				A1000000000000000000000E /* HealthBridgeTests.xctest */,
+				A1000000000000000000000F /* HealthBridgeUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A10000000000000000000009 /* HealthBridge */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A10000000000000000000019 /* Build configuration list for PBXNativeTarget "HealthBridge" */;
+			buildPhases = (
+				A1000000000000000000001A /* Sources */,
+				A10000000000000000000010 /* Frameworks */,
+				A1000000000000000000001B /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = HealthBridge;
+			productName = HealthBridge;
+			productReference = A1000000000000000000000D /* HealthBridge.app */;
+			productType = "com.apple.product-type.application";
+		};
+		A1000000000000000000001C /* HealthBridgeTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A1000000000000000000001D /* Build configuration list for PBXNativeTarget "HealthBridgeTests" */;
+			buildPhases = (
+				A1000000000000000000001E /* Sources */,
+				A10000000000000000000011 /* Frameworks */,
+				A1000000000000000000001F /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A10000000000000000000020 /* PBXTargetDependency */,
+			);
+			name = HealthBridgeTests;
+			productName = HealthBridgeTests;
+			productReference = A1000000000000000000000E /* HealthBridgeTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		A10000000000000000000021 /* HealthBridgeUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A10000000000000000000022 /* Build configuration list for PBXNativeTarget "HealthBridgeUITests" */;
+			buildPhases = (
+				A10000000000000000000023 /* Sources */,
+				A10000000000000000000012 /* Frameworks */,
+				A10000000000000000000024 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A10000000000000000000025 /* PBXTargetDependency */,
+			);
+			name = HealthBridgeUITests;
+			productName = HealthBridgeUITests;
+			productReference = A1000000000000000000000F /* HealthBridgeUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A10000000000000000000008 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2660;
+				LastUpgradeCheck = 2660;
+				TargetAttributes = {
+					A10000000000000000000009 = {
+						CreatedOnToolsVersion = 26.6;
+						SystemCapabilities = {
+							com.apple.HealthKit = {
+								enabled = 1;
+							};
+						};
+					};
+					A1000000000000000000001C = {
+						CreatedOnToolsVersion = 26.6;
+						TestTargetID = A10000000000000000000009;
+					};
+					A10000000000000000000021 = {
+						CreatedOnToolsVersion = 26.6;
+						TestTargetID = A10000000000000000000009;
+					};
+				};
+			};
+			buildConfigurationList = A10000000000000000000026 /* Build configuration list for PBXProject "HealthBridge" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = A10000000000000000000013;
+			productRefGroup = A10000000000000000000018 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A10000000000000000000009 /* HealthBridge */,
+				A1000000000000000000001C /* HealthBridgeTests */,
+				A10000000000000000000021 /* HealthBridgeUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A1000000000000000000001B /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A1000000000000000000001F /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A10000000000000000000024 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A1000000000000000000001A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A1000000000000000000002F /* HealthBridgeApp.swift in Sources */,
+				A10000000000000000000031 /* RootView.swift in Sources */,
+				A10000000000000000000039 /* IngestModels.swift in Sources */,
+				A1000000000000000000003B /* HealthDataCatalog.swift in Sources */,
+				A1000000000000000000003D /* HealthPayloadMapper.swift in Sources */,
+				A10000000000000000000065 /* HealthAuthorizationManager.swift in Sources */,
+				A10000000000000000000067 /* HealthStoreAdapter.swift in Sources */,
+				A1000000000000000000006B /* HealthKitReader.swift in Sources */,
+				A10000000000000000000045 /* SyncModels.swift in Sources */,
+				A10000000000000000000047 /* ProtectedFileStore.swift in Sources */,
+				A10000000000000000000049 /* FileOutboxStore.swift in Sources */,
+				A1000000000000000000004B /* HealthStateStore.swift in Sources */,
+				A10000000000000000000050 /* PairingStore.swift in Sources */,
+				A10000000000000000000052 /* KeychainSecretStore.swift in Sources */,
+				A10000000000000000000054 /* LocalServerURLValidator.swift in Sources */,
+				A10000000000000000000056 /* HMACSigner.swift in Sources */,
+				A10000000000000000000059 /* HealthServerClient.swift in Sources */,
+				A1000000000000000000005B /* OutboxUploader.swift in Sources */,
+				A1000000000000000000006F /* AppModel.swift in Sources */,
+				A10000000000000000000071 /* NetworkMonitor.swift in Sources */,
+				A10000000000000000000073 /* SyncCoordinator.swift in Sources */,
+				A10000000000000000000075 /* OnboardingView.swift in Sources */,
+				A10000000000000000000077 /* PairingView.swift in Sources */,
+				A10000000000000000000079 /* SyncStatusView.swift in Sources */,
+				A1000000000000000000007D /* HealthSelectionStore.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A1000000000000000000001E /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000000000000000000063 /* HealthAuthorizationManagerTests.swift in Sources */,
+				A10000000000000000000069 /* HealthKitReaderTests.swift in Sources */,
+				A10000000000000000000003 /* AppShellTests.swift in Sources */,
+				A10000000000000000000035 /* HealthDataCatalogTests.swift in Sources */,
+				A10000000000000000000037 /* HealthPayloadMapperTests.swift in Sources */,
+				A10000000000000000000041 /* FileOutboxStoreTests.swift in Sources */,
+				A10000000000000000000043 /* HealthStateStoreTests.swift in Sources */,
+				A1000000000000000000004E /* PairingSecurityTests.swift in Sources */,
+				A1000000000000000000005D /* MockURLProtocol.swift in Sources */,
+				A1000000000000000000005F /* HealthServerClientTests.swift in Sources */,
+				A10000000000000000000061 /* OutboxUploaderTests.swift in Sources */,
+				A1000000000000000000006D /* SyncCoordinatorTests.swift in Sources */,
+				A1000000000000000000007B /* AppModelTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A10000000000000000000023 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000000000000000000005 /* HealthBridgeUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		A10000000000000000000020 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A10000000000000000000009 /* HealthBridge */;
+			targetProxy = A10000000000000000000007 /* PBXContainerItemProxy */;
+		};
+		A10000000000000000000025 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A10000000000000000000009 /* HealthBridge */;
+			targetProxy = A1000000000000000000000A /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		A10000000000000000000027 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		A10000000000000000000028 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		A10000000000000000000029 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CODE_SIGN_ENTITLEMENTS = HealthBridge/HealthBridge.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = HealthBridge/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = local.openhealthagent.HealthBridge;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A1000000000000000000002A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CODE_SIGN_ENTITLEMENTS = HealthBridge/HealthBridge.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = HealthBridge/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = local.openhealthagent.HealthBridge;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		A1000000000000000000002B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = local.openhealthagent.HealthBridgeTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/HealthBridge.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/HealthBridge";
+		};
+			name = Debug;
+		};
+		A1000000000000000000002C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = local.openhealthagent.HealthBridgeTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/HealthBridge.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/HealthBridge";
+			};
+			name = Release;
+		};
+		A1000000000000000000002D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = local.openhealthagent.HealthBridgeUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = HealthBridge;
+		};
+			name = Debug;
+		};
+		A1000000000000000000002E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = local.openhealthagent.HealthBridgeUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = HealthBridge;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A10000000000000000000019 /* Build configuration list for PBXNativeTarget "HealthBridge" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A10000000000000000000029 /* Debug */,
+				A1000000000000000000002A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A1000000000000000000001D /* Build configuration list for PBXNativeTarget "HealthBridgeTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A1000000000000000000002B /* Debug */,
+				A1000000000000000000002C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A10000000000000000000022 /* Build configuration list for PBXNativeTarget "HealthBridgeUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A1000000000000000000002D /* Debug */,
+				A1000000000000000000002E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A10000000000000000000026 /* Build configuration list for PBXProject "HealthBridge" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A10000000000000000000027 /* Debug */,
+				A10000000000000000000028 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = A10000000000000000000008 /* Project object */;
+}

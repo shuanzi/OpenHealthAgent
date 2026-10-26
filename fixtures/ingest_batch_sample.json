@@ -1,0 +1,56 @@
+{
+  "device_id": "iphone-15-pro-main",
+  "batch_id": "batch_20260622_001",
+  "sent_at": "2026-06-22T08:10:00+08:00",
+  "source": "healthkit",
+  "samples": [
+    {
+      "external_uuid": "sample_steps_001",
+      "metric_type": "steps",
+      "original_type": "HKQuantityTypeIdentifierStepCount",
+      "operation": "upsert",
+      "value": 1234,
+      "unit": "count",
+      "start_time": "2026-06-22T07:00:00+08:00",
+      "end_time": "2026-06-22T08:00:00+08:00",
+      "source_name": "Apple Watch",
+      "source_device": "Apple Watch"
+    },
+    {
+      "external_uuid": "sample_rhr_001",
+      "metric_type": "resting_heart_rate_bpm",
+      "original_type": "HKQuantityTypeIdentifierRestingHeartRate",
+      "operation": "upsert",
+      "value": 58,
+      "unit": "count/min",
+      "start_time": "2026-06-22T06:00:00+08:00",
+      "end_time": "2026-06-22T06:05:00+08:00",
+      "source_name": "Apple Watch",
+      "source_device": "Apple Watch"
+    }
+  ],
+  "workouts": [
+    {
+      "external_uuid": "workout_run_001",
+      "workout_type": "running",
+      "operation": "upsert",
+      "start_time": "2026-06-22T18:00:00+08:00",
+      "end_time": "2026-06-22T18:42:00+08:00",
+      "duration_sec": 2520,
+      "total_energy_kcal": 420,
+      "distance_m": 6200,
+      "avg_heart_rate": 148,
+      "max_heart_rate": 172
+    }
+  ],
+  "sleep_segments": [
+    {
+      "external_uuid": "sleep_001",
+      "stage": "asleep",
+      "operation": "upsert",
+      "start_time": "2026-06-21T23:40:00+08:00",
+      "end_time": "2026-06-22T06:50:00+08:00",
+      "source_name": "Apple Watch"
+    }
+  ]
+}

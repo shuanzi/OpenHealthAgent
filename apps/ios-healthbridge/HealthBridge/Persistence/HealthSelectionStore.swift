@@ -1,0 +1,48 @@
+import Foundation
+
+enum HealthSelectionStoreError: Error, Equatable {
+    case emptySelection
+}
+
+final class HealthSelectionStore: @unchecked Sendable {
+    private enum Key {
+        static let selectedGroups = "health.selectedGroups"
+        static let requestedGroups = "health.requestedGroups"
+    }
+
+    private let userDefaults: UserDefaults
+
+    init(userDefaults: UserDefaults = .standard) {
+        self.userDefaults = userDefaults
+    }
+
+    func selectedGroups() -> Set<HealthDataGroup> {
+        guard let rawValues = userDefaults.stringArray(forKey: Key.selectedGroups) else {
+            return Set(HealthDataGroup.allCases)
+        }
+        return Set(rawValues.compactMap(HealthDataGroup.init(rawValue:)))
+    }
+
+    func saveSelectedGroups(_ groups: Set<HealthDataGroup>) throws {
+        guard !groups.isEmpty else {
+            throw HealthSelectionStoreError.emptySelection
+        }
+        userDefaults.set(groups.map(\.rawValue).sorted(), forKey: Key.selectedGroups)
+    }
+
+    func markAuthorizationRequested(_ groups: Set<HealthDataGroup>) {
+        let requested = Set(
+            userDefaults.stringArray(forKey: Key.requestedGroups) ?? []
+        ).union(groups.map(\.rawValue))
+        userDefaults.set(requested.sorted(), forKey: Key.requestedGroups)
+    }
+
+    func authorizationStates() -> [HealthDataGroup: AuthorizationGroupState] {
+        let requested = Set(userDefaults.stringArray(forKey: Key.requestedGroups) ?? [])
+        return Dictionary(
+            uniqueKeysWithValues: HealthDataGroup.allCases.map { group in
+                (group, requested.contains(group.rawValue) ? .requested : .notRequested)
+            }
+        )
+    }
+}
