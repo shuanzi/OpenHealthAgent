@@ -1,5 +1,7 @@
 # P6 验收清单
 
+> 阶段历史记录：正文中的“当前/本轮”和结果属于该阶段当时范围。当前汇总见 [阶段历史索引](../mvp_task_package/checklists/PHASE_ACCEPTANCE.md)及 [STATUS](STATUS.md)；本次文档整理不改写历史测试结果。
+
 唯一验收依据：`mvp_task_package/phases/P6_e2e_hardening_and_release_gate.md`。
 
 | P6 验收条件 | 状态 | 证据 |

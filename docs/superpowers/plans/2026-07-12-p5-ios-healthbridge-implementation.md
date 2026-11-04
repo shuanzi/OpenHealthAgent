@@ -1,5 +1,7 @@
 # P5 iOS HealthBridge App Implementation Plan
 
+> P5 阶段历史设计/计划，保留当时范围；恢复任务先读 [STATUS](../../STATUS.md)，历史结果见 [P5 验收](../../p5_acceptance_checklist.md)。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build the iOS 17 HealthBridge App that requests grouped read-only HealthKit access, incrementally reads the MVP metrics, persists a protected local Outbox, signs and uploads stable batches to the local health-server, and explains sync state.

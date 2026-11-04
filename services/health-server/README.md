@@ -1,5 +1,11 @@
 # health-server
 
+当前源码包含 P1–P4 的存储、HMAC ingest、Outbox、聚合/context 和受控 report/ack/audit；P6 增加本地运行与诊断验收。模块入口见 [架构地图](../../ARCHITECTURE.md)，运行见 [本地 runbook](../../docs/p6_local_runbook.md)，状态见 [STATUS](../../docs/STATUS.md)。生产 SQLCipher driver 尚未接通，显式 dev/test 明文不能用于生产。
+
+## 历史阶段沿革
+
+以下 P0–P2 的能力与“不实现”均指各阶段当时范围，不代表后续能力缺失。
+
 P0 仅创建本地 health-server 的目录入口；P0 不包含业务实现。
 
 P1 添加本地 health-server core store skeleton：

@@ -1,5 +1,7 @@
 # CODEX_MASTER_PROMPT.md
 
+> P0–P6 原始执行模板，正文按本地 MVP 基线理解。恢复开发先读 [STATUS](../../docs/STATUS.md)和根 [AGENTS](../../AGENTS.md)，post-P6 使用相应工作包，不机械复制本模板覆盖新任务范围。
+
 你是 Codex，负责实现“Apple Health 数据采集层 + 本地健康仓库 + OpenClaw 智能层”的第一个 MVP。
 
 ## 最高优先级输入

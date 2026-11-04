@@ -4,3 +4,7 @@
 var/
 inbox/
 reports/
+
+# 本地 Python 验收生成物
+__pycache__/
+.pytest_cache/

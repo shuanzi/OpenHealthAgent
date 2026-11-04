@@ -1,3 +1,4 @@
+# P0–P6 静态任务定义；不是执行状态。当前状态见 docs/STATUS.md。
 version: 0.1
 project: health-assistant-mvp
 source_decision_version: v0.7_confirmed

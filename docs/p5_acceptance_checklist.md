@@ -1,5 +1,7 @@
 # P5 iOS HealthBridge 验收清单
 
+> 阶段历史记录：正文中的“当前/本轮”和结果属于该阶段当时范围。当前汇总见 [阶段历史索引](../mvp_task_package/checklists/PHASE_ACCEPTANCE.md)及 [STATUS](STATUS.md)；本次文档整理不改写历史测试结果。
+
 验收依据仅为 `mvp_task_package/phases/P5_ios_healthbridge_app.md`。自动化证据于 2026-07-13 重新验证；真实设备人工门槛使用脱敏记录单独验证，不由模拟器或 mock server 代替。
 
 ## 阶段产物

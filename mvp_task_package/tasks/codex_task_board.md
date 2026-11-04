@@ -1,5 +1,7 @@
 # Codex Task Board
 
+> 静态 MVP 任务目录，保留原任务 ID 与输出定义；执行状态统一见 [STATUS](../../docs/STATUS.md)，历史结果见 [阶段索引](../checklists/PHASE_ACCEPTANCE.md)。
+
 | ID | 阶段 | 任务 | 验收输出 |
 |---|---|---|---|
 | MVP-000 | P0 | 创建 monorepo 与契约入口 | 目录、README、测试命令 |

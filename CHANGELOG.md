@@ -1,5 +1,7 @@
 # Changelog
 
+> 本文件保留可追溯的变更沿革，尚不是完整发布日志；遗漏阶段不代表未实现。当前状态见 [STATUS](docs/STATUS.md)，历史结果见 [阶段索引](mvp_task_package/checklists/PHASE_ACCEPTANCE.md)。本次 D0–D2 变更见 [验收报告](docs/evidence/d0_d2_acceptance.md)。
+
 ## Unreleased
 
 - 建立 P0 monorepo 骨架：`apps/ios-healthbridge/`、`services/health-server/`、`packages/openclaw-health/`、`contracts/`、`fixtures/`、`docs/`。

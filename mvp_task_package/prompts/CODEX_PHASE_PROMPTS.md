@@ -1,5 +1,7 @@
 # CODEX_PHASE_PROMPTS.md
 
+> P0–P6 原始执行模板，正文按本地 MVP 基线理解。恢复开发先读 [STATUS](../../docs/STATUS.md)和根 [AGENTS](../../AGENTS.md)，post-P6 使用相应工作包，不机械复制本模板覆盖新任务范围。
+
 ## P0 prompt
 
 读取 `CODEX_MASTER_PROMPT.md` 和 `phases/P0_repository_and_contract_bootstrap.md`。只完成 P0。创建仓库结构、契约文件入口、基础测试命令和范围保护文档。不要实现业务逻辑。

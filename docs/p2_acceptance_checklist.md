@@ -1,5 +1,7 @@
 # P2 acceptance checklist
 
+> 阶段历史记录：正文中的“当前/本轮”和结果属于该阶段当时范围。当前汇总见 [阶段历史索引](../mvp_task_package/checklists/PHASE_ACCEPTANCE.md)及 [STATUS](STATUS.md)；本次文档整理不改写历史测试结果。
+
 - `POST /api/v1/mobile/ingest-batch` requires valid device HMAC and returns `202` with accepted semantics.
 - `GET /api/v1/mobile/sync-status` requires valid device HMAC and reports last batch, last success, pending outbox count, and server status.
 - Fixture replay for `fixtures/ingest_batch_sample.json` persists samples, workouts, and sleep segments.

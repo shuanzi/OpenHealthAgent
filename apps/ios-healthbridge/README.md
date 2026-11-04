@@ -1,5 +1,7 @@
 # iOS HealthBridge
 
+> 本文描述当前本地 iOS 能力与操作；Railway 目标不会自动改变 App 地址策略或真机验收。当前进度和发布限制见 [STATUS](../../docs/STATUS.md)。
+
 HealthBridge 是 iOS 17.0+ 的本地优先采集器。它按组请求四类核心 HealthKit 读取权限，将增量数据写入本机受保护 Outbox，并使用 HMAC 发送到用户明确配置的本地 `health-server`。
 
 它不是医疗诊断产品，不写入 HealthKit，不请求暂缓敏感数据，不连接云端或第三方服务，也不上传 telemetry。

@@ -1,5 +1,7 @@
 # P6 Release Gate Checklist
 
+> 适用范围：原本地 MVP。历史报告与限制保留，不作为 Railway 部署或云端发布验收。当前停点见 [STATUS](STATUS.md)，托管差异见 [决策补充](decisions/0001-railway-post-p6-scope.md)。
+
 ## Internal Alpha build notes
 
 当前代码具备隔离 dev/plaintext 技术预览入口、模拟 iOS 到实际 server/worker 的 E2E、只读本地诊断和删除 runbook。只能在受控开发机、未提交 secret 和受信任网络中验证。
