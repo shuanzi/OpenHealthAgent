@@ -1,5 +1,7 @@
 # P6 本地运行与数据删除手册
 
+> 适用范围：原本地 MVP。历史报告与限制保留，不作为 Railway 部署或云端发布验收。当前停点见 [STATUS](STATUS.md)，托管差异见 [决策补充](decisions/0001-railway-post-p6-scope.md)。
+
 本手册仅用于 **Internal Alpha dev/plaintext 技术预览**。它不是 Private Beta、production ready 或公开发布说明。
 
 ## 安装与启动

@@ -1,8 +1,10 @@
 # OpenHealthAgent
 
-本仓库承载健康助手第一个 MVP 的工程实现。当前已完成 P0–P5 与 P6 自动化验收闭环：iOS HealthBridge、health-server、OpenClaw worker、E2E failure paths、本地只读诊断和 release gate 材料。Private Beta 因 SQLCipher 与本轮真机复核等阻断项仍为 **NOT READY**，public release 也为 **NOT READY**。
+本仓库实现 Apple Health 只读采集、本地健康仓库和受控健康报告，属于 wellness / self-management MVP，不做医疗诊断。
 
-版本来源：v0.7 confirmed 产品决策。当前阶段验收依据为 `mvp_task_package/phases/P6_e2e_hardening_and_release_gate.md`。
+恢复开发先看 [当前状态与停点](docs/STATUS.md)，再按 [文档导航](docs/README.md) 阅读 [架构地图](ARCHITECTURE.md)、适用合同和工作包。P0–P6 的历史验收与发布限制见 [阶段索引](mvp_task_package/checklists/PHASE_ACCEPTANCE.md)及 [P6 release gate](docs/p6_release_gate_checklist.md)。
+
+Railway 完全替代 Mac mini 的方向已认可，首轮限定合成数据、零模型调用；具体适用范围见 [决策补充](docs/decisions/0001-railway-post-p6-scope.md)。用户当前要求先完成 D0–D2 文档整理并汇报，等待确认后才能开始 Railway 实施，D3 暂缓。
 
 ## 仓库入口
 
@@ -12,7 +14,7 @@ services/health-server/       P1–P4 本地 health-server 与 OpenClaw API
 packages/openclaw-health/     P4 native OpenClaw plugin、agent、skill 与 worker
 contracts/                    MVP 契约入口
 fixtures/                     MVP 验收 fixture 入口
-docs/                         决策链接、范围护栏和 P0–P4 验收清单
+docs/                         文档地图、当前状态、设计与 P0–P6 验收证据
 scripts/p0_acceptance.py      P0 仓库与契约 smoke
 scripts/p1_acceptance.py      P1 core store 验收
 scripts/p2_acceptance.py      P2 ingest/outbox 验收
@@ -33,21 +35,25 @@ scripts/p6_acceptance.py      P6 privacy/release gate 静态验收
 - P6 验收清单：`docs/p6_acceptance_checklist.md`
 - P6 本地运行与删除：`docs/p6_local_runbook.md`
 - P6 release gate：`docs/p6_release_gate_checklist.md`
-- mac-mini-m1 Docker + 云模型部署方案（尚未实施）：`docs/mac_mini_m1_docker_cloud_model_deployment_plan.md`
+- Railway 全云部署方案（已认可，未实施）：[部署设计](docs/railway_deployment_plan.md)
+- Railway 详细技术文档：[技术设计与架构](docs/railway_technical_design.md)、[实现方案与验收矩阵](docs/railway_implementation_plan.md)
+- Railway 工作包与首轮确认事项：[RW0–RW6](mvp_task_package/post_p6/railway/README.md)
+- Mac mini 历史路线：[部署设计](docs/mac_mini_m1_docker_cloud_model_deployment_plan.md)、[MC0–MC5](mvp_task_package/post_p6/mac_mini_cloud/README.md)
 
 ## 本地校验
 
 ```bash
 python3 -m pip install -r requirements-dev.txt
+make docs-check
 make test
 make p6-check
 ```
 
-`make test` 会验证根目录与 task package 的 OpenAPI/SQL schema mirrors，执行 P0–P6 acceptance、完整 health-server pytest、OpenClaw package tests/syntax/package dry-run、iOS tests，并在隔离临时 HOME 中用固定版本 OpenClaw 执行 plugin `install --link` 与 `inspect --runtime`。`make p6-check` 单独运行 P6 E2E、诊断、安全回归、隐私和 release gate 检查。
+`make test` 会先运行文档检查，验证根目录与 task package 的全部合同/fixture mirrors，执行 P0–P6 acceptance、完整 health-server pytest、OpenClaw package tests/syntax/package dry-run、iOS tests，并在隔离临时 HOME 中用固定版本 OpenClaw 执行 plugin `install --link` 与 `inspect --runtime`。`make p6-check` 单独运行 P6 E2E、诊断、安全回归、隐私和 release gate 检查。
 
 P4 组合验收包含两条互补证据：
 
-- `npm --prefix packages/openclaw-health run test:openclaw-runtime` 使用 OpenClaw `2026.6.11` 验证 native entry 实际加载、四个 optional tools，以及 typed `before_tool_call`、`reply_payload_sending`、`session_end` 三个 hooks。最终输出无已验证 artifact、output audit 被拒绝/失败/超时均 cancel；成功 artifact 只 one-shot 发布一次。
+- `npm --prefix packages/openclaw-health run test:openclaw-runtime` 使用 OpenClaw `2026.6.11` 验证 native entry 实际加载、四个 optional tools，以及 typed `before_agent_start`、`before_tool_call`、`reply_payload_sending`、`session_end` 四个 hooks。最终输出无已验证 artifact、output audit 被拒绝/失败/超时均 cancel；成功 artifact 只 one-shot 发布一次。
 - `python3 scripts/p4_acceptance.py` 使用可执行 mock plugin host 调用真实 tool factories/hook，再把 package 产出的 report、ack 和 audit payload 送入 FastAPI TestClient，验证 package-to-server 字段合同和故障语义；该脚本不会把 mock host 误称为 live Gateway。
 
 OpenClaw 隔离 profile 安装、专用 agent 配置、本地模型及 workspace prompt 步骤见 `packages/openclaw-health/README.md`。runtime 验证通过不代表用户机器上的 agent 配置、本地模型和 workspace 已安装；部署后仍应执行文档中的 profile-scoped `config validate`、runtime inspect 与 plugin inventory 检查。

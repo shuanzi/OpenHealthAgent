@@ -1,0 +1,852 @@
+{
+  "baseline_commit": "9fef15d11d3be1885d326f0703d6251596c83660",
+  "worktree": "codex/generic-health-integration-design",
+  "scope": "D0-D2；相对本轮开始前工作区，非相对 main；排除报告自身和本 manifest",
+  "files": [
+    {
+      "path": ".gitignore",
+      "before_sha256": "fd673300d009e005c389ef4e52d1e0a7fa902999da70687871f10b4d477bff47",
+      "sha256": "cdaaab8916153570da69de86fda3b710a58592e5346bf9141e8c47806f5ba452"
+    },
+    {
+      "path": "AGENTS.md",
+      "before_sha256": "c05fbfb544493d2f3d094022fbd0aaad44aafad04f7a62849f1816a48658a24e",
+      "sha256": "a5a15c80418dcfcf399d938f001016a68712d2b21447c0437dc4b44d64543858"
+    },
+    {
+      "path": "ARCHITECTURE.md",
+      "before_sha256": null,
+      "sha256": "3f688c87c4b9cb37608f7ef94c4ee8b1e45e95093f03da4555df47030f44c259"
+    },
+    {
+      "path": "ASSUMPTIONS.md",
+      "before_sha256": "50b02e906e41a33fcc80eafdbe397891a73cbfeded4e6fc7e91924dc236e7e8d",
+      "sha256": "c107207f2cc014e8495558503bec97321d48092bdd235cc1c61d58e28e8b8bb5"
+    },
+    {
+      "path": "CHANGELOG.md",
+      "before_sha256": "2b1d7cb79eb80b235734cc86631f0171716896c9b2dee9ad11e40a6f53d5f960",
+      "sha256": "01a17359056b533bcb374d11e26a1e72ff05b60a57268bee598fb00295de4c0b"
+    },
+    {
+      "path": "DELIVERY_SUMMARY.md",
+      "before_sha256": "d233dbe42e4dde9714e57148601f6e167b2e9591b6550f0174091f44b022f7c2",
+      "sha256": "00658af662ab6d0395a2f3f015af8680d012f72007c1e5d900b73dac6e49daa9"
+    },
+    {
+      "path": "Makefile",
+      "before_sha256": "ce3ee99581562816633b788fd4ac5a7f173688f821c13e89445bdf855955cde4",
+      "sha256": "8830ffa6459eb5b228b3e2a4d496cc3dcc864fab67a2c625474bd186fa55d70b"
+    },
+    {
+      "path": "README.md",
+      "before_sha256": "e667b37b26d49b87262f50e72e60b44636b7183cf538c8075635ba48f9e33006",
+      "sha256": "c686a909e921ac6c6c6e9b0d311bee290f3782bb4881042799cd18dfc5a1f5bf"
+    },
+    {
+      "path": "apps/ios-healthbridge/README.md",
+      "before_sha256": "a2bfd5df7cda973dd8aec8d4e537fe64f7f718bd2d5c2b74522cca35a382d73f",
+      "sha256": "8d89225234d6830d65f103c1dbdfd573baa4943ddf614621f3a2082cfd2831d2"
+    },
+    {
+      "path": "docs/README.md",
+      "before_sha256": null,
+      "sha256": "1a4f17affab9707f305e53f3f742ba0ac0121a0d858c2df1c72a44334a60717b"
+    },
+    {
+      "path": "docs/STATUS.md",
+      "before_sha256": null,
+      "sha256": "cce386f326518b1fbed5131181a7d5b307d2af44c377fa2ddb453c19129a3d0e"
+    },
+    {
+      "path": "docs/catalog.yaml",
+      "before_sha256": null,
+      "sha256": "a28bd9cd509b68a77887a558b6da24befa2aeb483ce714960f8a8d2bb1a83dbc"
+    },
+    {
+      "path": "docs/decision_links.md",
+      "before_sha256": "a4cbda97ee533791ff8f508630318d6bddcb2de69a9ae5908d965b2bc4a952bc",
+      "sha256": "ac09ea1b639f209c82b925c91bea141de60d17f6a7ee06fb9090988bb0d6080c"
+    },
+    {
+      "path": "docs/decisions/0001-railway-post-p6-scope.md",
+      "before_sha256": null,
+      "sha256": "799f7af0efb3b83c50f2e983516f8531b67edbd62b589cfcef34f3b2d4868bee"
+    },
+    {
+      "path": "docs/documentation_maintenance_plan.md",
+      "before_sha256": "ecc1ca28de64edb4ee084baae685b1ab1716c78ed6434d377bfd7db5ef8e3130",
+      "sha256": "04676cdf7cc13b641a24088571bd24d5bf4d4814924d5710dcbb6f4875c809ee"
+    },
+    {
+      "path": "docs/evidence/d0_inventory.md",
+      "before_sha256": null,
+      "sha256": "84591f9763888a3dbdbea803efec097305981328d14694d40d63a9b6b994371b"
+    },
+    {
+      "path": "docs/health_server_security.md",
+      "before_sha256": "bc49c40d3f890769cd9e7114d2a484e29635c3b0c40d826b4744a41b2ca54165",
+      "sha256": "6b33f360827ecfd8b6c3b51c47daf458f9a29e97c329ad7945bbfc97122f4cdb"
+    },
+    {
+      "path": "docs/maintenance.md",
+      "before_sha256": null,
+      "sha256": "c998f9d2724f0b67b396247e080037a910ce763e00bc4b5e7cda1d7111dece56"
+    },
+    {
+      "path": "docs/p0_acceptance_checklist.md",
+      "before_sha256": "103c5cb89ff969ebce2d8008c28c7df653eb93d8fa07cbd6898a7bb33abf43fe",
+      "sha256": "837297a8975c136ee1558110210848e06dbe2e37a0f2c510ce5cb5071538e5c3"
+    },
+    {
+      "path": "docs/p1_acceptance_checklist.md",
+      "before_sha256": "9fabcabfe2f267a5db4c6d923e6d2ee4494f1135b75de51e8685a2832002e492",
+      "sha256": "90ac494a17f40c2fcea8b81cf40ab8e8178ec8c66bce31eedc08e33ab0a860ed"
+    },
+    {
+      "path": "docs/p2_acceptance_checklist.md",
+      "before_sha256": "a86456f7ca8ee7c8e045038c9603dd46b914c3b2984a70c3de0da302fab97660",
+      "sha256": "8f485be29572780892642fdaa1ced441a347f5a489fa46079f787df018a74194"
+    },
+    {
+      "path": "docs/p3_acceptance_checklist.md",
+      "before_sha256": "32cdf081ad8a22abeeccd06ee69974cb65e02dabf6de14aed3f1cedcd7aaeec2",
+      "sha256": "49d81001b60bfe2e9cc636a8c713a385b356ffae413235518306fc248d5803c6"
+    },
+    {
+      "path": "docs/p4_acceptance_checklist.md",
+      "before_sha256": "8cd5a965e98dcf3a3aad295b9ae42109c934e83a1f2e5aaec32594f7369c64bd",
+      "sha256": "6b2bbfee3a158eed76bffa85d398f8f008b85d935d6b22d5218816f5e3232ca7"
+    },
+    {
+      "path": "docs/p5_acceptance_checklist.md",
+      "before_sha256": "a229f0ac36c09638c31d714ff4326457aea317275dbec19c6f1f8431b47c14df",
+      "sha256": "ef6c8bbf00a2f2c64817b6d06b43bfe4aded0e3d02a9b224be6e103029a7dbb0"
+    },
+    {
+      "path": "docs/p6_acceptance_checklist.md",
+      "before_sha256": "c54a5607f314866c9d922c6bef9b4e14ffcfff65eece9e97802deacea0f29aba",
+      "sha256": "f415b38c4c62f4b302ccf35d42c1c2863f84323a7258ba73c305727d13832a03"
+    },
+    {
+      "path": "docs/p6_e2e_report.md",
+      "before_sha256": "f27a6b490c3dae70244a906c28529458cd246b98d300faf19bdb6ca9e301bf73",
+      "sha256": "809a926f7840edb82e643a3b07f02939fd968cd8fb88ba61a359b4f4e062e24c"
+    },
+    {
+      "path": "docs/p6_local_runbook.md",
+      "before_sha256": "18c35c950e3583a797877a6e80202a19ae585f029ce9999ae4a95f7c4c91f97c",
+      "sha256": "935a610da6e95b198bfebe385bf7b87d5c9688c8646e7c43c720e575fc0ef7fe"
+    },
+    {
+      "path": "docs/p6_privacy_security_app_review_draft.md",
+      "before_sha256": "6432a7d4d910fc2b209a1ac08071dd475225b6fdc5bcac9be3d69dab01f6e55c",
+      "sha256": "cd947c337220f315a3a24f71074c92909ffec4b0bb2bbbe231301074c01e7d88"
+    },
+    {
+      "path": "docs/p6_release_gate_checklist.md",
+      "before_sha256": "a7978474fee2a93643c65e9deb31b79ec6b003ddb1ca46d7687a617a7a8cf9d0",
+      "sha256": "53f3ff4b049c81041f1c1cbf601b242271a1ad491d97605000d6e16b32b5fff1"
+    },
+    {
+      "path": "docs/railway_deployment_plan.md",
+      "before_sha256": "f36ffa9589ed4c17e551fcc0f68245ed98e11268e4073e26f3b8b43b674df53b",
+      "sha256": "c231a5770f89b1667ccc8052204110a24bd11425784a088f72f26375447af6cc"
+    },
+    {
+      "path": "docs/railway_implementation_plan.md",
+      "before_sha256": "346e5fe04b339899c3b7023a7f8de8c2ce145cf29a63acd115b9d106f040b8a8",
+      "sha256": "5c8ca5b4d0fe9bf1b02a7e5292d2b0e1db1e11bd5153f2b5a8d00eef887c89b8"
+    },
+    {
+      "path": "docs/railway_technical_design.md",
+      "before_sha256": "290e59a4cf105ae014500d306439ffc042adc910c9a7e68e0f9cd4eb892ec0d7",
+      "sha256": "d265c9bcee7506fd874ea74fa43f30159d45497fa0474e8aa5712285c62b388b"
+    },
+    {
+      "path": "docs/scope_guardrails.md",
+      "before_sha256": "9ce09c13b006fb9f4d95529e77ef9769b0fe757bf70a91434d69424916d1bc1e",
+      "sha256": "2e43b258634e8ddc2019dea730fe49723b817152bab786aa738cdfe7108c4ff9"
+    },
+    {
+      "path": "docs/superpowers/plans/2026-07-12-p5-ios-healthbridge-implementation.md",
+      "before_sha256": "55fcdc2049ded29554e22dee716151599721a77c386dd15f4cdfa2a2e452d057",
+      "sha256": "11432858dedc41dda1ae2035ddcd5826b330ecc640b9cc7e40fa3bbfa69e84e4"
+    },
+    {
+      "path": "docs/superpowers/specs/2026-07-12-p5-ios-healthbridge-design.md",
+      "before_sha256": "c184475eba26a3b4e4006d3881ed298d249ccf315cf2137dcedd4da20088b702",
+      "sha256": "5620fe742a3b4cf06d1402c8e45a906e689f353bca055393fd950fe369078868"
+    },
+    {
+      "path": "mvp_task_package/README.md",
+      "before_sha256": "23af636f06cda1194f3411a5dc77b4b798951a239a7db5c3dd36235168410cc5",
+      "sha256": "8808d84a42d6519595667eb6ac9acbfc86e37c7e99a1ffba3fe1f567a6070bfd"
+    },
+    {
+      "path": "mvp_task_package/checklists/PHASE_ACCEPTANCE.md",
+      "before_sha256": "c6d894ef48e825cc536faa1fe3990ba889a99e217c9479fcaf85e22e1a390b2c",
+      "sha256": "7866870242a7ffb117362fe900905eaef8b8d92242d3add1fa3ae002851b9e34"
+    },
+    {
+      "path": "mvp_task_package/post_p6/WP1_production_security_hardening.md",
+      "before_sha256": "84fab7381d9e835ed527c5c46f9374ae4da1cfbdf79bc605325de8f1237e6382",
+      "sha256": "0e8546acc95022b6405d33b4eace4d51390601d635f5d4dab8da02d52a176fea"
+    },
+    {
+      "path": "mvp_task_package/post_p6/WP2_private_beta_release_candidate_gate.md",
+      "before_sha256": "401d9bae034cefd832f1d48ab93553a1b7af7292a1226b761c20a098ee38aacf",
+      "sha256": "136c17681b8cdeeb666de2691435ccc2b1ed9572ac1a00fe71333b41be239f0c"
+    },
+    {
+      "path": "mvp_task_package/post_p6/mac_mini_cloud/MC0_baseline_and_prerequisites.md",
+      "before_sha256": "a466d6f9a6308dbcbdae66b85e5a0c86aefec3ec0022935a82704ac80f47783e",
+      "sha256": "e144c3b653a303ef42c54bf5458e5ce3f1f1e8de5e193b331c469cedcbf27b00"
+    },
+    {
+      "path": "mvp_task_package/post_p6/mac_mini_cloud/MC1_core_containerization.md",
+      "before_sha256": "7614aa89d3004f826cd645d2506964989a248c0fe47e822bb3459d16fd52b4c7",
+      "sha256": "af60a5cfefe7998788ded2c4277630e469e5fbc8bce198a4d0170320e3bf50e3"
+    },
+    {
+      "path": "mvp_task_package/post_p6/mac_mini_cloud/MC2_cloud_contracts.md",
+      "before_sha256": "11789ed4d0efa8d470e9abf31d645ebc61a7a22d7b93163e97f871b851f948dd",
+      "sha256": "59f1cc5bc07e9da8c5bb77c2a2265516420b8387ae39029c2f503ab81e57d429"
+    },
+    {
+      "path": "mvp_task_package/post_p6/mac_mini_cloud/MC3_gateway_and_egress.md",
+      "before_sha256": "24e6c6acf25d092c7ed4ab755a96ffcf2ef4c1b84cc643570f60189c436e4ad5",
+      "sha256": "bb63463050f05cd55731524bf8216a871e6c36da4cc753957ef4b01ac731ebe8"
+    },
+    {
+      "path": "mvp_task_package/post_p6/mac_mini_cloud/MC4_target_synthetic_acceptance.md",
+      "before_sha256": "283849a0a67fd636c465924a95875e3e117eaeff9914d80a2829fc3ad6a3dce8",
+      "sha256": "d2ff566ce4aabfa9620c4c455f221e1a8dd9e83e200ec4c5f9eca937926e221c"
+    },
+    {
+      "path": "mvp_task_package/post_p6/mac_mini_cloud/MC5_personal_data_acceptance.md",
+      "before_sha256": "cb44e9f46c7ffb42363e1333c8d097dc24c841ebd52e963cfb085ad2ed351e13",
+      "sha256": "291e5806f418ba9cd8b9ee1b35fa621164e952d7fa1a30c90d914f157526d048"
+    },
+    {
+      "path": "mvp_task_package/post_p6/railway/README.md",
+      "before_sha256": "ff25b0c3d7305e01e4cf1234fdc0aec72b6d93db38aa517ee43c24b196084ad4",
+      "sha256": "bc2fc9e8058c34f54ac32a6226ce2d1fd59fbbd29c211193360bd9d372496b67"
+    },
+    {
+      "path": "mvp_task_package/post_p6/railway/RW0_platform_and_contract.md",
+      "before_sha256": "dbac2d8d243249f191619303cbd529778dc79e4b9d54241da1ea18d333d982e0",
+      "sha256": "37afb3380571698bd41d2a5cbcd31340009a06c9d72d1ced6d41a69e96eb2e2a"
+    },
+    {
+      "path": "mvp_task_package/post_p6/railway/RW1_core_packaging.md",
+      "before_sha256": "182b77f5c2b1ed5c6a0d596f6174462a6610f24b3f161aec9e5a1c0ba78727b1",
+      "sha256": "04d5797f7973c1a73ec10c8b71be54593c57885611fa53c134362b4dec990bad"
+    },
+    {
+      "path": "mvp_task_package/post_p6/railway/RW2_synthetic_deployment.md",
+      "before_sha256": "a4cfa1e200ea24f9e2bbcefb5216d54d465690242cac4781279bf31b0ea6161f",
+      "sha256": "e3332cc35a7b94858ffcd3bf387478fa3bd4a70499a2f4918314ee39ca776c80"
+    },
+    {
+      "path": "mvp_task_package/post_p6/railway/RW3_generic_integration.md",
+      "before_sha256": "a3e477c52e21a528accd8ec8d83b01caea179b013cb708db1979dae854fed147",
+      "sha256": "e1da21cb1a58917964153cd546fd5c2b100ce9810d5aab8eb07a03b5733157f3"
+    },
+    {
+      "path": "mvp_task_package/post_p6/railway/RW4_cloud_storage_security.md",
+      "before_sha256": "3ea6c226d0818763d69d278b9f1c03a5f6020baa09edeabd64628ef26f879966",
+      "sha256": "02f3fc57c16a209062609279c056d62a4be54fabfbc2f232f3de559e897fd52a"
+    },
+    {
+      "path": "mvp_task_package/post_p6/railway/RW5_cloud_model.md",
+      "before_sha256": "6e54f806b01972bb6630350d1fb313bf7b5fc8425dd3a2433eeb9d8e065474b2",
+      "sha256": "47376c26e028752d9789c121e297b6600d15c40f18469ebaf5120b02bd68183f"
+    },
+    {
+      "path": "mvp_task_package/post_p6/railway/RW6_personal_data_acceptance.md",
+      "before_sha256": "a6a8939362767b9445a2d4405fcae56b16ba33ae998f5afcd2c29411f08e272c",
+      "sha256": "865980dfef4e32e82a55bc196ad087eda41fc1630a749d2e72f1a7094550740c"
+    },
+    {
+      "path": "mvp_task_package/prompts/CODEX_MASTER_PROMPT.md",
+      "before_sha256": "01682841338969d1a171547755ce39a4d2efb24cc65cf60628ce64aca7842e21",
+      "sha256": "8675fc47a1a69bce2396b2d7f5ddcec0e9ffee9ef4533d98632d99167e051ba8"
+    },
+    {
+      "path": "mvp_task_package/prompts/CODEX_PHASE_PROMPTS.md",
+      "before_sha256": "701522481f5112991f82a92befda41d7b5045ae786e21c21a8ff32da02ce9fd4",
+      "sha256": "fcccb1962618baf6be2b406273b02d2853b9a9bb4a2c4f984a88f5710e867b1d"
+    },
+    {
+      "path": "mvp_task_package/reference/current_decisions_summary.md",
+      "before_sha256": "0875c1bc6896d4ba4e8ee96a9d5607c231544817b88a658e6acaac9c1643ea67",
+      "sha256": "0c17e3873dce17274db3d490ce8a6f2345cbf8b40868113511f20f05c57c1547"
+    },
+    {
+      "path": "mvp_task_package/tasks/codex_task_board.md",
+      "before_sha256": "ba75c1bdfaf0afa37c5d62cb9546b40b81065df50cb5552a94cc2adab44590bf",
+      "sha256": "db8c1487417b512b0f925d80f73bb85c29b4e893cf4da28da683fa34b40045ef"
+    },
+    {
+      "path": "mvp_task_package/tasks/task_manifest.yaml",
+      "before_sha256": "159d28d2226df91db76403b9ef14c56b99a982e72f0b91b26ab54ea65858040a",
+      "sha256": "f4a85e2a78fb7409028373155dc166374b2031de3c1d48a8856273e9c6e7eac6"
+    },
+    {
+      "path": "packages/openclaw-health/README.md",
+      "before_sha256": "12601e6df856f57a7ebd8be9552deedd44a3feac03504004952e23b330d70326",
+      "sha256": "ad2c80ffd0d59ff7c33e0a927cf29756334150b3b248dd9394ca7ebaf1cc9406"
+    },
+    {
+      "path": "requirements-dev.txt",
+      "before_sha256": "76e6730fe00f54841fdb7a9152c49b5710afe8f8ad55382eb0168c6efd402ff5",
+      "sha256": "3dfef6d36eb56bba6b7207968388289c182244df54aafb5d118ceb0503f68418"
+    },
+    {
+      "path": "scripts/docs_check.py",
+      "before_sha256": null,
+      "sha256": "5590d0c932447308687b4286f2781a96074f237f7270ac28275a6297cd297331"
+    },
+    {
+      "path": "scripts/test_docs_check.py",
+      "before_sha256": null,
+      "sha256": "a1675b8d2da9379b0b6062779989592f3b4aeaf6bbc67f0fc541b2c7a37cb63e"
+    },
+    {
+      "path": "services/health-server/README.md",
+      "before_sha256": "42197f6792e4376a6582326a89b30b934dd88df6a61b37d65a2cdc4322a3b0aa",
+      "sha256": "6b824e697f7c75b41913c337483fb27507d486c3b7421de580315ae1de8578fe"
+    }
+  ],
+  "protected_files": [
+    {
+      "path": "apps/ios-healthbridge/HealthBridge.xcodeproj/project.pbxproj",
+      "sha256": "b28f541f535c39700ac2afbfa1d73c51c3a1c02b188f8b60b7457435851ed910"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge.xcodeproj/xcshareddata/xcschemes/HealthBridge.xcscheme",
+      "sha256": "03020281768b288f276aee4d236476d7798a0d9f860a93b51d8623e418fb7599"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/App/AppModel.swift",
+      "sha256": "4abc74767211c7d64e4fca14b279dcd6fbfead9f221dfb516ba6da97d722dc29"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/App/HealthBridgeApp.swift",
+      "sha256": "3a838c2f79e223e3ac0b742757e8e63ed23003c78b753a35073e794d4df94f75"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/Domain/IngestModels.swift",
+      "sha256": "73742be444917c7290aa3c1c36af2836a8f48c8fd0332a8c2e9668edec293c95"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/Domain/SyncModels.swift",
+      "sha256": "2113f0fe6fa7da9bf37a93b92e077be218854946894d8f93b9b18b253d5402c0"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/HealthBridge.entitlements",
+      "sha256": "e82a7f6e130b0fe65a40214c15b4116c5245125329c63954d9ccdd9cc80f039e"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/HealthKit/HealthAuthorizationManager.swift",
+      "sha256": "40b259f656a346609d1b0c37efe89a5a4017fef93130ccf19ed8e353bffaafe0"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/HealthKit/HealthDataCatalog.swift",
+      "sha256": "f296b4dcae08f187b3cc9821404135a5e5c2ce20a3d0cf56613f33d99a7cacff"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/HealthKit/HealthKitReader.swift",
+      "sha256": "41c92d80fa5dc7b937095b10e8ab1da50b646988a17be237ffccbe7fc09ec81b"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/HealthKit/HealthPayloadMapper.swift",
+      "sha256": "1541c674f6e0464de9de7a7f944bf13208195bd2ec04e9416a879294c795c84e"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/HealthKit/HealthStoreAdapter.swift",
+      "sha256": "f620158cde84262544837adb6bcbde371228f2f83215067aca83a854b26ccfc3"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/Info.plist",
+      "sha256": "efac28f8694d4bf58f3d427510cebe7816ddbb56a13b5c32a23df72f302dfd05"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/Persistence/FileOutboxStore.swift",
+      "sha256": "6856c6abb23b6b44aa7a3f20a9b58450d1c1c1a08857f13062c8d0cc7ddf3f8b"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/Persistence/HealthSelectionStore.swift",
+      "sha256": "32439877b77cd13e70ffa2ef6ad38d6d34687ee0a2bd2ff07c2aee44d75e73cd"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/Persistence/HealthStateStore.swift",
+      "sha256": "40d7eb4d51acc20d113f970c78fa219c1a8895672127897d3ae7fda963426c2b"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/Persistence/KeychainSecretStore.swift",
+      "sha256": "223bd4a00d634354306abe1db7d830831fa51b951ffe9f2c67dc007f6a1c2cf3"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/Persistence/PairingStore.swift",
+      "sha256": "03f38008bf129f6969874213f04b03106410cf00753135dbb345ebfe79ff00bf"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/Persistence/ProtectedFileStore.swift",
+      "sha256": "a8746d297e0319d980ce812d7a4804a2e055ffc2c1e7efcbe34d33d718b5dcb8"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/Sync/HMACSigner.swift",
+      "sha256": "7c577aff2d77be529075068c6723c45957790166912baf4d44c6aaa23700100a"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/Sync/HealthServerClient.swift",
+      "sha256": "328831e8b80dee6d25f70764276b15d2968f4ac1ccb61274f3f3521a7896c166"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/Sync/LocalServerURLValidator.swift",
+      "sha256": "a01da670ba68ced5c6ee428441fb557c83367c28af886200e00f4a5c2bd837f4"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/Sync/NetworkMonitor.swift",
+      "sha256": "9802da3df663b0dc149b64477da7342ae18605aa945e0fc56c9a18972fbb72ed"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/Sync/OutboxUploader.swift",
+      "sha256": "925903f8ded2c3baf339d18f53d4093beec924d836f8658fde6889a0cd54f883"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/Sync/SyncCoordinator.swift",
+      "sha256": "06d8fe8b14ba794c1e35a40ef7a76bdbdcc9c4eb504b120b208f11fd04784ba0"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/UI/OnboardingView.swift",
+      "sha256": "7f2e214a31cf9094b200134337509d4eb3a4a8e4f7050005de5feb9f196f0b29"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/UI/PairingView.swift",
+      "sha256": "0e8d51ddaa44eef97535801c0369fccba4f540e049c73d84b8a6564a094e4d1c"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/UI/RootView.swift",
+      "sha256": "8c09a4b5ff9874cc151bb506e385b543141f96fada419d37f22eb560b2ef51f8"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/UI/SyncStatusView.swift",
+      "sha256": "89d70e6bf0baec929422890b912437b6f8d51e1b120d1fbeb4bef8692c30c97d"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeTests/AppModelTests.swift",
+      "sha256": "4259fdc6dabbcdd463434bf3f0fe6fd7818eddecefce61b18e97e042f7b127f1"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeTests/AppShellTests.swift",
+      "sha256": "b6d3a1f62e825365ed23cfc2ba8d83d6932b33ffb6b1a0c30284dbab6539f2d5"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeTests/FileOutboxStoreTests.swift",
+      "sha256": "02967a4f6580ddf9d1499f60440399a7a4a7ed659531b108cb33ccb58cffce57"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeTests/HealthAuthorizationManagerTests.swift",
+      "sha256": "a45f77aabe0b5cdba5ad25779510b1a3fd9d50622515509bf7ebe13473b0ba39"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeTests/HealthDataCatalogTests.swift",
+      "sha256": "20899def7c653ced1cc36b0d2713e3267b6643cad0f96ee56c87f5efbefb2614"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeTests/HealthKitReaderTests.swift",
+      "sha256": "c9c2ee6c45c27f7488f7186f2553e24cad78f0476d901e43281ddaf4b347dc88"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeTests/HealthPayloadMapperTests.swift",
+      "sha256": "5bb4b0c5a37977e5cfc3791cc3a5a52ab640cdc986ca740c2ab17ed0ddced909"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeTests/HealthServerClientTests.swift",
+      "sha256": "c51d1d904f6f31a3b11298b1327f50cc3bb51100993aaf9a38f50e3a2defda41"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeTests/HealthStateStoreTests.swift",
+      "sha256": "8775b1d32112ede50e6a87d401125748f71a6a136131e0fde0c52986bf8257a8"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeTests/MockURLProtocol.swift",
+      "sha256": "524284f808c84ad2ad8b6d801d8d11a42f50d4114da2b532e92b242d8e5d1d43"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeTests/OutboxUploaderTests.swift",
+      "sha256": "6472048b05c22b120c69a3148609fc6989f5c40291f2fd1582ed4e8cae126d95"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeTests/PairingSecurityTests.swift",
+      "sha256": "dc46a129ee05f9291f3f85bdc0d069584100bf03918add77a115a116a683397e"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeTests/SyncCoordinatorTests.swift",
+      "sha256": "4ff055dadbd21120e6daecfe9c3dcad03114358aad277449340da99fd5129851"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeUITests/HealthBridgeUITests.swift",
+      "sha256": "0e716300f4d1daaf0bd284174c3d257c1d0b7cc5806e7fa626ae24a932a8787e"
+    },
+    {
+      "path": "contracts/data_mapping_mvp.md",
+      "sha256": "8c7338bd0e0a31af05a2c6207a6c0372e8c3648c19c644b3941f8af278584167"
+    },
+    {
+      "path": "contracts/insight_contract.md",
+      "sha256": "a20bae05280346f49978cd4db7b35bdf3252f2426b8752913b9562ca013e7b92"
+    },
+    {
+      "path": "contracts/openapi_mvp.yaml",
+      "sha256": "8b0cadd00a555e5be0d1acc33bbe04e624b3b7ecb153eb398121212a1d0e9fc6"
+    },
+    {
+      "path": "contracts/schema_contract_v1.sql",
+      "sha256": "0423a2df1c68d9b410662b2f7c52d32158a0e35b8cf626a50e9c4980d772acd4"
+    },
+    {
+      "path": "contracts/schema_contract_v2.sql",
+      "sha256": "f94db8549d0af733c826931e5b81671233a7e9b1f7d6dce681ca7b24192603d2"
+    },
+    {
+      "path": "contracts/security_guardrails.md",
+      "sha256": "786045167a817e389e876756bfe0cfc9d1799e4984f9cd4a6f025f1d378cded7"
+    },
+    {
+      "path": "contracts/test_fixtures_spec.md",
+      "sha256": "60fec076312ac1ff8619710b79d9c248f0be52619f9e5caf391df45b7118a59c"
+    },
+    {
+      "path": "fixtures/context_sample.json",
+      "sha256": "9fc332a64b92c13adb7ab05a1b6d0d8f88c6aaf7ff7a188ee7d915bca8ae2760"
+    },
+    {
+      "path": "fixtures/ingest_batch_sample.json",
+      "sha256": "348b4cf4fb75c2abcb37f2fa670c73447f60f0e1bdfd93a1eb82d5fcf5c4de4e"
+    },
+    {
+      "path": "fixtures/openclaw_event_sample.json",
+      "sha256": "481a7ef7eac3490f3f93c25bd2f1bae0a3852e081f58894cf6a96efce91fa08f"
+    },
+    {
+      "path": "mvp_task_package/00_mvp_execution_plan.md",
+      "sha256": "9c782419bf02a9f959e283ff8cc81c9da87b443011f6ce846dc7ff07c5100f24"
+    },
+    {
+      "path": "mvp_task_package/01_mvp_scope_freeze.md",
+      "sha256": "dce5a13aca70a350bdca97df47798657eee2e1ea3f593637e99118f8d3b0dc65"
+    },
+    {
+      "path": "mvp_task_package/02_architecture_contract.md",
+      "sha256": "12838e2d705f572a32f75cb41f61a3d3d20761e71eb4aef974891e1d31eadb8b"
+    },
+    {
+      "path": "mvp_task_package/contracts/data_mapping_mvp.md",
+      "sha256": "8c7338bd0e0a31af05a2c6207a6c0372e8c3648c19c644b3941f8af278584167"
+    },
+    {
+      "path": "mvp_task_package/contracts/insight_contract.md",
+      "sha256": "a20bae05280346f49978cd4db7b35bdf3252f2426b8752913b9562ca013e7b92"
+    },
+    {
+      "path": "mvp_task_package/contracts/openapi_mvp.yaml",
+      "sha256": "8b0cadd00a555e5be0d1acc33bbe04e624b3b7ecb153eb398121212a1d0e9fc6"
+    },
+    {
+      "path": "mvp_task_package/contracts/schema_contract_v1.sql",
+      "sha256": "0423a2df1c68d9b410662b2f7c52d32158a0e35b8cf626a50e9c4980d772acd4"
+    },
+    {
+      "path": "mvp_task_package/contracts/schema_contract_v2.sql",
+      "sha256": "f94db8549d0af733c826931e5b81671233a7e9b1f7d6dce681ca7b24192603d2"
+    },
+    {
+      "path": "mvp_task_package/contracts/security_guardrails.md",
+      "sha256": "786045167a817e389e876756bfe0cfc9d1799e4984f9cd4a6f025f1d378cded7"
+    },
+    {
+      "path": "mvp_task_package/contracts/test_fixtures_spec.md",
+      "sha256": "60fec076312ac1ff8619710b79d9c248f0be52619f9e5caf391df45b7118a59c"
+    },
+    {
+      "path": "mvp_task_package/fixtures/context_sample.json",
+      "sha256": "9fc332a64b92c13adb7ab05a1b6d0d8f88c6aaf7ff7a188ee7d915bca8ae2760"
+    },
+    {
+      "path": "mvp_task_package/fixtures/ingest_batch_sample.json",
+      "sha256": "348b4cf4fb75c2abcb37f2fa670c73447f60f0e1bdfd93a1eb82d5fcf5c4de4e"
+    },
+    {
+      "path": "mvp_task_package/fixtures/openclaw_event_sample.json",
+      "sha256": "481a7ef7eac3490f3f93c25bd2f1bae0a3852e081f58894cf6a96efce91fa08f"
+    },
+    {
+      "path": "mvp_task_package/phases/P0_repository_and_contract_bootstrap.md",
+      "sha256": "d6ce9f5d6d66558ea0bbc680a98886c322d608d800130eaa4e84c79226a3c43b"
+    },
+    {
+      "path": "mvp_task_package/phases/P1_health_server_core_store.md",
+      "sha256": "68ccc7eb09a7f7d3dd3572c00c92100bfb220e76426eec8e257f5c8e3be7e9be"
+    },
+    {
+      "path": "mvp_task_package/phases/P2_ingest_api_and_outbox.md",
+      "sha256": "5a82c300815db4b02597af5e0ad6f84f6017fbc9e0188baf24834869b4a61cd9"
+    },
+    {
+      "path": "mvp_task_package/phases/P3_summary_context_and_files.md",
+      "sha256": "c8cc5f701c480e0dac644d649757760d477de7a425ad80aceb66f80af292f4bf"
+    },
+    {
+      "path": "mvp_task_package/phases/P4_openclaw_health_package.md",
+      "sha256": "55e3b0e2cc619f4b831acb4ecfc539bfb9939ad3c52d674865575c4c309e70fa"
+    },
+    {
+      "path": "mvp_task_package/phases/P5_ios_healthbridge_app.md",
+      "sha256": "6032496cca521669f88cde17e5b2cc3f6ac93a9676a1205c2757f4a9ac1c95d1"
+    },
+    {
+      "path": "mvp_task_package/phases/P6_e2e_hardening_and_release_gate.md",
+      "sha256": "d5144ea1799bbf8b20114410d02c13bf0e952cfc10663d1a374f761ce783c916"
+    },
+    {
+      "path": "packages/openclaw-health/agents/health-assistant.openclaw.json",
+      "sha256": "2a557f50d979d0558a86197bcafc815432aba2b786c0ecd1e3f2e9bbe21c3c53"
+    },
+    {
+      "path": "packages/openclaw-health/bin/openclaw-health-worker.mjs",
+      "sha256": "25c26ff40773d18e01fde9cdc727602dc62565181bb7453d1e367a02cd73ae63"
+    },
+    {
+      "path": "packages/openclaw-health/bin/validate-openclaw-runtime.mjs",
+      "sha256": "8886012c8f57a38ab2e8467bdf25aacc33bd98d3dc3bf32f8f1a838c02363e72"
+    },
+    {
+      "path": "packages/openclaw-health/index.mjs",
+      "sha256": "6007348dcab44c87973586bd9ea77589b46b8072700b2abc2d9c7f0f58457e44"
+    },
+    {
+      "path": "packages/openclaw-health/lib/client.mjs",
+      "sha256": "4431746935ff358963a4650c9d1a189ba9e3424e9fe1f07e50e3ac42bfb23214"
+    },
+    {
+      "path": "packages/openclaw-health/lib/events.mjs",
+      "sha256": "4c2ca26dea69469855ebe4a0918bfad897d603485644afc14a2d0f75fedc0f8c"
+    },
+    {
+      "path": "packages/openclaw-health/lib/guard.mjs",
+      "sha256": "348f0751e24e74266c5908e568d3d1e95aba7f578bb53a82530a676183790058"
+    },
+    {
+      "path": "packages/openclaw-health/lib/plugin.mjs",
+      "sha256": "66c5208879975d4f89b4c14c95d52735c0abcb515753d8260d66ebfb73001299"
+    },
+    {
+      "path": "packages/openclaw-health/lib/today-brief.mjs",
+      "sha256": "a32634103744bcc23e298ec193bd6fd5becffa3d602bafb4d2ecc13b686fdeda"
+    },
+    {
+      "path": "packages/openclaw-health/lib/tools.mjs",
+      "sha256": "aa71da74419f4167c39f6732ed61c4bd982233f97d2323f93f345a5434ef32ac"
+    },
+    {
+      "path": "packages/openclaw-health/lib/webhook.mjs",
+      "sha256": "944b6781e1dd9ce7b72419b91198818412ddac81bc1c9c918deb84f764ca9443"
+    },
+    {
+      "path": "packages/openclaw-health/openclaw.plugin.json",
+      "sha256": "fa0ad95518c63511bc10dc87bc46db7b38781704f5efa090becd653dace493de"
+    },
+    {
+      "path": "packages/openclaw-health/package.json",
+      "sha256": "46498d5a94cf807c33ea3eee11680f85db237d092d9ffa705df666935addd87f"
+    },
+    {
+      "path": "packages/openclaw-health/skills/local-health-warehouse/SKILL.md",
+      "sha256": "b305eb99ba88e413acf6e06c50475b727f635a488a9a9916fd1153345aadf0f6"
+    },
+    {
+      "path": "packages/openclaw-health/tests/p4-acceptance-host.mjs",
+      "sha256": "f0f7ee0ec92bd019241ff9d8824a742e7172e62405676ac236e3c596eae9ba9e"
+    },
+    {
+      "path": "packages/openclaw-health/tests/package.test.mjs",
+      "sha256": "4fdb065cdc3c8d53926de2fbdbe94a1f2c5e1367f69db0a780b54dac036984fb"
+    },
+    {
+      "path": "packages/openclaw-health/tests/snapshots/today-brief.json",
+      "sha256": "a36e67b981fe919a16414b7e3132569bd4101ecc6a3e249eb37705d895eca6b3"
+    },
+    {
+      "path": "packages/openclaw-health/tests/worker.test.mjs",
+      "sha256": "d42d87dd0d389e53289604d61fba3bf656a58b49f5ae83ed08f777842ad2147a"
+    },
+    {
+      "path": "packages/openclaw-health/workspace/AGENTS.md",
+      "sha256": "6d6306a0180df65901c7dd13aff104beaafd6e3baaefb6c018aec410abb6c4ea"
+    },
+    {
+      "path": "scripts/p0_acceptance.py",
+      "sha256": "35b62caaf02880b9fa8290358f69abb49083725b3eae98f39f02774f8c8e9090"
+    },
+    {
+      "path": "scripts/p1_acceptance.py",
+      "sha256": "a5593dba17052271c98f13a80f43825364e9c214ccf12ded5342de3721bf26c2"
+    },
+    {
+      "path": "scripts/p2_acceptance.py",
+      "sha256": "a5bb2a6e0b57b968c4f521066e25ac8c8c2901e417892cb0fe588c9625e1c85a"
+    },
+    {
+      "path": "scripts/p3_acceptance.py",
+      "sha256": "43a3c36a97b6f2d3b0145f4a83e36277dfb45d7f5515534641468922fee55494"
+    },
+    {
+      "path": "scripts/p4_acceptance.py",
+      "sha256": "e9865956feb17ca195355f40192333a53a74f8aba8f03e217f6e43f270676b51"
+    },
+    {
+      "path": "scripts/p5_acceptance.py",
+      "sha256": "8b87a833ad2302ca4cc343a0f09f9d0b05322e1152c84e36089a60cd87dea7d8"
+    },
+    {
+      "path": "scripts/p6_acceptance.py",
+      "sha256": "efd3c7b4c58bb4e6392dfaa4233c49c3f329bb3044a7982f7ec8d9361fb864bb"
+    },
+    {
+      "path": "scripts/p6_diagnostics.py",
+      "sha256": "756bdc04b458ac65316ffef8710902761399e32df15a2c07c2c8ddd037b102c5"
+    },
+    {
+      "path": "scripts/p6_e2e.py",
+      "sha256": "bcc97c22ec17bcbb385de1e9370a571b3ce4c3477c6fe3fb2bd706b1c1a2f684"
+    },
+    {
+      "path": "scripts/run_p6_local.sh",
+      "sha256": "9ea4cec1e1a856f66c8b2cea2361fc67bda0960bbf600bee3e4fa0738d7867c1"
+    },
+    {
+      "path": "scripts/test_p5_acceptance.py",
+      "sha256": "360cee6f5119170f2d19ab3451166d2f6a186743c6ce7c4e898709042a5baa2f"
+    },
+    {
+      "path": "scripts/test_p6_acceptance.py",
+      "sha256": "f39c6dd14de6c7185f26a5ed7b8c06c964b62be9248f210d994b63eac1996b53"
+    },
+    {
+      "path": "scripts/test_p6_diagnostics.py",
+      "sha256": "d38452bef92cfbbc68b16754cb746974776a78e8f2dc1703644b1e362479241e"
+    },
+    {
+      "path": "services/health-server/health_server/__init__.py",
+      "sha256": "9c6795b273c1dc19423b9c135ea90b0d061c96ac57a9e98b3a22b061d7400528"
+    },
+    {
+      "path": "services/health-server/health_server/app.py",
+      "sha256": "98e2d5d5c77a5eafb621606adacef468bd71cc6954420399c8fddacd57d0744b"
+    },
+    {
+      "path": "services/health-server/health_server/audit.py",
+      "sha256": "dc06189627e703d46bb5a0aaf7ba426efc5ec0789a65e338d0c4f31f5db14f6b"
+    },
+    {
+      "path": "services/health-server/health_server/config.py",
+      "sha256": "92d9189b8144d9491a062e3b2bfbcf9488a9ef33b17111fc45d23f6e50cc02c6"
+    },
+    {
+      "path": "services/health-server/health_server/database.py",
+      "sha256": "0d0ed30af1242022193867747613007a9ed9d4b9a6329d5da5d51d9c6430f49b"
+    },
+    {
+      "path": "services/health-server/health_server/diagnostics.py",
+      "sha256": "2e786da26be23ddb517facaad7214c45f19210b89e424246bc02a4a8c704ae4f"
+    },
+    {
+      "path": "services/health-server/health_server/ingest.py",
+      "sha256": "a54d5bf92e22d3dc89d0efd39c70939b3ee4b4f5592dd05207d1024ca1099b9b"
+    },
+    {
+      "path": "services/health-server/health_server/logging.py",
+      "sha256": "8afb85c30de969845a7eb9e3df42c55e77109db0e53420e3cf00941994a9af73"
+    },
+    {
+      "path": "services/health-server/health_server/openclaw.py",
+      "sha256": "a499ec273998b03653eee2fe240fb998cacc468987e81a253b277b8d20c9dbb9"
+    },
+    {
+      "path": "services/health-server/health_server/security.py",
+      "sha256": "948a2a1808390750c8d0a8e1a3c87bfde078b1b66ac12df3533273a028a980ad"
+    },
+    {
+      "path": "services/health-server/health_server/server.py",
+      "sha256": "a9e234fb6e03e4ca714b5462ef505d35965a42bd17bffa0142c56c40b069dac2"
+    },
+    {
+      "path": "services/health-server/health_server/summary.py",
+      "sha256": "ff2ee734748423446fdedb9a49df52e74289da227b647b712de57c13d8a4ea2f"
+    },
+    {
+      "path": "services/health-server/tests/conftest.py",
+      "sha256": "5492775c17993f3c3371e5065524955715afc13e23871d4fa28b2d924d2a789c"
+    },
+    {
+      "path": "services/health-server/tests/test_app.py",
+      "sha256": "e41d70480449448a709cfb25d70958ce55989ddda4d45c5df924733dc4225a23"
+    },
+    {
+      "path": "services/health-server/tests/test_audit.py",
+      "sha256": "d8276ad2d27738de8d6f3c5bfda3798ee96e74ac17da6d70277c4298be127627"
+    },
+    {
+      "path": "services/health-server/tests/test_config.py",
+      "sha256": "c8c2a347f48d4d84fa09888135613df7758f462fa6d492c43cf2376557725625"
+    },
+    {
+      "path": "services/health-server/tests/test_database.py",
+      "sha256": "da6308e5f1b8a0ea7ceb07b689f52911b56092426ce1de0181ce28e6440aef56"
+    },
+    {
+      "path": "services/health-server/tests/test_ingest.py",
+      "sha256": "0e32e43f1ffa7df8ef8a2dcfca9ff451fd26fe095a972755147e83ed840379ba"
+    },
+    {
+      "path": "services/health-server/tests/test_ingest_normalization.py",
+      "sha256": "e2a3318bdb233b52ac5081086054f6807c889422737242b4e1393b201b8c2b42"
+    },
+    {
+      "path": "services/health-server/tests/test_logging.py",
+      "sha256": "c309590ccedb72820b8fe2a06ae67ff2e5dd8e91b94b096c48d4881c258e8e5d"
+    },
+    {
+      "path": "services/health-server/tests/test_openapi_contract.py",
+      "sha256": "1c883babcd59ed2b64bb7983780026eb5bcf29c2df2de18c735f2a90176c4224"
+    },
+    {
+      "path": "services/health-server/tests/test_openclaw_package_api.py",
+      "sha256": "3d76cb2bb6ea44b663a993139ca50a3d7489581a493c320f83b570292cedafd0"
+    },
+    {
+      "path": "services/health-server/tests/test_security.py",
+      "sha256": "5d47caa67bf10f47f2429df75b1e241a5fa91e66d793e1361aad36c9dc327805"
+    },
+    {
+      "path": "services/health-server/tests/test_summary_context.py",
+      "sha256": "6a7a0e9899a41fc6b879185d44cb4ffc6b4fb3ba9b191898f66a236ebb5875fe"
+    },
+    {
+      "path": "source_decisions/0011_confirm_stage_6_no_stage_7.patch",
+      "sha256": "9cfdd111e7428ee669f25ff2d105ad40b1918027bf1a40ca4177c04b6bdcfc66"
+    },
+    {
+      "path": "source_decisions/decision_log_v0.7_confirmed.md",
+      "sha256": "b93a3a1eeef8bb061ab558272cf7c50ef8e7247e2f7ca7bfe1227f4268bf972e"
+    },
+    {
+      "path": "source_decisions/product_plan_v0.7_confirmed.md",
+      "sha256": "8e43508d84350da9fa912c05777f93f27f5ffb266c2af6f4bc31453e2195dcac"
+    }
+  ]
+}

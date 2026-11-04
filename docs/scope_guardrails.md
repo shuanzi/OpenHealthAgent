@@ -2,29 +2,31 @@
 
 本文档记录阶段范围护栏，提醒 Codex 保持 v0.7 confirmed 决策和 MVP boundaries，不扩大实现范围。
 
-P0/P1 约束是已完成阶段的历史边界；进入 P2 后，允许在 `services/health-server` 内实现 P2 phase 明确列出的 ingest API 与 event_outbox，但仍不得越界到 P3+ 能力。
+当前任务范围见 [STATUS](STATUS.md)。用户已授权 D0–D2 文档整理，D3 暂缓；完成后汇报，等待确认才开始 Railway 实施。原本地与 Railway 差异见 [决策补充](decisions/0001-railway-post-p6-scope.md)，不扩大到真实数据、模型或发布。
 
-## P0 允许
+以下 P0–P2 列表保留为当时阶段边界，不约束已批准的后续阶段按其合同实现。P3–P6 的条件见 [阶段索引](../mvp_task_package/checklists/PHASE_ACCEPTANCE.md)。
+
+## P0 当时允许
 
 - 创建 monorepo 目录结构。
 - 复制并暴露 `contracts/` 和 `fixtures/` 入口。
 - 新增 `make test` 与 P0 acceptance smoke。
 - 新增仓库入口文档、实现假设、决策链接、范围护栏和 P0 验收清单。
 
-## P0 不允许
+## P0 当时不允许
 
 - 不实现 FastAPI service、API handler、HMAC validation、ingest logic、database repository、migration、summary builder 或 baseline builder。
 - 不实现 SwiftUI、HealthKit 采集、iOS Outbox、sync flow 或 UI。
 - 不实现 OpenClaw agent、skill、tool wrapper、webhook、event pull worker 或 report generation。
 - 不改变 MVP 范围、隐私默认值、OpenClaw 只读策略或 API 核心语义。
 
-## P1 当前允许
+## P1 当时允许
 
 - 在 `services/health-server` 内实现 `GET /healthz`、`GET /api/v1/admin/diagnostics`、配置、DB 初始化、迁移入口、device registry、HMAC / timestamp 防重放、audit repository 和日志脱敏。
 - 实现 SQLCipher / 加密存储抽象的 fail-closed guard；未接入真正加密 store driver 前不得创建 production 明文数据库。
 - 不实现 summary builder、OpenClaw package、iOS HealthBridge 采集或 P3+ 业务流。
 
-## P2 当前允许
+## P2 当时允许
 
 - 在 `services/health-server` 内实现 `POST /api/v1/mobile/ingest-batch`、`GET /api/v1/mobile/sync-status`、samples/workouts/sleep_segments 入库、batch id 幂等、external_uuid/source/time range 去重、delete tombstone、单位和时区标准化、affected_dates 计算、轻事件 `event_outbox` 和 retry 状态字段。
 - 不实现 summary builder、baseline builder、OpenClaw Context API、OpenClaw agent/package、webhook 调用、event pull worker、iOS HealthBridge 采集或 UI。

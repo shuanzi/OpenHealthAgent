@@ -1,5 +1,7 @@
 # 当前确认决策摘要
 
+> 本文是 v0.7 confirmed 决策摘要，文件名中的 current 指该版本；不代表最新执行状态。有效补充见 [决策索引](../../docs/decision_links.md)，当前进度见 [STATUS](../../docs/STATUS.md)。
+
 ## 已确认阶段
 
 ```text

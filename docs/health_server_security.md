@@ -1,5 +1,7 @@
 # health-server P1/P2 security notes
 
+> 适用范围：原本地 MVP。历史报告与限制保留，不作为 Railway 部署或云端发布验收。当前停点见 [STATUS](STATUS.md)，托管差异见 [决策补充](decisions/0001-railway-post-p6-scope.md)。
+
 P1/P2 keep the health-server local-first. P2 implements local ingest and light outbox persistence, but does not call OpenClaw or expose raw samples to OpenClaw.
 
 Storage policy:

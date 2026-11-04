@@ -1,5 +1,7 @@
 # 交付摘要
 
+> 初始 ZIP 交付说明，保留为来源历史；不代表当前实现或阶段状态。当前入口见 [文档导航](docs/README.md)和 [STATUS](docs/STATUS.md)。
+
 本 ZIP 包包含两部分：
 
 1. `source_decisions/`：已确认到 v0.7 的产品方案、决策日志，以及确认第 6 阶段并停止进入第 7 阶段的 patch。

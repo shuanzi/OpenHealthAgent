@@ -1,5 +1,7 @@
 # P5 iOS HealthBridge App 设计
 
+> P5 阶段历史设计/计划，保留当时范围；恢复任务先读 [STATUS](../../STATUS.md)，历史结果见 [P5 验收](../../p5_acceptance_checklist.md)。
+
 ## 1. 目标与验收依据
 
 本设计只实现 `mvp_task_package/phases/P5_ios_healthbridge_app.md`。目标是在 iOS 17.0 及以上系统提供轻量 HealthBridge App，完成 HealthKit 分组授权、只读增量采集、本地 Outbox、与 Mac / 本地主机配对、HMAC 上传和同步状态展示。
