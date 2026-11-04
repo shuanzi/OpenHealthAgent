@@ -1,5 +1,7 @@
 # mac-mini-m1 Docker + 云模型部署方案（尚未实施）
 
+> 2026-11-04 方向更新：用户已认可 Railway 完全替代 Mac mini。当前方案见 [Railway 部署设计](railway_deployment_plan.md) 和 [RW 工作包](../mvp_task_package/post_p6/railway/README.md)，技术文档已补齐、实施未开始。以下保留历史设计，正文中的“批准的执行路径”等表述仅描述原 Mac mini 方案，不能作为新增 Mac mini 部署授权，也不能据此判断并行任务的当前状态。已有代码和证据在集成时另行核实，不自动删除或停止原服务。
+
 ## 1. 状态与决策
 
 **状态：方案草案，尚未在目标机实施。** 本文定义受控部署、验证和回滚路径，不是已部署证明、Private Beta、production 或公开发布说明。

@@ -1,5 +1,7 @@
 # MC5：个人真实数据受控验收
 
+> Mac mini 历史路线快照。正文状态不代表并行 worktree 当前结果；来源核对见 [D0 记录](../../../docs/evidence/d0_inventory.md)，当前路线与停点见 [STATUS](../../../docs/STATUS.md)。
+
 状态：`NOT_STARTED / PLAN_PENDING_CONFIRMATION`。依赖：MC4 通过、D4/D5 已确认、[WP1](../WP1_production_security_hardening.md) 验收通过，当前源码签名 iOS build 与 TLS 可用。
 
 ## 目标与交付

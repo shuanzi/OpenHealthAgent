@@ -1,5 +1,7 @@
 # MC3：独立 Gateway 与受限出口
 
+> Mac mini 历史路线快照。正文状态不代表并行 worktree 当前结果；来源核对见 [D0 记录](../../../docs/evidence/d0_inventory.md)，当前路线与停点见 [STATUS](../../../docs/STATUS.md)。
+
 状态：`NOT_STARTED / PLAN_PENDING_CONFIRMATION`。依赖：MC1 通过、MC2 对本包所需合同定稿，D1 覆盖本包。
 
 ## 目标与交付

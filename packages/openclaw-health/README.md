@@ -1,5 +1,7 @@
 # OpenClaw health package
 
+> 本文是现有 OpenClaw package 的运行说明。通用 API/Webhook/Skill 属于后续 RW3，不能视为现有能力；当前范围见 [STATUS](../../docs/STATUS.md)。
+
 P4 的 native OpenClaw plugin，提供单一 `health-assistant`、自研 `local-health-warehouse` skill、四个 allowlisted tools、event pull/webhook 适配和 Today Brief。
 
 ## 安全边界

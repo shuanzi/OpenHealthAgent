@@ -1,5 +1,7 @@
 # MC1：Core 容器化与合成数据
 
+> Mac mini 历史路线快照。正文状态不代表并行 worktree 当前结果；来源核对见 [D0 记录](../../../docs/evidence/d0_inventory.md)，当前路线与停点见 [STATUS](../../../docs/STATUS.md)。
+
 状态：`NOT_STARTED / PLAN_PENDING_CONFIRMATION`。依赖：D1 覆盖本包，MC0 的本地构建输入已明确。目标机不可达不阻断本包的本地实现。
 
 ## 目标与交付

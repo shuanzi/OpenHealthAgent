@@ -1,5 +1,7 @@
 # P6 E2E 测试报告
 
+> 适用范围：原本地 MVP。历史报告与限制保留，不作为 Railway 部署或云端发布验收。当前停点见 [STATUS](STATUS.md)，托管差异见 [决策补充](decisions/0001-railway-post-p6-scope.md)。
+
 自动化日期：2026-07-14。命令：
 
 ```bash

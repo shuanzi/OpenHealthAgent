@@ -1,5 +1,7 @@
 # P6 隐私、安全与 App Review 材料草案
 
+> 适用范围：原本地 MVP。历史报告与限制保留，不作为 Railway 部署或云端发布验收。当前停点见 [STATUS](STATUS.md)，托管差异见 [决策补充](decisions/0001-railway-post-p6-scope.md)。
+
 状态：Internal Alpha 草案，需发布负责人和法务复核；不构成 App Store 提交承诺。
 
 ## 隐私清单

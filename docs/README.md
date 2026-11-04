@@ -1,0 +1,26 @@
+# 文档导航
+
+先看[当前状态与停点](STATUS.md)，再按任务阅读。文档日期较新不自动覆盖旧合同，历史报告也不代表当前环境已通过验收。
+
+| 要做什么 | 阅读入口 |
+| --- | --- |
+| 恢复开发 | [状态](STATUS.md) → [架构地图](../ARCHITECTURE.md) → 当前工作包 |
+| 理解决策和约束 | [决策索引](decision_links.md)、[范围护栏](scope_guardrails.md)、[Railway 范围补充](decisions/0001-railway-post-p6-scope.md) |
+| 修改 API 或数据结构 | 根 [OpenAPI](../contracts/openapi_mvp.yaml)、[schema v1](../contracts/schema_contract_v1.sql) / [v2](../contracts/schema_contract_v2.sql)、[安全护栏](../contracts/security_guardrails.md) |
+| 阅读 Railway 目标设计 | [目标与理由](railway_deployment_plan.md) → [详细设计](railway_technical_design.md) → [实现和 T01–T22](railway_implementation_plan.md) → [RW 工作包](../mvp_task_package/post_p6/railway/README.md) |
+| 讨论通用接入 | [RW3](../mvp_task_package/post_p6/railway/RW3_generic_integration.md)，当前 [OpenClaw package](../packages/openclaw-health/README.md) 作为已有实现参考 |
+| 运行本地 MVP | [P6 本地 runbook](p6_local_runbook.md)、[server](../services/health-server/README.md)、[iOS](../apps/ios-healthbridge/README.md) |
+| 查询验收与发布限制 | [阶段历史索引](../mvp_task_package/checklists/PHASE_ACCEPTANCE.md)、[P6 E2E](p6_e2e_report.md)、[发布门槛](p6_release_gate_checklist.md)、[隐私草案](p6_privacy_security_app_review_draft.md) |
+| 维护文档 | [维护规则](maintenance.md)、[分类与镜像清单](catalog.yaml)、[整理方案历史](documentation_maintenance_plan.md)、[D0 盘点](evidence/d0_inventory.md) |
+
+本轮整理结果见 [D0–D2 验收报告](evidence/d0_d2_acceptance.md)，包含校验、变更摘要与停点。
+
+## 原始基线与历史材料
+
+- [v0.7 产品方案](../source_decisions/product_plan_v0.7_confirmed.md)和[决策日志](../source_decisions/decision_log_v0.7_confirmed.md)保留原文；[MVP 任务包](../mvp_task_package/README.md)的 P0–P6 范围、架构和阶段条件继续约束原本地实现。
+- [Mac mini 设计](mac_mini_m1_docker_cloud_model_deployment_plan.md)和[MC 工作包](../mvp_task_package/post_p6/mac_mini_cloud/README.md)是历史路线；目录内旧状态不能覆盖其他 worktree 的实际结果。
+- [WP1](../mvp_task_package/post_p6/WP1_production_security_hardening.md) / [WP2](../mvp_task_package/post_p6/WP2_private_beta_release_candidate_gate.md)为原本地加固/发布门槛，不能直接替 Railway 背书。
+- P5 的 [设计](superpowers/specs/2026-07-12-p5-ios-healthbridge-design.md)与[实现计划](superpowers/plans/2026-07-12-p5-ios-healthbridge-implementation.md)保留为阶段历史。
+- [初始交付说明](../DELIVERY_SUMMARY.md)、[任务目录](../mvp_task_package/tasks/codex_task_board.md)、[总 prompt](../mvp_task_package/prompts/CODEX_MASTER_PROMPT.md)分别是来源说明、静态目录与 P0–P6 模板，均不是当前状态表。
+
+目录位置不代表权威级别。`catalog.yaml` 为文档分类，不复制执行状态；组件 Skill 和 workspace Markdown 是运行时产物，保持包内路径和契约。
