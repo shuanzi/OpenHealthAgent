@@ -1,5 +1,7 @@
 # MC4：目标机合成数据联调
 
+> Mac mini 历史路线快照。正文状态不代表并行 worktree 当前结果；来源核对见 [D0 记录](../../../docs/evidence/d0_inventory.md)，当前路线与停点见 [STATUS](../../../docs/STATUS.md)。
+
 状态：`NOT_STARTED / PLAN_PENDING_CONFIRMATION`。依赖：MC0 目标机条件就绪、MC1–MC3 通过，D1 覆盖目标机部署，D3 的真实调用预算/政策已确认；验证 iPhone HTTPS 入口时还需 D4。
 
 ## 目标与交付

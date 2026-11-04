@@ -1,5 +1,7 @@
 # WP2. Private Beta Release Candidate Gate
 
+> 原本地部署路线的工作包与门槛，保留安全要求及历史状态；不能直接作为 Railway 通过证据。适用补充见 [ADR 0001](../../docs/decisions/0001-railway-post-p6-scope.md)，当前进度见 [STATUS](../../docs/STATUS.md)。
+
 ## 工作包属性
 
 ```text

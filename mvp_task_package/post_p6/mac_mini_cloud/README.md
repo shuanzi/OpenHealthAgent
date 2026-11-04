@@ -1,5 +1,7 @@
 # Mac mini＋云模型工作包草案
 
+> 2026-11-04 方向更新：用户已认可 Railway 完全替代 Mac mini。当前部署路线为 [Railway 工作包](../railway/README.md)，技术文档已补齐、实施未开始。以下日期、状态和待决事项保留为 2026-10-26 的历史快照，不代表其他 worktree/thread 的最新进展，也不构成继续部署 Mac mini 或调用模型的授权。可复用实现和验证在 RW0 核实。
+
 日期：2026-10-26。计划状态：`DRAFT / AWAITING_USER_CONFIRMATION`。所有 MC 工作包均为 `NOT_STARTED`。
 
 本轮只拆分计划，不实现 Docker/cloud mode，不连接目标机、不调用 Provider、不发送真实健康数据。用户要求先审阅计划，确认或调整后再继续。

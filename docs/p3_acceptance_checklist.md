@@ -1,5 +1,7 @@
 # P3 验收清单
 
+> 阶段历史记录：正文中的“当前/本轮”和结果属于该阶段当时范围。当前汇总见 [阶段历史索引](../mvp_task_package/checklists/PHASE_ACCEPTANCE.md)及 [STATUS](STATUS.md)；本次文档整理不改写历史测试结果。
+
 - daily summary builder 可从固定 fixture 重建确定性日汇总。
 - weekly summary builder 使用 ISO week `YYYY-Www` 生成确定性周汇总。
 - baseline builder 可按指定窗口重建 metric baseline。

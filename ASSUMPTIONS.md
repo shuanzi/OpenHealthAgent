@@ -1,12 +1,18 @@
 # 实现假设
 
-本文件只记录阶段实现假设，不新增任何产品能力。
+本文件记录实现假设与阶段沿革，不新增产品能力或执行授权。当前进度见 [STATUS](docs/STATUS.md)，适用差异见 [Railway 决策补充](docs/decisions/0001-railway-post-p6-scope.md)。后文按 P1–P6 记录当时假设；其中的“当前/尚未”以所属阶段为范围。
 
-- P0 的根 `contracts/` 与 `fixtures/` 是后续阶段的稳定入口，内容来自 `mvp_task_package/contracts/` 和 `mvp_task_package/fixtures/`。
+## 仓库入口与仍有效的默认
+
+
+- 根 `contracts/` 与 `fixtures/` 是稳定编辑入口；最初来自任务包，任务包同名文件现在作为兼容镜像，由 catalog 和 `make contract-mirrors` 校验。
 - P0 smoke 使用 Python 3 标准库执行 JSON、SQLite 和文档文本检查；OpenAPI YAML 解析依赖当前环境已有的 PyYAML。
 - 测试环境允许用普通内存 SQLite 执行 schema smoke；生产存储仍遵循 SQLite / SQLCipher 本地加密路线。
-- P0 时三个实现目录只放 README 占位；当前 P1–P4 已在 `services/health-server` 和 `packages/openclaw-health` 加入阶段内实现，iOS 目录仍留待 P5。
-- `make test` 当前覆盖 contract mirrors、P0–P4 acceptance、health-server pytest、OpenClaw package/runtime/package dry-run；仍不代表 P5/P6 或发布门槛完成。
+
+## 已被后续阶段替代的历史假设
+
+- P0 时三个实现目录只放 README 占位；P1–P4 时“iOS 仍留待 P5”的状态已由 [P5 历史验收](docs/p5_acceptance_checklist.md)替代。
+- P4 时 `make test` 只覆盖到 P4；目前命令集合以 [Makefile](Makefile) 为准。测试命令存在不等于已经运行，历史/本轮结果分别见状态与证据。
 
 ## P1 health-server core store
 

@@ -1,5 +1,7 @@
 # MC2：云模式合同与决策
 
+> Mac mini 历史路线快照。正文状态不代表并行 worktree 当前结果；来源核对见 [D0 记录](../../../docs/evidence/d0_inventory.md)，当前路线与停点见 [STATUS](../../../docs/STATUS.md)。
+
 状态：`NOT_STARTED / PLAN_PENDING_CONFIRMATION`。依赖：D1 覆盖本包；D2/D3 明确后才能定稿对应合同。可先准备不依赖 Provider 的合同草案。
 
 ## 目标与交付

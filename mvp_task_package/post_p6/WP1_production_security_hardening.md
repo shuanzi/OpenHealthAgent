@@ -1,5 +1,7 @@
 # WP1. Production Security Hardening
 
+> 原本地部署路线的工作包与门槛，保留安全要求及历史状态；不能直接作为 Railway 通过证据。适用补充见 [ADR 0001](../../docs/decisions/0001-railway-post-p6-scope.md)，当前进度见 [STATUS](../../docs/STATUS.md)。
+
 状态：`NOT_STARTED / BLOCKED_ON_DECISIONS`；架构决策确认前不得编码
 
 类型：post-P6 follow-up 工作包，**不是 P7**，不修改 P0–P6 的执行计划或验收结论
