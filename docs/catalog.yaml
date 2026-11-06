@@ -68,7 +68,7 @@ documents:
 - path: docs/railway_deployment_plan.md
   kind: design
   scope: railway-target
-  source: docs/decisions/0001-railway-post-p6-scope.md
+  source: docs/decisions/0002-railway-dual-entry-monolith.md
 - path: docs/railway_technical_design.md
   kind: design
   scope: railway-target
@@ -152,6 +152,10 @@ documents:
   kind: decision
   scope: post-p6-synthetic-only
   source: source_decisions/decision_log_v0.7_confirmed.md
+- path: docs/decisions/0002-railway-dual-entry-monolith.md
+  kind: decision
+  scope: post-p6-dual-entry-synthetic
+  source: docs/decisions/0001-railway-post-p6-scope.md
 groups:
 - glob: source_decisions/*.md
   kind: decision
@@ -241,4 +245,5 @@ impact_rules:
   - mvp_task_package/post_p6/railway/**
   review:
   - docs/decisions/0001-railway-post-p6-scope.md
+  - docs/decisions/0002-railway-dual-entry-monolith.md
   - docs/STATUS.md
