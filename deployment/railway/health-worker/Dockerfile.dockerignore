@@ -1,0 +1,7 @@
+**
+!packages/
+!packages/openclaw-health/
+!packages/openclaw-health/lib/
+!packages/openclaw-health/lib/*.mjs
+!packages/openclaw-health/bin/
+!packages/openclaw-health/bin/openclaw-health-worker.mjs

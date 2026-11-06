@@ -1,17 +1,19 @@
 const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]", "health-server"]);
 
 export class HealthServerClient {
-  constructor({ baseUrl, token, fetchImpl = globalThis.fetch }) {
+  constructor({ baseUrl, token, transportProfile, fetchImpl = globalThis.fetch }) {
     let parsed;
     try {
       parsed = new URL(baseUrl);
     } catch {
       throw new Error("health-server base URL must be valid and local");
     }
-    if (
-      !["http:", "https:"].includes(parsed.protocol) ||
-      !LOCAL_HOSTS.has(parsed.hostname)
-    ) {
+    if (transportProfile === "railway-private") {
+      if (baseUrl !== "http://health-server.railway.internal:8787") {
+        throw new Error("invalid private health-server origin");
+      }
+    } else if (transportProfile || parsed.username || parsed.password ||
+               !["http:", "https:"].includes(parsed.protocol) || !LOCAL_HOSTS.has(parsed.hostname)) {
       throw new Error("health-server base URL must use a local trusted host");
     }
     if (typeof token !== "string" || !token.trim()) {
@@ -30,7 +32,7 @@ export class HealthServerClient {
       Accept: "application/json",
       "X-OpenClaw-Token": this.token,
     };
-    const options = { method, headers, signal: AbortSignal.timeout(10_000) };
+    const options = { method, headers, redirect: "error", signal: AbortSignal.timeout(10_000) };
     if (body !== undefined) {
       headers["Content-Type"] = "application/json";
       options.body = JSON.stringify(body);
@@ -71,5 +73,6 @@ export function clientFromEnv(env = process.env) {
   return new HealthServerClient({
     baseUrl: env.HEALTH_SERVER_BASE_URL || "http://127.0.0.1:8787",
     token: env.HEALTH_SERVER_OPENCLAW_CONTEXT_TOKEN,
+    transportProfile: env.HEALTH_SERVER_TRANSPORT_PROFILE,
   });
 }

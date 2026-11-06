@@ -8,6 +8,7 @@
 | 理解决策和约束 | [决策索引](decision_links.md)、[范围护栏](scope_guardrails.md)、[Railway 范围补充](decisions/0001-railway-post-p6-scope.md)、[双入口决策](decisions/0002-railway-dual-entry-monolith.md) |
 | 修改 API 或数据结构 | 根 [OpenAPI](../contracts/openapi_mvp.yaml)、[schema v1](../contracts/schema_contract_v1.sql) / [v2](../contracts/schema_contract_v2.sql)、[安全护栏](../contracts/security_guardrails.md) |
 | 阅读 Railway 目标设计 | [目标与理由](railway_deployment_plan.md) → [详细设计](railway_technical_design.md) → [实现和 T01–T26](railway_implementation_plan.md) → [RW 工作包](../mvp_task_package/post_p6/railway/README.md) |
+| 开发与验证 Railway 合成环境 | [运行合同](../contracts/post_p6_railway_synthetic.md)、[平台核对](deployment/railway_baseline.md)、[RW1 本地验证](deployment/railway_core_validation.md) |
 | 讨论通用接入 | [RW3](../mvp_task_package/post_p6/railway/RW3_generic_integration.md)，当前 [OpenClaw package](../packages/openclaw-health/README.md) 作为已有实现参考 |
 | 运行本地 MVP | [P6 本地 runbook](p6_local_runbook.md)、[server](../services/health-server/README.md)、[iOS](../apps/ios-healthbridge/README.md) |
 | 查询验收与发布限制 | [阶段历史索引](../mvp_task_package/checklists/PHASE_ACCEPTANCE.md)、[P6 E2E](p6_e2e_report.md)、[发布门槛](p6_release_gate_checklist.md)、[隐私草案](p6_privacy_security_app_review_draft.md) |

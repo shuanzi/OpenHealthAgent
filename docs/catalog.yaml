@@ -9,6 +9,22 @@ entrypoints:
 - docs/STATUS.md
 - docs/maintenance.md
 documents:
+- path: docs/deployment/railway_core_validation.md
+  kind: evidence
+  scope: railway-synthetic
+  source: mvp_task_package/post_p6/railway/RW1_core_packaging.md
+- path: docs/deployment/railway_baseline.md
+  kind: reference
+  scope: railway-synthetic
+  source: docs/railway_technical_design.md
+- path: contracts/post_p6_railway_synthetic.md
+  kind: contract
+  scope: railway-synthetic
+  source: docs/decisions/0002-railway-dual-entry-monolith.md
+- path: mvp_task_package/contracts/post_p6_railway_synthetic.md
+  kind: mirror
+  scope: railway-synthetic
+  source: contracts/post_p6_railway_synthetic.md
 - path: README.md
   kind: navigation
   scope: project
@@ -202,6 +218,8 @@ mirror_roots:
 - source: fixtures
   target: mvp_task_package/fixtures
 mirrors:
+- source: contracts/post_p6_railway_synthetic.md
+  target: mvp_task_package/contracts/post_p6_railway_synthetic.md
 - source: contracts/data_mapping_mvp.md
   target: mvp_task_package/contracts/data_mapping_mvp.md
 - source: contracts/insight_contract.md
