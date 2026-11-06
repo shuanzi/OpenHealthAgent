@@ -1,6 +1,6 @@
 # 架构地图
 
-代码核对基线：`9fef15d` 的本地 MVP，2026-11-04。此图描述本工作区已有源码，不证明任何环境已部署；动态状态见 [STATUS](docs/STATUS.md)。
+代码核对基线：PR #10 合并后 `eb35884` 的本地 MVP，2026-11-04。此图描述本工作区已有源码，不证明任何环境已部署；动态状态见 [STATUS](docs/STATUS.md)。
 
 ## 已实现的数据流
 
@@ -28,8 +28,8 @@ flowchart LR
 
 ## 已认可目标与实现差距
 
-Railway 目标是 ingress、私有 health-server、确定性 worker 和 server 独占 Volume，首轮合成数据、零模型调用。具体拓扑与参数只在[技术设计](docs/railway_technical_design.md)维护，接口修改与验证映射在[实现方案](docs/railway_implementation_plan.md)。
+Railway 目标是 health-server 单体双入口、独立确定性 worker 和 server 独占 Volume，共两个服务。公共/内部路由分开注册，业务与初始化共享，首轮合成数据、零模型调用。具体拓扑与参数只在[技术设计](docs/railway_technical_design.md)维护，接口修改与验证映射在[实现方案](docs/railway_implementation_plan.md)。
 
-这些是目标：云 profile、私网 origin、readiness、入口过滤、镜像/部署、RW3 通用协议、RW4 云端加密和 RW5 模型控制均不能由本地图推断已完成。当前任务停点和下一步见状态页；文档整理完成后仍需用户确认才恢复 Railway 实施。
+这些是目标：云 profile、双监听协调器/两套路由、私网 origin、readiness、公共入口限制、镜像/部署、RW3 通用协议、RW4 云端加密和 RW5 模型控制均不能由本地图推断已完成。当前任务停点和下一步见状态页；本次技术方案更新后仍需用户确认才开始 Railway 实施。
 
-合同依赖顺序：适用决策 → 范围/架构合同 → 根 `contracts/` → 代码与行为测试 → 工作包验收证据。新部署例外见[决策补充](docs/decisions/0001-railway-post-p6-scope.md)，不改写 confirmed 原文。
+合同依赖顺序：适用决策 → 范围/架构合同 → 根 `contracts/` → 代码与行为测试 → 工作包验收证据。新部署例外见[范围补充](docs/decisions/0001-railway-post-p6-scope.md)和[双入口决策](docs/decisions/0002-railway-dual-entry-monolith.md)，不改写 confirmed 原文。
