@@ -4,7 +4,7 @@
 
 本文说明部署选择、首轮范围和推进顺序。实现细节见[技术设计](railway_technical_design.md)，开发步骤与 T01–T26 验收见[实现方案](railway_implementation_plan.md)。这三份文档描述目标，不代表系统已经部署。
 
-> 当前只整理文档，完成后汇报并等待用户确认；Railway 实施尚未开始，D3 继续暂缓。执行状态以 [STATUS](STATUS.md) 为准。已认可的范围和拓扑分别记录在 [ADR 0001](decisions/0001-railway-post-p6-scope.md)、[ADR 0002](decisions/0002-railway-dual-entry-monolith.md)。
+> 本文保留 PR #11 确认时的设计及实施顺序。当前工作包状态和已取得的证据见 [STATUS](STATUS.md)。D3 暂缓。
 
 ## 1. 部署选择及其影响
 

@@ -1,0 +1,28 @@
+{
+  "files": [
+    {
+      "path": "contracts/post_p6_railway_synthetic.md",
+      "sha256": "90eac36c7807dabbbb47e4a5d5fc214c13c6a58388dda5fb97e860de67f8f1b3"
+    },
+    {
+      "path": "mvp_task_package/contracts/post_p6_railway_synthetic.md",
+      "sha256": "90eac36c7807dabbbb47e4a5d5fc214c13c6a58388dda5fb97e860de67f8f1b3"
+    },
+    {
+      "path": "docs/catalog.yaml",
+      "sha256": "6ab0cca0a658a9efbd5a92c83ffe050e31959239d36565b555025d6df97f8eed"
+    },
+    {
+      "path": "docs/deployment/railway_baseline.md",
+      "sha256": "b38e25662c0108935fc84e79bc103ef44d510c0aee2446845c36b842ba3502e9"
+    },
+    {
+      "path": "deployment/railway/health-server/requirements.in",
+      "sha256": "2388ffd8035cee75f5c20c850123ac7172fe50372fb7f996e7807a6284e09257"
+    },
+    {
+      "path": "deployment/railway/health-server/requirements-runtime.lock",
+      "sha256": "7cf4c21aa708e02e595350308dcbd3b9e9b6833f1c99cd8c22bc7ed783cc6d4e"
+    }
+  ]
+}

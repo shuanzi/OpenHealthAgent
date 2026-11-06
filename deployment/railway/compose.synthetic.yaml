@@ -1,0 +1,60 @@
+services:
+  health-server:
+    build:
+      context: ../..
+      dockerfile: deployment/railway/health-server/Dockerfile
+    platform: linux/amd64
+    environment:
+      PORT: "8080"
+      HEALTH_SERVER_INTERNAL_PORT: "8787"
+      HEALTH_SERVER_ENV: test
+      HEALTH_SERVER_ENCRYPTION_MODE: plaintext
+      HEALTH_SERVER_ALLOW_PLAINTEXT_STORAGE: "true"
+      HEALTH_SERVER_DEPLOYMENT_PROFILE: railway-synthetic
+      HEALTH_SERVER_ALLOWED_DEVICES: ${RW_FIXTURE_DEVICES:?required}
+      HEALTH_SERVER_OPENCLAW_CONTEXT_TOKEN: ${RW_WORKER_TOKEN:?required}
+      HEALTH_SERVER_DB_PATH: /data/db/health.db
+      HEALTH_SERVER_INBOX_DIR: /data/inbox
+    command: ["python", "/rw1/server_egress.py"]
+    ports:
+      - "127.0.0.1::8080"
+    volumes:
+      - warehouse:/data
+      - ./test-only/server_egress.py:/rw1/server_egress.py:ro
+    networks:
+      synthetic:
+        interface_name: private0
+        aliases: [health-server.railway.internal]
+      loopback: {}
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/healthz',timeout=2).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+  health-worker:
+    build:
+      context: ../..
+      dockerfile: deployment/railway/health-worker/Dockerfile
+    platform: linux/amd64
+    environment:
+      HEALTH_SERVER_TRANSPORT_PROFILE: railway-private
+      HEALTH_SERVER_BASE_URL: http://health-server.railway.internal:8787
+      HEALTH_SERVER_OPENCLAW_CONTEXT_TOKEN: ${RW_WORKER_TOKEN:?required}
+      OPENCLAW_HEALTH_POLL_INTERVAL_MS: "1000"
+    command: ["node", "--import", "/rw1/worker_egress.mjs", "/app/bin/openclaw-health-worker.mjs", "--poll"]
+    volumes:
+      - ./test-only/worker_egress.mjs:/rw1/worker_egress.mjs:ro
+    networks: [synthetic]
+    mem_limit: 256m
+networks:
+  synthetic:
+    internal: true
+  loopback:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.host_binding_ipv4: "127.0.0.1"
+      com.docker.network.bridge.enable_icc: "false"
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+volumes:
+  warehouse: {}

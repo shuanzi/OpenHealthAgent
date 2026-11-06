@@ -126,6 +126,7 @@ export async function pullOnce(
   {
     consumer = "health-assistant",
     limit = 10,
+    shouldStop = () => false,
     requestId = crypto.randomUUID(),
     progress = DEFAULT_EVENT_PROGRESS,
   } = {},
@@ -134,6 +135,7 @@ export async function pullOnce(
   const events = Array.isArray(response?.events) ? response.events : [];
   const results = [];
   for (const event of events) {
+    if (shouldStop()) break;
     try {
       const report = await processEvent(event, tools, {
         requestId: `event:${event.event_id}`,

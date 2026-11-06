@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 import hmac
 import json
 import logging
@@ -10,6 +10,7 @@ from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from .audit import AuditRepository
 from .config import HealthServerConfig
@@ -37,7 +38,7 @@ def _new_app() -> FastAPI:
     return FastAPI(title="OpenHealthAgent health-server", version="0.1.0")
 
 
-def _install_routes(app: FastAPI) -> None:
+def _install_local_routes(app: FastAPI) -> None:
     @app.get("/healthz")
     def healthz():
         config = app.state.config
@@ -51,9 +52,15 @@ def _install_routes(app: FastAPI) -> None:
     def diagnostics():
         return build_diagnostics(app.state.config)
 
+
+
+def install_mobile_routes(app: FastAPI) -> None:
     @app.post("/api/v1/mobile/ingest-batch")
     async def ingest_batch(request: Request):
         body = await request.body()
+        return await run_in_threadpool(store_ingest, request, body)
+
+    def store_ingest(request: Request, body: bytes):
         authenticated_device = _authenticate_request(request, body)
         try:
             payload = json.loads(
@@ -72,10 +79,11 @@ def _install_routes(app: FastAPI) -> None:
         except IngestConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         try:
-            SummaryRepository(
-                app.state.config.db_path,
-                app.state.config.inbox_dir,
-            ).rebuild_after_ingest(result.affected_dates)
+            with getattr(app.state, "summary_lock", nullcontext()):
+                SummaryRepository(
+                    app.state.config.db_path,
+                    app.state.config.inbox_dir,
+                ).rebuild_after_ingest(result.affected_dates)
         except Exception as exc:
             # Summaries and Inbox files are rebuildable after the ingest commit.
             logger.warning(
@@ -91,6 +99,9 @@ def _install_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=401, detail="device mismatch")
         return IngestRepository(app.state.config.db_path).sync_status(device_id)
 
+
+
+def install_worker_routes(app: FastAPI) -> None:
     @app.get("/api/v1/openclaw/context")
     def openclaw_context(request: Request, days: str = "7", scope: str = "summary"):
         config = app.state.config
@@ -134,10 +145,10 @@ def _install_routes(app: FastAPI) -> None:
             )
             raise HTTPException(status_code=400, detail="scope must be summary")
         try:
-            context = SummaryRepository(config.db_path, config.inbox_dir).build_context(
-                days=parsed_days,
-                scope=scope,
-            )
+            with getattr(app.state, "summary_lock", nullcontext()):
+                context = SummaryRepository(config.db_path, config.inbox_dir).build_context(
+                    days=parsed_days, scope=scope,
+                )
         except Exception:
             _audit_openclaw_context_query(
                 config,
@@ -170,8 +181,11 @@ def _install_routes(app: FastAPI) -> None:
 
     @app.post("/api/v1/openclaw/events/{event_id}/ack")
     async def openclaw_event_ack(event_id: str, request: Request):
-        _require_openclaw_token(request, action="event.ack")
+        await run_in_threadpool(_require_openclaw_token, request, "event.ack")
         payload = await _read_json_object(request)
+        return await run_in_threadpool(event_ack, event_id, payload)
+
+    def event_ack(event_id, payload):
         if set(payload) != {"consumer", "request_id"}:
             raise HTTPException(status_code=400, detail="invalid ack payload")
         try:
@@ -185,8 +199,11 @@ def _install_routes(app: FastAPI) -> None:
 
     @app.post("/api/v1/openclaw/audit", status_code=202)
     async def openclaw_audit(request: Request):
-        _require_openclaw_token(request, action="tool.call")
+        await run_in_threadpool(_require_openclaw_token, request, "tool.call")
         payload = await _read_json_object(request)
+        return await run_in_threadpool(tool_call, payload)
+
+    def tool_call(payload):
         try:
             audit_id = OpenClawRepository(
                 app.state.config.db_path, app.state.config.inbox_dir
@@ -197,8 +214,11 @@ def _install_routes(app: FastAPI) -> None:
 
     @app.post("/api/v1/openclaw/reports", status_code=201)
     async def openclaw_report(request: Request):
-        _require_openclaw_token(request, action="report.write")
+        await run_in_threadpool(_require_openclaw_token, request, "report.write")
         payload = await _read_json_object(request)
+        return await run_in_threadpool(report_write, payload)
+
+    def report_write(payload):
         try:
             return OpenClawRepository(
                 app.state.config.db_path, app.state.config.inbox_dir
@@ -212,6 +232,12 @@ def _install_routes(app: FastAPI) -> None:
             raise HTTPException(
                 status_code=500, detail="report persistence failed"
             ) from exc
+
+
+def _install_routes(app: FastAPI) -> None:
+    _install_local_routes(app)
+    install_mobile_routes(app)
+    install_worker_routes(app)
 
 
 def create_app(config: Optional[HealthServerConfig] = None) -> FastAPI:
@@ -248,9 +274,13 @@ app = create_asgi_app()
 
 def _authenticate_request(request: Request, body: bytes):
     config = request.app.state.config
-    target = request.url.path
-    if request.url.query:
-        target = "%s?%s" % (target, request.url.query)
+    raw_path = request.scope.get("raw_path")
+    try:
+        target = raw_path.decode("ascii") if raw_path is not None else request.url.path
+        if query := request.scope.get("query_string"):
+            target += "?" + query.decode("ascii")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(status_code=401, detail="invalid device signature") from exc
     verifier = HMACVerifier(
         allowed_devices=config.allowed_devices,
         replay_guard=request.app.state.replay_guard,
@@ -273,7 +303,7 @@ def _openclaw_context_authorization_error(request: Request) -> Optional[str]:
     if not token:
         return "token-not-configured"
     supplied = request.headers.get("X-OpenClaw-Token")
-    if not supplied or not hmac.compare_digest(supplied, token):
+    if not supplied or not hmac.compare_digest(supplied.encode(), token.encode()):
         return "invalid-token"
     return None
 

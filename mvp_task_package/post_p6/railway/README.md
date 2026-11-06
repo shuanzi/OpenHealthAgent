@@ -2,7 +2,7 @@
 
 日期：2026-11-04。本文维护包级依赖和进入/退出条件；当前执行状态唯一来源为 [STATUS](../../../docs/STATUS.md)。
 
-用户已认可 Railway 全云方向及“health-server 单体双入口＋独立 worker”，本次仅更新技术文档与工作包，完成后汇报；等待确认才开始实施，D3 暂缓。首轮仍为 RW0–RW2、合成数据、零模型调用，RW2 后停下汇报。部署边界见 [ADR 0002](../../../docs/decisions/0002-railway-dual-entry-monolith.md)，文档完成不能自动进入 RW0。
+用户已认可 Railway 全云方向及“health-server 单体双入口＋独立 worker”，以下约定工作包的依赖与停点，D3 暂缓。首轮仍为 RW0–RW2、合成数据、零模型调用，RW2 后停下汇报。部署边界见 [ADR 0002](../../../docs/decisions/0002-railway-dual-entry-monolith.md)，文档完成不能自动进入 RW0。
 
 上位方案：[Railway 全云部署方案](../../../docs/railway_deployment_plan.md)。
 
@@ -28,7 +28,7 @@
 
 ## 已认可方案与执行核对
 
-已经认可的方向不再询问：全云替代 Mac mini、单体双入口＋独立 worker、首轮 RW0–RW2、合成数据、模型调用为 0、首轮后停下汇报。当前停点以 STATUS 和用户最新指令为准，本次设计更新完成后仍须等待实施确认。
+已经认可的方向不再询问：全云替代 Mac mini、单体双入口＋独立 worker、首轮 RW0–RW2、合成数据、模型调用为 0、首轮后停下汇报。当前停点以 STATUS 和用户最新指令为准。
 
 规划默认值（R1–R3）及平台核对责任统一见 [部署方案](../../../docs/railway_deployment_plan.md)的发布、成本和停止章节。工作包不再复制预算/区域表，实施时按同一来源核实变化。
 
@@ -46,8 +46,8 @@
 
 已有命令：`make contract-mirrors`、`make p6-check`、health-server pytest、package test/check、`python3 scripts/p6_e2e.py`。实际执行时先核实命令所需参数与环境，不把列表当作已跑结果。
 
-规划中的新入口：`make railway-core-check`（RW1）、`make railway-synthetic-check`（RW2）。它们当前不存在，只有实现并执行后才能记录结果。远端入口不得在测试时隐式创建、删除或重新部署资源；破坏性故障演练只能操作首轮明确授权的独立 synthetic 环境。
+规划中的新入口：`make railway-core-check`（RW1）、`make railway-synthetic-check`（RW2）。各入口的实际覆盖范围见 STATUS 链接的证据。远端入口不得在测试时隐式创建、删除或重新部署资源；破坏性故障演练只能操作首轮明确授权的独立 synthetic 环境。
 
 每包交付：完成内容、变更文件、测试命令、测试结果、未完成项、是否满足本包验收、是否触碰禁止范围。代码测试、平台部署成功、业务 E2E、真机验收和 Provider 请求分别记录。环境不可用不得 skip 后计作通过。
 
-本次只做文档验证，不重新运行业务测试，不声明 RW0–RW6 已完成、Private Beta READY 或 production ready。
+运行证据随工作包提交，本地或远端合成验收仅适用于对应环境。

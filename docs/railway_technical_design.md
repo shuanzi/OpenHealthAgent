@@ -2,7 +2,7 @@
 
 本设计将 health-server 部署为一个 Python 进程，在同一服务中提供公共和内部两个入口；独立 Node worker 通过私网 API 生成确定性报告。两个入口共享业务代码与存储，但分别注册路由，公网域名只映射公共端口。
 
-本文解释系统如何工作，以及实施时必须保留的边界。部署选择和预算见[部署方案](railway_deployment_plan.md)，代码修改与 T01–T26 见[实现方案](railway_implementation_plan.md)。当前只有设计文档，Railway 适配和运行验收尚未开始；完成本次整理后仍需汇报并等待实施确认，D3 暂缓。
+本文解释系统如何工作，以及实施时必须保留的边界。部署选择和预算见[部署方案](railway_deployment_plan.md)，代码修改与 T01–T26 见[实现方案](railway_implementation_plan.md)。文中已有实现与差距以 PR #11 的设计基线为准。后续实现入口见[架构地图](../ARCHITECTURE.md)，实测范围见[本地验证记录](deployment/railway_core_validation.md)。
 
 设计范围按 [ADR 0001](decisions/0001-railway-post-p6-scope.md) 和 [ADR 0002](decisions/0002-railway-dual-entry-monolith.md)执行，当前状态统一维护在 [STATUS](STATUS.md)。原 confirmed 和 P0–P6 继续作为本地行为基线，RW0 用独立合同记录部署例外，不直接改写历史。
 

@@ -1,6 +1,6 @@
 # RW2：Railway 合成部署验收
 
-执行状态见 [STATUS](../../../docs/STATUS.md)。本次仅更新单体双入口＋独立 worker 的设计与工作包；完成后汇报，等待用户确认才开始 Railway 实施，D3 暂缓。包级依赖与验收如下。
+执行状态见 [STATUS](../../../docs/STATUS.md)。首轮使用合成数据和确定性 worker，D3 暂缓。包级依赖与验收如下。
 
 执行依据：[运行与发布设计](../../../docs/railway_technical_design.md)和[远端实施步骤及验收矩阵](../../../docs/railway_implementation_plan.md)。deployment active、健康检查和业务 E2E 分别核实。
 
