@@ -21,6 +21,8 @@
 
 端口、运行参数及详细取舍仅在[技术设计](../railway_technical_design.md)维护；步骤和 T01–T26 条件见[实现方案](../railway_implementation_plan.md)，包级验收见[工作包](../../mvp_task_package/post_p6/railway/README.md)。
 
+2026-11-06 补充：根据慢头复测和用户对非业务等待的授权，RW2 合成环境分别验收 Railway Edge 和源站接收请求头的行为。适用范围及计时起点见[运行合同](../../contracts/post_p6_railway_synthetic.md#http-和鉴权)，实测值见[远端验收记录](../deployment/railway_synthetic_acceptance.md#公网请求头的计时与归因)。
+
 ## 当前授权与下一步
 
 本次只更新文档和运行文档检查，完成后汇报。没有授权开始 RW0–RW2、创建/配置 Railway 资源、付费或部署；也不授权真实数据、模型请求或发布。用户确认恢复后依次执行 RW0 合同/控制实现核实 → RW1 本地两容器行为验证 → RW2 远端合成验证，后续包另行确认。
