@@ -6,7 +6,7 @@
 
 以下规则保留 P0–P6 本地 MVP 基线。post-P6 的已认可差异只在 [Railway 范围补充](docs/decisions/0001-railway-post-p6-scope.md)及[双入口决策](docs/decisions/0002-railway-dual-entry-monolith.md)列明；其余隐私、安全和发布边界继续生效。post-P6 使用对应工作包验收，不冒称 P7 或以新方案通过替代旧发布门槛。
 
-当前授权仅更新单体双入口＋独立 worker 的技术方案与工作包，完成后汇报；D3 暂缓，Railway 实施须等待用户确认。当前进度只在 STATUS 更新，不能由“方案已认可”推断已实现或可自动开始下一任务。
+当前执行范围和停点见 [STATUS](docs/STATUS.md)。RW0–RW2 只用合成数据和确定性 worker，D3 暂缓。RW2 须先通过本地验收并核实部署与费用条件；完成后汇报，后续包另行确认。
 
 你是 Codex，负责实现“Apple Health 数据采集层 + 本地健康仓库 + OpenClaw 智能层”的第一个 MVP。
 

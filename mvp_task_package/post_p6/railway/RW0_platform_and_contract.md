@@ -1,6 +1,6 @@
 # RW0：平台基线与合成部署合同
 
-执行状态见 [STATUS](../../../docs/STATUS.md)。本次仅更新单体双入口＋独立 worker 的设计与工作包；完成后汇报，等待用户确认才开始 Railway 实施，D3 暂缓。包级依赖与验收如下。
+执行状态见 [STATUS](../../../docs/STATUS.md)。首轮使用合成数据和确定性 worker，D3 暂缓。包级依赖与验收如下。
 
 实现依据：[技术设计](../../../docs/railway_technical_design.md)和[实现方案](../../../docs/railway_implementation_plan.md)。核实 Python runtime lock、进程内防重放限制、readiness 与平台差异，不把设计文档当作已执行证据。
 

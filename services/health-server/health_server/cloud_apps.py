@@ -1,0 +1,70 @@
+import sqlite3
+from contextlib import closing
+from threading import Lock
+
+from fastapi import FastAPI
+from starlette.concurrency import run_in_threadpool
+from starlette.responses import JSONResponse
+
+from .app import install_mobile_routes, install_worker_routes
+from .database import SCHEMA_VERSION
+from .public_admission import PublicAdmission
+from .security import ReplayGuard
+
+
+class RailwayApps:
+    def __init__(self, config, listeners_ready):
+        public, private = (
+            FastAPI(
+                docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False
+            )
+            for _ in range(2)
+        )
+        guard = ReplayGuard()
+        summary_lock = Lock()
+        for app in (public, private):
+            app.state.config = config
+            app.state.replay_guard = guard
+            app.state.summary_lock = summary_lock
+        install_mobile_routes(public)
+        install_worker_routes(private)
+
+        def query_ready():
+            # Read-only open prevents a missing volume from creating a new database.
+            with closing(
+                sqlite3.connect(
+                    config.db_path.as_uri() + "?mode=ro", uri=True, timeout=1
+                )
+            ) as db:
+                return bool(
+                    db.execute(
+                        "SELECT 1 FROM schema_version WHERE version=?",
+                        (SCHEMA_VERSION,),
+                    ).fetchone()
+                )
+
+        def probe():
+            busy = False
+
+            async def readiness():
+                nonlocal busy
+                ok = False
+                if listeners_ready() and not busy:
+                    busy = True
+                    try:
+                        ok = await run_in_threadpool(query_ready) and listeners_ready()
+                    except (OSError, sqlite3.Error):
+                        pass
+                    finally:
+                        busy = False
+                return JSONResponse(
+                    {"status": "ok" if ok else "unavailable"},
+                    status_code=200 if ok else 503,
+                )
+
+            return readiness
+
+        public.add_api_route("/healthz", probe(), methods=["GET"])
+        private.add_api_route("/readyz", probe(), methods=["GET"])
+        self.public = PublicAdmission(public)
+        self.private = private

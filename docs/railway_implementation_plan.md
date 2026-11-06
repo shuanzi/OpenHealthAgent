@@ -4,7 +4,7 @@
 
 首轮目标保持 health-server 单体双入口＋独立 worker，共两个服务和一个 Volume，只用合成数据、模型调用为 0。业务 API、DB schema、聚合算法和报告合同继续使用原基线，不同时实现通用接入、生产加密、真实设备同步或 Beta 发布。
 
-> 当前只整理文档，RW0–RW6 尚未实施，T01–T26 均未运行。文档中的新增路径、配置和命令都是规划。完成本次整理后仍需汇报并等待实施确认，D3 暂缓；状态见 [STATUS](STATUS.md)，范围见 [ADR 0001](decisions/0001-railway-post-p6-scope.md) 和 [ADR 0002](decisions/0002-railway-dual-entry-monolith.md)。
+> 本文保留 PR #11 确认时的设计及实施顺序。当前工作包状态和已取得的证据见 [STATUS](STATUS.md)。D3 暂缓。
 
 ## 1. 阶段交付与依赖
 
@@ -20,7 +20,7 @@
 
 ### 2.1 建议目录
 
-Railway 从同一仓库构建 health-server 和 worker 两个镜像，不再增加独立 ingress 镜像或 NGINX 配置。下面的文件尚未创建；名称可以在同一职责范围内调整，不为匹配目录树搬动其他分支已经验证的代码。
+下面是 RW0–RW2 的建议布局。RW1 的两个 Dockerfile 从同一仓库构建，双监听直接由 Python 协调器启动。非敏感参数示例放在 [Compose 配置](../deployment/railway/compose.synthetic.yaml)，本地复现步骤见 [RW1 验收记录](deployment/railway_core_validation.md)。RW2 的远端驱动与发布清单按对应工作包交付。
 
 ```text
 deployment/railway/                   # 规划新增
@@ -235,4 +235,4 @@ evidence_method / observation_limit
 | 真实数据 driver、密钥、删除与平台保留 | RW4 | 后续合同，首轮不进入真实数据 |
 | 模型用途、Provider 与出口控制 | RW5 | 后续独立确认，首轮模型调用为 0 |
 
-当前用户要求先交付文档，因此实施开始仍需明确确认；这不等于重新讨论是否使用 Railway 或是否只用合成数据。
+工作包的执行结果及尚需确认的外部部署条件统一见 [STATUS](STATUS.md)。
