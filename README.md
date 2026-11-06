@@ -4,7 +4,7 @@
 
 恢复开发先看 [当前状态与停点](docs/STATUS.md)，再按 [文档导航](docs/README.md) 阅读 [架构地图](ARCHITECTURE.md)、适用合同和工作包。P0–P6 的历史验收与发布限制见 [阶段索引](mvp_task_package/checklists/PHASE_ACCEPTANCE.md)及 [P6 release gate](docs/p6_release_gate_checklist.md)。
 
-Railway 完全替代 Mac mini 的方向已认可，首轮限定合成数据、零模型调用；具体适用范围见 [决策补充](docs/decisions/0001-railway-post-p6-scope.md)。用户当前要求先完成 D0–D2 文档整理并汇报，等待确认后才能开始 Railway 实施，D3 暂缓。
+Railway 完全替代 Mac mini 的方向已认可，首轮限定合成数据、零模型调用；具体适用范围见 [决策补充](docs/decisions/0001-railway-post-p6-scope.md)。D0–D2 已合并；本次仅更新[单体双入口＋独立 worker 方案](docs/decisions/0002-railway-dual-entry-monolith.md)，汇报后等待确认再开始 Railway 实施，D3 暂缓。
 
 ## 仓库入口
 

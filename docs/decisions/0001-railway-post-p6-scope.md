@@ -6,7 +6,9 @@
 
 来源为本项目会话中的用户明确指令：Railway 完全替代 Mac mini；首轮只用合成数据、暂不调用云模型；认可部署方案并要求完整技术文档。对应[部署方案](../railway_deployment_plan.md)和[RW 工作包](../../mvp_task_package/post_p6/railway/README.md)。这是确认范围的仓库记录，不是对全部技术细节的额外批准。
 
-最新顺序约束：用户已认可[文档维护方案](../documentation_maintenance_plan.md)，要求先完成 D0–D2，D3 暂缓，整理后汇报；**先不要开始 Railway 实施，等用户确认后再继续**。该停点覆盖先前计划中的立即进入路径。
+当时顺序约束：用户已认可[文档维护方案](../documentation_maintenance_plan.md)，要求先完成 D0–D2，D3 暂缓，整理后汇报；**先不要开始 Railway 实施，等用户确认后再继续**。该停点覆盖先前计划中的立即进入路径。
+
+后续补充：D0–D2 已通过 PR #10 合并。用户现已认可单体双入口＋独立 worker，并要求先更新文档后汇报；本次拓扑及停点由 [ADR 0002](0002-railway-dual-entry-monolith.md)维护，其余范围仍按本 ADR。
 
 ## 决策与仍生效的边界
 

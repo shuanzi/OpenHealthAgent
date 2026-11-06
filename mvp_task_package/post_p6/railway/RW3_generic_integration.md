@@ -1,6 +1,6 @@
 # RW3：通用 API、Skill、Markdown 与 Webhook
 
-执行状态见 [STATUS](../../../docs/STATUS.md)。当前先完成 D0–D2 文档整理并汇报，等待用户确认后才恢复 Railway 实施；包级依赖与验收如下。
+执行状态见 [STATUS](../../../docs/STATUS.md)。本次仅更新单体双入口＋独立 worker 的设计与工作包；完成后汇报，等待用户确认才开始 Railway 实施，D3 暂缓。包级依赖与验收如下。
 
 ## 目标与交付
 
@@ -8,7 +8,7 @@
 
 ## 顺序
 
-1. 先明确 context 范围/版本/生成时间/数据质量、JSON 与 Markdown 对应关系、凭据撤销和每次查询审计。Markdown 通过鉴权接口获取，不公开整个 Inbox。
+1. 先明确 context 范围/版本/生成时间/数据质量、JSON 与 Markdown 对应关系、凭据撤销和每次查询审计。Markdown 通过鉴权接口获取，不公开整个 Inbox。若需对外查询，仅在合同批准后给公共应用增加明确只读路由/独立凭据并复验两入口矩阵；内部 report/ack/admin 不随之开放。
 2. 识别并拆出 OpenClaw 路径、固定 consumer 和 agent_id 的绑定；不直接改名破坏现有接口。确定兼容或迁移方式及其测试。
 3. 将“通知被接收”与“业务分析完成”区分，保留旧 OpenClaw ack 的兼容语义。如果确需同时独立投递给多个系统，先定义每个接入方的投递状态，再改 schema；不能用多个 consumer 名复用同一全局 consumed 位。
 4. 实现 allowlisted 轻事件、明确接收地址、签名/防重放、幂等与有界重试；不把 arbitrary URL、raw samples、密钥或健康值放进通知。Railway 平台 webhook 不是健康事件发送器。

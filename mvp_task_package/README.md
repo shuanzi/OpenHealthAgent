@@ -1,6 +1,6 @@
 # MVP 任务包说明
 
-> 本目录保留 P0–P6 原始任务包及 post-P6 工作包。当前进度和停点见 [STATUS](../docs/STATUS.md)，任务阅读入口见 [文档导航](../docs/README.md)。下述“冻结边界”是原本地 MVP；Railway 补充见 [ADR 0001](../docs/decisions/0001-railway-post-p6-scope.md)。
+> 本目录保留 P0–P6 原始任务包及 post-P6 工作包。当前进度和停点见 [STATUS](../docs/STATUS.md)，任务阅读入口见 [文档导航](../docs/README.md)。下述“冻结边界”是原本地 MVP；Railway 范围与双入口补充见 [ADR 0001](../docs/decisions/0001-railway-post-p6-scope.md)、[ADR 0002](../docs/decisions/0002-railway-dual-entry-monolith.md)。
 
 版本：v0.1  
 基于产品方案：v0.7 confirmed  

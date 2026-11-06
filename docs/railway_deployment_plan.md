@@ -1,130 +1,134 @@
 # Railway 全云部署方案
 
-> 用户最新停点：完成 D0–D2 文档整理后汇报，等待确认再开始 Railway 实施，D3 暂缓。本文的技术步骤是后续执行参考；具体边界见 [决策补充](decisions/0001-railway-post-p6-scope.md)。
+本方案用 Railway 承载长期运行的后端，替代常开 Mac mini。首轮采用 **health-server 单体双入口＋独立 worker**，共两个服务和一个持久卷；先用合成数据验证接收、存储、报告和故障恢复，不调用模型。
 
-日期：2026-11-04。文档用途：已认可方向的目标设计/实现参考。执行状态只在 [STATUS](STATUS.md)维护。
+本文说明部署选择、首轮范围和推进顺序。实现细节见[技术设计](railway_technical_design.md)，开发步骤与 T01–T26 验收见[实现方案](railway_implementation_plan.md)。这三份文档描述目标，不代表系统已经部署。
 
-用户已认可由 Railway 完全替代 Mac mini 的方案，并要求补齐技术设计、架构和实现文档。首轮范围为 RW0 → RW1 → RW2，只用合成数据，不调用任何云模型；RW2 完成后汇报。执行进度和当前停点统一见 STATUS，不能将本方案当作部署结果。已经认可的方向和范围保留。
+> 当前只整理文档，完成后汇报并等待用户确认；Railway 实施尚未开始，D3 继续暂缓。执行状态以 [STATUS](STATUS.md) 为准。已认可的范围和拓扑分别记录在 [ADR 0001](decisions/0001-railway-post-p6-scope.md)、[ADR 0002](decisions/0002-railway-dual-entry-monolith.md)。
 
-工作包入口：[Railway 工作包与确认事项](../mvp_task_package/post_p6/railway/README.md)。
+## 1. 部署选择及其影响
 
-详细设计：[技术设计与架构](railway_technical_design.md)。实施交接：[实现方案与验收矩阵](railway_implementation_plan.md)。
+Railway 承载 API、健康仓库、聚合计算、事件 Outbox 和报告 worker。生产链路不再依赖 Mac mini 提供网络入口、定时任务或密钥读取服务。开发电脑仍用于开发和测试，iOS 构建仍依赖 Apple 工具链，但无需维持一台常开 Mac 服务端。
 
-## 1. 目标和决策边界
+入口控制并入 health-server 后，可以减少一个 NGINX 服务以及代理转发、配置和发布协调。公共与内部接口仍通过两个监听端口分开注册，业务代码和数据库初始化则在同一进程内复用。worker 独立部署，继续通过 API 领取事件和提交报告，避免直接共享数据库文件。
 
-长期运行的 API、数据仓库、聚合计算、事件 Outbox 和报告 worker 全部放在 Railway。Mac mini 不再是生产链路、网络入口、密钥存储或定时任务的依赖。开发电脑仍可用于开发与测试，iOS 构建仍需要相应 Apple 工具链；这不等于保留一台常开 Mac 服务端。
+这一选择也有代价：公共请求与数据业务共享 CPU、内存、秘密和进程生命周期。双端口区分接口的暴露范围，并不提供独立代理与数据进程之间的故障隔离。原 ingress 的请求限制必须落实到公共应用和 HTTP 服务器，并通过负向测试验收。
 
-这是独立的 post-P6 部署方向变更，不是 P7，不覆盖 v0.7 confirmed 或 P0–P6 的历史验收。部署位置变化与模型调用分开批准：
+全云托管还改变了数据存放位置。未来进入真实数据阶段时，原始健康记录也会存放在 Railway，产品说明必须如实表达这一点。Agent 和模型仍只能读取获准的聚合上下文，不能直接读取原始数据或数据库。
 
-| 项目 | 已明确的方向 | 尚未授权的执行 |
-| --- | --- | --- |
-| 后端位置 | Railway 完全替代 Mac mini，方案已认可 | 文档整理后须等待用户确认再实施，不重复询问既定方向 |
-| 首轮数据 | 仅仓库中的可追溯合成 fixture | 真实 HealthKit 上传、导入现有个人数据库 |
-| 首轮计算 | 聚合、确定性 Today Brief、ack/audit | 云模型调用、本地模型下载、Agent Gateway |
-| 后续接入 | API、Webhook、通用 Skill 和 Markdown；OpenClaw 为一个接入端 | RW3 的公共契约和实现 |
-| 长期真实数据 | 若进入该阶段，健康仓库存放在 Railway | 数据范围、密钥与删除合同须在 RW4/RW6 明确 |
-
-全云后端意味着未来原始健康记录也会由 Railway 承载，不能继续对用户宣称“健康数据仅保留在本机”。原始数据仍不得交给 Agent 或模型；它们只能获得获准的聚合 context。个人专用部署不扩展为多用户 SaaS、商业化或公开发布。
-
-只读 HealthKit、wellness 定位、最小权限、审计、禁止诊断/治疗/紧急判断/自动通知第三方等既有约束继续适用。
-
-## 2. 首轮拓扑
+## 2. 首轮架构与访问边界
 
 ```mermaid
 flowchart LR
-    T[合成数据测试客户端] -->|HTTPS + HMAC| E[Railway HTTPS Edge]
-    E --> I[ingress]
-    I -->|私有网络| S[health-server]
-    S --> V[(独占 Volume：SQLite / Outbox / Inbox)]
-    W[确定性报告 worker] -->|鉴权 API：拉取 / 报告 / ack| S
+    C[合成测试客户端] -->|HTTPS / HMAC| E[Railway Edge]
+    E -->|公共入口 8080| S[health-server<br/>单进程 / 两套独立路由]
+    W[独立 worker<br/>确定性报告] -->|私网 8787 / token| S
+    S --> V[(独占 /data Volume)]
 ```
 
-将来 iPhone 使用同一个受控移动端入口；首轮不配对真实 HealthBridge、不访问 HealthKit。
-
-| 服务 | 部署和持久化 | 暴露与凭据 |
+| 组成 | 职责 | 访问边界 |
 | --- | --- | --- |
-| `ingress` | 单实例，无 Volume；精确限制方法、路径、请求大小和速率 | 唯一公开域名；不持有 DB、设备 secret 或 worker token |
-| `health-server` | 单实例、单应用进程；独占一个挂载到 `/data` 的 Volume | 只走 Railway 私有网络，无 public domain / TCP proxy；验证合成设备 HMAC 和 worker 凭据 |
-| `health-worker` | 单实例，使用现有 Node 确定性 worker 的 `--poll` 模式，无持久卷 | 无公网入口；只有 worker 凭据，无 DB 挂载、device secret、Provider key |
+| health-server 公共入口 | 接收合成移动端数据、查询同步状态、提供最小就绪检查 | 只有 8080 映射公开 HTTPS 域名；移动端业务接口验证 HMAC |
+| health-server 内部入口 | 提供 worker 的事件、聚合上下文、报告、ack 和审计 API | 8787 不配置公开域名或 TCP proxy；内部业务接口仍验证 worker token |
+| health-worker | 轮询事件并生成确定性 Today Brief | 无入站 HTTP 服务、无公开入口、无持久卷；仅持有 worker token |
+| Volume | 保存数据库及其辅助文件、Outbox、审计和 Inbox | 仅 health-server 挂载，worker 通过 API 访问 |
 
-首轮只公开 `GET /healthz`、`POST /api/v1/mobile/ingest-batch` 和 `GET /api/v1/mobile/sync-status`。公网 healthz 由 ingress 映射到新增的私有 readiness，检查数据库就绪并仅返回最小状态；现有应用 healthz 本身不查询数据库。除无敏感内容的健康检查外，移动端请求均执行既有 HMAC 验证。admin、OpenClaw、文件目录、交互式 API 文档及其他路径默认不从 ingress 转发。精确路由匹配、编码路径和代理后的 request target 必须测试，不能使用宽泛前缀放行。
+公共入口首轮只注册三个方法与路径组合：`GET /healthz`、`POST /api/v1/mobile/ingest-batch`、`GET /api/v1/mobile/sync-status`。内部入口不注册 mobile 路由；两个云应用都关闭 admin、文件浏览和交互式 API 文档。即使请求携带正确 worker token，也不能在公共入口访问内部 API。
 
-服务使用部署记录中确定的私有 DNS 名和端口。当前 worker 只允许 loopback 与 `health-server` 主机名；RW1 须显式支持选定的 Railway 私有 origin，保留默认本地限制，拒绝任意主机、跨 origin 重定向和事件携带的 URL。不通过关闭 allowlist 获得兼容性。
+Railway 域名需要显式映射到公共端口，并回读所有附加域名和 TCP proxy。worker 使用精确的私网 origin，不经公共域名访问 health-server；客户端适配保留原本地默认限制，拒绝任意地址、跳转和事件携带的 URL。完整接口矩阵和配置由[技术设计](railway_technical_design.md)统一维护。
 
-Railway 的公网 TLS 终止后进入平台私网；其私有网络使用 WireGuard。这里不能宣称 iPhone 与应用进程之间存在独立的端到端 TLS，Railway 是基础设施信任方。私网可达不等于鉴权通过，同一环境也不能视为 Docker 的多层隔离网络。
+Railway Edge 终止 TLS，服务间流量由平台 WireGuard 私网承载。因此，Railway 属于基础设施信任方。同一环境的服务可以连接两个监听口，私网可达不等于通过应用鉴权，也不证明互联网出站已经封锁。平台能力依据见 [target ports](https://docs.railway.com/networking/domains/working-with-domains#target-ports) 和[私网说明](https://docs.railway.com/networking/private-networking)。
 
-## 3. 首轮存储与合成数据隔离
+**首轮暂缓启用 Edge Rules。** `synthetic` 环境中的 health-server 使用 Railway Edge 提供的 HTTPS 转发，目标配置为 **0 条启用的自定义规则**。边缘过滤可以让公网扫描流量在抵达应用前被丢弃，但同环境服务仍可从私网直连 8080。首轮只有一个探针和两个签名接口，再维护一份边缘白名单容易误拦部署探针或移动客户端。若后续观察到特定路径的扫描给服务造成压力，再评估针对该流量的规则，并用合成请求验证效果。[Railway Edge Rules](https://docs.railway.com/networking/edge-rules)
 
-- Volume 仅由 health-server 使用，DB、WAL/SHM、Outbox、审计及 Inbox 放在明确的 `/data` 子路径。worker 通过 API 访问，不共享数据库文件。
-- 使用独立的 `synthetic` 环境、全新数据库和专用随机测试凭据。应用设置为显式 `test + plaintext + allow_plaintext_storage=true`；这是合成测试环境，不是 production。
-- 首轮不提供真实设备配对信息、不挂载或上传本机 DB/Inbox、不复制生产凭据。测试驱动只加载版本化合成 fixture；诊断明确标记 synthetic。不能声称能凭数值自动辨别真实健康记录。
-- 初始化和现有 schema migration 在持久卷挂载后的应用启动阶段执行，失败则不进入 ready。Railway pre-deploy 容器不挂载 Volume，不能在其中迁移 SQLite。
-- 不因平台支持 PostgreSQL 就迁移数据层；首轮沿用现有 SQLite 与显式迁移机制，不新增业务 schema。未来若确需多实例或高可用，再单独评估数据库调整。
-- 暂不启用应用备份/恢复或平台自动备份。RW0 核对可配置备份开关及平台保留说明；这不代表平台不存在底层保留副本。真实数据阶段须另外确认删除与保留边界。
+## 3. 首轮交付范围
 
-Volume 服务无法使用 replicas，重新部署可能短暂停机；客户端和 worker 应依靠幂等重试恢复。代码回滚不等于数据库恢复，首轮仅演练 schema 兼容的版本回滚；不得自动 wipe Volume 或回退数据库版本。
+首轮的业务结果是一条可恢复的合成链路：**HTTPS/HMAC 接收 → 聚合与 context → 确定性 Today Brief → report/ack/audit**。验收不仅检查部署状态，还要验证实际数据库结果、事件积压收敛、重复请求、重启和兼容版本回滚。
 
-## 4. 首轮运行、密钥与验证
-
-保留 Python/FastAPI 和现有 Node worker；当前 Python runtime 依赖只列了版本下界，部署时须提取并锁定 runtime 依赖。使用可追溯 Dockerfile 与 `linux/amd64` 镜像，按服务配置 Railway 构建路径、启动命令、PORT、资源限制和 restart policy。Compose 可用于开发机测试，Railway 部署使用逐服务配置，不直接运行 Compose，也不引入新的部署框架。
-
-建议首轮初始内存上限：ingress 256 MiB、server 512 MiB、worker 256 MiB，各 1 个副本；这是待 RW1/RW2 实测调整的上限，不是实测用量或平台最低规格。worker 持续轮询，首轮关闭服务自动休眠，验证中记录实际消耗。
-
-专用测试 secret 按服务配置；可使用 Railway sealed variables，但它们仍会提供给构建和运行进程，不能宣称对平台或进程不可见。构建脚本不得读取/输出/写入密钥，镜像不得带凭据。此测试凭据方式不自动决定未来 production DB 密钥方案。
-
-优先非 root 运行，实际验证 Volume 的 UID/权限。若平台挂载行为不满足条件，RW0/RW1 形成具体替代方案；不把长期 root 运行作为无说明的默认修复。Docker 的只读 rootfs、capability 和网络限制不能仅凭配置名称判定已在 Railway 生效。
-
-默认关闭自定义 telemetry、可选 tracing/自动 instrumentation、CDN 缓存和健康 API 的 access payload 日志。Railway 会处理平台运维日志/元数据，不能承诺“零平台日志”；检查应用错误、请求 URL、平台日志等是否暴露 secret 或 payload。保留可审计的状态、计数、时间和逻辑请求 ID。
-
-首轮不设置 Provider key，不启动 Ollama、OpenClaw Gateway 或其他模型 runtime。现有 worker 直接生成确定性 Today Brief，legacy `model_profile` 标签不是模型执行证据；首轮验收明确记录“确定性模板，模型调用为 0”，不冒充推理，也不借此修改报告来源契约。
-
-零模型调用需要由运行拓扑、实际配置、可执行调用路径检查和禁止模型请求的测试共同证明，不能仅以“没有 key”或“费用没增加”判断。也不将测试结果表述为 Railway 已实现全局互联网出口封锁。
-
-Railway healthcheck 是部署就绪检查，不是持续业务监控。验收还要检查数据库响应、报告/audit 状态和 backlog 收敛；不能以 deployment active 或 worker 进程存活作为完成证据。
-
-## 5. 发布、成本和停止
-
-建议使用已连接的个人 workspace，新建独立 `openhealthagent` 项目及 `synthetic` 环境，首选新加坡区域，使用平台 HTTPS 域名。2026-11-04 只读查询显示该 workspace 尚无项目；套餐、付款和配额尚未核实，RW0 在实施前刷新。仓库不保存账号 ID、资源 ID、私有端点或凭据。
-
-首轮使用审核通过的固定 commit 或不可变镜像，关闭随分支 push 自动生产部署和自动镜像升级。PR/临时环境不得继承测试凭据或 Volume；服务分开部署时由应用进行连接重试，不能依赖 Compose `depends_on`。
-
-Hobby 当前为 $5/月，含 $5 资源用量；超出按量结算。已认可方案按 $10 用量提醒、$20/月 Compute hard limit 作为规划默认值，模型费用为 0。此限额是 workspace 范围，触及会停掉该范围的 workloads；执行时须刷新套餐、配额和是否出现其他项目。若影响超出原认可范围，报告具体差异再裁决，不能称为项目独立预算；本段为方案编写时的平台核对，文档整理没有刷新或操作套餐/预算。
-
-部署完成后先保留环境供复核，持续计费事实须在交付中说明。暂停/删除、取消套餐、销毁 Volume 不作为验收后的自动动作。报告提供停止方式和存储保留影响，等待用户决定后续运行或清理。
-
-## 6. 后续能力与真实数据前置
-
-RW3 在合成数据上定义通用只读 Context API、Markdown 和自研 Skill，补齐业务 Webhook 的签名、投递和重试；OpenClaw 保留为一个兼容接入端。Railway 的部署事件 webhook 不替代健康业务事件，已有接收器也不代表 server 发送链路已经实现。
-
-RW4 形成独立的云端存储安全合同：SQLCipher driver、Linux 密钥生命周期、设备凭据撤销、服务端删除、WAL/Inbox/日志与平台副本的保留语义。平台磁盘加密不能代替现有 SQLCipher 验收，sealed variable 也不等同于 Mac Keychain 或外部 KMS。
-
-RW5 再确定模型用途、唯一 Provider/Model/endpoint、最小 context、费用限制、审计、输出验证和出口控制。原 MC3 的“Gateway 只能经 proxy 出站”尚无 Railway 等价证据；设置 HTTP_PROXY 或使用私网不能证明直连被阻断。不能通过删掉旧测试降低门槛。若平台不满足，应在契约实施前明确选择可验证替代控制或调整方案；本计划不自动重新引入常开 Mac mini。
-
-RW6 才涉及当前签名 iPhone 构建和经授权的真实小样本。云仓库 consent 与模型外发 consent 必须分开；即使 RW5 暂不执行，也只有 RW4/RW6 的数据条件满足后才能接收真实数据。若启用模型，还必须先通过 RW5。对外最多评估受控 Internal Alpha，不沿用旧 WP2 的本地模式结论宣称云版本 Beta ready。
-
-## 7. 与既有工作包的对应
-
-| 原工作 | Railway 方向的处理 |
+| 范围 | 首轮安排 |
 | --- | --- |
-| MC0 Mac mini 盘点、LAN/Tailscale | 改为 RW0 平台条件与云部署合同；不再把 Mac mini 可达作为前置 |
-| MC1 Core 容器化 | 可复用已验证的源码、镜像和测试思路；RW1 需验证 amd64、平台存储及凭据，不假定其他分支已完成 |
-| MC2 云模型合同 | 延后到 RW5，与托管本身分开 |
-| MC3 独立 OpenClaw Gateway/四层网络 | 首轮不部署；RW5 先解决等价控制和运行时选择 |
-| MC4 合成联调 | RW2 在 Railway 验证，首轮不包含真实 Provider 请求 |
-| MC5 个人数据、WP1 | RW4/RW6 补齐云存储与真实设备条件 |
-| WP2 Private Beta | 保留历史文档；云版本需要另行形成发布门槛，不在首轮范围 |
+| 数据 | 独立 `synthetic` 环境、全新数据库、专用随机凭据，只加载版本化合成 fixture |
+| 存储 | 保留 SQLite 和现有迁移机制；显式 test/plaintext，不增加业务 schema |
+| 计算 | 保留聚合和确定性报告；无 Provider key、模型下载、模型 runtime 或 Gateway |
+| iOS | 不配对真实 HealthBridge，不访问 HealthKit，不导入个人 DB 或 Inbox |
+| 运维 | 单实例部署，接受短暂停机；不增加应用备份/恢复或平台自动备份 |
+| 发布 | 用于合成验收，不构成生产就绪、Private Beta 或公开发布 |
 
-旧 MC 文档作为历史设计与可复用工程输入保留，不自动删除或停止其他 worktree/thread 的工作，也不以本分支文件状态推断并行任务的进展。未来集成时核实并选择性复用；不重新部署或清理原 Mac mini 服务。
+合成环境通过凭据、fixture 来源和环境标签建立边界；系统不能按数值自动识别真假健康记录。真实数据之前，SQLCipher、凭据撤销、持久化防重放和删除语义仍需在 RW4/RW6 解决。平台磁盘加密不替代这些条件。
 
-## 8. 核对依据
+这是独立的 post-P6 部署调整，不是 P7，也不覆盖 v0.7 confirmed 或 P0–P6 的历史验收。HealthKit 只读、wellness/self-management、最小权限、审计及高风险输出拒绝继续适用；不扩展到多用户 SaaS、商业化、诊断、治疗、紧急判断或自动通知第三方。
 
-以下官方能力于 2026-11-04 查询；RW0 实施时复核会变化的配额、价格、网络和密钥行为。文档支持平台事实，不替代本项目部署验收。
+## 4. 运行与运维原则
 
-- [Compose 到 Railway 服务的映射](https://railway.com/guides/docker-compose)
-- [Docker 镜像与 amd64](https://railway.com/guides/private-container-registry)
-- [公网 HTTPS](https://docs.railway.com/networking/public-networking)、[私有网络](https://docs.railway.com/networking/private-networking)、[出站网络](https://docs.railway.com/networking/outbound-networking)
-- [Volume 限制](https://docs.railway.com/volumes/reference)、[pre-deploy 无 Volume](https://docs.railway.com/deployments/pre-deploy-command)、[部署健康检查](https://docs.railway.com/deployments/healthchecks)
-- [Variables / sealed variables](https://docs.railway.com/variables)、[Tracing](https://docs.railway.com/observability/tracing)
-- [区域](https://docs.railway.com/deployments/regions)、[价格](https://docs.railway.com/pricing/plans)、[预算限制](https://docs.railway.com/pricing/cost-control)
+部署保留 Python/FastAPI 和现有 Node worker，使用可追溯的 `linux/amd64` 镜像。运行依赖需要精确锁定；每个服务分别配置构建路径、启动命令、端口、资源上限和重启策略。Compose 仅用于本地验证，Railway 使用逐服务配置，不另引入部署框架。
 
-代码依据：[当前 client 主机约束](../packages/openclaw-health/lib/client.mjs)、[确定性 worker](../packages/openclaw-health/bin/openclaw-health-worker.mjs)、[数据库初始化及 SQLCipher 占位](../services/health-server/health_server/database.py)、[当前 API](../contracts/openapi_mvp.yaml)。这些依据来自设计分支基线 `9fef15d`，实施前应核对待集成分支的实际状态。
+数据库在 Volume 挂载后的应用启动阶段初始化。缺挂载、无权限或初始化失败时，服务不能退回临时库继续运行；Railway pre-deploy 不挂载 Volume，因此不在其中迁移 SQLite。health-server 的两个监听器由一个协调器管理，全部启动并通过数据库检查后才就绪，任一监听异常退出时整体停止。
+
+首轮采用非 root 应用进程，并实际核对 Volume 的 UID 和权限。平台挂载行为不满足时，由 RW0/RW1 明确最小初始化方案；不能无说明地改为长期 root 运行。Docker 的 rootfs、capability 和网络配置是否在 Railway 生效，同样需要实际证据。
+
+测试凭据按服务提供，构建脚本和镜像不得包含密钥或健康数据。Railway sealed variables 可以用于测试配置，但构建和运行进程仍能取得其值；它不等同于 Mac Keychain、外部 KMS 或未来生产数据库密钥方案。
+
+首轮关闭自动休眠、随 push 自动部署、自动镜像升级，以及自定义 telemetry、可选 tracing/自动 instrumentation 和 CDN 缓存。日志保留脱敏状态和计数，检查 secret、payload 和请求 URL 泄漏；平台仍会生成运维日志与元数据，不能承诺零平台日志。具体资源、日志和请求限制统一见技术设计。
+
+Railway healthcheck 只反映部署就绪，不能代替持续业务监控。零模型调用也需要拓扑、配置、可执行路径和拦截测试共同证明，不能仅凭“没有 key”或“账单为 0”判断。现有报告的旧 `model_profile` 标签为兼容保留，不代表实际模型执行。
+
+重部署允许短暂停机，客户端和 worker 依靠幂等恢复。回滚只针对 schema 兼容的代码版本，不等于数据库恢复；不得自动清空 Volume 或降低数据库版本。关闭自动备份也不证明平台没有底层保留副本，RW0 需核对开关与保留说明，真实数据阶段再明确删除边界。
+
+## 5. 实施顺序与后续工作
+
+恢复实施后，按以下顺序推进。当前文档整理不自动启动任何工作包。
+
+| 阶段 | 主要结果 | 进入下一阶段的条件 |
+| --- | --- | --- |
+| [RW0：平台与合同](../mvp_task_package/post_p6/railway/RW0_platform_and_contract.md) | 明确合成部署合同、平台差异、依赖版本和控制实现 | 必需合同与输入明确；实质差异有处理结论 |
+| [RW1：本地打包与验证](../mvp_task_package/post_p6/railway/RW1_core_packaging.md) | 两个镜像、双入口协调器、合成驱动及本地行为证据 | 适用的本地验收通过；不创建云资源 |
+| [RW2：远端合成验收](../mvp_task_package/post_p6/railway/RW2_synthetic_deployment.md) | 独立 Railway 环境、真实 HTTPS 链路和故障恢复证据 | 完成后停下汇报，环境保留供复核 |
+
+其中有一个明确的实施门槛：原 NGINX 的 15 秒请求头期限不能直接视为 Railway 或 Uvicorn 已经提供。RW0 要确定实际控制层，RW1/RW2 要验证；无法满足时提交具体替代控制，不能跳过慢请求测试后上线。
+
+首轮之后的工作分开确认，避免把云托管、模型调用和真实数据混为同一决定：
+
+| 工作包 | 后续目标与边界 |
+| --- | --- |
+| RW3 通用接入 | 定义只读 API、Skill、Markdown 与业务 Webhook，保留 OpenClaw 兼容并验证第二接入端。首轮公共路由不提前扩大 |
+| RW4 云仓库安全 | 形成 SQLCipher、Linux 密钥、凭据撤销、防重放、删除和平台保留合同；先用合成数据验证 |
+| RW5 云模型 | 明确用途、唯一 Provider/Model/endpoint、最小 context、预算、审计和出口控制。原 proxy-only egress 在 Railway 上仍未验证 |
+| RW6 真实数据 | 在 RW4 条件满足后验证当前签名 iPhone 和获准小样本。启用模型时还需通过 RW5；托管同意与模型外发同意分开 |
+
+Railway 的部署事件 webhook 不替代健康业务通知，现有接收器也不证明发送链路完成。模型出口控制不能只靠 `HTTP_PROXY` 或私网来证明；不满足原门槛时，先裁决具体替代合同，不自动恢复常开 Mac mini。云版本最多评估受控 Internal Alpha，不能沿用旧 WP2 的本地结论宣称 Beta 就绪。
+
+## 6. 环境、预算与需要确认的变化
+
+以下是原方案的规划默认值，本次仅整理文档，没有刷新账号或价格。实施前由 RW0/RW2 核实实际可用性及外部影响。
+
+| 项目 | 规划默认值或历史快照 |
+| --- | --- |
+| workspace / 项目 | 当前连接的个人 workspace，新建独立 `openhealthagent` 项目 |
+| 环境 / 区域 | `synthetic`，首选新加坡，使用 Railway HTTPS 域名 |
+| 套餐价格快照 | 2026-11-04：Hobby 为 $5/月，含 $5 用量，超额按量计费 |
+| 用量提醒 | $10 |
+| Compute hard limit | $20/月，作用域为 workspace |
+| 模型费用 | 首轮为 0 |
+
+RW0 单独核实 Edge Rules 的套餐权益和规则额度。首轮按零条启用规则验收，无需为此升级套餐。服务尚未创建时，将需要从规则编辑器回读的数值留到 RW2。[RW0 平台基线与合同](../mvp_task_package/post_p6/railway/RW0_platform_and_contract.md)
+
+2026-11-04 的账号快照显示当时为 0 个项目；当前套餐、付款能力和配额仍待实施时核实。Compute hard limit 不是项目独立预算，达到上限会影响该 workspace 的 workloads。若出现其他项目或预算影响扩大，应报告具体差异后裁决，不重复询问已认可的 Railway 方向。
+
+部署使用审核过的固定 commit 或不可变镜像。PR 和临时环境不得继承测试凭据或 Volume，服务之间的启动等待由应用重试完成，不依赖 Compose `depends_on`。账号、资源 ID、真实私有端点和凭据不进入仓库。
+
+RW2 交付时说明实际用量、持续成本、停止方式及存储保留影响。验收后保留环境供用户复核，不自动暂停、删除、取消套餐或销毁 Volume。
+
+## 7. 既有路线与资料来源
+
+旧 MC 文档保留为历史输入。MC0 的目标机盘点改由 RW0 平台核实承接；MC1 的容器化产物可以在核实来源和测试后选择性复用；MC2/MC3 的模型与 Gateway 控制归 RW5；MC4 的合成联调归 RW2；MC5、WP1 的真实数据条件由 RW4/RW6 补齐。WP2 仍是本地发布门槛，云版本需另行定义适用条件。
+
+本轮不集成、删除或停止其他 worktree/thread 的工作，也不重新部署或清理 Mac mini。其他分支的完成状态必须按其实际文件和证据核对。
+
+平台资料的历史核对日期为 2026-11-04；这些资料说明能力，不替代项目验收：
+
+- [Compose 与服务映射](https://railway.com/guides/docker-compose)、[镜像与 amd64](https://railway.com/guides/private-container-registry)。
+- [公网](https://docs.railway.com/networking/public-networking)、[私网](https://docs.railway.com/networking/private-networking)、[出站网络](https://docs.railway.com/networking/outbound-networking)。
+- [Volume](https://docs.railway.com/volumes/reference)、[pre-deploy](https://docs.railway.com/deployments/pre-deploy-command)、[healthcheck](https://docs.railway.com/deployments/healthchecks)。
+- [Variables](https://docs.railway.com/variables)、[Tracing](https://docs.railway.com/observability/tracing)、[区域](https://docs.railway.com/deployments/regions)、[价格](https://docs.railway.com/pricing/plans)、[预算](https://docs.railway.com/pricing/cost-control)。
+
+源码核对基线为 `eb35884`：[client](../packages/openclaw-health/lib/client.mjs)、[worker](../packages/openclaw-health/bin/openclaw-health-worker.mjs)、[database](../services/health-server/health_server/database.py) 和 [API 合同](../contracts/openapi_mvp.yaml)。双入口仍是待实现目标。

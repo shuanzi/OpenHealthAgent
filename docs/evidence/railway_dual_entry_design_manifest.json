@@ -1,0 +1,93 @@
+{
+  "code_baseline": "eb35884d7590a0af5059c2d9db69a4e867c533aa",
+  "files": [
+    {
+      "path": "AGENTS.md",
+      "sha256": "d3bca1029e66a794700a58c541a9c5841d289556eaad217605a02b489c5e9599"
+    },
+    {
+      "path": "ARCHITECTURE.md",
+      "sha256": "f10af8e0f69fd94f674efa8735f3ecbd9b8dff1fb43236c2b883c894010f2998"
+    },
+    {
+      "path": "README.md",
+      "sha256": "a5bef9b5ab1ffcc9b0ca46475f614b81d57594300101d7c0ee2f0d31cb5d51df"
+    },
+    {
+      "path": "docs/README.md",
+      "sha256": "4c570b6f9d3bcb48845958e1cd981ad7759ca0eed4f480e0f00b4b4ca6dcb3a2"
+    },
+    {
+      "path": "docs/STATUS.md",
+      "sha256": "19d1a48b85d23131eb05a59cdbf4fcfede3bd5137acd2889f9b95d3d28f33159"
+    },
+    {
+      "path": "docs/catalog.yaml",
+      "sha256": "e9294ebfa3502a29097f097fb7c1a63a6482c55fb37395a6c1b749d8d805de8e"
+    },
+    {
+      "path": "docs/decision_links.md",
+      "sha256": "6dd5ed55a0800295ef58cd9a88ac934b1674b87c9ab70880fccd2d405487a5e1"
+    },
+    {
+      "path": "docs/decisions/0001-railway-post-p6-scope.md",
+      "sha256": "c20e0392f58c805a8afc725df32a48e0ef10c01fae0ac690545fc3fdc77e7267"
+    },
+    {
+      "path": "docs/decisions/0002-railway-dual-entry-monolith.md",
+      "sha256": "c003862098ba3918c958a01807289739159f4c5ef8616ea7f201c990e533f859"
+    },
+    {
+      "path": "docs/railway_deployment_plan.md",
+      "sha256": "e4fd559614666326180dfbb0db7ece5c37576f0dcdb63687da3c6156300f7dde"
+    },
+    {
+      "path": "docs/railway_implementation_plan.md",
+      "sha256": "c215c9a8300c8769ca537e75505763727732e3b68f786c938a0dddecafc0664b"
+    },
+    {
+      "path": "docs/railway_technical_design.md",
+      "sha256": "01e4e04345d628a7bbd7b528f9e91d1ca370a6f894c807794a837a4c67228596"
+    },
+    {
+      "path": "docs/scope_guardrails.md",
+      "sha256": "c10e2ff57c51cbe2061493c8a15c909a4347deb9466fc3f5b06dc380c6c999cf"
+    },
+    {
+      "path": "mvp_task_package/README.md",
+      "sha256": "8470e6fe0e8fec422a2d8f184971cf18d3aad271229c4c2b65280c2a64d27cca"
+    },
+    {
+      "path": "mvp_task_package/post_p6/railway/README.md",
+      "sha256": "4bc6f0e3ac86085bb5f0bee422d7d7a3dcace8731e40fb4e5835b4a72e48e411"
+    },
+    {
+      "path": "mvp_task_package/post_p6/railway/RW0_platform_and_contract.md",
+      "sha256": "31886886ad696a2dd0b35dba3a4bd3127ee009477b352c2901d7703debf13e24"
+    },
+    {
+      "path": "mvp_task_package/post_p6/railway/RW1_core_packaging.md",
+      "sha256": "f77b17098524dfc77ff67f3159ac83ceb7bfc5e93cd62a8689d664dd0f8232ef"
+    },
+    {
+      "path": "mvp_task_package/post_p6/railway/RW2_synthetic_deployment.md",
+      "sha256": "e3496061a1bff9773c6583247e0752bff6b6e75f21f7f92e5b9c8907955d3d0d"
+    },
+    {
+      "path": "mvp_task_package/post_p6/railway/RW3_generic_integration.md",
+      "sha256": "69b3ed060b0db8fe48dc263ce3f66ac37e28585cd49ee252af3344d0ccf15195"
+    },
+    {
+      "path": "mvp_task_package/post_p6/railway/RW4_cloud_storage_security.md",
+      "sha256": "2c4dd4f333370ab5181aa1b7ae1c2766015b6d164c00d67d8f74884318262dc1"
+    },
+    {
+      "path": "mvp_task_package/post_p6/railway/RW5_cloud_model.md",
+      "sha256": "484ec0039cdb17754e00226b430c06d7e24ee8cf0677a1973b3e840c3ad55842"
+    },
+    {
+      "path": "mvp_task_package/post_p6/railway/RW6_personal_data_acceptance.md",
+      "sha256": "c85be7b063e297eec6d4d43d39ebc6567133a28da897b3cdee54c4418046b1e5"
+    }
+  ]
+}
