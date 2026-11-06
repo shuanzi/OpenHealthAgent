@@ -1,0 +1,72 @@
+{
+  "files": [
+    {
+      "path": "Makefile",
+      "sha256": "71b074a1f2cf93e72232990f313e6175fb69f85ae64992fe0c411741229d63ae"
+    },
+    {
+      "path": "contracts/post_p6_railway_synthetic.md",
+      "sha256": "fad058a7adfab16b6ae627c93e8e99e46f1c29e46a9fd1eaed42c0bf40e32ab6"
+    },
+    {
+      "path": "docs/STATUS.md",
+      "sha256": "d9d8795e3069a488e085ca2c22884e2145214924f9e3fe63d69d7bca2ef01793"
+    },
+    {
+      "path": "docs/catalog.yaml",
+      "sha256": "d713aabea82f449b6254952b978a766467b940080adbd9d8d9aed0dc168dfd41"
+    },
+    {
+      "path": "docs/decisions/0002-railway-dual-entry-monolith.md",
+      "sha256": "7dca9fdf69c8576d077b40e30614222a4d4b669a6931f12caab79a53ffbcc41c"
+    },
+    {
+      "path": "docs/railway_deployment_plan.md",
+      "sha256": "188c9fe0c8badcea871fea3625aa38bf965a0a0222670bffdcd24e73d7c41858"
+    },
+    {
+      "path": "docs/railway_implementation_plan.md",
+      "sha256": "f96552df1514d3e446a9f50827151f0db63cb6eaf1d66d25ad2d72e6a056fde2"
+    },
+    {
+      "path": "docs/railway_technical_design.md",
+      "sha256": "420c6c0b97a8b70016c284f6146461e1601a741156e4da493c3083a49d921295"
+    },
+    {
+      "path": "mvp_task_package/contracts/post_p6_railway_synthetic.md",
+      "sha256": "fad058a7adfab16b6ae627c93e8e99e46f1c29e46a9fd1eaed42c0bf40e32ab6"
+    },
+    {
+      "path": "mvp_task_package/post_p6/railway/RW0_platform_and_contract.md",
+      "sha256": "f05502ff0a71d12a2c0d52665f7e5d9d6b9464854c254d82f0890b5e5649ab34"
+    },
+    {
+      "path": "mvp_task_package/post_p6/railway/RW2_synthetic_deployment.md",
+      "sha256": "7d93d582530c76ee6a365687f0b768fd834269e6a457d16a1a2189ed363abf4c"
+    },
+    {
+      "path": "scripts/railway_edge_header_probe.py",
+      "sha256": "9b8e9de066859d5810e7b9f230ad72e6fd110c53ce0009a336e049450d2cf2f8"
+    },
+    {
+      "path": "scripts/railway_init_synthetic_volume.py",
+      "sha256": "c8d5dc08aef3aa1775aa31ffca33af71463aff8b002c6ffd16063977f37ebe40"
+    },
+    {
+      "path": "scripts/railway_slot_probe.py",
+      "sha256": "cf6967520b8ab55c4bed8fa84f4d7fed50cd0b84167facb3b46cbda31f9f59a6"
+    },
+    {
+      "path": "scripts/railway_slot_probe_runtime.py",
+      "sha256": "41c3e45729fac69b2036c6fd95dd89a558a2517c62e87472db867abd28285b2c"
+    },
+    {
+      "path": "scripts/railway_synthetic_check.py",
+      "sha256": "8645e344bdc904b8c40b64f2fd50157ab42b96b77061ed12fee076efbff4b126"
+    },
+    {
+      "path": "scripts/test_railway_synthetic_check.py",
+      "sha256": "9323bc226fd24df53eecb045856d5721ecf66130e9384f22ff212bae45d88d07"
+    }
+  ]
+}
