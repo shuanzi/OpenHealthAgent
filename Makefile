@@ -41,3 +41,7 @@ test:
 	python3 scripts/p4_acceptance.py
 	$(MAKE) ios-healthbridge-check
 	$(MAKE) p6-check
+
+.PHONY: railway-core-check
+railway-core-check:
+	python3 scripts/railway_core_check.py

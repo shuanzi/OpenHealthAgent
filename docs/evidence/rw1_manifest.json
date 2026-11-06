@@ -1,0 +1,176 @@
+{
+  "files": [
+    {
+      "path": "AGENTS.md",
+      "sha256": "12d95c72414c630d7fd87cb134ad6a051f489f7d923fe864f6bb51f6d73bba0c"
+    },
+    {
+      "path": "ARCHITECTURE.md",
+      "sha256": "a4958cf8f0902291279177a9fc821ed7c551740afdad259deac130f389e01996"
+    },
+    {
+      "path": "Makefile",
+      "sha256": "7175317c8f83744264b0fcae6db759b9a8568760af971dae455935f3d3a6a90a"
+    },
+    {
+      "path": "contracts/post_p6_railway_synthetic.md",
+      "sha256": "90eac36c7807dabbbb47e4a5d5fc214c13c6a58388dda5fb97e860de67f8f1b3"
+    },
+    {
+      "path": "deployment/railway/compose.synthetic.yaml",
+      "sha256": "84085eedaee1410a029f2c8686306a2873be7c7b4c351ea8bc9f55a9f4acacfd"
+    },
+    {
+      "path": "deployment/railway/health-server/Dockerfile",
+      "sha256": "202c148b699af2e756858a2fb7066396ae564e842de49363ca3cac8bdadec675"
+    },
+    {
+      "path": "deployment/railway/health-server/Dockerfile.dockerignore",
+      "sha256": "6f64257413493a1063b16bc575b97530f7a32ff3ffd631dc05eeeb3ce87cf297"
+    },
+    {
+      "path": "deployment/railway/health-server/railway.json",
+      "sha256": "323685aa1f06a8b1beb1f281675df55f3b11c644e262694981c4d465a94e8ce0"
+    },
+    {
+      "path": "deployment/railway/health-server/requirements-runtime.lock",
+      "sha256": "7cf4c21aa708e02e595350308dcbd3b9e9b6833f1c99cd8c22bc7ed783cc6d4e"
+    },
+    {
+      "path": "deployment/railway/health-server/requirements.in",
+      "sha256": "2388ffd8035cee75f5c20c850123ac7172fe50372fb7f996e7807a6284e09257"
+    },
+    {
+      "path": "deployment/railway/health-worker/Dockerfile",
+      "sha256": "0035f5b032c3e6a7a2b870afbfb3f672c0550f2adfda87f9fd42fa2690461191"
+    },
+    {
+      "path": "deployment/railway/health-worker/Dockerfile.dockerignore",
+      "sha256": "d905090406bf83ec619cedf911e1693b7dc33f6b06df003bb6ccc0302fa5f214"
+    },
+    {
+      "path": "deployment/railway/health-worker/railway.json",
+      "sha256": "864dc7aac5794f118097ca51b1b99f57080d1d120b9b31749c7ca9c358fcddc1"
+    },
+    {
+      "path": "deployment/railway/test-only/server_egress.py",
+      "sha256": "1db4f9b44f5988089bea22d3ce9cd1c1f12e5a1617af4d6612232b1b381b7111"
+    },
+    {
+      "path": "deployment/railway/test-only/worker_egress.mjs",
+      "sha256": "088e70230ce9b089308d21b928842a7cfeaacadc8d0442758f9d3de933c82e97"
+    },
+    {
+      "path": "docs/README.md",
+      "sha256": "71f89a5d6c3b1fc4ae390a7a2ba4d3262dd889897eaada952ee7e4f070890f01"
+    },
+    {
+      "path": "docs/STATUS.md",
+      "sha256": "3e110c0c4e4f4fb773d6863f8b98d159260d08b921a713b6fe1fbb0b74edcab9"
+    },
+    {
+      "path": "docs/catalog.yaml",
+      "sha256": "6ab0cca0a658a9efbd5a92c83ffe050e31959239d36565b555025d6df97f8eed"
+    },
+    {
+      "path": "docs/deployment/railway_baseline.md",
+      "sha256": "b38e25662c0108935fc84e79bc103ef44d510c0aee2446845c36b842ba3502e9"
+    },
+    {
+      "path": "docs/evidence/rw0_manifest.json",
+      "sha256": "1a9b595964d66d3db823bbf411aa9069ae36e6259e78fbda629ca4f7d8887deb"
+    },
+    {
+      "path": "docs/evidence/rw0_railway_baseline.md",
+      "sha256": "0d256bb6b8d8969d4f2abbc8795498aa5c1ee05fc10d4b8b47775bf30f91a605"
+    },
+    {
+      "path": "docs/railway_deployment_plan.md",
+      "sha256": "82c9aa649f5bfb2566cbf2eb48d1042c574d19d8a6b8cc08fdbdb510e0d7677c"
+    },
+    {
+      "path": "docs/railway_implementation_plan.md",
+      "sha256": "43df07d2a00184fedc7482e5f992669414953e004d54ffb85232d98bea7fa980"
+    },
+    {
+      "path": "docs/railway_technical_design.md",
+      "sha256": "79f7f506cf40eb626abc9b5b3a9959e5aa80330c457a1169c4bbcebfe4a2cced"
+    },
+    {
+      "path": "mvp_task_package/contracts/post_p6_railway_synthetic.md",
+      "sha256": "90eac36c7807dabbbb47e4a5d5fc214c13c6a58388dda5fb97e860de67f8f1b3"
+    },
+    {
+      "path": "mvp_task_package/post_p6/railway/README.md",
+      "sha256": "571f5fce0b1be1f56edd43352bd8609aa0d1133ffd977c26a49e0aff04bd64f2"
+    },
+    {
+      "path": "mvp_task_package/post_p6/railway/RW0_platform_and_contract.md",
+      "sha256": "90a21e63413cd2c95ed074765a77fbafc8c26a87364dc9dd09871e4ac3d977b4"
+    },
+    {
+      "path": "mvp_task_package/post_p6/railway/RW1_core_packaging.md",
+      "sha256": "93363f2713a6f5577e916f1f5310deb7735907e58ecda2b20b987a080db437d5"
+    },
+    {
+      "path": "mvp_task_package/post_p6/railway/RW2_synthetic_deployment.md",
+      "sha256": "64f9620f11eae1dbf4f02715ad2cf65d6b6432f19693d60b5c791ae0cbdf05be"
+    },
+    {
+      "path": "packages/openclaw-health/bin/openclaw-health-worker.mjs",
+      "sha256": "17023d7efde410cf84bc6149de38a73ef5aee33916a5debb8bdc8111759f7098"
+    },
+    {
+      "path": "packages/openclaw-health/lib/client.mjs",
+      "sha256": "509d5dcd112bde363baffb6c3fc2db13147ff7354233bda96a3b3d688ca75d9a"
+    },
+    {
+      "path": "packages/openclaw-health/lib/events.mjs",
+      "sha256": "bb1dfe2b731448f9104fba5fb62ff487cbedcceecdb3996c3feca71068135799"
+    },
+    {
+      "path": "packages/openclaw-health/tests/railway-client.test.mjs",
+      "sha256": "42bae32c4e74c89fa3a0990c246fc6d6367ae03a0f0bbec4a0d5f4d21b00b0ba"
+    },
+    {
+      "path": "scripts/railway_container_probe.py",
+      "sha256": "f0c46870d371c757208e8d85222de08131376f083cab2c6a60453eb135fe9037"
+    },
+    {
+      "path": "scripts/railway_core_check.py",
+      "sha256": "5ec8cceac7458e2a24978980f747e09823c09013f97cc7aef07b6712beef7c57"
+    },
+    {
+      "path": "scripts/railway_drain_probe.py",
+      "sha256": "3fead323ec3850d7329683410e4105640d8e7ccdefc1f6589dd37aecc7b866e0"
+    },
+    {
+      "path": "scripts/railway_network_checks.py",
+      "sha256": "56e15388ec7f7ab6839b65f240b54ee2a631afb59833cdff53682487316d1394"
+    },
+    {
+      "path": "scripts/railway_startup_probe.py",
+      "sha256": "24af09438e50a8e017b35cfea733d34b4201bdf12b0600cfdf7bf6d864e9f3c3"
+    },
+    {
+      "path": "services/health-server/health_server/app.py",
+      "sha256": "1382b40d8c783012db93f11c5f25651fd3de2fa0ea717d4e14d06ff1d2a958ff"
+    },
+    {
+      "path": "services/health-server/health_server/cloud_apps.py",
+      "sha256": "45ec3da8a2d9a600c7cc149f791b448a50557d1964c74257c3e25e066f860bcd"
+    },
+    {
+      "path": "services/health-server/health_server/public_admission.py",
+      "sha256": "4dd286379feb495ff4d0d3c327929324150ed14473e3c5c98a74d9c0112ffab5"
+    },
+    {
+      "path": "services/health-server/health_server/railway_runtime.py",
+      "sha256": "a5b96e323038bf7b7e4dccd88181d231275dc2dd70f12042d68447d2e8b14d75"
+    },
+    {
+      "path": "services/health-server/tests/test_railway.py",
+      "sha256": "bfa0b936f685c74797fd452406f7f71bd8eb340e0adf9a7c2b9e1d6d8c88a109"
+    }
+  ]
+}

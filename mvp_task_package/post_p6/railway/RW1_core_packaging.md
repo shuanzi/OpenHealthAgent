@@ -1,12 +1,12 @@
 # RW1：Core 打包与本地合成验证
 
-执行状态见 [STATUS](../../../docs/STATUS.md)。本次仅更新单体双入口＋独立 worker 的设计与工作包；完成后汇报，等待用户确认才开始 Railway 实施，D3 暂缓。包级依赖与验收如下。
+执行状态见 [STATUS](../../../docs/STATUS.md)。首轮使用合成数据和确定性 worker，D3 暂缓。包级依赖与验收如下。
 
 实现依据：[服务、接口与存储设计](../../../docs/railway_technical_design.md)和[修改点及 T01–T26 验收矩阵](../../../docs/railway_implementation_plan.md)。采用精确依赖锁定、公共/内部两个 ASGI 应用与共享 readiness，覆盖原 ingress 控制及单进程生命周期边界。
 
 ## 目标与交付
 
-建议新增 `deployment/railway/`：health-server、health-worker 两套 Dockerfile、逐服务 Railway 配置、非敏感参数示例，以及可选的本地 Compose 验证配置。新增合成驱动、聚焦测试和未来入口 `make railway-core-check`。
+两个服务的 Dockerfile 和逐服务 Railway 配置位于 [deployment/railway](../../../deployment/railway/)。[本地 Compose 配置](../../../deployment/railway/compose.synthetic.yaml)同时给出非敏感参数示例。通过 `make railway-core-check` 构建镜像并运行完整本地验收。
 
 ## 执行顺序
 

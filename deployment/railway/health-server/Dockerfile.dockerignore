@@ -1,0 +1,12 @@
+**
+!deployment/
+!deployment/railway/
+!deployment/railway/health-server/
+!deployment/railway/health-server/requirements-runtime.lock
+!contracts/
+!contracts/schema_contract_v1.sql
+!contracts/schema_contract_v2.sql
+!services/
+!services/health-server/
+!services/health-server/health_server/
+!services/health-server/health_server/*.py

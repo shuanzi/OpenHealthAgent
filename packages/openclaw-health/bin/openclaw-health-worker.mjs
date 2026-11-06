@@ -11,6 +11,8 @@ import { handleWebhookPayload, validateEvent } from "../lib/webhook.mjs";
 const client = clientFromEnv();
 const tools = createHealthTools(client);
 const mode = process.argv[2] || "--pull-once";
+const railway = process.env.HEALTH_SERVER_TRANSPORT_PROFILE === "railway-private";
+if (railway && mode !== "--poll" && mode !== "--pull-once") throw new Error("invalid private worker mode");
 
 function failedEventMessage(results, operation) {
   const failedEventIds = results
@@ -28,22 +30,33 @@ if (mode === "--pull-once") {
 } else if (mode === "--poll") {
   const intervalMs = Number(process.env.OPENCLAW_HEALTH_POLL_INTERVAL_MS || 30_000);
   if (!Number.isFinite(intervalMs) || intervalMs < 1_000) throw new Error("poll interval must be at least 1000 ms");
-  const poll = async () => {
-    const failure = failedEventMessage(await pullOnce(tools), "poll");
-    if (failure) console.error(failure);
-  };
-  await poll();
-  const scheduleNext = () => {
-    setTimeout(async () => {
-      try {
-        await poll();
-      } catch (error) {
-        console.error(error.message);
-      }
-      scheduleNext();
-    }, intervalMs);
-  };
-  scheduleNext();
+  let stopping = false;
+  let timer;
+  let wake;
+  function stop() {
+    stopping = true;
+    clearTimeout(timer);
+    wake?.();
+  }
+  if (railway) process.once("SIGTERM", stop);
+  let first = true;
+  let delayMs = intervalMs;
+  while (!stopping) {
+    try {
+      const failure = failedEventMessage(await pullOnce(tools, { shouldStop: () => stopping }), "poll");
+      if (failure) console.error(railway ? "event processing failed" : failure);
+      delayMs = intervalMs;
+    } catch (error) {
+      if (!railway && first) throw error;
+      console.error(railway ? "private service unavailable" : error.message);
+      if (railway) delayMs = Math.min(delayMs * 2, 60_000);
+    }
+    first = false;
+    if (!stopping) await new Promise(resolve => {
+      wake = resolve;
+      timer = setTimeout(resolve, delayMs);
+    });
+  }
 } else if (mode === "--webhook") {
   const port = Number(process.env.OPENCLAW_HEALTH_WEBHOOK_PORT || 8788);
   const webhookToken = process.env.OPENCLAW_HEALTH_WEBHOOK_TOKEN;
