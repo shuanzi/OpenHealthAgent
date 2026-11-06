@@ -15,7 +15,7 @@
    - 核实实际套餐是否包含 Edge Rules、是否还有功能开关。对照目标环境中 health-server 的规则编辑器，记录套餐上限、已用与剩余额度，另记当前启用条数。配额以实际套餐和平台读数为准。[Railway 配额说明](https://docs.railway.com/networking/edge-rules#review-limits-and-validation)
    - 若尚无服务或公网域名，或权限不足以查看，写明原因并转交 RW2 回读。RW0 不为查数创建服务、绑定域名、开启功能或升级套餐。
 3. 明确首轮 2 服务、1 Volume、server 单进程双监听、一次初始化、公共/内部端口、域名 target port、DNS、整体失败/退出、healthcheck、非 root/卷权限、资源限制和停机语义。记录哪些平台能力已证实、哪些须 RW2 实测。
-4. 明确两套独立注册路由、HMAC 原始字节、worker 私有 origin、拒绝重定向、凭据及日志/trace/CDN 边界。核实公共准入、流式 body 上限、同步业务有界执行和 HTTP 解析层 header 缓冲/期限的实际实现；平台分钟级时限不代替 15 秒 header 门槛。共享进程不冒充隔离，私网不免鉴权。
+4. 明确两套独立注册路由、HMAC 原始字节、worker 私有 origin、拒绝重定向、凭据及日志/trace/CDN 边界。核实公共准入、流式 body 上限、同步业务有界执行和 HTTP 解析层 header 缓冲/期限的实际实现；平台分钟级时限不代替源站 8080 的 15 秒 header 门槛。共享进程不冒充隔离，私网不免鉴权。
 5. 合同只允许全新合成 DB、测试设备身份、显式 test/plaintext 和确定性报告。记录固定 legacy model profile 的兼容含义，不将它当作推理来源，也不在首轮顺手改报告 schema。
 6. 核对已有回归入口，运行契约镜像与必要基线检查；当前 iOS 工具链若失败，记录独立缺口。首轮不依赖真实 iOS，不将缺少真机验证计作通过。
 7. 列出 secret 来源、配置格式、健康数据不进入构建上下文、固定 commit/镜像部署、费用/停止流程，以及首轮后停点。
