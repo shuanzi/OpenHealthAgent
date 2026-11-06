@@ -84,7 +84,7 @@ Railway healthcheck 只反映部署就绪，不能代替持续业务监控。零
 | [RW1：本地打包与验证](../mvp_task_package/post_p6/railway/RW1_core_packaging.md) | 两个镜像、双入口协调器、合成驱动及本地行为证据 | 适用的本地验收通过；不创建云资源 |
 | [RW2：远端合成验收](../mvp_task_package/post_p6/railway/RW2_synthetic_deployment.md) | 独立 Railway 环境、真实 HTTPS 链路和故障恢复证据 | 完成后停下汇报，环境保留供复核 |
 
-其中有一个明确的实施门槛：原 NGINX 的 15 秒请求头期限不能直接视为 Railway 或 Uvicorn 已经提供。RW0 要确定实际控制层，RW1/RW2 要验证；无法满足时提交具体替代控制，不能跳过慢请求测试后上线。
+RW2 合成环境分别验证两段连接：公网侧记录 Railway Edge 对慢请求头的实际行为；应用侧从 8080 接受连接起执行 15 秒硬期限。接受公网慢连接占用 Edge 资源的范围仅限本轮合成验证。[运行合同](../contracts/post_p6_railway_synthetic.md#http-和鉴权)
 
 首轮之后的工作分开确认，避免把云托管、模型调用和真实数据混为同一决定：
 

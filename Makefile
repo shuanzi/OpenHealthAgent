@@ -45,3 +45,7 @@ test:
 .PHONY: railway-core-check
 railway-core-check:
 	python3 scripts/railway_core_check.py
+
+.PHONY: railway-synthetic-check
+railway-synthetic-check:
+	python3 scripts/railway_synthetic_check.py
