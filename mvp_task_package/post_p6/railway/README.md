@@ -2,11 +2,11 @@
 
 日期：2026-11-04。本文维护包级依赖和进入/退出条件；当前执行状态唯一来源为 [STATUS](../../../docs/STATUS.md)。
 
-用户已认可 Railway 完全替代 Mac mini 的方案，要求补齐技术文档。首轮 RW0–RW2 仅使用合成数据、暂不调用云模型；RW2 完成后汇报。用户最新要求先完成 D0–D2 文档整理后汇报，等待确认后再开始 Railway 实施；D3 暂缓。原已认可方向与范围保留，不能自动进入 RW0。
+用户已认可 Railway 全云方向及“health-server 单体双入口＋独立 worker”，本次仅更新技术文档与工作包，完成后汇报；等待确认才开始实施，D3 暂缓。首轮仍为 RW0–RW2、合成数据、零模型调用，RW2 后停下汇报。部署边界见 [ADR 0002](../../../docs/decisions/0002-railway-dual-entry-monolith.md)，文档完成不能自动进入 RW0。
 
 上位方案：[Railway 全云部署方案](../../../docs/railway_deployment_plan.md)。
 
-技术设计：[架构、接口、存储与运行设计](../../../docs/railway_technical_design.md)。实施方案：[修改点、步骤与 T01–T22 验收矩阵](../../../docs/railway_implementation_plan.md)。
+技术设计：[架构、接口、存储与运行设计](../../../docs/railway_technical_design.md)。实施方案：[修改点、步骤与 T01–T26 验收矩阵](../../../docs/railway_implementation_plan.md)。
 
 ## 首轮交付
 
@@ -18,7 +18,7 @@
 | --- | --- | --- |
 | [RW0 平台基线与合成部署合同](RW0_platform_and_contract.md) | 平台差异表、部署合同、配置和费用核对 | 首轮范围已认可；实施开始时核实事实，实质冲突先解决 |
 | [RW1 Core 打包与本地合成验证](RW1_core_packaging.md) | amd64 镜像、逐服务配置、合成测试驱动和回归证据 | RW0 必需合同明确；本包不创建云资源 |
-| [RW2 Railway 合成部署验收](RW2_synthetic_deployment.md) | 3 服务＋1 Volume、真实 HTTPS E2E、重启/回滚报告 | RW1 通过，账号/区域/费用/部署已获确认；完成后停下汇报 |
+| [RW2 Railway 合成部署验收](RW2_synthetic_deployment.md) | 双入口 server＋独立 worker，共 2 服务＋1 Volume、真实 HTTPS E2E、重启/回滚报告 | RW1 通过，账号/区域/费用/部署已获确认；完成后停下汇报 |
 | [RW3 通用接入](RW3_generic_integration.md) | 通用 API、Skill、Markdown、业务 Webhook 与第二接入端 | 首轮后另行确认，仅合成数据 |
 | [RW4 云仓库安全](RW4_cloud_storage_security.md) | SQLCipher、云端密钥/设备凭据/删除合同及测试 | 首轮后另行确认；先用合成数据验证 |
 | [RW5 云模型受控接入](RW5_cloud_model.md) | 模型合同、出口控制、可审计最小请求与输出 | 另行确认用途、Provider、费用和控制方案 |
@@ -28,7 +28,7 @@
 
 ## 已认可方案与执行核对
 
-已经认可的方向不再询问：全云替代 Mac mini、首轮 RW0–RW2、合成数据、模型调用为 0、首轮后停下汇报。当前停点以 STATUS 和用户最新指令为准，整理完成后仍须等待恢复实施确认。
+已经认可的方向不再询问：全云替代 Mac mini、单体双入口＋独立 worker、首轮 RW0–RW2、合成数据、模型调用为 0、首轮后停下汇报。当前停点以 STATUS 和用户最新指令为准，本次设计更新完成后仍须等待实施确认。
 
 规划默认值（R1–R3）及平台核对责任统一见 [部署方案](../../../docs/railway_deployment_plan.md)的发布、成本和停止章节。工作包不再复制预算/区域表，实施时按同一来源核实变化。
 

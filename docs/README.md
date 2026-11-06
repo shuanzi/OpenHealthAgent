@@ -5,15 +5,17 @@
 | 要做什么 | 阅读入口 |
 | --- | --- |
 | 恢复开发 | [状态](STATUS.md) → [架构地图](../ARCHITECTURE.md) → 当前工作包 |
-| 理解决策和约束 | [决策索引](decision_links.md)、[范围护栏](scope_guardrails.md)、[Railway 范围补充](decisions/0001-railway-post-p6-scope.md) |
+| 理解决策和约束 | [决策索引](decision_links.md)、[范围护栏](scope_guardrails.md)、[Railway 范围补充](decisions/0001-railway-post-p6-scope.md)、[双入口决策](decisions/0002-railway-dual-entry-monolith.md) |
 | 修改 API 或数据结构 | 根 [OpenAPI](../contracts/openapi_mvp.yaml)、[schema v1](../contracts/schema_contract_v1.sql) / [v2](../contracts/schema_contract_v2.sql)、[安全护栏](../contracts/security_guardrails.md) |
-| 阅读 Railway 目标设计 | [目标与理由](railway_deployment_plan.md) → [详细设计](railway_technical_design.md) → [实现和 T01–T22](railway_implementation_plan.md) → [RW 工作包](../mvp_task_package/post_p6/railway/README.md) |
+| 阅读 Railway 目标设计 | [目标与理由](railway_deployment_plan.md) → [详细设计](railway_technical_design.md) → [实现和 T01–T26](railway_implementation_plan.md) → [RW 工作包](../mvp_task_package/post_p6/railway/README.md) |
 | 讨论通用接入 | [RW3](../mvp_task_package/post_p6/railway/RW3_generic_integration.md)，当前 [OpenClaw package](../packages/openclaw-health/README.md) 作为已有实现参考 |
 | 运行本地 MVP | [P6 本地 runbook](p6_local_runbook.md)、[server](../services/health-server/README.md)、[iOS](../apps/ios-healthbridge/README.md) |
 | 查询验收与发布限制 | [阶段历史索引](../mvp_task_package/checklists/PHASE_ACCEPTANCE.md)、[P6 E2E](p6_e2e_report.md)、[发布门槛](p6_release_gate_checklist.md)、[隐私草案](p6_privacy_security_app_review_draft.md) |
 | 维护文档 | [维护规则](maintenance.md)、[分类与镜像清单](catalog.yaml)、[整理方案历史](documentation_maintenance_plan.md)、[D0 盘点](evidence/d0_inventory.md) |
 
-本轮整理结果见 [D0–D2 验收报告](evidence/d0_d2_acceptance.md)，包含校验、变更摘要与停点。
+三份方案当前按自然技术文档组织，整理结果见[本次验收记录](evidence/railway_readability_acceptance.md)。双入口设计与后续文字调整的历史记录由 [STATUS](STATUS.md)串联；这些文档检查都不代表 Railway 运行验收。
+
+历史文档整理结果见 [D0–D2 验收报告](evidence/d0_d2_acceptance.md)，包含校验、变更摘要与停点。
 
 ## 原始基线与历史材料
 

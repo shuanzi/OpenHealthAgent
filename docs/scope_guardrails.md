@@ -2,7 +2,7 @@
 
 本文档记录阶段范围护栏，提醒 Codex 保持 v0.7 confirmed 决策和 MVP boundaries，不扩大实现范围。
 
-当前任务范围见 [STATUS](STATUS.md)。用户已授权 D0–D2 文档整理，D3 暂缓；完成后汇报，等待确认才开始 Railway 实施。原本地与 Railway 差异见 [决策补充](decisions/0001-railway-post-p6-scope.md)，不扩大到真实数据、模型或发布。
+当前任务范围见 [STATUS](STATUS.md)。D0–D2 已合并；本次仅授权更新单体双入口＋独立 worker 文档，完成后汇报，等待确认才开始 Railway 实施，D3 暂缓。原本地与 Railway 差异见 [范围补充](decisions/0001-railway-post-p6-scope.md)及[双入口决策](decisions/0002-railway-dual-entry-monolith.md)，不扩大到真实数据、模型或发布。
 
 以下 P0–P2 列表保留为当时阶段边界，不约束已批准的后续阶段按其合同实现。P3–P6 的条件见 [阶段索引](../mvp_task_package/checklists/PHASE_ACCEPTANCE.md)。
 
