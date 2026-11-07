@@ -3,13 +3,14 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import sqlite3
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set
 
+from .secure_auth import is_secure, require_device
+from .database import INTEGRITY_ERRORS
 from .database import connect, utc_now_iso
 
 
@@ -266,7 +267,7 @@ def _stored_affected_local_dates(
 class IngestRepository:
     def __init__(self, db_path: Path, *, delivery_recipient: Optional[str] = None) -> None:
         self.delivery_recipient = delivery_recipient
-        self.db_path = Path(db_path)
+        self.db_path = db_path
 
     def ingest_batch(self, payload: Dict[str, Any]) -> IngestResult:
         payload_hash = _payload_hash(payload)
@@ -284,6 +285,9 @@ class IngestRepository:
         sent_at_utc = _to_utc_iso(_parse_datetime(sent_at))
 
         with connect(self.db_path) as connection:
+            if is_secure(self.db_path):
+                connection.execute("BEGIN IMMEDIATE")
+                require_device(connection, self.db_path, device_id)
             existing = connection.execute(
                 """
                 SELECT device_id, source, status, affected_dates_json, received_at
@@ -436,7 +440,7 @@ class IngestRepository:
                 """,
                 (batch_id, device_id, source, server_time, sent_at_utc, payload_hash),
             )
-        except sqlite3.IntegrityError as exc:
+        except INTEGRITY_ERRORS as exc:
             existing = connection.execute(
                 """
                 SELECT device_id, source, status, affected_dates_json, received_at

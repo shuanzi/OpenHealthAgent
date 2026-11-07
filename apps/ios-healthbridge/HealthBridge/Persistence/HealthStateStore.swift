@@ -82,6 +82,18 @@ actor HealthStateStore {
         }
     }
 
+    func removeAll() throws {
+        if FileManager.default.fileExists(atPath: file.path) {
+            try FileManager.default.removeItem(at: file)
+        }
+        for leftover in try FileManager.default.contentsOfDirectory(
+            at: file.deletingLastPathComponent(), includingPropertiesForKeys: nil
+        ) where leftover.lastPathComponent.hasPrefix(".health-state.json.") && leftover.pathExtension == "tmp" {
+            try FileManager.default.removeItem(at: leftover)
+        }
+        state = PersistedState()
+    }
+
     func commit(
         typeIdentifier: String,
         anchor: HKQueryAnchor?,

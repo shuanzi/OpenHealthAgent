@@ -134,6 +134,13 @@ actor SyncCoordinator {
         }
     }
 
+    func resetAfterRemoval(deleteLocal: Bool) async {
+        pauseState.setPaused(true)
+        state = SyncViewState(isPaused: true,
+                              authorizationStates: deleteLocal ? [:] : state.authorizationStates,
+                              localPendingCount: await localPendingCount())
+    }
+
     func sync(trigger: SyncTrigger, now: Date = Date()) async -> SyncViewState {
         state.isPaused = pauseState.isPaused()
         guard !state.isPaused else {

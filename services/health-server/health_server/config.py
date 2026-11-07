@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Mapping, Optional
@@ -57,12 +59,19 @@ class HealthServerConfig:
     environment: str = "dev"
     encryption_mode: str = "plaintext"
     allow_plaintext_storage: bool = False
-    allowed_devices: Mapping[str, str] = field(default_factory=dict)
+    allowed_devices: Mapping[str, str] = field(default_factory=dict, repr=False)
     openclaw_webhook_url: Optional[str] = None
-    openclaw_context_token: Optional[str] = None
+    openclaw_context_token: Optional[str] = field(default=None, repr=False)
     inbox_dir: Path = Path("inbox")
     log_level: str = "INFO"
     hmac_window_seconds: int = 300
+    deployment_profile: str = "local"
+    db_key: str = field(default="", repr=False)
+    warehouse_id: str = ""
+
+    @property
+    def secure_storage(self) -> bool:
+        return self.encryption_mode == "sqlcipher"
 
     def __post_init__(self) -> None:
         self.db_path = Path(self.db_path)
@@ -78,6 +87,9 @@ class HealthServerConfig:
     @classmethod
     def from_env(cls) -> "HealthServerConfig":
         return cls(
+            deployment_profile=os.getenv("HEALTH_SERVER_DEPLOYMENT_PROFILE", "local"),
+            db_key=os.getenv("HEALTH_SERVER_DB_KEY", ""),
+            warehouse_id=os.getenv("HEALTH_SERVER_WAREHOUSE_ID", ""),
             db_path=Path(os.getenv("HEALTH_SERVER_DB_PATH", "var/health-server/health.db")),
             environment=os.getenv("HEALTH_SERVER_ENV", "dev"),
             encryption_mode=os.getenv("HEALTH_SERVER_ENCRYPTION_MODE", "plaintext"),
@@ -104,6 +116,19 @@ class HealthServerConfig:
                 raise ConfigError(
                     "plaintext storage in dev/test requires allow_plaintext_storage=true"
                 )
+        if self.secure_storage:
+            if (self.deployment_profile != "railway-secure-synthetic" or self.environment != "test"
+                    or self.allow_plaintext_storage or not re.fullmatch(r"[0-9a-f]{64}", self.db_key)):
+                raise ConfigError("invalid encrypted storage configuration")
+            if self.db_key in [*self.allowed_devices.values(), self.openclaw_context_token]:
+                raise ConfigError("database key must be a separate credential")
+            try:
+                if str(uuid.UUID(self.warehouse_id)) != self.warehouse_id:
+                    raise ValueError()
+            except (ValueError, AttributeError):
+                raise ConfigError("invalid warehouse identity") from None
+        elif self.db_key or self.warehouse_id or self.deployment_profile == "railway-secure-synthetic":
+            raise ConfigError("encrypted settings require encrypted storage")
         if self.openclaw_context_token is not None and not self.openclaw_context_token:
             raise ConfigError("openclaw_context_token must be a non-empty string")
         for device_id, secret in self.allowed_devices.items():

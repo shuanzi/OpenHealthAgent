@@ -6,17 +6,17 @@ from pathlib import Path
 from typing import Any, Dict
 
 from .config import HealthServerConfig
-from .database import SCHEMA_VERSION, connect
+from .database import SCHEMA_VERSION, connect, DATABASE_ERRORS
 
 
 def build_diagnostics(config: HealthServerConfig) -> Dict[str, Any]:
     try:
-        with connect(config.db_path) as connection:
+        with connect(config, readonly=True) as connection:
             schema_version = _schema_version(connection)
             backlog = _event_outbox_backlog(connection)
             last_summary_run_at = _last_summary_run_at(connection)
         db_status = "ok"
-    except sqlite3.Error:
+    except DATABASE_ERRORS:
         schema_version = "unknown"
         backlog = 0
         last_summary_run_at = None
@@ -35,7 +35,7 @@ def build_diagnostics(config: HealthServerConfig) -> Dict[str, Any]:
 def build_local_diagnostics(config: HealthServerConfig) -> Dict[str, Any]:
     """Build the richer, local-admin-only P6 diagnostic view."""
     try:
-        with _connect_readonly(config.db_path) as connection:
+        with _connect_readonly(config) as connection:
             schema_version = _schema_version(connection)
             backlog = _event_outbox_backlog(connection)
             last_summary_run_at = _last_summary_run_at(connection)
@@ -47,7 +47,7 @@ def build_local_diagnostics(config: HealthServerConfig) -> Dict[str, Any]:
                 _recent_blocked_or_high_risk_audit(connection)
             )
         db_status = "ok"
-    except sqlite3.Error:
+    except DATABASE_ERRORS:
         schema_version = "unknown"
         backlog = 0
         last_summary_run_at = None
@@ -85,8 +85,7 @@ def build_local_diagnostics(config: HealthServerConfig) -> Dict[str, Any]:
 
 
 def _connect_readonly(db_path: Path):
-    path = Path(db_path).resolve()
-    return sqlite3.connect("%s?mode=ro" % path.as_uri(), uri=True)
+    return connect(db_path, readonly=True)
 
 
 def _schema_version(connection: sqlite3.Connection) -> str:

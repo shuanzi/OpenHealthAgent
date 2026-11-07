@@ -12,6 +12,7 @@ from starlette.responses import JSONResponse, Response
 
 from .audit import AuditRepository
 from .config import ConfigError
+from .secure_auth import credential_active
 from .summary import SummaryRepository
 
 
@@ -48,11 +49,11 @@ def install_private_reader(private, config):
     if (config.environment != "test" or not re.fullmatch(r"[0-9a-f]{64}", digest)
             or not re.fullmatch(r"[0-9]{1,12}", expiry)):
         raise ConfigError("invalid synthetic integration reader configuration")
-    for existing in [config.openclaw_context_token, *config.allowed_devices.values()]:
+    for existing in [config.openclaw_context_token, config.db_key, *config.allowed_devices.values()]:
         if existing and hmac.compare_digest(hashlib.sha256(existing.encode()).hexdigest(), digest):
             raise ConfigError("integration reader requires a separate credential")
     expires_at = int(expiry)
-    audit = AuditRepository(config.db_path)
+    audit = AuditRepository(config)
 
     @private.get(SUMMARY_PATH)
     def summary(request: Request):
@@ -66,6 +67,7 @@ def install_private_reader(private, config):
         authenticated = bool(
             bearer and time.time() < expires_at
             and hmac.compare_digest(hashlib.sha256(bearer[1].encode()).hexdigest(), digest)
+            and credential_active(config, bearer[1])
         )
         if not authenticated:
             record("denied")
@@ -79,7 +81,7 @@ def install_private_reader(private, config):
             raise HTTPException(406, "unsupported representation")
         try:
             with private.state.summary_lock:
-                context = SummaryRepository(config.db_path, config.inbox_dir).build_context(
+                context = SummaryRepository(config, config.inbox_dir).build_context(
                     days=7, scope="summary", write_files=False
                 )
             view = {field: context[field] for field in FIELDS}

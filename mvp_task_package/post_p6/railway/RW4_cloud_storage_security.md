@@ -1,6 +1,6 @@
 # RW4：云仓库加密、凭据与删除
 
-执行状态见 [STATUS](../../../docs/STATUS.md)。本次仅更新单体双入口＋独立 worker 的设计与工作包；完成后汇报，等待用户确认才开始 Railway 实施，D3 暂缓。包级依赖与验收如下。
+执行状态与本轮停点见 [STATUS](../../../docs/STATUS.md)。具体选项、源码缺口及实施顺序见[云仓库安全方案](../../../docs/railway_storage_security_proposal.md)。用户已确认三个关键取舍并授权本地合成实现，范围见[已接受决定](../../../docs/decisions/0003-railway-encrypted-synthetic-storage.md)；暂不部署 Railway；本包验证使用合成数据和确定性 worker，零模型调用，D3 暂缓。
 
 ## 目标与交付
 
@@ -18,10 +18,14 @@
 
 ## 实施与验收
 
+按 RW4-A 合同 → RW4-B 加密存储 → RW4-C 数据与凭据 → RW4-D 删除与说明 → RW4-E 合成验收推进，各步交付及失败用例见[实施顺序](../../../docs/railway_storage_security_proposal.md#6-实施顺序与验收)。新增云端合同明确接受的信任边界；不得把草案中推荐的 sealed variable 当成原 WP1 已批准的本地密钥方案。
+
 1. 合同确认后实现加密连接和密钥加载；错误/缺失密钥、driver 缺失、存储不可用均 fail closed。
 2. 用实际 driver 和重启/重部署测试证明加密能力；production 明文在任何 allow flag 下仍拒绝。派生 Markdown 不因 DB 加密就被视为已加密。
 3. 实现/复验 iOS pairing secret 删除 UX、服务端凭据撤销和云端受控删除流程；旧凭据不能继续写入，审计随仓库删除的后果明确。
 4. 验证日志、平台配置和恢复失败路径；形成真实数据进入条件清单。
+
+本地验收覆盖真实 driver、DB 外健康正文、重启防重放与撤销状态、删除中断和资源 allowlist。通过后核实独立远端环境的费用、卷及密钥注入条件，分别记录重部署和平台删除保留证据；当前签名 iPhone 的删除交互与真实数据进入决定保留独立验收，缺失时不能宣称整个包通过。
 
 - [ ] 本包所有云端架构决定明确，SQLCipher/密钥/删除测试有执行证据。
 - [ ] 未将平台磁盘加密当成 SQLCipher，未将代码回滚当成数据恢复。

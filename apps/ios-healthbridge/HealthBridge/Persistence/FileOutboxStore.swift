@@ -12,6 +12,13 @@ actor FileOutboxStore {
         items = try Self.loadItems(from: outboxRoot)
     }
 
+    func removeAll() throws {
+        for file in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
+            try FileManager.default.removeItem(at: file)
+        }
+        items.removeAll()
+    }
+
     func enqueue(_ batch: IngestBatch, now: Date = Date()) throws -> UUID {
         try enqueue(batch: batch, checkpoint: nil, now: now)
     }
@@ -137,6 +144,10 @@ actor FileOutboxStore {
 
     func localPendingCount() -> Int {
         items.values.filter { $0.state != .sent }.count
+    }
+
+    func pendingDeviceIDs() -> Set<String> {
+        Set(items.values.filter { $0.state != .sent }.map { $0.batch.deviceID })
     }
 
     func retryAllFailed() throws {

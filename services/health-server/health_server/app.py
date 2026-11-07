@@ -4,7 +4,6 @@ from contextlib import asynccontextmanager, nullcontext
 import hmac
 import json
 import logging
-import sqlite3
 import time
 from typing import Optional
 
@@ -14,7 +13,8 @@ from starlette.concurrency import run_in_threadpool
 
 from .audit import AuditRepository
 from .config import HealthServerConfig
-from .database import initialize_database
+from .database import initialize_database, DATABASE_ERRORS
+from .secure_auth import credential_active
 from .diagnostics import build_diagnostics
 from .ingest import IngestConflictError, IngestRepository, IngestValidationError
 from .openclaw import (
@@ -74,9 +74,11 @@ def install_mobile_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=401, detail="device mismatch")
         try:
             result = IngestRepository(
-                app.state.config.db_path,
+                app.state.config,
                 delivery_recipient=getattr(app.state, "delivery_recipient", None),
             ).ingest_batch(payload)
+        except AuthenticationError as exc:
+            raise HTTPException(status_code=401, detail="device unavailable") from exc
         except IngestValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except IngestConflictError as exc:
@@ -84,7 +86,7 @@ def install_mobile_routes(app: FastAPI) -> None:
         try:
             with getattr(app.state, "summary_lock", nullcontext()):
                 SummaryRepository(
-                    app.state.config.db_path,
+                    app.state.config,
                     app.state.config.inbox_dir,
                 ).rebuild_after_ingest(result.affected_dates)
         except Exception as exc:
@@ -100,7 +102,7 @@ def install_mobile_routes(app: FastAPI) -> None:
         authenticated_device = _authenticate_request(request, b"")
         if authenticated_device.device_id != device_id:
             raise HTTPException(status_code=401, detail="device mismatch")
-        return IngestRepository(app.state.config.db_path).sync_status(device_id)
+        return IngestRepository(app.state.config).sync_status(device_id)
 
 
 
@@ -149,7 +151,7 @@ def install_worker_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=400, detail="scope must be summary")
         try:
             with getattr(app.state, "summary_lock", nullcontext()):
-                context = SummaryRepository(config.db_path, config.inbox_dir).build_context(
+                context = SummaryRepository(config, config.inbox_dir).build_context(
                     days=parsed_days, scope=scope,
                 )
         except Exception:
@@ -176,7 +178,7 @@ def install_worker_routes(app: FastAPI) -> None:
         try:
             parsed_limit = int(limit)
             events = OpenClawRepository(
-                app.state.config.db_path, app.state.config.inbox_dir
+                app.state.config, app.state.config.inbox_dir
             ).list_events(consumer, parsed_limit)
         except (ValueError, OpenClawValidationError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -193,7 +195,7 @@ def install_worker_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=400, detail="invalid ack payload")
         try:
             return OpenClawRepository(
-                app.state.config.db_path, app.state.config.inbox_dir
+                app.state.config, app.state.config.inbox_dir
             ).ack_event(event_id, payload["consumer"], payload["request_id"])
         except OpenClawNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -209,7 +211,7 @@ def install_worker_routes(app: FastAPI) -> None:
     def tool_call(payload):
         try:
             audit_id = OpenClawRepository(
-                app.state.config.db_path, app.state.config.inbox_dir
+                app.state.config, app.state.config.inbox_dir
             ).write_tool_audit(payload)
         except OpenClawValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -224,13 +226,13 @@ def install_worker_routes(app: FastAPI) -> None:
     def report_write(payload):
         try:
             return OpenClawRepository(
-                app.state.config.db_path, app.state.config.inbox_dir
+                app.state.config, app.state.config.inbox_dir
             ).write_report(payload)
         except OpenClawConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except OpenClawValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except sqlite3.Error as exc:
+        except DATABASE_ERRORS as exc:
             logger.error("openclaw report persistence failed: %s", type(exc).__name__)
             raise HTTPException(
                 status_code=500, detail="report persistence failed"
@@ -245,6 +247,8 @@ def _install_routes(app: FastAPI) -> None:
 
 def create_app(config: Optional[HealthServerConfig] = None) -> FastAPI:
     resolved_config = config or HealthServerConfig.from_env()
+    if resolved_config.secure_storage:
+        raise ValueError("encrypted profile requires dual-entry runtime")
     initialize_database(resolved_config)
 
     app = _new_app()
@@ -258,6 +262,8 @@ def create_asgi_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         resolved_config = HealthServerConfig.from_env()
+        if resolved_config.secure_storage:
+            raise ValueError("encrypted profile requires dual-entry runtime")
         initialize_database(resolved_config)
         app.state.config = resolved_config
         app.state.replay_guard = ReplayGuard()
@@ -308,6 +314,8 @@ def _openclaw_context_authorization_error(request: Request) -> Optional[str]:
     supplied = request.headers.get("X-OpenClaw-Token")
     if not supplied or not hmac.compare_digest(supplied.encode(), token.encode()):
         return "invalid-token"
+    if not credential_active(request.app.state.config, supplied):
+        return "revoked-token"
     return None
 
 
@@ -315,7 +323,7 @@ def _require_openclaw_token(request: Request, action: str) -> None:
     authorization_error = _openclaw_context_authorization_error(request)
     if not authorization_error:
         return
-    AuditRepository(request.app.state.config.db_path).write(
+    AuditRepository(request.app.state.config).write(
         actor="openclaw",
         action=action,
         resource_type="openclaw_api",
@@ -348,7 +356,7 @@ def _audit_openclaw_context_query(
 ) -> None:
     audit_metadata = dict(metadata or {})
     audit_metadata["authorization_status"] = authorization_status
-    AuditRepository(config.db_path).write(
+    AuditRepository(config).write(
         actor="openclaw",
         action="context.query",
         resource_type="openclaw_context",

@@ -1,6 +1,8 @@
 # health-server
 
-当前源码包含 P1–P4 的存储、HMAC ingest、Outbox、聚合/context 和受控 report/ack/audit；P6 增加本地运行与诊断验收。模块入口见 [架构地图](../../ARCHITECTURE.md)，运行见 [本地 runbook](../../docs/p6_local_runbook.md)，状态见 [STATUS](../../docs/STATUS.md)。生产 SQLCipher driver 尚未接通，显式 dev/test 明文不能用于生产。
+当前源码包含 P1–P4 的存储、HMAC ingest、Outbox、聚合/context 和受控 report/ack/audit；P6 增加本地运行与诊断验收。模块入口见 [架构地图](../../ARCHITECTURE.md)，运行见 [本地 runbook](../../docs/p6_local_runbook.md)，状态见 [STATUS](../../docs/STATUS.md)。RW4 已为独立加密合成 profile 接入实际 SQLCipher，生产数据仍未开放；显式 dev/test 明文不能用于生产。
+
+RW4 的密钥注入、持久撤销/防重放和受控删除见[云仓库合同](../../contracts/post_p6_cloud_storage_security.md)与[本地安全 runbook](../../docs/deployment/rw4_local_security.md)。本轮只验证合成数据，Railway 远端和当前签名 iPhone 仍有独立验收条件。
 
 ## 历史阶段沿革
 

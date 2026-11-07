@@ -14,6 +14,10 @@ from protocol import HOOK, MAX_BODY, SUMMARY, authenticated, validate
 DB = "/data/db/receipts.db"
 
 
+def metadata_only():
+    return os.environ.get("RW4_METADATA_ONLY") == "1"
+
+
 def initialize():
     with closing(sqlite3.connect(DB)) as db:
         db.executescript("""
@@ -22,6 +26,12 @@ def initialize():
             );
             CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL);
         """)
+        if metadata_only():
+            if db.execute('SELECT 1 FROM receipts WHERE markdown IS NOT NULL LIMIT 1').fetchone():
+                raise RuntimeError('metadata mode requires a fresh receipt store')
+            columns = {row[1] for row in db.execute('PRAGMA table_info(receipts)')}
+            if 'rendered' not in columns:
+                db.execute('ALTER TABLE receipts ADD COLUMN rendered INTEGER NOT NULL DEFAULT 0')
 
 
 def receive(headers, body, secret):
@@ -80,7 +90,8 @@ class Handler(BaseHTTPRequestHandler):
 
 def render_next():
     with closing(sqlite3.connect(DB)) as db, db:
-        row = db.execute("SELECT event_id FROM receipts WHERE markdown IS NULL LIMIT 1").fetchone()
+        condition = "rendered=0" if metadata_only() else "markdown IS NULL"
+        row = db.execute("SELECT event_id FROM receipts WHERE " + condition + " LIMIT 1").fetchone()
         if not row:
             return
         with closing(http.client.HTTPConnection("health-server.railway.internal", 8787, timeout=4)) as conn:
@@ -92,7 +103,11 @@ def render_next():
             content = response.read(65537)
             if not content or len(content) > 65536:
                 raise ValueError("invalid summary size")
-        db.execute("UPDATE receipts SET markdown=? WHERE event_id=?", (content.decode(), row[0]))
+        text = content.decode()
+        if metadata_only():
+            db.execute("UPDATE receipts SET rendered=1 WHERE event_id=?", (row[0],))
+        else:
+            db.execute("UPDATE receipts SET markdown=? WHERE event_id=?", (text, row[0]))
 
 
 if __name__ == "__main__":

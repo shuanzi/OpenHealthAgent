@@ -141,7 +141,7 @@ final class PairingSecurityTests: XCTestCase {
         let committer = SecurePairingCommitter(
             pairingStore: pairingStore,
             secretStore: secretStore,
-            pendingCount: { 0 }
+            pendingDeviceIDs: { [] }
         )
 
         do {
@@ -174,7 +174,7 @@ final class PairingSecurityTests: XCTestCase {
         let committer = SecurePairingCommitter(
             pairingStore: pairingStore,
             secretStore: secretStore,
-            pendingCount: { 0 }
+            pendingDeviceIDs: { [] }
         )
 
         do {
@@ -445,6 +445,170 @@ final class PairingSecurityTests: XCTestCase {
         )
     }
 
+    func testDisconnectKeepsPendingOutboxAndRemovesPairingSecret() async throws {
+        let fixture = try await makeCommitterFixture(deviceID: "old-phone", pending: true)
+        defer { fixture.cleanup() }
+        let defaults = UserDefaults(suiteName: fixture.defaultsName)!
+        let controller = BridgeRemovalController(defaults: defaults, pairing: fixture.pairingStore,
+                                                  secrets: fixture.secretStore) {
+            throw PairingSecretFixtureError.deleteFailed
+        }
+        try await controller.perform(.disconnect)
+        XCTAssertNil(fixture.pairingStore.load())
+        XCTAssertNil(try fixture.secretStore.load(for: "old-phone"))
+        let reloaded = try FileOutboxStore(root: fixture.root)
+        let count = await reloaded.localPendingCount()
+        XCTAssertEqual(count, 1)
+        XCTAssertTrue(controller.isPaused)
+        XCTAssertFalse(controller.hasPendingRemoval)
+    }
+
+    func testDisconnectedPendingQueueCanReconnectToOwnerAfterReload() async throws {
+        try await assertDisconnectedQueueCanReconnectToOwner(failed: false)
+    }
+
+    func testDisconnectedFailedQueueCanReconnectToOwnerAfterReload() async throws {
+        try await assertDisconnectedQueueCanReconnectToOwner(failed: true)
+    }
+
+    func testMixedDeviceQueueBlocksPairingEvenForActiveDevice() async throws {
+        let fixture = try await makeCommitterFixture(deviceID: "old-phone", pending: true)
+        defer { fixture.cleanup() }
+        let outbox = try FileOutboxStore(root: fixture.root)
+        let otherID = try await outbox.enqueue(IngestBatch(
+            deviceID: "other-phone", batchID: "other-batch",
+            sentAt: try RFC3339Timestamp("2026-07-12T08:00:00Z"), source: .healthkit,
+            samples: [], workouts: [], sleepSegments: []
+        ))
+        // A terminal failure is not upload-eligible, but still owns retained data.
+        try await outbox.markFailed(otherID, category: .pairing, retryAt: nil)
+        let committer = SecurePairingCommitter(
+            pairingStore: fixture.pairingStore, secretStore: fixture.secretStore,
+            pendingDeviceIDs: { await outbox.pendingDeviceIDs() }
+        )
+        for candidateID in ["old-phone", "other-phone"] {
+            do {
+                try await committer.commit(
+                    PairingConfiguration(serverURL: URL(string: "http://192.168.1.20:8000")!,
+                                         deviceID: candidateID),
+                    secret: Data("candidate-secret".utf8)
+                )
+                XCTFail("Every retained batch must belong to the candidate device")
+            } catch {
+                XCTAssertEqual(error as? SecurePairingCommitError, .pendingOutboxForPreviousDevice)
+            }
+        }
+        XCTAssertEqual(fixture.pairingStore.load()?.deviceID, "old-phone")
+        XCTAssertEqual(try fixture.secretStore.load(for: "old-phone"), Data("old-secret".utf8))
+        XCTAssertNil(try fixture.secretStore.load(for: "other-phone"))
+    }
+
+    func testDisconnectedSentQueueDoesNotBlockPairingWithAnotherDevice() async throws {
+        let fixture = try await makeCommitterFixture(deviceID: "old-phone", pending: true)
+        defer { fixture.cleanup() }
+        let outbox = try FileOutboxStore(root: fixture.root)
+        for itemID in await outbox.eligibleItemIDs(now: Date.distantFuture) {
+            try await outbox.markSent(itemID)
+        }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: fixture.defaultsName))
+        let controller = BridgeRemovalController(defaults: defaults, pairing: fixture.pairingStore,
+                                                  secrets: fixture.secretStore) {
+            XCTFail("Disconnect must preserve the queue")
+        }
+        try await controller.perform(.disconnect)
+        let reloaded = try FileOutboxStore(root: fixture.root)
+        let committer = SecurePairingCommitter(
+            pairingStore: fixture.pairingStore, secretStore: fixture.secretStore,
+            pendingDeviceIDs: { await reloaded.pendingDeviceIDs() }
+        )
+        try await committer.commit(
+            PairingConfiguration(serverURL: URL(string: "http://192.168.1.20:8000")!,
+                                 deviceID: "other-phone"),
+            secret: Data("other-secret".utf8)
+        )
+        XCTAssertEqual(fixture.pairingStore.load()?.deviceID, "other-phone")
+        XCTAssertEqual(try fixture.secretStore.load(for: "other-phone"), Data("other-secret".utf8))
+        XCTAssertTrue(controller.isPaused)
+    }
+
+    private func assertDisconnectedQueueCanReconnectToOwner(failed: Bool) async throws {
+        let fixture = try await makeCommitterFixture(deviceID: "old-phone", pending: true, failed: failed)
+        defer { fixture.cleanup() }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: fixture.defaultsName))
+        let controller = BridgeRemovalController(defaults: defaults, pairing: fixture.pairingStore,
+                                                  secrets: fixture.secretStore) {
+            XCTFail("Disconnect must preserve the queue")
+        }
+        try await controller.perform(.disconnect)
+
+        // Recreate both stores so ownership must survive on disk, without an active pairing.
+        let pairing = PairingStore(userDefaults: defaults)
+        let outbox = try FileOutboxStore(root: fixture.root)
+        let itemIDs = await outbox.eligibleItemIDs(now: Date.distantFuture)
+        let itemID = try XCTUnwrap(itemIDs.first)
+        let originalBody = try await outbox.body(for: itemID)
+        let originalState = try await outbox.item(itemID).state
+        let committer = SecurePairingCommitter(
+            pairingStore: pairing, secretStore: fixture.secretStore,
+            pendingDeviceIDs: { await outbox.pendingDeviceIDs() }
+        )
+        XCTAssertNil(pairing.load())
+        XCTAssertNil(try fixture.secretStore.load(for: "old-phone"))
+        do {
+            try await committer.commit(
+                PairingConfiguration(serverURL: URL(string: "http://192.168.1.20:8000")!,
+                                     deviceID: "other-phone"),
+                secret: Data("other-secret".utf8)
+            )
+            XCTFail("Disconnect must not allow another device to take over retained uploads")
+        } catch {
+            XCTAssertEqual(error as? SecurePairingCommitError, .pendingOutboxForPreviousDevice)
+        }
+        XCTAssertNil(pairing.load())
+        XCTAssertNil(try fixture.secretStore.load(for: "other-phone"))
+
+        let configuration = PairingConfiguration(serverURL: URL(string: "http://192.168.1.20:8000")!,
+                                                 deviceID: "old-phone")
+        try await committer.commit(configuration, secret: Data("reconnected-secret".utf8))
+        XCTAssertEqual(pairing.load(), configuration)
+        XCTAssertEqual(try fixture.secretStore.load(for: "old-phone"), Data("reconnected-secret".utf8))
+        let retainedBody = try await outbox.body(for: itemID)
+        let retainedState = try await outbox.item(itemID).state
+        let pendingCount = await outbox.localPendingCount()
+        XCTAssertEqual(retainedBody, originalBody)
+        XCTAssertEqual(retainedState, originalState)
+        XCTAssertEqual(pendingCount, 1)
+        XCTAssertTrue(controller.isPaused)
+    }
+
+    func testDeleteFailureSurvivesReconstructionAndRetriesWithoutResuming() async throws {
+        let fixture = try await makeCommitterFixture(deviceID: "old-phone", pending: true)
+        defer { fixture.cleanup() }
+        let defaults = UserDefaults(suiteName: fixture.defaultsName)!
+        fixture.secretStore.failDeleteForDeviceID = "old-phone"
+        let failed = BridgeRemovalController(defaults: defaults, pairing: fixture.pairingStore,
+                                            secrets: fixture.secretStore) {}
+        do { try await failed.perform(.deleteLocal); XCTFail("expected deletion failure") } catch {}
+        XCTAssertNotNil(fixture.pairingStore.load())
+        let outbox = try FileOutboxStore(root: fixture.root)
+        let state = try HealthStateStore(root: fixture.root)
+        let retried = BridgeRemovalController(defaults: defaults, pairing: fixture.pairingStore,
+                                             secrets: fixture.secretStore) {
+            try await outbox.removeAll()
+            try await state.removeAll()
+        }
+        XCTAssertTrue(retried.hasPendingRemoval)
+        XCTAssertTrue(retried.isPaused)
+        do { try await retried.perform(.disconnect); XCTFail("must not downgrade deletion") } catch {}
+        try await retried.perform(.deleteLocal)
+        let remaining = await outbox.localPendingCount()
+        XCTAssertEqual(remaining, 0)
+        XCTAssertNil(fixture.pairingStore.load())
+        XCTAssertNil(try fixture.secretStore.load(for: "old-phone"))
+        XCTAssertTrue(retried.isPaused)
+        XCTAssertFalse(retried.hasPendingRemoval)
+    }
+
     private func makeCommitterFixture(
         deviceID: String,
         pending: Bool,
@@ -488,7 +652,7 @@ final class PairingSecurityTests: XCTestCase {
             committer: SecurePairingCommitter(
                 pairingStore: pairingStore,
                 secretStore: secretStore,
-                pendingCount: { await outbox.localPendingCount() }
+                pendingDeviceIDs: { await outbox.pendingDeviceIDs() }
             )
         )
     }
