@@ -339,7 +339,7 @@ extension AppModel {
             let pairingCommitter = SecurePairingCommitter(
                 pairingStore: pairingStore,
                 secretStore: secretStore,
-                pendingCount: { await outboxStore.localPendingCount() }
+                pendingDeviceIDs: { await outboxStore.pendingDeviceIDs() }
             )
             return AppModel(
                 coordinator: coordinator,

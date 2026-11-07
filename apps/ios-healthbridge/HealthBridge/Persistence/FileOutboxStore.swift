@@ -146,6 +146,10 @@ actor FileOutboxStore {
         items.values.filter { $0.state != .sent }.count
     }
 
+    func pendingDeviceIDs() -> Set<String> {
+        Set(items.values.filter { $0.state != .sent }.map { $0.batch.deviceID })
+    }
+
     func retryAllFailed() throws {
         let failedIDs = items.values.filter { $0.state == .failed }.map(\.id)
         for id in failedIDs {
