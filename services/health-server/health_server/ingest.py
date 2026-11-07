@@ -264,7 +264,8 @@ def _stored_affected_local_dates(
 
 
 class IngestRepository:
-    def __init__(self, db_path: Path) -> None:
+    def __init__(self, db_path: Path, *, delivery_recipient: Optional[str] = None) -> None:
+        self.delivery_recipient = delivery_recipient
         self.db_path = Path(db_path)
 
     def ingest_batch(self, payload: Dict[str, Any]) -> IngestResult:
@@ -882,6 +883,7 @@ class IngestRepository:
             "changed_metrics": list(changed_metrics),
         }
         for event_type in ["health.raw.ingested", "health.daily.updated"]:
+            event_id = str(uuid.uuid4())
             connection.execute(
                 """
                 INSERT INTO event_outbox(
@@ -891,13 +893,18 @@ class IngestRepository:
                 VALUES (?, ?, ?, 'pending', 0, ?, ?)
                 """,
                 (
-                    str(uuid.uuid4()),
+                    event_id,
                     event_type,
                     json.dumps(base_payload, sort_keys=True),
                     now,
                     now,
                 ),
             )
+            if self.delivery_recipient and event_type == "health.daily.updated":
+                connection.execute(
+                    "INSERT INTO webhook_delivery(recipient,event_id) VALUES (?,?)",
+                    (self.delivery_recipient, event_id),
+                )
 
 
 def _count_device_outbox(rows, device_id: str) -> int:

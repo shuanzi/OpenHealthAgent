@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新于 2026-11-06。PR #12 已合入 main（`0831905`）。RW2 在独立开发分支 `codex/railway-rw2-synthetic` 完成远端合成验收。首轮止于 RW2，D3、RW3 暂缓。
+更新于 2026-11-06。PR #13 已合入 main（`9ed970b`）。RW2 远端合成验收已完成。RW3 已在独立工作树完成首个私网接收器的本地合成验收，D3 暂缓。
 
 RW0 已完成平台核实。RW1 已通过本地合成验收。RW2 已跑通签名上传、确定性报告和 ack。T25 已通过公网慢请求头与业务超时两项检查。4 个后台任务跨过 30 秒响应期限后继续占用名额，结束后释放。远端已恢复常规运行，全程零模型调用。
 
@@ -20,7 +20,7 @@ RW0 已完成平台核实。RW1 已通过本地合成验收。RW2 已跑通签�
 | RW0 | ACCEPTED | DONE | PASS | [基线与合同验收](evidence/rw0_railway_baseline.md) |
 | RW1 | ACCEPTED | DONE | PASS | [本地验证记录](deployment/railway_core_validation.md) |
 | RW2 | ACCEPTED | DONE | PASS | [远端合成验收记录](deployment/railway_synthetic_acceptance.md)；T25 超时后的名额保留与释放已在远端核实 |
-| RW3 | PROPOSED | NOT_STARTED | NOT_RUN | [通用接入](../mvp_task_package/post_p6/railway/RW3_generic_integration.md)；具体协议与执行待确认 |
+| RW3 | ACCEPTED | DONE | PASS | [私网持久投递验收](evidence/rw3_persistent_delivery.md)；首个普通接收器和 OpenClaw 通过本地合成验证，Railway 远端基线仍为 RW2 |
 | RW4 | PROPOSED | NOT_STARTED | NOT_RUN | [云仓库安全](../mvp_task_package/post_p6/railway/RW4_cloud_storage_security.md)；真实数据前置 |
 | RW5 | PROPOSED | NOT_STARTED | NOT_RUN | [云模型](../mvp_task_package/post_p6/railway/RW5_cloud_model.md)；用途、Provider、费用和控制待确认 |
 | RW6 | PROPOSED | NOT_STARTED | NOT_RUN | [个人数据验收](../mvp_task_package/post_p6/railway/RW6_personal_data_acceptance.md)；需明确数据授权 |
@@ -39,6 +39,7 @@ RW0 已完成平台核实。RW1 已通过本地合成验收。RW2 已跑通签�
 | P1–P3 历史证据不足 | 保留待核实；需要新的验收结论时运行适用检查并记录新证据，不伪造历史日期 |
 | 生产数据保护与删除 | RW4：SQLCipher、Linux 密钥生命周期、凭据撤销、防重放与删除语义 |
 | 当前签名 iPhone 与云端接入 | RW6：当前 App 仍为本地地址策略；真实数据、地域、同意和当前构建需独立验收 |
-| 通用接入、模型与云版本发布 | RW3/RW5 及后续发布合同分别确认，沿用最小权限与风险输出拒绝 |
+| RW3 之后的范围 | 首个私网接收端已完成本地合成验收。Railway 远端部署、其他接收端和后续工作包另行决定 |
+| 模型与云版本发布 | RW5 及后续发布合同分别确认，沿用最小权限与风险输出拒绝 |
 
 状态不是批准记录；适用范围以[范围补充](decisions/0001-railway-post-p6-scope.md)、[双入口决策](decisions/0002-railway-dual-entry-monolith.md)和用户最新指令为准。

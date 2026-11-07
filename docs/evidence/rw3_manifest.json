@@ -1,0 +1,132 @@
+{
+  "files": [
+    {
+      "path": "ARCHITECTURE.md",
+      "sha256": "5831a6c437c2988734121b5c0b711dbe9bf735e28dfbc312611397709eb5d0e8"
+    },
+    {
+      "path": "ASSUMPTIONS.md",
+      "sha256": "96d47ada95ce38b5fe3fe5c78179500e1c360cc0524cc4406148df49822b097f"
+    },
+    {
+      "path": "Makefile",
+      "sha256": "14be12e7a26658999623678678dbfc23fa1adebe61344e1f140e0e76b562cea2"
+    },
+    {
+      "path": "contracts/post_p6_private_integration.md",
+      "sha256": "dfc1aaaf5abc72ea9acafe49bc312f2d08e635fa3d9c2842fabfe6aa4970261e"
+    },
+    {
+      "path": "contracts/schema_rw3_private_delivery.sql",
+      "sha256": "86fc39f907be178f12473ea94204f28b1ebce1fa83ab5ee865b8655859d65516"
+    },
+    {
+      "path": "deployment/railway/health-server/Dockerfile",
+      "sha256": "dd1800f3c7ab381c8384226aff889f20961bf2e79b2287529afdbb2317b5cc3d"
+    },
+    {
+      "path": "deployment/railway/health-server/Dockerfile.dockerignore",
+      "sha256": "75ca53edf0fdee3eceac782bf62f60df5047488c437d9153ec25242aed541c38"
+    },
+    {
+      "path": "deployment/railway/rw3-private/compose.yaml",
+      "sha256": "23ed10567e22d0480d5d184492a7efeba1b9cb593997d5f3ac5bdfba0d427a56"
+    },
+    {
+      "path": "deployment/railway/rw3-private/faults.yaml",
+      "sha256": "b5ec1c7f47bf4dd5acd283c6b95dc06c420a8773cde4bdfce4be20e41229f306"
+    },
+    {
+      "path": "deployment/railway/rw3-private/protocol.py",
+      "sha256": "b585ac1c6423fdd642816a1736ccfc8e2cf6f0d06c8793d88fa9c3e9cba1e119"
+    },
+    {
+      "path": "deployment/railway/rw3-private/receiver.py",
+      "sha256": "378185a747ca0276b66d13187dedf52fc28c46b218c2acd7f3ffbfc2ac2b2103"
+    },
+    {
+      "path": "deployment/railway/rw3-private/sender.py",
+      "sha256": "ed6ceb45c11865884abb395acd8cd993bef2fa3757c82cbc53deaf28cf47b5ea"
+    },
+    {
+      "path": "deployment/railway/rw3-private/sender_crash_probe.py",
+      "sha256": "356001a3ea6ab7088e6824c5b325af9914db0348d246d6d188dbed60f35766c8"
+    },
+    {
+      "path": "docs/README.md",
+      "sha256": "3833e1498f131c7509ea4755563b2f426bf7909258815ecaa6b888e8eddc0960"
+    },
+    {
+      "path": "docs/STATUS.md",
+      "sha256": "92f125558ea848a936a4114a44334b35d123013dff33565aa201fd5e44887d56"
+    },
+    {
+      "path": "docs/catalog.yaml",
+      "sha256": "8343f62a3f8ec436af6b2934883310f63e412daad83982734df6cecb0e2c77af"
+    },
+    {
+      "path": "docs/evidence/rw3_private_protocol.md",
+      "sha256": "fa698d0a3681f3964b48f8617c3592dcc41ec4f139b8efd79b66628c89cad670"
+    },
+    {
+      "path": "mvp_task_package/contracts/post_p6_private_integration.md",
+      "sha256": "dfc1aaaf5abc72ea9acafe49bc312f2d08e635fa3d9c2842fabfe6aa4970261e"
+    },
+    {
+      "path": "mvp_task_package/contracts/schema_rw3_private_delivery.sql",
+      "sha256": "86fc39f907be178f12473ea94204f28b1ebce1fa83ab5ee865b8655859d65516"
+    },
+    {
+      "path": "mvp_task_package/post_p6/railway/RW3_generic_integration.md",
+      "sha256": "19bc3ad2fc6e7e2542aaf5d8bafeceb9d55048be838cc6d1d3575957021613f0"
+    },
+    {
+      "path": "packages/generic-health/examples/seven-day-summary.md",
+      "sha256": "0061d132dbab93c7738a915d5dc321e2c9370df6b3d660f312dce76f3d587b3d"
+    },
+    {
+      "path": "packages/generic-health/skills/private-health-summary/SKILL.md",
+      "sha256": "b56fe8c5178559d97b795c107d6870fdf1e5fd7bf229dc836a3b6fab05dfd78f"
+    },
+    {
+      "path": "scripts/rw3_private_check.py",
+      "sha256": "b73813a92421c1a85c5c79472c700e10f1826b3067081e058aca8821019fbcb5"
+    },
+    {
+      "path": "scripts/test_rw3_private_protocol.py",
+      "sha256": "84ac4d1c5d81e0b2427c144127ab492ccd6afc38e59011bdd2f4f5f4ee289097"
+    },
+    {
+      "path": "services/health-server/health_server/app.py",
+      "sha256": "0eeaba972a75191527381878a1b0a5c98466345c742d4bae1ef4f1ede9e0e706"
+    },
+    {
+      "path": "services/health-server/health_server/cloud_apps.py",
+      "sha256": "c706ee3982747131958d41997faa14cef3e18e1315615121175ec15dd553e9d8"
+    },
+    {
+      "path": "services/health-server/health_server/delivery_queue.py",
+      "sha256": "3b933c50fa9bab269ca1af942ea21a17c0f25601a65be8aecdd34d6b9050e165"
+    },
+    {
+      "path": "services/health-server/health_server/ingest.py",
+      "sha256": "e3c481bd075422f1fabf15b5e6816f719b8e688a546c3720e63acf26821b2312"
+    },
+    {
+      "path": "services/health-server/health_server/integration_reader.py",
+      "sha256": "a96106ebb29ed32e3f0c3b302d5ce1ee8c4f15d494ff2faaab42598b7fb7ddcc"
+    },
+    {
+      "path": "services/health-server/health_server/railway_runtime.py",
+      "sha256": "ab4ba6bdecd834e903d2688f08e1df7b37f493497faf47048692b4f597aba061"
+    },
+    {
+      "path": "services/health-server/tests/test_delivery_queue.py",
+      "sha256": "9d609d0460536f327eeb1e4b471eb36611f7a2926c500d172b65d6058e09337a"
+    },
+    {
+      "path": "services/health-server/tests/test_integration_reader.py",
+      "sha256": "559d0a2348779f3f6779244de0d2f62ba65be3034daf1472f3f57093172aab30"
+    }
+  ]
+}
