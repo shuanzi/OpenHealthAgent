@@ -8,6 +8,8 @@ from starlette.responses import JSONResponse
 
 from .app import install_mobile_routes, install_worker_routes
 from .database import SCHEMA_VERSION
+from .delivery_queue import install_private_dispatch
+from .integration_reader import install_private_reader
 from .public_admission import PublicAdmission
 from .security import ReplayGuard
 
@@ -28,6 +30,8 @@ class RailwayApps:
             app.state.summary_lock = summary_lock
         install_mobile_routes(public)
         install_worker_routes(private)
+        install_private_reader(private, config)
+        public.state.delivery_recipient = install_private_dispatch(private, config)
 
         def query_ready():
             # Read-only open prevents a missing volume from creating a new database.

@@ -1,0 +1,31 @@
+# Local synthetic overlay for ../compose.synthetic.yaml. No published receiver port.
+services:
+  health-server:
+    environment:
+      RW3_READER_SHA256: ${RW3_READER_SHA256:?required}
+      RW3_READER_EXPIRES_AT: ${RW3_READER_EXPIRES_AT:?required}
+      RW3_DISPATCH_SHA256: ${RW3_DISPATCH_SHA256:?required}
+  rw3-sender:
+    image: ${COMPOSE_PROJECT_NAME}-health-server
+    platform: linux/amd64
+    command: ["python", "/rw3/sender.py"]
+    restart: unless-stopped
+    environment:
+      RW3_DISPATCH_TOKEN: ${RW3_DISPATCH_TOKEN:?required}
+      RW3_SIGNING_SECRET: ${RW3_SIGNING_SECRET:?required}
+    volumes:
+      - ./rw3-private:/rw3:ro
+    networks: [synthetic]
+  rw3-receiver:
+    image: ${COMPOSE_PROJECT_NAME}-health-server
+    platform: linux/amd64
+    command: ["python", "/rw3/receiver.py"]
+    environment:
+      RW3_READER_TOKEN: ${RW3_READER_TOKEN:?required}
+      RW3_SIGNING_SECRET: ${RW3_SIGNING_SECRET:?required}
+    volumes:
+      - ./rw3-private:/rw3:ro
+      - receipts:/data/db
+    networks: [synthetic]
+volumes:
+  receipts: {}

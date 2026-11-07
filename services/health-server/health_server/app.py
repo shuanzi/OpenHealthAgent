@@ -73,7 +73,10 @@ def install_mobile_routes(app: FastAPI) -> None:
         if payload.get("device_id") != authenticated_device.device_id:
             raise HTTPException(status_code=401, detail="device mismatch")
         try:
-            result = IngestRepository(app.state.config.db_path).ingest_batch(payload)
+            result = IngestRepository(
+                app.state.config.db_path,
+                delivery_recipient=getattr(app.state, "delivery_recipient", None),
+            ).ingest_batch(payload)
         except IngestValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except IngestConflictError as exc:
