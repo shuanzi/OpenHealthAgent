@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from health_server.config import ConfigError, HealthServerConfig
-from health_server.database import connect, initialize_database
+from health_server.database import DATABASE_ERRORS, connect, initialize_database
 from health_server.secure_storage import provision, delete_warehouse, runtime_lock
 from health_server.secure_auth import PersistentReplayGuard, revoke_device, credential_active, revoke_credential
 from health_server.security import AuthenticationError
@@ -63,14 +63,6 @@ def test_missing_identity_missing_database_and_plaintext_refused(secure):
     assert secure.db_path.read_bytes() == before
 
 
-@pytest.mark.parametrize('env', ['prod','production'])
-@pytest.mark.parametrize('allow', [True,False])
-def test_production_plaintext_forbidden(tmp_path, env, allow):
-    with pytest.raises(ConfigError):
-        initialize_database(HealthServerConfig(tmp_path/'bad.db',environment=env,allow_plaintext_storage=allow))
-    assert not (tmp_path/'bad.db').exists()
-
-
 def test_replay_concurrent_restart_revocation(secure):
     def attempt(_):
         try:
@@ -90,6 +82,51 @@ def test_replay_concurrent_restart_revocation(secure):
     assert credential_active(secure,secure.openclaw_context_token)
     revoke_credential(secure,secure.openclaw_context_token)
     assert not credential_active(secure,secure.openclaw_context_token)
+
+
+@pytest.mark.parametrize('role', ['worker', 'reader', 'dispatch'])
+def test_service_token_revocation_records_redacted_operator_audit(secure, monkeypatch, capsys, role):
+    from health_server import storage_admin
+    from health_server.secure_auth import digest
+    token = secure.openclaw_context_token if role == 'worker' else secrets.token_hex(32)
+    monkeypatch.setattr(HealthServerConfig, 'from_env', classmethod(lambda cls: secure))
+    monkeypatch.setenv('RW4_REVOKE_TOKEN', token)
+    monkeypatch.setattr('sys.argv', ['storage_admin', 'revoke-token'])
+
+    storage_admin.main()
+
+    assert not credential_active(secure, token)
+    with connect(secure, readonly=True) as db:
+        audits = db.execute(
+            "SELECT actor,action,resource_type,resource_id,scope_json,metadata_json "
+            "FROM audit_log WHERE action='credential.revoke'"
+        ).fetchall()
+    assert audits == [('operator', 'credential.revoke', 'service_credential', None, '{}', '{}')]
+    output = capsys.readouterr()
+    assert output.out == 'warehouse operation completed\n'
+    assert not output.err
+    assert token not in repr(audits) and digest(token) not in repr(audits)
+
+
+def test_service_token_revocation_rolls_back_when_audit_write_fails(secure):
+    token = secure.openclaw_context_token
+    with connect(secure) as db:
+        db.execute("""
+            CREATE TRIGGER reject_revocation_audit BEFORE INSERT ON audit_log
+            WHEN NEW.action='credential.revoke' AND NEW.resource_type='service_credential'
+            BEGIN SELECT RAISE(ABORT, 'injected audit failure'); END
+        """)
+    with pytest.raises(DATABASE_ERRORS, match='injected audit failure'):
+        revoke_credential(secure, token)
+    assert credential_active(secure, token)
+    with connect(secure) as db:
+        assert db.execute('SELECT count(*) FROM rw4_revoked').fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM audit_log WHERE action='credential.revoke'").fetchone()[0] == 0
+        db.execute('DROP TRIGGER reject_revocation_audit')
+    revoke_credential(secure, token)
+    assert not credential_active(secure, token)
+    with connect(secure, readonly=True) as db:
+        assert db.execute("SELECT count(*) FROM audit_log WHERE action='credential.revoke'").fetchone()[0] == 1
 
 
 def test_delete_identity_lock_allowlist_and_retry(secure, monkeypatch):
@@ -301,13 +338,3 @@ def test_dispatch_token_revocation_survives_new_apps(secure,monkeypatch):
         assert client.post(route,headers=headers).status_code==401
     with TestClient(RailwayApps(secure,lambda:True).private) as client:
         assert client.post(route,headers=headers).status_code==401
-
-
-def test_plain_cloud_profile_still_requires_explicit_encryption_mode(monkeypatch):
-    from health_server.railway_runtime import load_config
-    monkeypatch.setenv('HEALTH_SERVER_ENV','test')
-    monkeypatch.setenv('HEALTH_SERVER_DEPLOYMENT_PROFILE','railway-synthetic')
-    monkeypatch.setenv('HEALTH_SERVER_ALLOW_PLAINTEXT_STORAGE','true')
-    monkeypatch.delenv('HEALTH_SERVER_ENCRYPTION_MODE',raising=False)
-    with pytest.raises(ConfigError,match='invalid synthetic profile'):
-        load_config()

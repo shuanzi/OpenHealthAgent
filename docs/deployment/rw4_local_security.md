@@ -14,6 +14,8 @@ npm --prefix packages/openclaw-health test
 
 `rw4-storage-tests` 构建独立 Linux amd64 验证镜像，在无网络、只读容器和临时目录运行实际 SQLCipher 测试与既有 server/RW3 回归。runtime 阶段按 SHA-256 安装 wheel；validation 阶段另装测试依赖，部署目标只使用 runtime。
 
+只安装 `requirements-dev.txt` 的普通开发环境使用 `make health-server-check`，`make test` 也调用该入口。普通入口明确排除 `test_rw4_storage.py`；无需 SQLCipher 的配置拒绝测试位于 `test_config.py`，仍然执行。RW4 验收必须另外运行 `make rw4-storage-tests`：加密专项没有缺驱动自动 skip 或明文替代路径。
+
 `rw4-local-check` 每次创建随机项目名、独立仓库/收件卷、随机测试 key 和服务凭据，先执行显式 provision，再启动 server、worker、发送器与接收器。合成 fixture 经签名进入 8080，随后核对加密 DB 中报告/ack、私网投递、无 Markdown 留存、重启与撤销。结束时停止全部服务，验证仓库删除可重试，清除该次专属容器、网络与卷。
 
 只有 server 的 8080 绑定宿主回环；8787 绑定 Compose 内部网络接口。内部探测使用 `health-server.railway.internal:8787`，不使用 localhost。worker、发送器和接收器只有内部网络，未知出站访问不可用；server 还使用原 RW1 socket tripwire。不要用 `docker compose config`、环境变量 dump 或完整 `docker inspect` 输出作为验收附件。
@@ -29,7 +31,7 @@ npm --prefix packages/openclaw-health test
 | provision | 只接受全新空仓库或空的 db/inbox 目录，生成身份标记并建加密 schema；不会迁移明文库或覆盖已有数据 |
 | revoke-device `--device <合成设备标识>` | 在事务中禁用设备和当前 secret 的摘要；实际 ingest 会再次检查，重启不会重新激活 |
 | enroll-device `--device <合成设备标识>` | 由运维先更新配置中的凭据；拒绝已经撤销的 secret，再显式启用该设备 |
-| revoke-token | 从 `RW4_REVOKE_TOKEN` 读取 worker/reader/dispatch token，持久撤销后旧值立即不能通过新的鉴权；不要把 token 值作为参数 |
+| revoke-token | 从 `RW4_REVOKE_TOKEN` 读取 worker/reader/dispatch token，在同一事务写入撤销摘要和 operator 审计；审计不含 token 或摘要，写入失败则撤销也回滚。成功后旧值不能通过新的鉴权；不要把 token 值作为参数 |
 | delete `--confirm-id <仓库 UUID>` | 停止 server 并获得独占运行锁；核对资源 allowlist，删除 DB/sidecar/Inbox，保留无健康内容的状态回执。key 丢失也可执行；不宣称平台 key 或其他卷已删除 |
 
 删除须先停止上传、worker、投递器与 receiver，并等在途请求结束。遇到运行锁、错误 UUID、符号链接或未知文件时保持关闭并核实，不能用删除锁文件绕过检查。部分删除后，标记为 `deleting` 的仓库拒绝启动；修复失败原因后使用同一确认 ID 重试。`deleted` 状态不可再次 provision；新仓库需要新卷、UUID 和 key。

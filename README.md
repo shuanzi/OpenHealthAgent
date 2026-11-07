@@ -49,7 +49,9 @@ make test
 make p6-check
 ```
 
-`make test` 会先运行文档检查，验证根目录与 task package 的全部合同/fixture mirrors，执行 P0–P6 acceptance、完整 health-server pytest、OpenClaw package tests/syntax/package dry-run、iOS tests，并在隔离临时 HOME 中用固定版本 OpenClaw 执行 plugin `install --link` 与 `inspect --runtime`。`make p6-check` 单独运行 P6 E2E、诊断、安全回归、隐私和 release gate 检查。
+`make test` 会先运行文档检查，验证根目录与 task package 的全部合同/fixture mirrors，执行 P0–P6 acceptance、`make health-server-check` 普通 server/RW3 回归、OpenClaw package tests/syntax/package dry-run、iOS tests，并在隔离临时 HOME 中用固定版本 OpenClaw 执行 plugin `install --link` 与 `inspect --runtime`。`make p6-check` 单独运行 P6 E2E、诊断、安全回归、隐私和 release gate 检查。
+
+普通开发依赖不安装 SQLCipher；`health-server-check` 显式排除仅依赖真实加密驱动的 `test_rw4_storage.py`，不依赖驱动的配置拒绝测试仍在普通套件内。RW4 的必需加密验收由 `make rw4-storage-tests` 在固定 Linux 验证镜像中执行，包含全部 server/RW3 测试；缺少驱动会失败，不会自动跳过。入口与限制见 [RW4 runbook](docs/deployment/rw4_local_security.md)。
 
 P4 组合验收包含两条互补证据：
 
