@@ -1,0 +1,205 @@
+{
+  "baseline": "94cc0b484f5817334063cfae0980191f8262ab6c",
+  "files": [
+    {
+      "path": "AGENTS.md",
+      "sha256": "198c41c7a614c8d3b5640082ddaaf7fad46e2cad403fa35cd956dbf4b042fbfd"
+    },
+    {
+      "path": "ARCHITECTURE.md",
+      "sha256": "2c2f2df318ed50928b5b91a14fc0bc5ff453b4d75790631b095e91e57e814960"
+    },
+    {
+      "path": "ASSUMPTIONS.md",
+      "sha256": "6f253d51b571672f5953268bea8eb9c323334a9e160c0abe2d9738f8f12b290e"
+    },
+    {
+      "path": "Makefile",
+      "sha256": "5b2e9dc3f8bb31fee0388cb7c9509e72b4cce42bef780a5de591e40002b9cdda"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/App/AppModel.swift",
+      "sha256": "20dd162ea35b724feff26b264a725de042aa72c9244477231f7e3b496eba64aa"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/Persistence/FileOutboxStore.swift",
+      "sha256": "b561691394ed38026dd50c94424ebbef58ee0a72025243b92e8690fc4b92b94f"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/Persistence/HealthSelectionStore.swift",
+      "sha256": "b2c51546ed2299365dc7c1fa8cfce8d88e9137b7fa29fce7b6531c93a20c43b5"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/Persistence/HealthStateStore.swift",
+      "sha256": "737859dff97953a653c82c92afdb2dacc17c2de44d7eeb2ae4d13a339253dfee"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/Persistence/PairingStore.swift",
+      "sha256": "f34bf4740c6bc5ca3141d866551cd5685b81bceefb67f74e6778fd5d03d5b3de"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/Sync/SyncCoordinator.swift",
+      "sha256": "612d6fb7cc4ad53830b8d959936ba438efecaf8dc154fe8609a4075ed6712d81"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/UI/RootView.swift",
+      "sha256": "ecb1094738ad74c023819a23e74bc1f73bca7c7cbdd33fa07914a69754ef773c"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeTests/PairingSecurityTests.swift",
+      "sha256": "863dcf67f884f7eb229296b442ab18152dd90e9fda0970e91f2119cf98049b13"
+    },
+    {
+      "path": "apps/ios-healthbridge/README.md",
+      "sha256": "71edcfd338633733651dce55f59b89f6ef2a0d351c4b8932d3d70e8ce6838eac"
+    },
+    {
+      "path": "contracts/post_p6_cloud_storage_security.md",
+      "sha256": "f7b0bbf9b08b92416345f92b15ee9c75e4c69560b1b5f6440ffb216b2faf3b86"
+    },
+    {
+      "path": "contracts/schema_rw4_storage.sql",
+      "sha256": "2070abb07e82ac502981371dcf0d39bd66c80b2a98cba5aada724e96e6738d9b"
+    },
+    {
+      "path": "deployment/railway/rw3-private/receiver.py",
+      "sha256": "06316703b24ed02131e6995f41c7d30c8ca1386f91cf6bb259967271d0866ecf"
+    },
+    {
+      "path": "deployment/railway/rw4-secure/Dockerfile",
+      "sha256": "8acbc03252706e71546439bdce08841c6ed32fe49ab3d18d2a517e9b4af5be59"
+    },
+    {
+      "path": "deployment/railway/rw4-secure/Dockerfile.dockerignore",
+      "sha256": "d8068300e5035673c0eadc7c3fd57d9404c333c14f125751ea6321fac31bbced"
+    },
+    {
+      "path": "deployment/railway/rw4-secure/compose.yaml",
+      "sha256": "b17d3e7d021a376ea12f85dd1adba18af0afb112ac5fc934934eab4cca7a7312"
+    },
+    {
+      "path": "deployment/railway/rw4-secure/requirements.lock",
+      "sha256": "43c33483fc3ebcc9284a8460ad6da26291a0e5e4dcda3cc5fcc93f18a7e4ac46"
+    },
+    {
+      "path": "docs/README.md",
+      "sha256": "fd1466e7424d30d4ff24b62ded81157e7249d31120754860a2867634097af96a"
+    },
+    {
+      "path": "docs/STATUS.md",
+      "sha256": "8cc7451e94b38e072352abde8a95d62b0eb9fb0a55285379ac1b3b51f6073f01"
+    },
+    {
+      "path": "docs/catalog.yaml",
+      "sha256": "e2989fbd152ffd108b2cf281d4fed94b45aef759417edc1246fec38a821b4070"
+    },
+    {
+      "path": "docs/decisions/0003-railway-encrypted-synthetic-storage.md",
+      "sha256": "395e9d4d0cae5e0e8907898d5369860768c551762e36ce9edc9ab73d226b0f97"
+    },
+    {
+      "path": "docs/deployment/rw4_local_security.md",
+      "sha256": "9cd1034b241a5a21ed9e70aaebd29e389bdeac051130bdde515a6a1cf7c51df0"
+    },
+    {
+      "path": "docs/railway_implementation_plan.md",
+      "sha256": "61c2b1e04453f46280b7f1a9f1e0e9bfd84d5a71def635aae3be4e660beee047"
+    },
+    {
+      "path": "docs/railway_storage_security_proposal.md",
+      "sha256": "03189c684c90bcacf3e55c74ab75a11b9bd0a62c16f2a79e73fccde9e9538268"
+    },
+    {
+      "path": "docs/railway_technical_design.md",
+      "sha256": "87a722f45fe40a11a9478fdb207ad86ef16efe1eb5d5c7c01a63786a359c6a3d"
+    },
+    {
+      "path": "mvp_task_package/contracts/post_p6_cloud_storage_security.md",
+      "sha256": "f7b0bbf9b08b92416345f92b15ee9c75e4c69560b1b5f6440ffb216b2faf3b86"
+    },
+    {
+      "path": "mvp_task_package/contracts/schema_rw4_storage.sql",
+      "sha256": "2070abb07e82ac502981371dcf0d39bd66c80b2a98cba5aada724e96e6738d9b"
+    },
+    {
+      "path": "mvp_task_package/post_p6/railway/RW4_cloud_storage_security.md",
+      "sha256": "99e20c2fd2d35911e51ef9a894a414830ffe2372af16b8d5dc40be6ad49e3100"
+    },
+    {
+      "path": "scripts/rw4_local_check.py",
+      "sha256": "58995bfae92cf18259d8f4c5b35434de8343572730bec602a88893472ea9b83c"
+    },
+    {
+      "path": "scripts/test_rw3_private_protocol.py",
+      "sha256": "ed70383284ad533de4e30b318441763b1b6b6673f42714090b9a8bf3f0f2b918"
+    },
+    {
+      "path": "services/health-server/README.md",
+      "sha256": "77e020ff871c6d6b0fe2f414998d81e477942c9082e7e1884a7e20374fc19652"
+    },
+    {
+      "path": "services/health-server/health_server/app.py",
+      "sha256": "9ae04fb5ab51b757ad2dfb6536e5837b1564999bed34791cfcc15c0ab486c4f8"
+    },
+    {
+      "path": "services/health-server/health_server/audit.py",
+      "sha256": "95c16fd18cbdded94cb65b9b4be4ac96f6249a846c88402fccf79cb7a94b4de7"
+    },
+    {
+      "path": "services/health-server/health_server/cloud_apps.py",
+      "sha256": "01b4ae947743db1d2fa7007fd57c6c5508a1dc19eef19edeadc7305e0ba3b198"
+    },
+    {
+      "path": "services/health-server/health_server/config.py",
+      "sha256": "70941396397213753e8b0820456bcb893386974ed1e1633c54bf039c1dbff193"
+    },
+    {
+      "path": "services/health-server/health_server/database.py",
+      "sha256": "21d4c87ab5808aced1f76f3f4f2795c76d1e27756ed6bc580f5995843ea3794d"
+    },
+    {
+      "path": "services/health-server/health_server/delivery_queue.py",
+      "sha256": "b41b41ee790c253e53a332b4e55d9bd50d53b1d70c6a16c46b92ede69da037fa"
+    },
+    {
+      "path": "services/health-server/health_server/diagnostics.py",
+      "sha256": "12a6237112792488ee855ebbd4644ab91d11a54c3c55615b05b30ad855eb3211"
+    },
+    {
+      "path": "services/health-server/health_server/ingest.py",
+      "sha256": "607a04a7970a6d8ab4b91d2f4c5872be0e23df2db223ca4aedb0a5e5894bbf02"
+    },
+    {
+      "path": "services/health-server/health_server/integration_reader.py",
+      "sha256": "3276f4bebe373596709e66ed712aae0cb18bd1a3483ca264e7e62ed2afc63a7c"
+    },
+    {
+      "path": "services/health-server/health_server/openclaw.py",
+      "sha256": "47450168c673ee297b305585719fc291922f56810da97bd5744e9c90399e3292"
+    },
+    {
+      "path": "services/health-server/health_server/railway_runtime.py",
+      "sha256": "a82c00eeecff0a41506b9cecb9fbb6a869352c705316f8b756ce4c589f6ee133"
+    },
+    {
+      "path": "services/health-server/health_server/secure_auth.py",
+      "sha256": "7ff9ae0a563056c24deeb0064fc7f2a484ac4eafbff56398c788ad7907ff5969"
+    },
+    {
+      "path": "services/health-server/health_server/secure_storage.py",
+      "sha256": "d96982ea46172a53c1e6954aeaf68b6ee0efc8ea3c38179e56c680ac11df44e8"
+    },
+    {
+      "path": "services/health-server/health_server/storage_admin.py",
+      "sha256": "d892b60f89c6535932f9426322b98dd421f8d3074707809ee26e3a52c9435fc3"
+    },
+    {
+      "path": "services/health-server/health_server/summary.py",
+      "sha256": "586372a24aad12806a03881554a8f076355c6d75f8cb3f066e8e983c98c5ffd5"
+    },
+    {
+      "path": "services/health-server/tests/test_rw4_storage.py",
+      "sha256": "662cff722a88d23bfaac93a4d778ec3c67b19a3539f8520ae2d7c41b389e2145"
+    }
+  ]
+}

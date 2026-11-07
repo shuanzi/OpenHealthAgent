@@ -11,7 +11,7 @@ from .logging import redact_for_log
 
 class AuditRepository:
     def __init__(self, db_path: Path) -> None:
-        self.db_path = Path(db_path)
+        self.db_path = db_path
 
     def write(
         self,

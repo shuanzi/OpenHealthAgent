@@ -1,0 +1,37 @@
+{
+  "baseline": "4e8270306ea3a0fac2d0ab5f83b22739a1d28d2e",
+  "files": [
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/App/AppModel.swift",
+      "sha256": "917879a640d0e2cd4330c91b93492d4fe8a448949aa71f31af0e7ea01ec9bcfc"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/Persistence/FileOutboxStore.swift",
+      "sha256": "0be9b51cb9d90c3d784508ce899bb7e00fc117c0f4ad8b59a050050e769fdc12"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/Persistence/PairingStore.swift",
+      "sha256": "194335a15ea3c4256a572d7537b7c2d99a61e8b64803ae079c4479e1377ed7d4"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeTests/PairingSecurityTests.swift",
+      "sha256": "179aba22afc9b3ad5cd364ea36fcdef7c81f5f7e07689ec6fb2526d4674ba5e6"
+    },
+    {
+      "path": "contracts/post_p6_cloud_storage_security.md",
+      "sha256": "ed335f5448d5d2c83e54d9a452f8f79217b50a65ec45d492159d4a7fd93c1a62"
+    },
+    {
+      "path": "docs/STATUS.md",
+      "sha256": "590564e45bef1d70fbd1b171dfce3ae36dd6a1f810bd11bca9241d4b80dd7ae9"
+    },
+    {
+      "path": "docs/catalog.yaml",
+      "sha256": "5ee34ea9a8522a25b17a98e9d9387559e4601be9214b597c3b72bd3eb7f161db"
+    },
+    {
+      "path": "mvp_task_package/contracts/post_p6_cloud_storage_security.md",
+      "sha256": "ed335f5448d5d2c83e54d9a452f8f79217b50a65ec45d492159d4a7fd93c1a62"
+    }
+  ]
+}

@@ -232,7 +232,7 @@ evidence_method / observation_limit
 | 套餐、配额与预算作用域 | RW0/RW2 | 刷新事实，说明新增外部影响；原参数不重复确认 |
 | 其他 worktree 的实现与测试 | RW0 | 只读核实后选择性复用，保留原改动 |
 | 通用 API 与第二接入端 | RW3 | 后续独立确认，不阻塞首轮托管验证 |
-| 真实数据 driver、密钥、删除与平台保留 | RW4 | 后续合同，首轮不进入真实数据 |
+| 真实数据 driver、密钥、删除与平台保留 | RW4 | 已确认[存储安全方案](railway_storage_security_proposal.md)，按 RW4-A 至 RW4-E 实施与合成验收；真实数据进入仍属 RW6 |
 | 模型用途、Provider 与出口控制 | RW5 | 后续独立确认，首轮模型调用为 0 |
 
 工作包的执行结果及尚需确认的外部部署条件统一见 [STATUS](STATUS.md)。

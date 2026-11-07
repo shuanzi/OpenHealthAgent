@@ -4,6 +4,8 @@ import HealthKit
 @MainActor
 final class AppModel: ObservableObject {
     @Published private(set) var syncState: SyncViewState
+    @Published private(set) var removalMessage: String?
+    @Published private(set) var removalActive = false
     @Published private(set) var pairingValidationMessage: String?
     @Published private(set) var selectedGroups: Set<HealthDataGroup>
     let isAvailable: Bool
@@ -26,6 +28,10 @@ final class AppModel: ObservableObject {
     private let networkMonitor: NetworkMonitor?
     private var syncOperationActive = false
     private var pairingOperationActive = false
+    private var authorizationOperationActive = false
+    private let removeBridgeData: @Sendable (BridgeRemovalAction) async throws -> Void
+    private let pendingRemoval: @Sendable () -> Bool
+    private let persistPause: @Sendable (Bool) -> Void
 
     init(
         coordinator: SyncCoordinator,
@@ -44,6 +50,9 @@ final class AppModel: ObservableObject {
             Data
         ) async throws -> Void,
         retryFailedItems: @escaping @Sendable () async throws -> Void,
+        removeBridgeData: @escaping @Sendable (BridgeRemovalAction) async throws -> Void = { _ in throw CancellationError() },
+        pendingRemoval: @escaping @Sendable () -> Bool = { false },
+        persistPause: @escaping @Sendable (Bool) -> Void = { _ in },
         networkMonitor: NetworkMonitor? = nil,
         isAvailable: Bool = true,
         unavailableMessage: String? = nil
@@ -56,6 +65,9 @@ final class AppModel: ObservableObject {
         self.pairingValidate = pairingValidate
         self.pairingCommit = pairingCommit
         self.retryFailedItems = retryFailedItems
+        self.removeBridgeData = removeBridgeData
+        self.pendingRemoval = pendingRemoval
+        self.persistPause = persistPause
         self.networkMonitor = networkMonitor
         self.isAvailable = isAvailable
         self.unavailableMessage = unavailableMessage
@@ -81,7 +93,7 @@ final class AppModel: ObservableObject {
     }
 
     func setGroup(_ group: HealthDataGroup, selected: Bool) {
-        guard isAvailable, !pairingOperationActive, !syncOperationActive else { return }
+        guard isAvailable, !pendingRemoval(), !pairingOperationActive, !removalActive, !syncOperationActive else { return }
         var next = selectedGroups
         if selected {
             next.insert(group)
@@ -98,7 +110,9 @@ final class AppModel: ObservableObject {
     }
 
     func requestAuthorization() async {
-        guard isAvailable, !pairingOperationActive, !syncOperationActive else { return }
+        guard isAvailable, !pendingRemoval(), !pairingOperationActive, !removalActive, !syncOperationActive else { return }
+        authorizationOperationActive = true
+        defer { authorizationOperationActive = false }
         let groups = selectedGroups
         guard !groups.isEmpty else {
             syncState.errorCategory = .healthData
@@ -121,7 +135,7 @@ final class AppModel: ObservableObject {
 
     func savePairing(serverURL: String, deviceID: String, secret: String) async {
         guard isAvailable else { return }
-        guard !syncOperationActive, !pairingOperationActive else {
+        guard !pendingRemoval(), !removalActive, !syncOperationActive, !pairingOperationActive else {
             pairingValidationMessage = "同步进行中，暂时无法更新配对"
             return
         }
@@ -167,11 +181,14 @@ final class AppModel: ObservableObject {
     }
 
     func retryFailed() async {
-        guard isAvailable, !pairingOperationActive, !syncOperationActive else { return }
+        guard isAvailable, !pendingRemoval(), !pairingOperationActive, !removalActive, !syncOperationActive else { return }
+        syncOperationActive = true
         do {
             try await retryFailedItems()
+            syncOperationActive = false
             await sync(trigger: .manual)
         } catch {
+            syncOperationActive = false
             var next = await coordinator.currentState()
             next.errorCategory = .unknown
             syncState = next
@@ -179,13 +196,36 @@ final class AppModel: ObservableObject {
     }
 
     func setPaused(_ paused: Bool) {
-        guard isAvailable else { return }
+        guard isAvailable, !removalActive, paused || !pendingRemoval() else { return }
+        persistPause(paused)
         syncState.isPaused = paused
         coordinator.setPaused(paused)
     }
 
+    func removeLocalData(_ action: BridgeRemovalAction) async {
+        guard isAvailable, !removalActive else { return }
+        setPaused(true)
+        guard !syncOperationActive, !pairingOperationActive, !authorizationOperationActive else {
+            removalMessage = "已暂停新的同步，请等待当前操作结束后重试。"
+            return
+        }
+        removalActive = true
+        defer { removalActive = false }
+        do {
+            try await removeBridgeData(action)
+            await coordinator.resetAfterRemoval(deleteLocal: action == .deleteLocal)
+            syncState = await coordinator.currentState()
+            if action == .deleteLocal { selectedGroups = Set(HealthDataGroup.allCases) }
+            removalMessage = "本机操作已完成；云端数据仍保留，服务端凭据需另行撤销。"
+        } catch {
+            syncState.isPaused = true
+            removalMessage = "本机清理未完成，同步保持暂停。请重试清理。"
+        }
+    }
+
     private func sync(trigger: SyncTrigger) async {
         guard isAvailable,
+              !pendingRemoval(), !removalActive,
               !pairingOperationActive,
               !syncOperationActive,
               hasRequestedAllSelectedGroups else {
@@ -233,7 +273,12 @@ extension AppModel {
             let selectionStore = HealthSelectionStore()
             let healthStore = HealthStoreAdapter()
             let statusTimestamps = SyncStatusTimestampCoordinator()
-            let pauseState = SyncPauseState()
+            let removal = BridgeRemovalController(pairing: pairingStore, secrets: secretStore) {
+                try await outboxStore.removeAll()
+                try await stateStore.removeAll()
+                selectionStore.clear()
+            }
+            let pauseState = SyncPauseState(paused: removal.isPaused)
             let selectedCollector = SelectedHealthCollector(
                 selectionStore: selectionStore
             ) { groups, deviceID, now in
@@ -264,6 +309,7 @@ extension AppModel {
             let selectedGroups = selectionStore.selectedGroups()
             let initialState = SyncViewState(
                 isPaired: hasCompletePairing,
+                isPaused: removal.isPaused,
                 authorizationStates: selectionStore.authorizationStates()
             )
             let coordinator = SyncCoordinator(
@@ -293,7 +339,7 @@ extension AppModel {
             let pairingCommitter = SecurePairingCommitter(
                 pairingStore: pairingStore,
                 secretStore: secretStore,
-                pendingCount: { await outboxStore.localPendingCount() }
+                pendingDeviceIDs: { await outboxStore.pendingDeviceIDs() }
             )
             return AppModel(
                 coordinator: coordinator,
@@ -316,6 +362,9 @@ extension AppModel {
                     )
                 },
                 retryFailedItems: { try await outboxStore.retryAllFailed() },
+                removeBridgeData: { try await removal.perform($0) },
+                pendingRemoval: { removal.hasPendingRemoval },
+                persistPause: { removal.savePaused($0) },
                 networkMonitor: NetworkMonitor()
             )
     }

@@ -9,6 +9,34 @@ entrypoints:
 - docs/STATUS.md
 - docs/maintenance.md
 documents:
+- path: docs/decisions/0003-railway-encrypted-synthetic-storage.md
+  kind: decision
+  scope: rw4-local-synthetic
+  source: docs/decisions/0001-railway-post-p6-scope.md
+- path: contracts/post_p6_cloud_storage_security.md
+  kind: contract
+  scope: rw4-local-synthetic
+  source: docs/decisions/0003-railway-encrypted-synthetic-storage.md
+- path: mvp_task_package/contracts/post_p6_cloud_storage_security.md
+  kind: mirror
+  scope: rw4-local-synthetic
+  source: contracts/post_p6_cloud_storage_security.md
+- path: docs/deployment/rw4_local_security.md
+  kind: runbook
+  scope: rw4-local-synthetic
+  source: contracts/post_p6_cloud_storage_security.md
+- path: docs/evidence/rw4_local_security.md
+  kind: evidence
+  scope: rw4-local-synthetic
+  source: mvp_task_package/post_p6/railway/RW4_cloud_storage_security.md
+- path: docs/evidence/rw4_pairing_reconnect.md
+  kind: evidence
+  scope: rw4-local-synthetic
+  source: mvp_task_package/post_p6/railway/RW4_cloud_storage_security.md
+- path: docs/railway_storage_security_proposal.md
+  kind: design
+  scope: railway-storage-proposal
+  source: mvp_task_package/post_p6/railway/RW4_cloud_storage_security.md
 - path: packages/generic-health/examples/seven-day-summary.md
   kind: reference
   scope: rw3-private-synthetic
@@ -238,6 +266,10 @@ mirror_roots:
 - source: fixtures
   target: mvp_task_package/fixtures
 mirrors:
+- source: contracts/post_p6_cloud_storage_security.md
+  target: mvp_task_package/contracts/post_p6_cloud_storage_security.md
+- source: contracts/schema_rw4_storage.sql
+  target: mvp_task_package/contracts/schema_rw4_storage.sql
 - source: contracts/schema_rw3_private_delivery.sql
   target: mvp_task_package/contracts/schema_rw3_private_delivery.sql
 - source: contracts/post_p6_private_integration.md

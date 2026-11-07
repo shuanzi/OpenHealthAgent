@@ -1,4 +1,3 @@
-import sqlite3
 from contextlib import closing
 from threading import Lock
 
@@ -7,7 +6,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 
 from .app import install_mobile_routes, install_worker_routes
-from .database import SCHEMA_VERSION
+from .database import SCHEMA_VERSION, connect, DATABASE_ERRORS
+from .secure_auth import PersistentReplayGuard
 from .delivery_queue import install_private_dispatch
 from .integration_reader import install_private_reader
 from .public_admission import PublicAdmission
@@ -22,7 +22,7 @@ class RailwayApps:
             )
             for _ in range(2)
         )
-        guard = ReplayGuard()
+        guard = PersistentReplayGuard(config) if config.secure_storage else ReplayGuard()
         summary_lock = Lock()
         for app in (public, private):
             app.state.config = config
@@ -36,9 +36,7 @@ class RailwayApps:
         def query_ready():
             # Read-only open prevents a missing volume from creating a new database.
             with closing(
-                sqlite3.connect(
-                    config.db_path.as_uri() + "?mode=ro", uri=True, timeout=1
-                )
+                connect(config, readonly=True, timeout=1)
             ) as db:
                 return bool(
                     db.execute(
@@ -57,7 +55,7 @@ class RailwayApps:
                     busy = True
                     try:
                         ok = await run_in_threadpool(query_ready) and listeners_ready()
-                    except (OSError, sqlite3.Error):
+                    except (OSError, *DATABASE_ERRORS):
                         pass
                     finally:
                         busy = False

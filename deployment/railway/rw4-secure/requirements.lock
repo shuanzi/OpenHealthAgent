@@ -1,0 +1,4 @@
+# sqlcipher3 PyPI cp312 manylinux_2_28 x86_64 / aarch64 wheels; no source build fallback.
+sqlcipher3==0.6.5 \
+    --hash=sha256:fc60aa16b9fe676797cdfcb9988f0b7cc0fda1fe1b2d7fc31a8648c7c786ebf1 \
+    --hash=sha256:b37227bb2ca9d647fd056d33f496716d3436a4aa4a027434e50a7192a1d7d567

@@ -58,11 +58,11 @@ enum SecurePairingCommitError: Error, Equatable {
 }
 
 struct SecurePairingCommitter: @unchecked Sendable {
-    typealias PendingCounter = @Sendable () async -> Int
+    typealias PendingDeviceIDsReader = @Sendable () async -> Set<String>
 
     let pairingStore: PairingStoring
     let secretStore: SecretStoring
-    let pendingCount: PendingCounter
+    let pendingDeviceIDs: PendingDeviceIDsReader
 
     func commit(
         _ configuration: PairingConfiguration,
@@ -70,7 +70,9 @@ struct SecurePairingCommitter: @unchecked Sendable {
     ) async throws {
         let previousConfiguration = pairingStore.load()
         let changesDevice = previousConfiguration?.deviceID != configuration.deviceID
-        if changesDevice, await pendingCount() > 0 {
+        // Queue ownership survives disconnect in the batches, independently of active pairing.
+        let queuedDeviceIDs = await pendingDeviceIDs()
+        guard queuedDeviceIDs.allSatisfy({ $0 == configuration.deviceID }) else {
             throw SecurePairingCommitError.pendingOutboxForPreviousDevice
         }
 
@@ -104,5 +106,50 @@ struct SecurePairingCommitter: @unchecked Sendable {
             }
             throw error
         }
+    }
+}
+
+// This controls only HealthBridge-owned data. It never writes to HealthKit.
+enum BridgeRemovalAction: String, Sendable {
+    case disconnect
+    case deleteLocal
+}
+
+enum BridgeRemovalError: Error { case incompatibleRetry }
+
+final class BridgeRemovalController: @unchecked Sendable {
+    private let defaults: UserDefaults
+    private let pairing: PairingStoring
+    private let secrets: SecretStoring
+    private let deleteFiles: @Sendable () async throws -> Void
+    private static let pendingKey = "privacy.pendingRemoval"
+    private static let pausedKey = "privacy.paused"
+
+    init(defaults: UserDefaults = .standard, pairing: PairingStoring,
+         secrets: SecretStoring, deleteFiles: @escaping @Sendable () async throws -> Void) {
+        self.defaults = defaults
+        self.pairing = pairing
+        self.secrets = secrets
+        self.deleteFiles = deleteFiles
+    }
+
+    var hasPendingRemoval: Bool { defaults.string(forKey: Self.pendingKey) != nil }
+    var isPaused: Bool { hasPendingRemoval || defaults.bool(forKey: Self.pausedKey) }
+
+    func savePaused(_ paused: Bool) { defaults.set(paused, forKey: Self.pausedKey) }
+
+    func perform(_ requested: BridgeRemovalAction) async throws {
+        // A retry cannot silently downgrade a pending deletion to disconnect.
+        let action = defaults.string(forKey: Self.pendingKey).flatMap { BridgeRemovalAction(rawValue: $0) } ?? requested
+        guard action == requested else { throw BridgeRemovalError.incompatibleRetry }
+        savePaused(true)
+        defaults.set(action.rawValue, forKey: Self.pendingKey)
+        if let configuration = pairing.load() {
+            try secrets.delete(for: configuration.deviceID)
+        }
+        // Keep the pairing identifier until deletion succeeds so a failed Keychain deletion can retry.
+        if action == .deleteLocal { try await deleteFiles() }
+        pairing.clear()
+        defaults.removeObject(forKey: Self.pendingKey)
     }
 }

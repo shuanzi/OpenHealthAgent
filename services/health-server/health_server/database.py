@@ -9,6 +9,15 @@ from typing import Iterable
 from .config import ConfigError, HealthServerConfig
 
 
+try:
+    from sqlcipher3 import dbapi2 as cipher
+    DATABASE_ERRORS = (sqlite3.Error, cipher.Error, ConfigError)
+    INTEGRITY_ERRORS = (sqlite3.IntegrityError, cipher.IntegrityError)
+except ImportError:
+    DATABASE_ERRORS = (sqlite3.Error, ConfigError)
+    INTEGRITY_ERRORS = (sqlite3.IntegrityError,)
+
+
 SCHEMA_VERSION = "schema_contract_v2"
 ROOT = Path(__file__).resolve().parents[3]
 SCHEMA_PATH = ROOT / "contracts" / "schema_contract_v1.sql"
@@ -24,19 +33,29 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def connect(db_path: Path) -> sqlite3.Connection:
-    connection = sqlite3.connect(db_path)
+def connect(source, *, readonly=False, timeout=5):
+    if isinstance(source, HealthServerConfig) and source.secure_storage:
+        from .secure_storage import open_connection
+        return open_connection(source, readonly=readonly, timeout=timeout)
+    path = source.db_path if isinstance(source, HealthServerConfig) else Path(source)
+    class Connection(sqlite3.Connection):
+        def __exit__(self, *args):
+            try:
+                return super().__exit__(*args)
+            finally:
+                self.close()
+    target = path.resolve().as_uri() + "?mode=ro" if readonly else path
+    connection = sqlite3.connect(target, uri=readonly, timeout=timeout, factory=Connection)
     connection.execute("PRAGMA foreign_keys = ON")
     return connection
 
 
 def initialize_database(config: HealthServerConfig) -> None:
     config.validate()
-    if config.encryption_mode == "sqlcipher":
-        raise ConfigError("encrypted storage is not available in P1; refusing plaintext SQLite")
-    config.db_path.parent.mkdir(parents=True, exist_ok=True)
+    if not config.secure_storage:
+        config.db_path.parent.mkdir(parents=True, exist_ok=True)
     schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
-    with connect(config.db_path) as connection:
+    with connect(config) as connection:
         connection.executescript(schema_sql)
         connection.execute("BEGIN IMMEDIATE")
         _ensure_schema_migrations(connection)
@@ -48,7 +67,8 @@ def initialize_database(config: HealthServerConfig) -> None:
             """,
             (SCHEMA_VERSION, utc_now_iso()),
         )
-        _upsert_registered_devices(connection, config.allowed_devices.keys())
+        if not config.secure_storage:
+            _upsert_registered_devices(connection, config.allowed_devices.keys())
 
 
 def _ensure_schema_migrations(connection: sqlite3.Connection) -> None:

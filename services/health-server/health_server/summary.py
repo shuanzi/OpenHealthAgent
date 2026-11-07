@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
+from .secure_auth import is_secure
 from .database import connect, utc_now_iso
 
 
@@ -24,7 +25,7 @@ TRUE_SLEEP_STAGES = {"asleep", "rem", "core", "deep"}
 
 class SummaryRepository:
     def __init__(self, db_path: Path, inbox_dir: Path) -> None:
-        self.db_path = Path(db_path)
+        self.db_path = db_path
         self.inbox_dir = Path(inbox_dir)
 
     def rebuild_daily_summary(
@@ -570,6 +571,8 @@ class SummaryRepository:
         daily_summaries: Sequence[Dict[str, Any]],
         weekly_summaries: Sequence[Dict[str, Any]],
     ) -> None:
+        if is_secure(self.db_path):
+            return
         self.inbox_dir.mkdir(parents=True, exist_ok=True)
         (self.inbox_dir / "latest-health-context.json").write_text(
             _stable_json(context, indent=2) + "\n",
