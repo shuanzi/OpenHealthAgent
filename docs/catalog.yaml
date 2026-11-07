@@ -9,6 +9,22 @@ entrypoints:
 - docs/STATUS.md
 - docs/maintenance.md
 documents:
+- path: packages/generic-health/examples/seven-day-summary.md
+  kind: reference
+  scope: rw3-private-synthetic
+  source: contracts/post_p6_private_integration.md
+- path: contracts/post_p6_private_integration.md
+  kind: contract
+  scope: rw3-private-synthetic
+  source: mvp_task_package/post_p6/railway/RW3_generic_integration.md
+- path: mvp_task_package/contracts/post_p6_private_integration.md
+  kind: mirror
+  scope: rw3-private-synthetic
+  source: contracts/post_p6_private_integration.md
+- path: packages/generic-health/skills/private-health-summary/SKILL.md
+  kind: runtime
+  scope: rw3-private-synthetic
+  source: contracts/post_p6_private_integration.md
 - path: docs/deployment/railway_synthetic_acceptance.md
   kind: evidence
   scope: railway-synthetic
@@ -222,6 +238,10 @@ mirror_roots:
 - source: fixtures
   target: mvp_task_package/fixtures
 mirrors:
+- source: contracts/schema_rw3_private_delivery.sql
+  target: mvp_task_package/contracts/schema_rw3_private_delivery.sql
+- source: contracts/post_p6_private_integration.md
+  target: mvp_task_package/contracts/post_p6_private_integration.md
 - source: contracts/post_p6_railway_synthetic.md
   target: mvp_task_package/contracts/post_p6_railway_synthetic.md
 - source: contracts/data_mapping_mvp.md

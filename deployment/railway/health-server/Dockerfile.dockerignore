@@ -6,6 +6,7 @@
 !contracts/
 !contracts/schema_contract_v1.sql
 !contracts/schema_contract_v2.sql
+!contracts/schema_rw3_private_delivery.sql
 !services/
 !services/health-server/
 !services/health-server/health_server/
