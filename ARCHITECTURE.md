@@ -2,6 +2,8 @@
 
 代码核对基线：PR #10 合并后 `eb35884` 的本地 MVP，2026-11-04。此图描述本工作区已有源码，不证明任何环境已部署；动态状态见 [STATUS](docs/STATUS.md)。
 
+RW3 在本地合成网络启用[私网摘要路由](services/health-server/health_server/integration_reader.py)，普通 HTTP 接收器独立验签、保存收件并拉取摘要。server 将日更新事件与接收端投递记录一起提交。独立[发送器](deployment/railway/rw3-private/sender.py)通过私网领取租约并回报结果，健康数据库仅挂载在 server。[故障演练记录](docs/evidence/rw3_persistent_delivery.md)
+
 ## 已实现的数据流
 
 ```mermaid

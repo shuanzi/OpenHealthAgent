@@ -76,3 +76,7 @@
 - `scripts/run_p6_local.sh` 只允许显式 dev/plaintext Internal Alpha 技术预览，默认 loopback，并继续依赖 server 的 production plaintext fail-closed guard；SQLCipher 未落地前 Private Beta 为 NOT READY。
 - 2026-07-13 的 P5 真机记录是历史证据。2026-07-14 的 P6 验证使用既有已安装 HealthBridge 完成了真机链路 smoke；该 App 没有对应当前 P6 commit 的 current signed build provenance，且本轮未重新执行网络断开/切换，因此不能替代 current signed build 与完整断网恢复 gate。
 - 删除路径文档覆盖 server DB/WAL/SHM/Inbox 与审计影响；当前 iOS 没有一键 Keychain 清理 UX，该限制是 Private Beta/public release blocker，不在 P6 允许范围内修改 iOS 核心业务。
+
+## RW3 私网协议验证
+
+首个接收端读取最近七天的聚合摘要，通知中的引用指向读取时的授权视图。日期沿用 OpenClaw 聚合构建器的最近观测日；该步骤无需保存历史上下文快照。首轮只有一个预登记的私网接收端。从启用持久投递后的新事件开始记录；启用前的既有批次不向新接收端补发。耗尽尝试后保留失败记录，由运维核实接收端收件状态。[私网合同](contracts/post_p6_private_integration.md)

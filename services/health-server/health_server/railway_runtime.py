@@ -131,11 +131,11 @@ async def serve():
             )
         )
 
-    apps = RailwayApps(config, ready)
     loop = asyncio.get_running_loop()
     with ExitStack() as stack:
         sockets = [stack.enter_context(listener(port)) for port in ports]
         initialize_database(config)
+        apps = RailwayApps(config, ready)
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(sig, stop.set)
             stack.callback(loop.remove_signal_handler, sig)

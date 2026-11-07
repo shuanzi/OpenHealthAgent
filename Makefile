@@ -33,7 +33,7 @@ test:
 	$(MAKE) docs-check
 	$(MAKE) contract-mirrors
 	python3 scripts/p0_acceptance.py
-	python3 -m pytest services/health-server/tests
+	python3 -m pytest services/health-server/tests scripts/test_rw3_private_protocol.py
 	python3 scripts/p1_acceptance.py
 	python3 scripts/p2_acceptance.py
 	python3 scripts/p3_acceptance.py
@@ -49,3 +49,7 @@ railway-core-check:
 .PHONY: railway-synthetic-check
 railway-synthetic-check:
 	python3 scripts/railway_synthetic_check.py
+
+.PHONY: rw3-private-check
+rw3-private-check:
+	python3 scripts/rw3_private_check.py

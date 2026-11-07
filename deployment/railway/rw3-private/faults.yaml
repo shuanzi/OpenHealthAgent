@@ -1,0 +1,7 @@
+# Applied only by the local failure drill.
+services:
+  rw3-receiver:
+    environment:
+      RW3_DROP_FIRST_REPLY: "1"
+  rw3-sender:
+    command: ["python", "/rw3/sender_crash_probe.py"]
