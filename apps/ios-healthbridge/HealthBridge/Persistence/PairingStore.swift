@@ -58,11 +58,11 @@ enum SecurePairingCommitError: Error, Equatable {
 }
 
 struct SecurePairingCommitter: @unchecked Sendable {
-    typealias PendingCounter = @Sendable () async -> Int
+    typealias PendingDeviceIDsReader = @Sendable () async -> Set<String>
 
     let pairingStore: PairingStoring
     let secretStore: SecretStoring
-    let pendingCount: PendingCounter
+    let pendingDeviceIDs: PendingDeviceIDsReader
 
     func commit(
         _ configuration: PairingConfiguration,
@@ -70,7 +70,9 @@ struct SecurePairingCommitter: @unchecked Sendable {
     ) async throws {
         let previousConfiguration = pairingStore.load()
         let changesDevice = previousConfiguration?.deviceID != configuration.deviceID
-        if changesDevice, await pendingCount() > 0 {
+        // Queue ownership survives disconnect in the batches, independently of active pairing.
+        let queuedDeviceIDs = await pendingDeviceIDs()
+        guard queuedDeviceIDs.allSatisfy({ $0 == configuration.deviceID }) else {
             throw SecurePairingCommitError.pendingOutboxForPreviousDevice
         }
 

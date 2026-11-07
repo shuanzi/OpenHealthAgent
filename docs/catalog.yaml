@@ -29,6 +29,10 @@ documents:
   kind: evidence
   scope: rw4-local-synthetic
   source: mvp_task_package/post_p6/railway/RW4_cloud_storage_security.md
+- path: docs/evidence/rw4_pairing_reconnect.md
+  kind: evidence
+  scope: rw4-local-synthetic
+  source: mvp_task_package/post_p6/railway/RW4_cloud_storage_security.md
 - path: docs/railway_storage_security_proposal.md
   kind: design
   scope: railway-storage-proposal
