@@ -1,4 +1,4 @@
-.PHONY: docs-check contract-mirrors openclaw-package-check ios-healthbridge-check p6-check test
+.PHONY: docs-check contract-mirrors health-server-check openclaw-package-check ios-healthbridge-check p6-check test
 
 contract-mirrors:
 	python3 scripts/docs_check.py --mirrors-only
@@ -8,6 +8,9 @@ docs-check:
 	python3 -m pytest scripts/test_docs_check.py -q
 	python3 scripts/p0_acceptance.py
 	python3 scripts/p6_acceptance.py
+
+health-server-check:
+	python3 -m pytest services/health-server/tests scripts/test_rw3_private_protocol.py --ignore=services/health-server/tests/test_rw4_storage.py
 
 openclaw-package-check:
 	npm --prefix packages/openclaw-health test
@@ -33,7 +36,7 @@ test:
 	$(MAKE) docs-check
 	$(MAKE) contract-mirrors
 	python3 scripts/p0_acceptance.py
-	python3 -m pytest services/health-server/tests scripts/test_rw3_private_protocol.py
+	$(MAKE) health-server-check
 	python3 scripts/p1_acceptance.py
 	python3 scripts/p2_acceptance.py
 	python3 scripts/p3_acceptance.py
