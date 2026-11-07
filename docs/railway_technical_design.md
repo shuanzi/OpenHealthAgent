@@ -363,6 +363,8 @@ Webhook 作为轻通知，至少包含事件身份、类型、影响日期和上
 
 ### 9.2 云仓库安全（RW4）
 
+具体方案与已确认取舍见 [RW4 云仓库安全方案](railway_storage_security_proposal.md)，本地实现遵循[云仓库合同](../contracts/post_p6_cloud_storage_security.md)。远端与真实数据仍按下列设计边界分别验收。
+
 保持 SQLCipher 目标，明确 driver、密钥保管与加载、错误密钥拒绝、轮换策略，以及 Markdown/日志等 DB 外数据的保护。平台磁盘加密和 sealed variables 不能替代应用层合同。
 
 补齐重启后防重放、设备凭据撤销和三类删除语义。新建真实数据环境/卷，不把 synthetic 明文库原地改标签。模型外发 consent 与 Railway 仓库托管 consent 分离。

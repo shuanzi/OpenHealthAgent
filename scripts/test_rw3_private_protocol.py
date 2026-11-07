@@ -58,3 +58,15 @@ def test_one_signed_attempt_per_lease(monkeypatch, event, status):
     secret = secrets.token_hex(32)
     assert protocol.deliver_once(event, secret) == str(status)
     assert len(nonces) == 1
+
+
+def test_metadata_receiver_rejects_preexisting_health_body(monkeypatch, tmp_path):
+    import sqlite3
+    path=str(tmp_path/'receipts.db')
+    monkeypatch.setattr(receiver,'DB',path)
+    receiver.initialize()
+    with sqlite3.connect(path) as db:
+        db.execute('INSERT INTO receipts VALUES (?,?,?)',('fixture','digest','synthetic health body'))
+    monkeypatch.setenv('RW4_METADATA_ONLY','1')
+    with pytest.raises(RuntimeError,match='fresh receipt store'):
+        receiver.initialize()

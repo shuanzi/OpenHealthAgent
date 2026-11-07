@@ -53,3 +53,11 @@ railway-synthetic-check:
 .PHONY: rw3-private-check
 rw3-private-check:
 	python3 scripts/rw3_private_check.py
+
+.PHONY: rw4-local-check rw4-storage-tests
+rw4-local-check:
+	python3 scripts/rw4_local_check.py
+
+rw4-storage-tests:
+	docker build --platform linux/amd64 --target validation -f deployment/railway/rw4-secure/Dockerfile -t openhealthagent-rw4-validation:local .
+	docker run --rm --platform linux/amd64 --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,mode=1777 --mount type=bind,src="$(CURDIR)",dst=/src,readonly -w /src openhealthagent-rw4-validation:local python -m pytest -q -p no:cacheprovider services/health-server/tests scripts/test_rw3_private_protocol.py

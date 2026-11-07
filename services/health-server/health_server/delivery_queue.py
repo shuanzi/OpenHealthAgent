@@ -12,6 +12,7 @@ from contextlib import closing
 from fastapi import HTTPException, Request, Response
 
 from .config import ConfigError
+from .secure_auth import credential_active
 from .database import ROOT, connect
 
 RECIPIENT = "rw3-private-receiver"
@@ -90,22 +91,23 @@ def install_private_dispatch(private, config):
     if (config.environment != "test" or not reader or not re.fullmatch(r"[0-9a-f]{64}", digest)
             or hmac.compare_digest(digest, reader)):
         raise ConfigError("invalid synthetic dispatch configuration")
-    for existing in [config.openclaw_context_token, *config.allowed_devices.values()]:
+    for existing in [config.openclaw_context_token, config.db_key, *config.allowed_devices.values()]:
         if existing and hmac.compare_digest(hashlib.sha256(existing.encode()).hexdigest(), digest):
             raise ConfigError("dispatch requires a separate credential")
-    with closing(connect(config.db_path)) as db:
+    with closing(connect(config)) as db:
         db.executescript((ROOT / "contracts/schema_rw3_private_delivery.sql").read_text())
 
     def authorize(request):
         auth = request.headers.getlist("authorization")
         credential = re.fullmatch(r"Bearer ([!-~]{32,256})", auth[0]) if len(auth) == 1 else None
-        if not credential or not hmac.compare_digest(hashlib.sha256(credential[1].encode()).hexdigest(), digest):
+        if (not credential or not hmac.compare_digest(hashlib.sha256(credential[1].encode()).hexdigest(), digest)
+                or not credential_active(config, credential[1])):
             raise HTTPException(401, "invalid dispatch credential")
 
     @private.post(ROUTE + "/claim", response_model=None)
     def claim_route(request: Request):
         authorize(request)
-        job = claim(config.db_path)
+        job = claim(config)
         return job if job is not None else Response(status_code=204)
 
     @private.post(ROUTE + "/{event_id}/result")
@@ -116,7 +118,7 @@ def install_private_dispatch(private, config):
         if (len(leases) != 1 or len(results) != 1
                 or not re.fullmatch(r"[2-5][0-9]{2}|transport|invalid_event", results[0])):
             raise HTTPException(400, "invalid delivery result")
-        if not finish(config.db_path, event_id, leases[0], results[0]):
+        if not finish(config, event_id, leases[0], results[0]):
             raise HTTPException(409, "inactive delivery lease")
         return Response(status_code=204)
 

@@ -1,0 +1,15 @@
+# Local overlay only: fresh project/volumes, random synthetic credentials.
+services:
+  health-server:
+    build:
+      dockerfile: deployment/railway/rw4-secure/Dockerfile
+      target: runtime
+    environment:
+      HEALTH_SERVER_DEPLOYMENT_PROFILE: railway-secure-synthetic
+      HEALTH_SERVER_ENCRYPTION_MODE: sqlcipher
+      HEALTH_SERVER_ALLOW_PLAINTEXT_STORAGE: "false"
+      HEALTH_SERVER_DB_KEY: ${RW4_DB_KEY:?required}
+      HEALTH_SERVER_WAREHOUSE_ID: ${RW4_WAREHOUSE_ID:?required}
+  rw3-receiver:
+    environment:
+      RW4_METADATA_ONLY: "1"

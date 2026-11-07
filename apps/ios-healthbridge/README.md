@@ -8,6 +8,12 @@ HealthBridge 是 iOS 17.0+ 的本地优先采集器。它按组请求四类核�
 
 阶段沿革：P0 时本目录不包含业务实现；当前 P5 才加入下述 iOS App、测试与验收入口。
 
+## RW4 本机清理
+
+App 增加“断开同步”和“删除本机 bridge 数据”两个确认入口。断开保留待上传队列；删除会清空应用队列、anchor、配对和 Keychain secret，确认框明确未上传数据丢失。失败保持暂停并支持重试，远端凭据撤销与云仓库删除各自独立。具体边界见[本地安全 runbook](../../docs/deployment/rw4_local_security.md)。
+
+本轮使用当前 iOS 26.4 iPhone 17 Pro 模拟器及 ad-hoc 签名运行单元测试，结果见[RW4 记录](../../docs/evidence/rw4_local_security.md)。下列 P5 固定环境命令保留原适用范围，当前签名 iPhone 仍需另行验收。
+
 ## 自动化验证
 
 需要 Xcode、iOS 17.2 Simulator runtime 和名为 `iPhone 15 Pro` 的模拟器：

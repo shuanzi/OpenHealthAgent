@@ -14,6 +14,7 @@ from uvicorn.protocols.http.h11_impl import H11Protocol
 from .cloud_apps import RailwayApps
 from .config import ConfigError, HealthServerConfig
 from .database import initialize_database
+from .secure_storage import runtime_lock
 
 
 class PublicProtocol(H11Protocol):
@@ -61,11 +62,12 @@ class CoordinatedServer(uvicorn.Server):
 
 def load_config():
     config = HealthServerConfig.from_env().validate()
+    plain = (config.deployment_profile == "railway-synthetic"
+             and os.getenv("HEALTH_SERVER_ENCRYPTION_MODE") == "plaintext"
+             and config.allow_plaintext_storage)
+    secure = config.deployment_profile == "railway-secure-synthetic" and config.secure_storage
     if (
-        os.getenv("HEALTH_SERVER_DEPLOYMENT_PROFILE") != "railway-synthetic"
-        or config.environment != "test"
-        or os.getenv("HEALTH_SERVER_ENCRYPTION_MODE") != "plaintext"
-        or not config.allow_plaintext_storage
+        not (plain or secure) or config.environment != "test"
         or config.openclaw_webhook_url
         or config.hmac_window_seconds != 300
     ):
@@ -95,7 +97,8 @@ def load_config():
     for folder in (config.db_path.parent, config.inbox_dir):
         if folder.is_symlink():
             raise ConfigError("invalid volume path")
-        folder.mkdir(exist_ok=True)
+        if not config.secure_storage:
+            folder.mkdir(exist_ok=True)
         if not os.access(folder, os.W_OK) or any(
             p.is_symlink() for p in folder.rglob("*")
         ):
@@ -134,6 +137,8 @@ async def serve():
     loop = asyncio.get_running_loop()
     with ExitStack() as stack:
         sockets = [stack.enter_context(listener(port)) for port in ports]
+        if config.secure_storage:
+            stack.enter_context(runtime_lock(config))
         initialize_database(config)
         apps = RailwayApps(config, ready)
         for sig in (signal.SIGTERM, signal.SIGINT):

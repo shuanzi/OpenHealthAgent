@@ -16,6 +16,11 @@ final class HealthSelectionStore: @unchecked Sendable {
         self.userDefaults = userDefaults
     }
 
+    func clear() {
+        userDefaults.removeObject(forKey: Key.selectedGroups)
+        userDefaults.removeObject(forKey: Key.requestedGroups)
+    }
+
     func selectedGroups() -> Set<HealthDataGroup> {
         guard let rawValues = userDefaults.stringArray(forKey: Key.selectedGroups) else {
             return Set(HealthDataGroup.allCases)
