@@ -1,5 +1,6 @@
 """Persistent synthetic warehouse authorization, with no HTTP management routes."""
 import hashlib
+import uuid
 from .config import HealthServerConfig
 from .database import connect, utc_now_iso
 from .security import AuthenticationError
@@ -47,7 +48,12 @@ def revoke_credential(config, value):
     if not is_secure(config) or not value:
         raise AuthenticationError('invalid credential revocation')
     with connect(config) as db:
+        db.execute('BEGIN IMMEDIATE')
         db.execute('INSERT OR IGNORE INTO rw4_revoked VALUES (?,?)',(digest(value),utc_now_iso()))
+        # Record the operator action without the token, digest or health content.
+        db.execute("INSERT INTO audit_log(id,actor,action,resource_type,scope_json,metadata_json,created_at) "
+                   "VALUES (?,'operator','credential.revoke','service_credential','{}','{}',?)",
+                   (str(uuid.uuid4()),utc_now_iso()))
 
 
 def revoke_device(config, device_id):
@@ -61,7 +67,6 @@ def revoke_device(config, device_id):
         db.execute('INSERT OR IGNORE INTO rw4_revoked VALUES (?,?)',(row[0][7:],utc_now_iso()))
         db.execute("UPDATE registered_devices SET status='revoked' WHERE device_id=?",(device_id,))
         # No secret, device identifier or health content in the revocation audit.
-        import uuid
         db.execute("INSERT INTO audit_log(id,actor,action,resource_type,scope_json,metadata_json,created_at) "
                    "VALUES (?,'operator','credential.revoke','device','{}','{}',?)",(str(uuid.uuid4()),utc_now_iso()))
 

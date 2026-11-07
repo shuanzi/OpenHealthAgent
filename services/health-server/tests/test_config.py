@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from health_server.config import ConfigError, HealthServerConfig, _parse_allowed_devices
+from health_server.database import initialize_database
 
 
 def test_plaintext_storage_is_rejected_in_production(tmp_path):
@@ -97,3 +98,23 @@ def test_allowed_devices_require_non_empty_ids_and_secrets(tmp_path, allowed_dev
 def test_allowed_devices_parser_rejects_empty_or_null_values(raw_allowed_devices):
     with pytest.raises(ConfigError, match="allowed device"):
         _parse_allowed_devices(raw_allowed_devices)
+
+
+@pytest.mark.parametrize("env", ["prod", "production"])
+@pytest.mark.parametrize("allow", [True, False])
+def test_production_plaintext_forbidden(tmp_path, env, allow):
+    with pytest.raises(ConfigError):
+        initialize_database(HealthServerConfig(
+            tmp_path / "bad.db", environment=env, allow_plaintext_storage=allow
+        ))
+    assert not (tmp_path / "bad.db").exists()
+
+
+def test_plain_cloud_profile_still_requires_explicit_encryption_mode(monkeypatch):
+    from health_server.railway_runtime import load_config
+    monkeypatch.setenv("HEALTH_SERVER_ENV", "test")
+    monkeypatch.setenv("HEALTH_SERVER_DEPLOYMENT_PROFILE", "railway-synthetic")
+    monkeypatch.setenv("HEALTH_SERVER_ALLOW_PLAINTEXT_STORAGE", "true")
+    monkeypatch.delenv("HEALTH_SERVER_ENCRYPTION_MODE", raising=False)
+    with pytest.raises(ConfigError, match="invalid synthetic profile"):
+        load_config()

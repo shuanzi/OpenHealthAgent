@@ -1,0 +1,37 @@
+{
+  "baseline": "b52c423885c4c8552d84ab1dc578af8af8e59efa",
+  "files": [
+    {
+      "path": "Makefile",
+      "sha256": "914240bccf7efd3864991edd5e529fff248eaaa2c7e475b1b77f126939e85bb9"
+    },
+    {
+      "path": "README.md",
+      "sha256": "7c47cfcd2cf68254dfa1094be10c5e890b53385642e4bbabae0e6e88d2c437be"
+    },
+    {
+      "path": "docs/STATUS.md",
+      "sha256": "542274e4b5ebd8cbd85300a7cd7fea5ae7601218948d119dc70775b60356837f"
+    },
+    {
+      "path": "docs/catalog.yaml",
+      "sha256": "ce2ef7f89d44e487cb1c31311d4f676a71f28f1a5271cfd0cd5ff5f73ef8b081"
+    },
+    {
+      "path": "docs/deployment/rw4_local_security.md",
+      "sha256": "43a70622fe6da45b59a4340a6cacb95ca6dda5eb845c5b930c9678c07a939248"
+    },
+    {
+      "path": "services/health-server/health_server/secure_auth.py",
+      "sha256": "45b6a0689d33eac0fd18eba246b59b99d82fdc2e8b7c7bd4abb49f48d83e50f2"
+    },
+    {
+      "path": "services/health-server/tests/test_config.py",
+      "sha256": "2604f409b37cb3743a4bc5fa6cfc9b0200f90dd481283584771b92eacc58298f"
+    },
+    {
+      "path": "services/health-server/tests/test_rw4_storage.py",
+      "sha256": "72bb967ec4741054be469865c1b60bfcfa206ebd4d4643bf1f20c975b74f0058"
+    }
+  ]
+}
