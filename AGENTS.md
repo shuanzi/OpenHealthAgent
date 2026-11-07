@@ -4,7 +4,7 @@
 
 先读 [当前状态](docs/STATUS.md)、[文档导航](docs/README.md)和 [架构地图](ARCHITECTURE.md)，再读当前任务所需合同。文档维护遵循 [维护规则](docs/maintenance.md)。
 
-以下规则保留 P0–P6 本地 MVP 基线。post-P6 的已认可差异只在 [Railway 范围补充](docs/decisions/0001-railway-post-p6-scope.md)及[双入口决策](docs/decisions/0002-railway-dual-entry-monolith.md)列明；其余隐私、安全和发布边界继续生效。post-P6 使用对应工作包验收，不冒称 P7 或以新方案通过替代旧发布门槛。
+以下规则保留 P0–P6 本地 MVP 基线。post-P6 的已认可差异只在 [Railway 范围补充](docs/decisions/0001-railway-post-p6-scope.md)、[双入口决策](docs/decisions/0002-railway-dual-entry-monolith.md)及[RW4 加密合成范围](docs/decisions/0003-railway-encrypted-synthetic-storage.md)列明；其余隐私、安全和发布边界继续生效。post-P6 使用对应工作包验收，不冒称 P7 或以新方案通过替代旧发布门槛。
 
 当前执行范围和停点见 [STATUS](docs/STATUS.md)。RW0–RW2 只用合成数据和确定性 worker，D3 暂缓。RW2 须先通过本地验收并核实部署与费用条件；完成后汇报，后续包另行确认。
 

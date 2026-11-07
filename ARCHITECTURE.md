@@ -4,6 +4,8 @@
 
 RW3 在本地合成网络启用[私网摘要路由](services/health-server/health_server/integration_reader.py)，普通 HTTP 接收器独立验签、保存收件并拉取摘要。server 将日更新事件与接收端投递记录一起提交。独立[发送器](deployment/railway/rw3-private/sender.py)通过私网领取租约并回报结果，健康数据库仅挂载在 server。[故障演练记录](docs/evidence/rw3_persistent_delivery.md)
 
+RW4 新增独立加密合成 profile：统一加密连接、持久防重放/撤销及受控仓库删除；该模式禁用 Inbox 健康正文，接收器只保存最小元数据。iOS 增加本机断开与清理入口。运行方式见 [RW4 runbook](docs/deployment/rw4_local_security.md)，本地结果和远端/真机限制见 [STATUS](docs/STATUS.md)。
+
 ## 已实现的数据流
 
 ```mermaid
@@ -21,7 +23,7 @@ flowchart LR
 | --- | --- | --- |
 | [iOS](apps/ios-healthbridge/README.md) | HealthKit reader、checkpoint、Outbox、签名与同步 UI | 只读 HealthKit；当前地址策略限本地/受控 Tailscale，未完成 Railway 真机接入 |
 | [API](services/health-server/health_server/app.py) | 配置/生命周期、mobile 与 OpenClaw HTTP 路由 | `/healthz` 是服务状态，不是 DB readiness；管理诊断当前仅按本地场景使用 |
-| [存储](services/health-server/health_server/database.py) / [ingest](services/health-server/health_server/ingest.py) | schema v1→v2、事实入库、幂等与 Outbox | 普通 SQLite 仅显式 dev/test；SQLCipher driver 未接通，生产明文拒绝 |
+| [存储](services/health-server/health_server/database.py) / [ingest](services/health-server/health_server/ingest.py) | schema v1→v2、事实入库、幂等与 Outbox | 普通 SQLite 仅显式 dev/test；RW4 独立合成 profile 已接 SQLCipher，生产明文拒绝 |
 | [聚合](services/health-server/health_server/summary.py) | daily/weekly、baseline、context、Inbox | 聚合可重建；ingest 202 不保证后续派生结果已成功 |
 | [事件与报告](services/health-server/health_server/openclaw.py) | 单 consumer、lease、受控 report、ack/audit | at-least-once＋幂等，非 exactly-once；insight/audit 为报告源，文件可重建 |
 | [OpenClaw package](packages/openclaw-health/README.md) | 自研工具、plugin、worker、Skill 与输出门禁 | 通过 API 取聚合数据，不直接读 DB/raw；当前 report 为确定性模板，不把 model_profile 标签当作实际模型请求证据 |

@@ -445,6 +445,52 @@ final class PairingSecurityTests: XCTestCase {
         )
     }
 
+    func testDisconnectKeepsPendingOutboxAndRemovesPairingSecret() async throws {
+        let fixture = try await makeCommitterFixture(deviceID: "old-phone", pending: true)
+        defer { fixture.cleanup() }
+        let defaults = UserDefaults(suiteName: fixture.defaultsName)!
+        let controller = BridgeRemovalController(defaults: defaults, pairing: fixture.pairingStore,
+                                                  secrets: fixture.secretStore) {
+            throw PairingSecretFixtureError.deleteFailed
+        }
+        try await controller.perform(.disconnect)
+        XCTAssertNil(fixture.pairingStore.load())
+        XCTAssertNil(try fixture.secretStore.load(for: "old-phone"))
+        let reloaded = try FileOutboxStore(root: fixture.root)
+        let count = await reloaded.localPendingCount()
+        XCTAssertEqual(count, 1)
+        XCTAssertTrue(controller.isPaused)
+        XCTAssertFalse(controller.hasPendingRemoval)
+    }
+
+    func testDeleteFailureSurvivesReconstructionAndRetriesWithoutResuming() async throws {
+        let fixture = try await makeCommitterFixture(deviceID: "old-phone", pending: true)
+        defer { fixture.cleanup() }
+        let defaults = UserDefaults(suiteName: fixture.defaultsName)!
+        fixture.secretStore.failDeleteForDeviceID = "old-phone"
+        let failed = BridgeRemovalController(defaults: defaults, pairing: fixture.pairingStore,
+                                            secrets: fixture.secretStore) {}
+        do { try await failed.perform(.deleteLocal); XCTFail("expected deletion failure") } catch {}
+        XCTAssertNotNil(fixture.pairingStore.load())
+        let outbox = try FileOutboxStore(root: fixture.root)
+        let state = try HealthStateStore(root: fixture.root)
+        let retried = BridgeRemovalController(defaults: defaults, pairing: fixture.pairingStore,
+                                             secrets: fixture.secretStore) {
+            try await outbox.removeAll()
+            try await state.removeAll()
+        }
+        XCTAssertTrue(retried.hasPendingRemoval)
+        XCTAssertTrue(retried.isPaused)
+        do { try await retried.perform(.disconnect); XCTFail("must not downgrade deletion") } catch {}
+        try await retried.perform(.deleteLocal)
+        let remaining = await outbox.localPendingCount()
+        XCTAssertEqual(remaining, 0)
+        XCTAssertNil(fixture.pairingStore.load())
+        XCTAssertNil(try fixture.secretStore.load(for: "old-phone"))
+        XCTAssertTrue(retried.isPaused)
+        XCTAssertFalse(retried.hasPendingRemoval)
+    }
+
     private func makeCommitterFixture(
         deviceID: String,
         pending: Bool,

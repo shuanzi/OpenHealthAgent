@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .audit import AuditRepository
+from .secure_auth import is_secure
 from .database import connect, utc_now_iso
 from .logging import redact_for_log
 from .summary import SummaryRepository
@@ -83,7 +84,7 @@ class OpenClawNotFoundError(LookupError):
 
 class OpenClawRepository:
     def __init__(self, db_path: Path, inbox_dir: Path) -> None:
-        self.db_path = Path(db_path)
+        self.db_path = db_path
         self.inbox_dir = Path(inbox_dir)
 
     def list_events(self, consumer: str, limit: int) -> List[Dict[str, Any]]:
@@ -467,6 +468,8 @@ class OpenClawRepository:
         return {"report_id": report_id, "status": report_status}
 
     def _materialize_report(self, artifact: Dict[str, Any]) -> None:
+        if is_secure(self.db_path):
+            return
         report_dir = self.inbox_dir / "openclaw"
         report_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(report_dir, 0o700)
