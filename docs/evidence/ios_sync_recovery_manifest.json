@@ -1,0 +1,41 @@
+{
+  "baseline": "be0ab2bfba484a18645ecc14750a0f7eb1a85ff0",
+  "files": [
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/App/AppModel.swift",
+      "sha256": "e1dff6385b19184b7d19be66c89b01ea65d210775d129ddacb94337a6eef5b83"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/UI/SyncStatusView.swift",
+      "sha256": "fca29856bb5da7d38b62442e0700112cd8aea8ac42c1760cd8133414a90c0176"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeTests/AppModelTests.swift",
+      "sha256": "1bf55c286d232528095d8b1ed71c6608e190021c71c5e7d94d88f967faa87e8e"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeUITests/HealthBridgeUITests.swift",
+      "sha256": "0a636567865959503e242c2387d385edc1b9a4759fc148d426de860dbec5197d"
+    },
+    {
+      "path": "apps/ios-healthbridge/README.md",
+      "sha256": "e696afbdfa92e5495af313cd8aa8be2607a46e29ecce31695e9455a37388cd79"
+    },
+    {
+      "path": "docs/evidence/assets/ios-sync-recovery/contract-se.png",
+      "sha256": "71faf9e28b0e4f0d3202a29d50405ca48d0a3a850382e489b030389d8e997740"
+    },
+    {
+      "path": "docs/evidence/assets/ios-sync-recovery/largest-type-se.png",
+      "sha256": "1892590b3f74c4fca267712a21ebbffb86a509a7641b670abdb3bbbe83df4337"
+    },
+    {
+      "path": "docs/evidence/ios_minna_swiftui.md",
+      "sha256": "adc178c38bfecdc9829e074d8311d7bc7baa6f3a473715ce1ce95a3821bc1a87"
+    }
+  ],
+  "excluded": [
+    "docs/evidence/ios_sync_recovery.md",
+    "docs/evidence/ios_sync_recovery_manifest.json"
+  ]
+}
