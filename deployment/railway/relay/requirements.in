@@ -1,0 +1,5 @@
+starlette==1.10.0
+uvicorn==0.54.0
+pyhpke==0.6.5
+cryptography==50.0.2
+rfc8785==0.1.4

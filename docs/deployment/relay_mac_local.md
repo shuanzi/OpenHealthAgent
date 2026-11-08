@@ -1,6 +1,6 @@
 # RM1 原生 Mac 合成验证
 
-本文件只描述 RM1 基础验证，不部署 Railway，不启动后台常驻服务，不读取 HealthKit。RM2 队列、RM3 入库和 RM4 手机状态尚未实现。当前状态见 [STATUS](../STATUS.md)，协议见[中转合同](../../contracts/post_p6_ciphertext_relay.md)。
+本文件只描述 RM1 基础验证，不部署 Railway，不启动后台常驻服务，不读取 HealthKit。RM2 队列使用独立的[本地容器入口](relay_queue_local.md)；RM3 入库和 RM4 手机状态另按工作包推进。当前状态见 [STATUS](../STATUS.md)，协议见[中转合同](../../contracts/post_p6_ciphertext_relay.md)。
 
 ## 依赖与配置
 

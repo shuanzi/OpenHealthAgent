@@ -1,0 +1,35 @@
+"""Explicit local operations only; never registered as public HTTP endpoints."""
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+
+from .relay_config import RelayConfig
+from .relay_queue import RelayQueue
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--synthetic',action='store_true',required=True)
+    parser.add_argument('--root',type=Path,default=Path('/data'))
+    sub=parser.add_subparsers(dest='action',required=True)
+    sub.add_parser('init')
+    token=sub.add_parser('revoke-credential');token.add_argument('principal_id');token.add_argument('key_id')
+    device=sub.add_parser('revoke-device');device.add_argument('device_id');device.add_argument('pairing_epoch')
+    retry=sub.add_parser('retry-quarantined');retry.add_argument('envelope_id')
+    args=parser.parse_args()
+    config=RelayConfig.from_mapping(json.loads(os.environ['OHA_RELAY_CONFIG']),args.root)
+    os.umask(0o077)
+    if args.action=='init':RelayQueue.initialize(config)
+    else:
+        queue=RelayQueue(config)
+        if args.action=='revoke-credential':queue.revoke_credential(args.principal_id,args.key_id)
+        elif args.action=='revoke-device':queue.revoke_device(args.device_id,args.pairing_epoch)
+        else:queue.retry_quarantined(args.envelope_id)
+    print(json.dumps({'result':'complete','synthetic_only':True}))
+
+
+if __name__=='__main__':
+    try:main()
+    except Exception:sys.exit('Synthetic relay administration rejected')

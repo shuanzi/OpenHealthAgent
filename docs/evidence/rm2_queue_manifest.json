@@ -1,0 +1,117 @@
+{
+  "baseline": "702963fc57eff515f168315ba13cf0861ca4fbf4",
+  "files": [
+    {
+      "path": "ARCHITECTURE.md",
+      "sha256": "73db6c25fb46888b3e24becc73fffa72f0ff640e7892eeb91e75aae051add49e"
+    },
+    {
+      "path": "Makefile",
+      "sha256": "20e7cb787030ef2ba3e4882b0fdaca3042e9b8d631eb2a34f3b1c9bd0eac9514"
+    },
+    {
+      "path": "contracts/post_p6_ciphertext_relay.md",
+      "sha256": "699f6229011d496c2e09488aacbc4257822b71f5ae45f1c378c5d5b17adbfed8"
+    },
+    {
+      "path": "deployment/railway/relay/Dockerfile",
+      "sha256": "96d6aeeac1fd47a240340a8ac4b07a42cf1bf77807ea84e695f82c7dbd009143"
+    },
+    {
+      "path": "deployment/railway/relay/Dockerfile.dockerignore",
+      "sha256": "ac2aca617bc9a0c4f7f28212998cd9b25f600f00cbe4c2d800c359e302c204b5"
+    },
+    {
+      "path": "deployment/railway/relay/requirements-runtime.lock",
+      "sha256": "d327714290d908943ef8b46af7138a9759779ffad0b81b1abb4421ee88645a15"
+    },
+    {
+      "path": "deployment/railway/relay/requirements-test.in",
+      "sha256": "9da4d2d7a1be15be284e114391cdac5c84446170b8f48b3445535963b7d5f17e"
+    },
+    {
+      "path": "deployment/railway/relay/requirements-test.lock",
+      "sha256": "649250f2cbdf168f51a0cf8acfe54a10628ef0d2cc7782b804359c0a4e13ea64"
+    },
+    {
+      "path": "deployment/railway/relay/requirements.in",
+      "sha256": "b064a7093fbe5ff96e6c9d3d685ecc888cea490eead64347ca9e70a1d10cb100"
+    },
+    {
+      "path": "docs/STATUS.md",
+      "sha256": "f0e7887e39f3174deb624c7d20daf94b8ed01e5cb29d434d60e441511da0df3f"
+    },
+    {
+      "path": "docs/catalog.yaml",
+      "sha256": "82bdc0c4de19e7568e853b5786ae376a6bf34cccef4f1196a9c5172b082b1478"
+    },
+    {
+      "path": "docs/deployment/relay_mac_local.md",
+      "sha256": "d52661f86f9ddc09e504f5f1ba4cc508ebc172e8f15d338573d38df1d569037e"
+    },
+    {
+      "path": "docs/deployment/relay_queue_local.md",
+      "sha256": "265579019bb90db84496e51128a349069a71c1712b9d4bc1e40a53d3506c41a4"
+    },
+    {
+      "path": "docs/evidence/rm2_queue_results.json",
+      "sha256": "22f9823df36c39e52e4f855b06a7101790482383ebf54f36074d2bc963d0781e"
+    },
+    {
+      "path": "mvp_task_package/contracts/post_p6_ciphertext_relay.md",
+      "sha256": "699f6229011d496c2e09488aacbc4257822b71f5ae45f1c378c5d5b17adbfed8"
+    },
+    {
+      "path": "scripts/relay_queue_tests/test_api.py",
+      "sha256": "5013acd706173df65b95db1c6af421203fa13ecc6b914248dd460a0091a80130"
+    },
+    {
+      "path": "scripts/relay_queue_tests/test_budget.py",
+      "sha256": "7a675aa50d1e78d06bec4c4e373822fad8e1e2ebd9d581ed02c09bb338c464d2"
+    },
+    {
+      "path": "scripts/relay_queue_tests/test_failures.py",
+      "sha256": "0c98f04ef810c2e0e2535c264d2075443f137ca297931a55515cbfa8925d533c"
+    },
+    {
+      "path": "scripts/relay_queue_tests/test_queue.py",
+      "sha256": "21e7b3c41a3aa319c08fddbf84579ab867c554a912e5e46b622a43da9c1709bc"
+    },
+    {
+      "path": "scripts/relay_runtime_probe.py",
+      "sha256": "08fcd6f01c76a939e8ad7c80d4e0159da78f43a90fb72771a5f79a71b6906615"
+    },
+    {
+      "path": "scripts/rm2_local_check.py",
+      "sha256": "1696f466dc340a48bacdebc1489ffd31b540b0a8ff942ad353d472d11f9a311a"
+    },
+    {
+      "path": "services/health-server/health_server/http_protocol.py",
+      "sha256": "2b2b73c4eb646ab5ec12816eeafe9323f37b9d7f23c3a3af9127bd00ffc102f5"
+    },
+    {
+      "path": "services/health-server/health_server/railway_runtime.py",
+      "sha256": "98aa5fe63903fe01e95ee9ab0270c6c2a3602bcebb74021a02c0c7c20699e7b8"
+    },
+    {
+      "path": "services/health-server/health_server/relay_admin.py",
+      "sha256": "e8b1ab38102e6461fcac2f01768da8ec24517e83a79f08c5fbd923c9b765ba68"
+    },
+    {
+      "path": "services/health-server/health_server/relay_api.py",
+      "sha256": "635d8a0dc8a6eab02c6214b4f5af7b04eb02e9ea8aee9228349cf5cc3756e15a"
+    },
+    {
+      "path": "services/health-server/health_server/relay_config.py",
+      "sha256": "0175d04115f87931846cfad2639a6b61b307d8dacdae3cd7d2b97c5f87814d97"
+    },
+    {
+      "path": "services/health-server/health_server/relay_queue.py",
+      "sha256": "2cf82c6dbd49878cf5d1288a76bb5b9f288a19f05f4edafe20f3e1eeb6d10127"
+    },
+    {
+      "path": "services/health-server/health_server/relay_runtime.py",
+      "sha256": "5538ccdc4a242cc933293a846b2ed8e585401bad3ccea6c53778dbdedf97f2e5"
+    }
+  ]
+}

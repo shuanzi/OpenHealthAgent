@@ -1,0 +1,91 @@
+"""Explicit, synthetic-only relay configuration. No model or plaintext warehouse keys."""
+from dataclasses import dataclass, field
+import hashlib
+import json
+import os
+from pathlib import Path
+
+from .relay_crypto import Pairing, canonical, unb64, b64, valid_uuid
+
+
+class RelayConfigError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Credential:
+    principal_id: str
+    key_id: str
+    role: str
+    warehouse_id: str
+    secret: bytes = field(repr=False)
+    device_id: str | None = None
+    pairing_epoch: str | None = None
+
+    @property
+    def binding(self):
+        return dict(principal_id=self.principal_id,key_id=self.key_id,role=self.role,
+                    warehouse_id=self.warehouse_id,device_id=self.device_id,pairing_epoch=self.pairing_epoch,
+                    secret_digest=hashlib.sha256(self.secret).hexdigest())
+
+
+def pairing_mapping(pairing):
+    return {name:(b64(value) if isinstance(value,bytes) else value)
+            for name,value in vars(pairing).items() if name!='revoked'}
+
+
+def parse_pairing(value):
+    fields={'warehouse_id','device_id','pairing_epoch','recipient_key_id','device_signing_key_id',
+            'receipt_key_id','recipient_public','device_public','receipt_public'}
+    if not isinstance(value,dict) or set(value)!=fields:
+        raise RelayConfigError('invalid relay pairing')
+    p=Pairing(**{k:unb64(v,32) if k.endswith('_public') else v for k,v in value.items()})
+    p.validate()
+    return p
+
+
+@dataclass(frozen=True)
+class RelayConfig:
+    root: Path
+    warehouse_id: str
+    volume_id: str
+    pairings: tuple[Pairing,...]
+    credentials: tuple[Credential,...] = field(repr=False)
+
+    @classmethod
+    def from_mapping(cls, value, root):
+        try:
+            fields={'profile','synthetic_only','warehouse_id','volume_id','pairings','credentials'}
+            if (not isinstance(value,dict) or set(value)!=fields or value['profile']!='relay-synthetic'
+                    or value['synthetic_only'] is not True):
+                raise ValueError()
+            warehouse=valid_uuid(value['warehouse_id']);volume=valid_uuid(value['volume_id'])
+            if not isinstance(value['pairings'],list) or not value['pairings']:
+                raise ValueError()
+            pairings=tuple(parse_pairing(p) for p in value['pairings'])
+            if any(p.warehouse_id!=warehouse for p in pairings):raise ValueError()
+            owners={(p.device_id,p.pairing_epoch) for p in pairings}
+            if len(owners)!=len(pairings):raise ValueError()
+            credentials=[]
+            if not isinstance(value['credentials'],list) or not value['credentials']:raise ValueError()
+            for item in value['credentials']:
+                fields={'principal_id','key_id','role','warehouse_id','secret'}
+                if item.get('role')=='upload':fields|={'device_id','pairing_epoch'}
+                if set(item)!=fields or item['role'] not in ('upload','consumer'):raise ValueError()
+                if item['warehouse_id']!=warehouse:raise ValueError()
+                for k in fields-{'role','secret'}:valid_uuid(item[k])
+                if item['role']=='upload' and (item['device_id'],item['pairing_epoch']) not in owners:raise ValueError()
+                credentials.append(Credential(**(item|{'secret':unb64(item['secret'],32)})))
+            if (len({(c.principal_id,c.key_id) for c in credentials})!=len(credentials)
+                    or len({c.secret for c in credentials})!=len(credentials)
+                    or {c.role for c in credentials}!={'upload','consumer'}):raise ValueError()
+            return cls(Path(root),warehouse,volume,pairings,tuple(credentials))
+        except (ValueError,TypeError,KeyError,AttributeError):
+            raise RelayConfigError('invalid synthetic relay configuration') from None
+
+    @classmethod
+    def from_env(cls):
+        try:
+            return cls.from_mapping(json.loads(os.environ['OHA_RELAY_CONFIG']),Path('/data'))
+        except (ValueError,KeyError):
+            raise RelayConfigError('explicit synthetic relay configuration required') from None
