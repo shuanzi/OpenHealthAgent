@@ -64,6 +64,8 @@ Mac 先核验已登记设备/代次、签名、收件 key_id 和长度，再解�
 
 receipt_body 固定包含 protocol = oha-relay-receipt-v1、status = durably_committed、warehouse_id、device_id、pairing_epoch、batch_id、envelope_id、envelope_sha256、receipt_key_id、commit_id。commit_id 是 Mac 首次提交该逻辑批次时持久生成的 UUID，不包含健康内容。receipt 为 receipt_body 加 signature；签名消息为 UTF8("OHA-RELAY-RECEIPT-v1\n") || JCS(receipt_body)。
 
+CryptoKit 对同一消息的 Ed25519 签名可含随机性；互操作核验签名有效性与签名正文，而不要求两次签名字节相同。手机必须持久保存首次生成的完整信封字节用于同 envelope_id 的重试，不能重新签名改变 envelope_sha256。Mac 回执重发须保留已签回执，或让接收端在验签后按完整绑定字段及 commit_id 判定等价，不以签名字节不同制造重复事实。[Apple 签名说明](https://developer.apple.com/documentation/cryptokit/curve25519/signing/privatekey/signature%28for%3A%29)
+
 手机必须使用配对时钉住的 Mac 回执公钥，逐项比对本地所有权、信封 ID/hash、批次、receipt_key_id 和协议后验签。relay 返回的状态字段、HTTP 200 或附带新公钥不能替代该验证。回执重放到其他批次、信封、设备或仓库一律不通过。
 
 Mac 对已入库且内容相同的新信封不再写第二份事实，使用原 commit_id 签发绑定新 envelope 的回执。幂等记录和所需回执材料保存在 SQLCipher 内，随仓库生命周期保留；不得仅按云端队列 TTL 清理。
@@ -161,3 +163,9 @@ UI 至少区分“待上传”“云端已收件，等待 Mac”“Mac 已入库
 功能链路必须证明 A1/A2、幂等、离线恢复、崩溃恢复、容量和到期竞争。数据保护必须证明密钥不出端、伪造 A2 不能清手机队列、错设备/旧代次/撤销拒绝、SQLCipher 与保护文件实际生效。构建和平台证据另列可见范围，不把未检出哨兵等同于完整隔离。
 
 协议向量、具体负向测试和工作包依赖见 [RM 验收矩阵](/mvp_task_package/post_p6/relay_mac/README.md#验收矩阵)。所有实施、远端部署、当前签名 iPhone 及真实数据门槛仍未执行。当前文档不把 HPKE、Keychain 或本地 DB 的设计描述当作实测结果。
+
+## RM1 输入与互操作约束
+
+配对仅接受可信本地登记、分别随机生成的手机签名和 Mac 回执签名公钥，拒绝两种用途共用同一公钥。签名前检查 Ed25519 公钥的规范编码与全部小阶点；实际 HPKE/Ed25519 运算仍交给维护中的库，不自制曲线或签名算法。对任意不受信公钥开放注册不在本轮范围。
+
+JCS 使用 binary64 数字语义。原生精确整数超出安全整数范围或 Decimal 会因转换而舍入时，编码入口拒绝，不静默修改健康事实；调用方必须先按实际 schema 提供明确数值类型。合规 wire 数字经过 JCS 字节核对后按 binary64 解析。两端固定向量和交叉验证是接入前置。

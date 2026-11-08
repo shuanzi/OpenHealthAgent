@@ -94,3 +94,10 @@
 - 算法组合、保留期限、限额和重试上限是本轮提出的工程默认值，唯一维护在[协议参数表](contracts/post_p6_ciphertext_relay.md#6-保留期限容量与过期)；需通过后续合成验证，不冒称用户逐项确认。
 - 原 Linux SQLCipher、旧 iOS sent 状态和 Railway worker 无法直接证明新方案已支持。互操作、Darwin driver、Keychain、两级确认和真实设备保护分别待验收。
 - 本轮只有文档授权；原四服务两卷远端计划暂停。未来新项目的一服务一卷配置、费用和清理范围在 RM5 前重新核实。
+
+## RM1 原生合成验证与连续实施授权
+
+- 2026-11-08 用户授权 RM1–RM4 连续本地实现、阶段 PR 审查/修复/合并；RM5 远端部署仍暂停，合成数据、零模型调用不变。
+- Python 使用 PyHPKE/cryptography/rfc8785，Swift 使用系统 CryptoKit/JavaScriptCore；最低 iOS 17 不变，Swift package 的 Mac 最低平台为 HPKE 所需的 macOS 14。
+- CryptoKit 的 Ed25519 随机化签名可互验但字节不必一致；同信封重试保存原签名字节，回执幂等使用经验签的绑定及 commit_id。
+- 当前没有有效 Mac 签名身份，Data Protection Keychain 返回 -34018；不自动改用文件钥匙串，RM1 不宣称完整通过，依赖包不越过该验收缺口。详情见[原生运行说明](docs/deployment/relay_mac_local.md)。

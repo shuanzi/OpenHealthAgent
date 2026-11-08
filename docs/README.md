@@ -8,6 +8,7 @@
 | 理解决策和约束 | [决策索引](decision_links.md)、[范围护栏](scope_guardrails.md)、[Railway 范围补充](decisions/0001-railway-post-p6-scope.md)、[双入口决策](decisions/0002-railway-dual-entry-monolith.md) |
 | 修改 API 或数据结构 | 根 [OpenAPI](../contracts/openapi_mvp.yaml)、[schema v1](../contracts/schema_contract_v1.sql) / [v2](../contracts/schema_contract_v2.sql)、[安全护栏](../contracts/security_guardrails.md) |
 | 阅读当前中转目标 | [决定与差异](decisions/0005-railway-ciphertext-relay-mac.md) → [架构与实现](relay_mac_architecture.md) → [中转协议](../contracts/post_p6_ciphertext_relay.md) → [RM 工作包](../mvp_task_package/post_p6/relay_mac/README.md) |
+| 验证 RM1 密码与本地密钥基础 | [原生运行说明](deployment/relay_mac_local.md)、[Swift 基础库](../packages/relay-security/README.md)；Keychain 正向验收按当前状态处理 |
 | 查询原 Railway 全云设计 | [目标与理由](railway_deployment_plan.md) → [详细设计](railway_technical_design.md) → [实现和 T01–T26](railway_implementation_plan.md) → [RW 工作包](../mvp_task_package/post_p6/railway/README.md) |
 | 开发与验证 Railway 合成环境 | [运行合同](../contracts/post_p6_railway_synthetic.md)、[平台核对](deployment/railway_baseline.md)、[RW1 本地验证](deployment/railway_core_validation.md) |
 | 验证通用私网接入 | [RW3 工作包](../mvp_task_package/post_p6/railway/RW3_generic_integration.md)、[私网协议](../contracts/post_p6_private_integration.md)、[普通接收器验收](evidence/rw3_private_protocol.md)、[常驻投递验收](evidence/rw3_persistent_delivery.md)、[通用 Skill](../packages/generic-health/skills/private-health-summary/SKILL.md) |
