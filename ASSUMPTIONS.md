@@ -104,6 +104,6 @@
 - 2026-11-08 用户授权 RM1–RM4 连续本地实现、阶段 PR 审查/修复/合并；RM5 远端部署仍暂停，合成数据、零模型调用不变。
 - Python 使用 PyHPKE/cryptography/rfc8785，Swift 使用系统 CryptoKit/JavaScriptCore；最低 iOS 17 不变，Swift package 的 Mac 最低平台为 HPKE 所需的 macOS 14。
 - CryptoKit 的 Ed25519 随机化签名可互验但字节不必一致；同信封重试保存原签名字节，回执幂等使用经验签的绑定及 commit_id。
-- 当前没有有效 Mac 签名身份，Data Protection Keychain 返回 -34018；不自动改用文件钥匙串，RM1 不宣称完整通过，依赖包不越过该验收缺口。详情见[原生运行说明](docs/deployment/relay_mac_local.md)。
+- 首轮无有效 Mac 签名身份时，Data Protection Keychain 返回 -34018；随后已获用户授权并完成本机开发签名及原生存取。图形锁屏不等同 Keychain 不可用，不将前者另设为验收门槛；原生检查与 OSStatus 注入分别记录，不改用文件钥匙串。当前完整 gate 的复跑状态见 STATUS。详情见[原生运行说明](docs/deployment/relay_mac_local.md)。
 
 - 2026-11-08 用户已选择保留原 Keychain 保护，补齐 Mac 开发签名后再完成 R03；不采用文件钥匙串合成例外。当前签名准备和停点见[运行说明](docs/deployment/relay_mac_local.md#补齐签名条件)与 STATUS；此前验收回执不因该选择改写为 PASS。

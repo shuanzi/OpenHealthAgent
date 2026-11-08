@@ -1,7 +1,12 @@
 // Synthetic interoperability driver only. Private inputs use stdin, never argv/env/files.
 import Foundation
 import CryptoKit
+import Security
 import RelaySecurity
+
+if CommandLine.arguments == [CommandLine.arguments[0], "--synthetic-keychain-lifecycle"] {
+    exit(runNativeKeychainLifecycle())
+}
 
 do {
     guard CommandLine.arguments == [CommandLine.arguments[0], "--synthetic-probe"] else { throw RelayError.invalidProtocol }
@@ -17,12 +22,26 @@ do {
         let key=SymmetricKey(size:.bits256).withUnsafeBytes{Data($0)}
         try store.saveNew(key,purpose:.warehouse,keyID:keyID)
         do {
-            guard try store.load(purpose:.warehouse,keyID:keyID)==key else { throw RelayError.invalidProtocol }
+            var checks=try checkNativeKeychainEntry(store,warehouse:warehouse,keyID:keyID,key:key)
             try store.delete(purpose:.warehouse,keyID:keyID)
+            try expectStatus(errSecItemNotFound) { _=try store.load(purpose:.warehouse,keyID:keyID) }
+            checks["delete_then_missing"]=true
             response["keychain_roundtrip"]=true
+            response["native_checks"]=checks
         } catch {
-            try? store.delete(purpose:.warehouse,keyID:keyID)
-            throw error
+            let failure=error
+            do {
+                try store.delete(purpose:.warehouse,keyID:keyID)
+                try expectStatus(errSecItemNotFound) { _=try store.load(purpose:.warehouse,keyID:keyID) }
+            } catch {
+                // Only this probe's random identifiers, never the key itself.
+                let recovery:[String:Any]=["synthetic_cleanup_required":true,
+                    "cleanup_warehouse_id":warehouse,"cleanup_key_id":keyID]
+                if let data=try? JSONSerialization.data(withJSONObject:recovery) {
+                    FileHandle.standardOutput.write(data)
+                }
+            }
+            throw failure
         }
     } else if action=="canonical" {
         response["canonical"]=RelayEnvelope.base64(try CanonicalJSON.normalize(bytes("raw")))

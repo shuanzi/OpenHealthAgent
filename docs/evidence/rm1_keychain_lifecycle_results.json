@@ -1,0 +1,38 @@
+{
+  "scope": "RM1 native signed Keychain lifecycle",
+  "synthetic_only": true,
+  "model_calls": 0,
+  "railway_actions": 0,
+  "probe_exit_code": 1,
+  "events": [
+    {
+      "checks": {
+        "duplicate_did_not_replace": true,
+        "new_warehouse_isolated": true,
+        "non_sync_this_device_only_attributes": true,
+        "roundtrip": true,
+        "wrong_key_id_rejected": true,
+        "wrong_purpose_rejected": true
+      },
+      "deadline_seconds": 600,
+      "event": "ready_for_manual_lock"
+    },
+    {
+      "checks": {
+        "duplicate_did_not_replace": true,
+        "new_warehouse_isolated": true,
+        "non_sync_this_device_only_attributes": true,
+        "roundtrip": true,
+        "wrong_key_id_rejected": true,
+        "wrong_purpose_rejected": true
+      },
+      "delete_then_missing": true,
+      "event": "result",
+      "failure": "lock_or_recovery_not_observed_before_deadline",
+      "locked_reads_denied": false,
+      "R03": "FAIL",
+      "synthetic_only": true,
+      "unlocked_read_restored": false
+    }
+  ]
+}

@@ -32,6 +32,44 @@ def test_keychain_failure_classification(status, expected):
     assert runner.keychain_result(result)[0] == expected
 
 
+def test_native_keychain_success_requires_every_check():
+    import json
+    checks = {name: True for name in ['roundtrip', 'duplicate_did_not_replace',
+        'wrong_key_id_rejected', 'wrong_purpose_rejected', 'new_warehouse_isolated',
+        'non_sync_this_device_only_attributes', 'delete_then_missing']}
+    def classify(value):
+        return runner.keychain_result(CompletedProcess([], 0, json.dumps(value), ''))[0]
+    assert classify({'keychain_roundtrip': True, 'native_checks': checks}) == 'PASS'
+    assert classify({'keychain_roundtrip': True}) == 'FAIL'
+    for name in checks:
+        incomplete = {k: v for k, v in checks.items() if k != name}
+        assert classify({'keychain_roundtrip': True, 'native_checks': incomplete}) == 'FAIL'
+        assert classify({'keychain_roundtrip': True, 'native_checks': {**checks, name: False}}) == 'FAIL'
+
+
+def test_swift_success_requires_every_mandatory_case():
+    lines = [f"Test Case '-[{owner} {method}]' passed (0.001 seconds)."
+             for owner, method in sorted(runner.REQUIRED_SWIFT_TESTS)]
+    assert len(runner.verify_swift_execution('\n'.join(lines))) == 8
+    for missing in range(len(lines)):
+        with pytest.raises(RuntimeError):
+            runner.verify_swift_execution('\n'.join(lines[:missing] + lines[missing + 1:]))
+    with pytest.raises(RuntimeError):
+        runner.verify_swift_execution('\n'.join(lines).replace('passed', 'skipped'))
+
+
+def test_cleanup_report_preserves_only_random_identifiers():
+    import json
+    recovery = {'cleanup_warehouse_id': '11111111-1111-4111-8111-111111111111',
+                'cleanup_key_id': '22222222-2222-4222-8222-222222222222'}
+    result = CompletedProcess([], 2, json.dumps({'synthetic_cleanup_required': True,
+        **recovery, 'unrelated': 'do not retain arbitrary output'}), '')
+    assert runner.native_cleanup_required(result) == recovery
+    for bad in ['not json', '[]', json.dumps({'synthetic_cleanup_required': True}),
+                json.dumps({'synthetic_cleanup_required': True, **recovery, 'cleanup_key_id': 'not an ID'})]:
+        assert runner.native_cleanup_required(CompletedProcess([], 1, bad, '')) is None
+
+
 def test_partial_signing_input_rejected(tmp_path):
     with pytest.raises(RuntimeError):
         runner.signed_keychain_probe(tmp_path / 'probe', tmp_path, 'a' * 40, None, None)

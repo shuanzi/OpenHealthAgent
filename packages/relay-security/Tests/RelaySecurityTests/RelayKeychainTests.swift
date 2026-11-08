@@ -35,4 +35,18 @@ final class RelayKeychainTests: XCTestCase {
         fake.status=errSecSuccess;fake.value=Data(repeating:7,count:31)
         XCTAssertThrowsError(try store.load(purpose:.warehouse,keyID:key))
     }
+    func testUnavailableDoesNotReturnCachedKeyAndRecoveryReadsAgain() throws {
+        let fake=Backend(),store=try RelayKeychain(warehouseID:UUID().uuidString.lowercased(),backend:fake)
+        let keyID=UUID().uuidString.lowercased()
+        XCTAssertEqual(try store.load(purpose:.warehouse,keyID:keyID),Data(repeating:7,count:32))
+        fake.status=errSecInteractionNotAllowed
+        XCTAssertThrowsError(try store.load(purpose:.warehouse,keyID:keyID)) { error in
+            guard case RelayError.unavailableKeychain(errSecInteractionNotAllowed)=error else {
+                return XCTFail("Keychain denial must propagate without a fallback")
+            }
+        }
+        XCTAssertThrowsError(try store.delete(purpose:.warehouse,keyID:keyID))
+        fake.status=errSecSuccess;fake.value=Data(repeating:9,count:32)
+        XCTAssertEqual(try store.load(purpose:.warehouse,keyID:keyID),fake.value)
+    }
 }

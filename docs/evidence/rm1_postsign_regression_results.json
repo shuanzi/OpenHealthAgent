@@ -1,0 +1,14 @@
+{
+  "scope": "RM1 native synthetic post-signing regression",
+  "python_tests_executed": {
+    "test_rm1_crypto": 38,
+    "test_rm1_interop": 8,
+    "test_rm1_sqlcipher": 1,
+    "test_rm1_runner": 7
+  },
+  "swift_tests_executed": 7,
+  "swift_failures": 0,
+  "model_calls": 0,
+  "railway_actions": 0,
+  "result": "PASS"
+}

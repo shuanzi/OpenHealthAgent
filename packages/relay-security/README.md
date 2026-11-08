@@ -6,7 +6,7 @@ CanonicalJSON 用 JavaScriptCore 的 ECMAScript 数字/字符串序列化及 UTF
 
 RelayPairing 必须由本地已验证配对构造，不能相信 envelope 自带公钥；RelayEnvelope 的签名回执原语只负责密码操作，入库事务完成条件由未来 Mac 数据底座负责。当前未接通 iOS 上传、health-server ingest 或任何公网 API。
 
-RelayKeychain 仅使用 Data Protection Keychain、WhenUnlockedThisDeviceOnly、非同步、禁止交互式认证和按仓库/用途/key_id 隔离的记录。缺签名权限、锁定或记录缺失时抛出脱敏错误；重复写入拒绝，不能自动覆盖旧 key。签名身份与 entitlement 是宿主前置条件，本包不生成 Apple 凭据或降级到文件钥匙串。
+RelayKeychain 仅使用 Data Protection Keychain、WhenUnlockedThisDeviceOnly、非同步、禁止交互式认证和按仓库/用途/key_id 隔离的记录。SecItem 返回缺签名权限、Keychain 不可用或记录缺失时抛出脱敏错误；重复写入拒绝，不能自动覆盖旧 key。签名身份与 entitlement 是宿主前置条件，本包不生成 Apple 凭据或降级到文件钥匙串。macOS 图形锁屏不等同于 Keychain 不可用，基础库不以界面状态推断权限；运行服务的暂停和恢复在 RM3 接线。
 
 RelayCryptoProbe 是测试用可执行程序，只接受显式 synthetic 请求；协议私钥输入走 stdin 内存通道，不进入 argv/env 或文件。Keychain 探针仅创建随机独立合成条目，成功后立即删除，不读取既有身份或真实仓库。它不是部署入口，不是通用私钥导出工具。
 

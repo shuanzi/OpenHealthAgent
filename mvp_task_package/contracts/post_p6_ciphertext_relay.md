@@ -31,7 +31,7 @@
 | consumer HMAC key | Mac 与 relay；领取/提交回执 | 与 upload、worker 凭据不同；Mac Keychain，relay 绑定单一仓库 |
 | 本地 worker token | Mac server 与 worker；聚合/任务 API | 独立本机凭据，不授予 relay、原始库或密钥权限 |
 
-密钥全部由系统安全随机源生成，key_id 是随机标识，不由秘密派生。Keychain 禁止同步/迁移，按设备可用的保护等级保存；锁定、首次解锁前或访问控制拒绝时暂停相关操作，不回退文件/明文。X25519/Ed25519 按软件密钥存储评估，不能宣称由 Secure Enclave 提供不可导出保护。具体访问控制、iOS 17 和目标 macOS 兼容性须在 RM1 验证。[Apple Keychain 指南](https://developer.apple.com/documentation/cryptokit/storing-cryptokit-keys-in-the-keychain)
+密钥全部由系统安全随机源生成，key_id 是随机标识，不由秘密派生。Keychain 禁止同步/迁移，按设备可用的保护等级保存；锁定、首次解锁前或访问控制拒绝时暂停相关操作，不回退文件/明文。X25519/Ed25519 按软件密钥存储评估，不能宣称由 Secure Enclave 提供不可导出保护。具体访问控制、iOS 17 和目标 macOS 兼容性须在 RM1 验证。 这里的锁定指 Keychain／受保护数据不可用；macOS 图形锁屏与该状态不保证同步，不能把屏幕标记当作 SecItem 拒绝的保证。RM1 验证原生存取、隔离、删除和错误传播；Mac 运行服务停止领取、关闭仓库及条件恢复由 RM3 验收。[Apple Keychain 指南](https://developer.apple.com/documentation/cryptokit/storing-cryptokit-keys-in-the-keychain)
 
 配对是双向的本机可信操作：Mac 展示包含协议版本、relay origin、warehouse_id、pairing_epoch、加密公钥和回执公钥的 QR/指纹；手机核对并保存，再向 Mac 以可信本地方式回传 device_id 和签名公钥。relay 的凭据与公钥绑定由受控管理流程登记，不开放公网注册 API。仅从 relay 下载公钥或首次请求自动信任公钥不构成配对。
 
