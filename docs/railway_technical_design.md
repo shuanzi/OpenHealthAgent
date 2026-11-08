@@ -1,5 +1,7 @@
 # Railway 全云技术设计
 
+> 当前后续目标已改为 [Railway 密文中转＋Mac 本地处理](/docs/decisions/0005-railway-ciphertext-relay-mac.md)，见[新架构](/docs/relay_mac_architecture.md)、[中转协议](/contracts/post_p6_ciphertext_relay.md)与 [RM 工作包](/mvp_task_package/post_p6/relay_mac/README.md)。以下保留原全云方案的技术依据和验收定义；与新拓扑、密钥位置及实施顺序冲突处不再作为后续执行指令。旧安全边界按新决定中明确保留的部分继续生效。
+
 本设计将 health-server 部署为一个 Python 进程，在同一服务中提供公共和内部两个入口；独立 Node worker 通过私网 API 生成确定性报告。两个入口共享业务代码与存储，但分别注册路由，公网域名只映射公共端口。
 
 本文解释系统如何工作，以及实施时必须保留的边界。部署选择和预算见[部署方案](railway_deployment_plan.md)，代码修改与 T01–T26 见[实现方案](railway_implementation_plan.md)。文中已有实现与差距以 PR #11 的设计基线为准。后续实现入口见[架构地图](../ARCHITECTURE.md)，实测范围见[本地验证记录](deployment/railway_core_validation.md)。
@@ -364,6 +366,8 @@ Webhook 作为轻通知，至少包含事件身份、类型、影响日期和上
 ### 9.2 云仓库安全（RW4）
 
 具体方案与已确认取舍见 [RW4 云仓库安全方案](railway_storage_security_proposal.md)，本地实现遵循[云仓库合同](../contracts/post_p6_cloud_storage_security.md)。远端与真实数据仍按下列设计边界分别验收。
+
+RW4 本轮允许 [Trial 私有源码构建例外](decisions/0004-rw4-trial-source-build-exception.md)，固定审核提交、关闭自动部署；sealed 对构建和部署都可用，不能宣称运行时独享。正式私有固定 digest 镜像与构建环境无 DB key 的目标不变。四服务/两卷、默认 runtime、降权初始化及三类证据边界统一见[执行准备](deployment/rw4_remote_readiness.md)，只用于合成验收。
 
 保持 SQLCipher 目标，明确 driver、密钥保管与加载、错误密钥拒绝、轮换策略，以及 Markdown/日志等 DB 外数据的保护。平台磁盘加密和 sealed variables 不能替代应用层合同。
 

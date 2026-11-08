@@ -1,5 +1,7 @@
 # Railway 全云部署工作包
 
+> 本目录保留原全云路线及 RW0–RW4 证据关联。当前目标和下一步改为 [RM 工作包](../relay_mac/README.md)，范围差异见 [0005](/docs/decisions/0005-railway-ciphertext-relay-mac.md)。以下顺序不再自动驱动后续执行。
+
 日期：2026-11-04。本文维护包级依赖和进入/退出条件；当前执行状态唯一来源为 [STATUS](../../../docs/STATUS.md)。
 
 用户已认可 Railway 全云方向及“health-server 单体双入口＋独立 worker”，以下约定工作包的依赖与停点，D3 暂缓。首轮仍为 RW0–RW2、合成数据、零模型调用，RW2 后停下汇报。部署边界见 [ADR 0002](../../../docs/decisions/0002-railway-dual-entry-monolith.md)，文档完成不能自动进入 RW0。

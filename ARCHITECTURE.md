@@ -30,10 +30,18 @@ flowchart LR
 
 工具“只读”指不写 HealthKit/健康事实；ack、受控报告、audit 和查询时派生重建仍有写入。server 是数据底座，Agent 不获得数据库权限。现有 loopback webhook receiver 不等于通用业务 Webhook 出站投递已实现。
 
-## 已认可目标与实现差距
+## 当前后续目标：尚未实现的密文中转
+
+[0005](docs/decisions/0005-railway-ciphertext-relay-mac.md)将后续目标改为 iPhone 加密 Outbox → Railway 密文队列 → Mac 主动拉取并写 SQLCipher → 独立本地 worker。Railway 不持有正文解密/回执签名/仓库密钥，手机须验证 Mac 的 A2 入库回执才释放批次；A1 云端收件不能释放。本轮只更新文档，原代码中的上传成功语义、云端 ingest 和 worker 位置尚未调整。
+
+完整边界、架构差异与源码修改映射见[新架构方案](docs/relay_mac_architecture.md)，密钥/两级确认/期限见[中转协议](contracts/post_p6_ciphertext_relay.md)，后续按 [RM 工作包](mvp_task_package/post_p6/relay_mac/README.md)另行实施。原四服务两卷准备暂停，以下保留已实现的全云路线背景。
+
+## 原全云路线与实现差距
 
 Railway 目标是 health-server 单体双入口、独立确定性 worker 和 server 独占 Volume，共两个服务。公共/内部路由分开注册，业务与初始化共享，首轮合成数据、零模型调用。具体拓扑与参数只在[技术设计](docs/railway_technical_design.md)维护，接口修改与验证映射在[实现方案](docs/railway_implementation_plan.md)。
 
 本地 RW1 已有[双监听协调器](services/health-server/health_server/railway_runtime.py)、[两套路由与就绪检查](services/health-server/health_server/cloud_apps.py)、[公共入口准入](services/health-server/health_server/public_admission.py)和[私网 worker 客户端](packages/openclaw-health/lib/client.mjs)。构建与本地验收入口为 `make railway-core-check`。本地回环映射、私网边界及运行证据见 [RW1 记录](docs/deployment/railway_core_validation.md)，远端部署和后续包状态见 [STATUS](docs/STATUS.md)。
 
 合同依赖顺序：适用决策 → 范围/架构合同 → 根 `contracts/` → 代码与行为测试 → 工作包验收证据。新部署例外见[范围补充](docs/decisions/0001-railway-post-p6-scope.md)和[双入口决策](docs/decisions/0002-railway-dual-entry-monolith.md)，不改写 confirmed 原文。
+
+RW4 合成安全链路另有私网 sender/receiver，共四服务、两卷；独立接入镜像与[一次性初始化](deployment/railway/rw4-secure/init_volume.py)已加入本地准备。源码构建默认最终阶段为 runtime，validation 仅供专项测试。目标及合成例外分别见[加密决定](docs/decisions/0003-railway-encrypted-synthetic-storage.md)、[Trial 源码例外](docs/decisions/0004-rw4-trial-source-build-exception.md)，远端配置与权限边界见[执行准备](docs/deployment/rw4_remote_readiness.md)。这些本地能力不表示 Railway 已部署 RW4。

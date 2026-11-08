@@ -5,3 +5,5 @@ services:
       RW3_DROP_FIRST_REPLY: "1"
   rw3-sender:
     command: ["python", "/rw3/sender_crash_probe.py"]
+    volumes:
+      - ./rw3-private/sender_crash_probe.py:/rw3/sender_crash_probe.py:ro

@@ -9,6 +9,9 @@
 ```bash
 make rw4-storage-tests
 make rw4-local-check
+make rw4-remote-images
+make rw4-init-check
+make rw4-build-isolation-check
 npm --prefix packages/openclaw-health test
 ```
 
@@ -17,6 +20,10 @@ npm --prefix packages/openclaw-health test
 只安装 `requirements-dev.txt` 的普通开发环境使用 `make health-server-check`，`make test` 也调用该入口。普通入口明确排除 `test_rw4_storage.py`；无需 SQLCipher 的配置拒绝测试位于 `test_config.py`，仍然执行。RW4 验收必须另外运行 `make rw4-storage-tests`：加密专项没有缺驱动自动 skip 或明文替代路径。
 
 `rw4-local-check` 每次创建随机项目名、独立仓库/收件卷、随机测试 key 和服务凭据，先执行显式 provision，再启动 server、worker、发送器与接收器。合成 fixture 经签名进入 8080，随后核对加密 DB 中报告/ack、私网投递、无 Markdown 留存、重启与撤销。结束时停止全部服务，验证仓库删除可重试，清除该次专属容器、网络与卷。
+
+`rw4-remote-images` 只构建并校验本地 server、worker、integration 三个镜像，默认构建最终阶段为 runtime；integration 同时供发送器与接收器使用，不依赖本机代码挂载。需保存本地 image ID 与源文件摘要时运行 `python3 scripts/rw4_image_check.py --report <新输出路径>`，不覆写历史证据。Trial 私有源码构建、一次性初始化与后续验收步骤见[远端准备](rw4_remote_readiness.md)。
+
+`rw4-init-check` 使用独立 root 所有、volume-nocopy 的新卷，在无网络容器内验证身份绑定、空卷降权初始化及拒绝路径；临时 root 只用于该测试，产物为 UID/GID 10001。`rw4-build-isolation-check` 使用临时上下文与合成哨兵检查日志、镜像配置/历史和全部导出层；需要回执时运行 `python3 scripts/rw4_build_isolation_check.py --report <新输出路径>`。检查不调用 Railway，不证明平台构建系统从未取得 key，不把本地 image ID 当远端 digest。
 
 只有 server 的 8080 绑定宿主回环；8787 绑定 Compose 内部网络接口。内部探测使用 `health-server.railway.internal:8787`，不使用 localhost。worker、发送器和接收器只有内部网络，未知出站访问不可用；server 还使用原 RW1 socket tripwire。不要用 `docker compose config`、环境变量 dump 或完整 `docker inspect` 输出作为验收附件。
 
@@ -44,4 +51,4 @@ App 分别提供“断开同步”和“删除本机 bridge 数据”，确认�
 
 模拟器使用本地 ad-hoc 签名执行 Keychain 测试；禁用代码签名可能得到缺少 entitlement 的 `-34018`，不能当成删除成功。当前签名 iPhone、Data Protection、云托管同意和真实数据上传仍须后续验证。
 
-本轮不安装 KMS、不配置 sealed variable、不部署新环境。远端需另外验证固定镜像部署、变量注入、实际挂载权限与重部署、平台 key/日志/卷/备份保留，以及套餐与费用。RW4 整包与真实数据门槛的状态见 [STATUS](../STATUS.md)。
+本轮不安装 KMS、不配置 sealed variable、不部署新环境。远端需另外验证本轮例外下固定审核 SHA、关闭自动部署、变量注入、实际挂载权限与重部署、平台 key/日志/卷/备份保留，以及套餐与费用。正式私有固定 digest 镜像及无密钥构建目标继续待验收；RW4 整包与真实数据门槛见 [STATUS](../STATUS.md)。

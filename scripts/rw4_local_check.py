@@ -72,7 +72,7 @@ def main():
         return {'Content-Type':'application/json','X-Device-Id':device,'X-Timestamp':str(stamp),
                 'X-Signature':_signature(device_key,'POST',path,stamp,body)}
     try:
-        compose('build','health-server','health-worker',timeout=300)
+        compose('build','health-server','health-worker','rw3-sender','rw3-receiver',timeout=300)
         compose('run','--rm','--no-deps','health-server','python','-m','health_server.storage_admin','provision')
         compose('up','-d','--wait','--wait-timeout','60','--no-build',timeout=100)
         require(host('GET','/healthz')[0]==200,'readiness')

@@ -70,3 +70,22 @@ def test_metadata_receiver_rejects_preexisting_health_body(monkeypatch, tmp_path
     monkeypatch.setenv('RW4_METADATA_ONLY','1')
     with pytest.raises(RuntimeError,match='fresh receipt store'):
         receiver.initialize()
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "::1"])
+def test_private_receiver_accepts_ipv4_and_ipv6_without_bypassing_auth(host):
+    import http.client
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import closing
+
+    with receiver.DualStackHTTPServer(("::", 0), receiver.Handler) as server:
+        server.signing_secret = secrets.token_hex(32)
+        server.timeout = 3
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            request = pool.submit(server.handle_request)
+            with closing(http.client.HTTPConnection(host, server.server_port, timeout=3)) as client:
+                client.request("POST", protocol.HOOK, body=b"{}")
+                response = client.getresponse()
+                assert response.status == 401
+                response.read()
+            request.result(timeout=3)

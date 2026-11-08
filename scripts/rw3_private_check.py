@@ -109,7 +109,7 @@ def main():
 
     network_name = name + "_synthetic"
     try:
-        compose("build", "health-server", "health-worker", timeout=300)
+        compose("build", "health-server", "health-worker", "rw3-sender", "rw3-receiver", timeout=300)
         compose("up", "-d", "--wait", "--wait-timeout", "50", "--no-build", timeout=90)
         require(run(["docker", "network", "inspect", "--format", "{{.Internal}}", network_name],
                     "check network") == "true", "network is not private")

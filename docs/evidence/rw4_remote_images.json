@@ -1,0 +1,28 @@
+{
+  "images": [
+    {
+      "role": "server",
+      "local_tag": "openhealthagent-rw4-server:local",
+      "local_image_id": "sha256:dcde4d3fbe8dafcc90a4e989456103f8b0c254c722c086e3dbae7851a86fff3d",
+      "runtime_uid": 10001
+    },
+    {
+      "role": "worker",
+      "local_tag": "openhealthagent-rw4-worker:local",
+      "local_image_id": "sha256:1fd0606a0eb15f44904c2c21444ad5197be7418c996383e517c44fe0f35b7fa5",
+      "runtime_uid": 10001
+    },
+    {
+      "role": "integration",
+      "local_tag": "openhealthagent-rw4-integration:local",
+      "local_image_id": "sha256:7d678a8ff481371b086e5968a96e6f800b3163e549ca4b9ea09534c88eb0d296",
+      "runtime_uid": 10001
+    }
+  ],
+  "integration_sources_sha256": {
+    "protocol.py": "da3eedb273ea318d99858337f693f6b82305c22d7fa69397eb9e5bd3d1f3d23d",
+    "receiver.py": "c18f7491ccd433125480b69dd4a67c56ff39cc8601933fd76b3c83194d32e163",
+    "sender.py": "ed6ceb45c11865884abb395acd8cd993bef2fa3757c82cbc53deaf28cf47b5ea"
+  },
+  "published": false
+}

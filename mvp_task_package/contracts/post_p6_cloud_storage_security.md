@@ -1,5 +1,7 @@
 # RW4 云仓库存储安全合同
 
+> 本合同继续约束原 RW4 云仓库 profile；后续 relay 采用[新中转合同](post_p6_ciphertext_relay.md)。[0005](/docs/decisions/0005-railway-ciphertext-relay-mac.md)把健康仓库和密钥移回 Mac，暂停下文四服务两卷部署。新合同只对合成密文队列允许普通 SQLite，不扩大原健康仓库的明文许可。
+
 2026-11-07 用户确认 sealed variable、健康正文仅在加密仓库持久化、首版无在线换钥/备份恢复三个取舍，并授权本地合成实现。本文在 Railway 范围内补充 [RW2](post_p6_railway_synthetic.md)和 [RW3](post_p6_private_integration.md)，原本地 WP1 的 Keychain 合同保持独立。参考[技术方案](/docs/railway_storage_security_proposal.md)。本轮不部署 Railway、不调用模型、不读取真实 HealthKit。
 
 ## 配置与存储
@@ -9,6 +11,18 @@
 SQLCipher 使用 `sqlcipher3==0.6.5` 固定 Linux wheel 和 SHA-256；内含 cipher/SQLite/crypto provider 以实际运行证据为准。key 是 32 字节安全随机数的 64 位小写 hex，经 `HEALTH_SERVER_DB_KEY` 注入，配置对象不显示 key。`HEALTH_SERVER_WAREHOUSE_ID` 为预期仓库 ID。所有业务、只读诊断和 readiness 使用同一受控连接入口，先设置 key，再读取并验证仓库身份；不得回退 SQLite。临时存储使用内存，主库/WAL 数据页由 SQLCipher 保护，SHM 与元数据不宣称加密。
 
 批准的云端目标为 health-server 服务级 sealed variable＋预先构建的 digest 固定镜像。平台、部署管理员与运行进程在可信边界内；这是原本地禁止 env key 规则的云端差异。key 不进入镜像、仓库、日志、命令行和 worker/接收器；本地验收只以进程内随机 key 模拟运行时注入。平台配置与 sealed 行为须在后续远端验收另证。
+
+### 仅限本轮合成验收的源码构建例外
+
+用户在 [0004](/docs/decisions/0004-rw4-trial-source-build-exception.md) 明确允许 Trial 从私有 GitHub 仓库的固定审核 commit 构建，关闭自动跟随分支部署；源码和镜像保持非公开。本例外不满足、也不替代上述私有固定 digest 镜像与无密钥构建的正式目标，不适用于真实数据。
+
+sealed variable 同时提供给 builds 和 deployments，不能宣称仅运行时可见。仅使用一次性合成 key；Dockerfile 不声明或使用密钥 ARG/ENV、不复制凭据文件。使用合成哨兵检查可见构建日志、镜像配置/历史与所有可取得文件层，包括已被后层删除的文件。未发现哨兵只能说明这些可观察产物中未检出，不证明 Railway 构建系统从未取得 key；不可取得的远端层、平台缓存/内部日志须列为证据缺口，不以本地同源码重建替代。
+
+默认 Docker 构建的最终阶段必须为 runtime，validation 只供显式本地专项测试。一次性卷初始化绑定预期项目、环境、服务、卷和挂载，server 另绑仓库 UUID；只接管 root 所有的全新空卷或受控空子目录，未知文件、旧库、symlink、嵌套挂载、错误身份、重复初始化均拒绝。校验完成后只调整 allowlist 内权限，清空附属组、降至 UID/GID 10001，再执行既有 provision 或创建 receiver 元数据表；不监听网络、不自动进入业务。初始化中断的半成品不得自动重建或覆盖，核实后走独立资源回收。正常运行继续为非 root。
+
+独立项目含 server、worker、sender、receiver 四个单实例服务及两个新卷。DB key 仅配置给 server 服务（含其平台构建），worker/receiver 不持有；reader、dispatch、Webhook 和设备凭据独立生成。首轮不启用 Edge Rules，8080 的同环境直连仍必须 HMAC。当前只准备本地实现与计划，未授权远端配置或部署。
+
+### 持续生效的数据保护
 
 Inbox JSON/Markdown 和报告文件在本 profile 下禁写。规范健康内容只在 SQLCipher 中持久化，通过获准接口在内存生成表达。普通接收器的安全测试模式保留事件标识/散列/完成状态，不保存 Markdown；启用此模式时拒绝含旧健康正文的收件库。receiver 的独立元数据卷仍列入删除清单。
 
@@ -37,3 +51,5 @@ worker、reader、dispatch 分别检查持久撤销摘要；Webhook 密钥由接
 本地：实际 Linux amd64 SQLCipher、正确/错误 key、重启及 WAL 恢复、空卷/错误身份/明文/只读/driver 缺失拒绝、正文不落盘、持久防重放/撤销、删除锁/中断/越界、双入口/worker/私网接收与 T25 回归。iOS 删除流程使用合成存储和模拟器验证。
 
 本地通过记为 RW4 本地验收；RW4 整包保持 PARTIAL，远端重部署、sealed 配置、平台删除保留、当前签名 iPhone 和真实数据进入均不由本次测试替代。执行结果见 [STATUS](/docs/STATUS.md)。
+
+本轮新增三组证据，分别判定：功能链路（上传、报告、ack、私网投递）、数据保护（SQLCipher、重放/撤销、正文禁落盘、权限、删除）、构建隔离（哨兵检查及不可观察部分）。前两组通过不得使第三组或 RW4 整包提前通过。
