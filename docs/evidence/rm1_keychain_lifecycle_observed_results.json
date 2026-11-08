@@ -1,0 +1,65 @@
+{
+  "scope": "RM1 native signed Keychain lifecycle",
+  "synthetic_only": true,
+  "model_calls": 0,
+  "railway_actions": 0,
+  "probe_exit_code": 1,
+  "events": [
+    {
+      "checks": {
+        "duplicate_did_not_replace": true,
+        "new_warehouse_isolated": true,
+        "non_sync_this_device_only_attributes": true,
+        "roundtrip": true,
+        "wrong_key_id_rejected": true,
+        "wrong_purpose_rejected": true
+      },
+      "deadline_seconds": 600,
+      "event": "ready_for_manual_lock"
+    },
+    {
+      "console_locked": false,
+      "event": "lock_observation",
+      "sample": 1,
+      "window_server_locked": false
+    },
+    {
+      "console_locked": true,
+      "event": "lock_observation",
+      "sample": 469,
+      "window_server_locked": true
+    },
+    {
+      "event": "lock_check_failed",
+      "reason": "read_succeeded_while_screen_locked"
+    },
+    {
+      "console_locked": false,
+      "event": "lock_observation",
+      "sample": 474,
+      "window_server_locked": false
+    },
+    {
+      "event": "unlocked_read_restored"
+    },
+    {
+      "checks": {
+        "duplicate_did_not_replace": true,
+        "new_warehouse_isolated": true,
+        "non_sync_this_device_only_attributes": true,
+        "roundtrip": true,
+        "wrong_key_id_rejected": true,
+        "wrong_purpose_rejected": true
+      },
+      "delete_then_missing": true,
+      "event": "result",
+      "failure": "read_succeeded_while_screen_locked",
+      "locked_reads_denied": false,
+      "max_sample_gap_seconds": 0.37387637491337955,
+      "R03": "FAIL",
+      "samples": 474,
+      "synthetic_only": true,
+      "unlocked_read_restored": true
+    }
+  ]
+}

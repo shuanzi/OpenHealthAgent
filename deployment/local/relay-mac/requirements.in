@@ -1,0 +1,5 @@
+# RM1/RM2 optional dependencies; not part of the ordinary health-server suite.
+pyhpke==0.6.5
+cryptography==50.0.2
+rfc8785==0.1.4
+sqlcipher3==0.6.5 ; sys_platform == 'darwin'
