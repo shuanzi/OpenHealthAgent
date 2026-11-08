@@ -6,26 +6,29 @@ services:
       RW3_READER_EXPIRES_AT: ${RW3_READER_EXPIRES_AT:?required}
       RW3_DISPATCH_SHA256: ${RW3_DISPATCH_SHA256:?required}
   rw3-sender:
-    image: ${COMPOSE_PROJECT_NAME}-health-server
+    build:
+      context: ../..
+      dockerfile: deployment/railway/rw3-private/Dockerfile
     platform: linux/amd64
     command: ["python", "/rw3/sender.py"]
     restart: unless-stopped
     environment:
       RW3_DISPATCH_TOKEN: ${RW3_DISPATCH_TOKEN:?required}
       RW3_SIGNING_SECRET: ${RW3_SIGNING_SECRET:?required}
-    volumes:
-      - ./rw3-private:/rw3:ro
     networks: [synthetic]
   rw3-receiver:
-    image: ${COMPOSE_PROJECT_NAME}-health-server
+    build:
+      context: ../..
+      dockerfile: deployment/railway/rw3-private/Dockerfile
     platform: linux/amd64
     command: ["python", "/rw3/receiver.py"]
     environment:
       RW3_READER_TOKEN: ${RW3_READER_TOKEN:?required}
       RW3_SIGNING_SECRET: ${RW3_SIGNING_SECRET:?required}
     volumes:
-      - ./rw3-private:/rw3:ro
       - receipts:/data/db
-    networks: [synthetic]
+    networks:
+      synthetic:
+        aliases: [rw3-receiver.railway.internal]
 volumes:
   receipts: {}
