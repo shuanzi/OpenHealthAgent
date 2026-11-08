@@ -1,5 +1,7 @@
 # Railway 全云部署方案
 
+> 当前后续目标已改为 [Railway 密文中转＋Mac 本地处理](/docs/decisions/0005-railway-ciphertext-relay-mac.md)，见[新架构](/docs/relay_mac_architecture.md)、[中转协议](/contracts/post_p6_ciphertext_relay.md)与 [RM 工作包](/mvp_task_package/post_p6/relay_mac/README.md)。以下保留原全云方案的技术依据和验收定义；与新拓扑、密钥位置及实施顺序冲突处不再作为后续执行指令。旧安全边界按新决定中明确保留的部分继续生效。
+
 本方案用 Railway 承载长期运行的后端，替代常开 Mac mini。首轮采用 **health-server 单体双入口＋独立 worker**，共两个服务和一个持久卷；先用合成数据验证接收、存储、报告和故障恢复，不调用模型。
 
 本文说明部署选择、首轮范围和推进顺序。实现细节见[技术设计](railway_technical_design.md)，开发步骤与 T01–T26 验收见[实现方案](railway_implementation_plan.md)。这三份文档描述目标，不代表系统已经部署。
@@ -67,6 +69,8 @@ Railway Edge 终止 TLS，服务间流量由平台 WireGuard 私网承载。因�
 首轮采用非 root 应用进程，并实际核对 Volume 的 UID 和权限。平台挂载行为不满足时，由 RW0/RW1 明确最小初始化方案；不能无说明地改为长期 root 运行。Docker 的 rootfs、capability 和网络配置是否在 Railway 生效，同样需要实际证据。
 
 测试凭据按服务提供，构建脚本和镜像不得包含密钥或健康数据。Railway sealed variables 可以用于测试配置，但构建和运行进程仍能取得其值；它不等同于 Mac Keychain、外部 KMS 或未来生产数据库密钥方案。
+
+RW4 本轮选择 [Trial＋私有 GitHub 固定提交构建](decisions/0004-rw4-trial-source-build-exception.md)，不升级 Pro、不公开源码或镜像；私有仓库构建与私有 registry 拉取分开判断。此例外仅限合成验收，正式私有固定 digest 镜像与无密钥构建目标保留。具体预算、四服务/两卷及清理范围见[执行准备](deployment/rw4_remote_readiness.md)。
 
 首轮关闭自动休眠、随 push 自动部署、自动镜像升级，以及自定义 telemetry、可选 tracing/自动 instrumentation 和 CDN 缓存。日志保留脱敏状态和计数，检查 secret、payload 和请求 URL 泄漏；平台仍会生成运维日志与元数据，不能承诺零平台日志。具体资源、日志和请求限制统一见技术设计。
 

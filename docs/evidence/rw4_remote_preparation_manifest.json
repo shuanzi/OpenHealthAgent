@@ -1,0 +1,73 @@
+{
+  "baseline": "3d96aff8e146de559039db4b26c56c1bbe95b914",
+  "files": [
+    {
+      "path": "Makefile",
+      "sha256": "42edec9af43d0a6f5bedcc9101d71807c8556168374e30d27be30f9dd9fbde53"
+    },
+    {
+      "path": "deployment/railway/rw3-private/Dockerfile",
+      "sha256": "614f7e279a2ef6030744a5a350d6f99598bab6462ebee58aaa7db077337c5e63"
+    },
+    {
+      "path": "deployment/railway/rw3-private/Dockerfile.dockerignore",
+      "sha256": "080a1b80a19649aedeefda1feaa0713a0a6791effb3ebe498f5fbbf8054723d7"
+    },
+    {
+      "path": "deployment/railway/rw3-private/compose.yaml",
+      "sha256": "ef49e366936f5af6fe4b2bca8c0dbe4da55dffa9e0bd2ed26bc7232c0a7c7e23"
+    },
+    {
+      "path": "deployment/railway/rw3-private/faults.yaml",
+      "sha256": "be4a76843d07b8f07e502eaba9bbd5a9541a6e7d77ca4e9cb1711f48abefa8ba"
+    },
+    {
+      "path": "deployment/railway/rw3-private/protocol.py",
+      "sha256": "da3eedb273ea318d99858337f693f6b82305c22d7fa69397eb9e5bd3d1f3d23d"
+    },
+    {
+      "path": "deployment/railway/rw3-private/receiver.py",
+      "sha256": "c18f7491ccd433125480b69dd4a67c56ff39cc8601933fd76b3c83194d32e163"
+    },
+    {
+      "path": "docs/README.md",
+      "sha256": "8f857c191a6ad919a040df6ac828e2def5f924c8f765d99f84d0f4b295a17b1d"
+    },
+    {
+      "path": "docs/STATUS.md",
+      "sha256": "1850338567735546e2589e4a4fb36f8971c386c083f21428544e9fbf7b4d186e"
+    },
+    {
+      "path": "docs/catalog.yaml",
+      "sha256": "505c80680492a131251d0a703bd73f71f7384141fbb1164e75e543ca3dff3871"
+    },
+    {
+      "path": "docs/deployment/rw4_local_security.md",
+      "sha256": "47e37dd59191e5d2bf03925198b66fed54b3af95fa2ca6d6a726d21b7129e06a"
+    },
+    {
+      "path": "docs/deployment/rw4_remote_readiness.md",
+      "sha256": "8262bed70d352b1511cdbcdfc238b2743e8324b67137c8030fea49bcb24f155a"
+    },
+    {
+      "path": "docs/evidence/rw4_remote_images.json",
+      "sha256": "364d963d38bb4cd879be3b8ee9ce31a9ab2bf5f83e0823105d48a6662313579b"
+    },
+    {
+      "path": "scripts/rw3_private_check.py",
+      "sha256": "451905e3f457e6934c8c6aa68c54e9fea29ae5ab4274ca12fad56f81751f3b11"
+    },
+    {
+      "path": "scripts/rw4_image_check.py",
+      "sha256": "5a8b54a1437b5e7b11e87385b993ba2fa0b7f1bf30723a966403021f3681e819"
+    },
+    {
+      "path": "scripts/rw4_local_check.py",
+      "sha256": "89c99543363ccfa3b82a3772c77d4b4b80c2262dd2e54591bbb8cb2aa772e299"
+    },
+    {
+      "path": "scripts/test_rw3_private_protocol.py",
+      "sha256": "82d61f3dde7c1d1fa4d6d4837559c4202da79ec2e6c1153cbe7b24c3418b2f44"
+    }
+  ]
+}

@@ -1,5 +1,7 @@
 # Railway 实现方案与验收矩阵
 
+> 当前后续目标已改为 [Railway 密文中转＋Mac 本地处理](/docs/decisions/0005-railway-ciphertext-relay-mac.md)，见[新架构](/docs/relay_mac_architecture.md)、[中转协议](/contracts/post_p6_ciphertext_relay.md)与 [RM 工作包](/mvp_task_package/post_p6/relay_mac/README.md)。以下保留原全云方案的技术依据和验收定义；与新拓扑、密钥位置及实施顺序冲突处不再作为后续执行指令。旧安全边界按新决定中明确保留的部分继续生效。
+
 本方案把[技术设计](railway_technical_design.md)拆成可执行的代码修改、实施步骤和验收项。恢复实施后依次推进 **RW0 平台与合同 → RW1 本地打包与验证 → RW2 Railway 合成验收**；RW2 完成后停下汇报，后续包另行确认。
 
 首轮目标保持 health-server 单体双入口＋独立 worker，共两个服务和一个 Volume，只用合成数据、模型调用为 0。业务 API、DB schema、聚合算法和报告合同继续使用原基线，不同时实现通用接入、生产加密、真实设备同步或 Beta 发布。
@@ -234,5 +236,7 @@ evidence_method / observation_limit
 | 通用 API 与第二接入端 | RW3 | 后续独立确认，不阻塞首轮托管验证 |
 | 真实数据 driver、密钥、删除与平台保留 | RW4 | 已确认[存储安全方案](railway_storage_security_proposal.md)，按 RW4-A 至 RW4-E 实施与合成验收；真实数据进入仍属 RW6 |
 | 模型用途、Provider 与出口控制 | RW5 | 后续独立确认，首轮模型调用为 0 |
+
+RW4 本轮的 [Trial 源码例外](decisions/0004-rw4-trial-source-build-exception.md)落实为：默认 runtime 构建、严格文件白名单、合成哨兵逐层扫描和受控新卷初始化；对应 make rw4-build-isolation-check、make rw4-init-check、make rw4-storage-tests 与 make rw4-local-check。远端固定审核 SHA、自动部署关闭、资源配置/预算/回收和验收分组见[执行准备](deployment/rw4_remote_readiness.md)。当前只做本地验证，正式无密钥构建目标不能由本例外替代。
 
 工作包的执行结果及尚需确认的外部部署条件统一见 [STATUS](STATUS.md)。

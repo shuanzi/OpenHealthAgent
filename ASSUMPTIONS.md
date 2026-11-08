@@ -83,4 +83,14 @@
 
 ## RW4 本地合成安全实现
 
+本轮新增：Trial 私有源码构建已由用户明确确认为仅限合成验收的例外，不视为默认生产方案。初始化按 root 所有的空新卷或受控空 db/inbox 设计；平台实际布局若有 lost+found、嵌套挂载或未知文件则拒绝并核实，不自动删除或放宽。四服务资源配额、余额和固定 SHA 状态在远端执行前回读。详见[范围决定](docs/decisions/0004-rw4-trial-source-build-exception.md)和[执行准备](docs/deployment/rw4_remote_readiness.md)。
+
 用户于 2026-11-07 确认 sealed variable、健康正文仅持久化于加密仓库、无在线换钥/备份恢复的首版取舍。当前仅实现独立 `railway-secure-synthetic` / test profile，本地以随机环境变量模拟 key 注入；未配置 Railway。运行锁由 server 持有，删除命令必须在服务停止后取得同一锁文件；文件删除回执不代表平台物理擦除。iOS 验证使用当前已安装 iOS 26.4 模拟器，本轮不更改历史 P5 固定设备记录，也不替代当前签名 iPhone 验收。[云仓库合同](contracts/post_p6_cloud_storage_security.md)
+
+## Railway 密文中转＋Mac 本地处理：文档基线
+
+- 用户接受几分钟至当天的处理延迟；当天完成仍依赖手机取得上传运行机会、Mac 当天在线且 Keychain 可用，不能据此承诺后台实时同步。
+- 采用[0005](docs/decisions/0005-railway-ciphertext-relay-mac.md)所述端到端密文中转，正文只在手机和 Mac 处理。队列普通 SQLite 的例外仅限合成密文与最小元数据，Mac SQLCipher 规则不放宽。
+- 算法组合、保留期限、限额和重试上限是本轮提出的工程默认值，唯一维护在[协议参数表](contracts/post_p6_ciphertext_relay.md#6-保留期限容量与过期)；需通过后续合成验证，不冒称用户逐项确认。
+- 原 Linux SQLCipher、旧 iOS sent 状态和 Railway worker 无法直接证明新方案已支持。互操作、Darwin driver、Keychain、两级确认和真实设备保护分别待验收。
+- 本轮只有文档授权；原四服务两卷远端计划暂停。未来新项目的一服务一卷配置、费用和清理范围在 RM5 前重新核实。

@@ -57,9 +57,22 @@ railway-synthetic-check:
 rw3-private-check:
 	python3 scripts/rw3_private_check.py
 
-.PHONY: rw4-local-check rw4-storage-tests
+.PHONY: rw4-local-check rw4-storage-tests rw4-remote-images rw4-init-check rw4-build-isolation-check
 rw4-local-check:
 	python3 scripts/rw4_local_check.py
+
+# Build locally only. Publication and Railway deployment are separate operations.
+rw4-remote-images:
+	docker build --platform linux/amd64 -f deployment/railway/rw4-secure/Dockerfile -t openhealthagent-rw4-server:local .
+	docker build --platform linux/amd64 -f deployment/railway/health-worker/Dockerfile -t openhealthagent-rw4-worker:local .
+	docker build --platform linux/amd64 -f deployment/railway/rw3-private/Dockerfile -t openhealthagent-rw4-integration:local .
+	python3 scripts/rw4_image_check.py
+
+rw4-init-check:
+	python3 scripts/rw4_init_check.py
+
+rw4-build-isolation-check:
+	python3 scripts/rw4_build_isolation_check.py
 
 rw4-storage-tests:
 	docker build --platform linux/amd64 --target validation -f deployment/railway/rw4-secure/Dockerfile -t openhealthagent-rw4-validation:local .
