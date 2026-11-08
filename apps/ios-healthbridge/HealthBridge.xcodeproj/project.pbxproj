@@ -47,6 +47,9 @@
 		A10000000000000000000079 /* SyncStatusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007A /* SyncStatusView.swift */; };
 		A1000000000000000000007B /* AppModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007C /* AppModelTests.swift */; };
 		A1000000000000000000007D /* HealthSelectionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007E /* HealthSelectionStore.swift */; };
+		B10000000000000000000001 /* BridgeStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000002 /* BridgeStyle.swift */; };
+		B10000000000000000000003 /* HealthDataView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000004 /* HealthDataView.swift */; };
+		B10000000000000000000005 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000006 /* SettingsView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -112,6 +115,9 @@
 		A1000000000000000000007A /* SyncStatusView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncStatusView.swift; sourceTree = "<group>"; };
 		A1000000000000000000007C /* AppModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModelTests.swift; sourceTree = "<group>"; };
 		A1000000000000000000007E /* HealthSelectionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthSelectionStore.swift; sourceTree = "<group>"; };
+		B10000000000000000000002 /* BridgeStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeStyle.swift; sourceTree = "<group>"; };
+		B10000000000000000000004 /* HealthDataView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthDataView.swift; sourceTree = "<group>"; };
+		B10000000000000000000006 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -182,6 +188,9 @@
 				A10000000000000000000076 /* OnboardingView.swift */,
 				A10000000000000000000078 /* PairingView.swift */,
 				A1000000000000000000007A /* SyncStatusView.swift */,
+				B10000000000000000000006 /* SettingsView.swift */,
+				B10000000000000000000004 /* HealthDataView.swift */,
+				B10000000000000000000002 /* BridgeStyle.swift */,
 			);
 			path = UI;
 			sourceTree = "<group>";
@@ -436,6 +445,9 @@
 				A10000000000000000000075 /* OnboardingView.swift in Sources */,
 				A10000000000000000000077 /* PairingView.swift in Sources */,
 				A10000000000000000000079 /* SyncStatusView.swift in Sources */,
+				B10000000000000000000005 /* SettingsView.swift in Sources */,
+				B10000000000000000000003 /* HealthDataView.swift in Sources */,
+				B10000000000000000000001 /* BridgeStyle.swift in Sources */,
 				A1000000000000000000007D /* HealthSelectionStore.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

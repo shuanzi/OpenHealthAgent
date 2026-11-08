@@ -33,12 +33,14 @@ final class SyncCoordinatorTests: XCTestCase {
 
     func testPausedSyncBlocksReadsAndUploads() async {
         let calls = SyncCallRecorder()
-        let coordinator = makeCoordinator(calls: calls)
+        let coordinator = makeCoordinator(calls: calls, localPending: 4)
         coordinator.setPaused(true)
 
         let state = await coordinator.sync(trigger: .networkRestored)
 
         XCTAssertTrue(state.isPaused)
+        XCTAssertEqual(state.localPendingCount, 4)
+        XCTAssertFalse(state.serverStatusIsCurrent)
         let snapshot = await calls.snapshot()
         XCTAssertEqual(snapshot, .init())
     }

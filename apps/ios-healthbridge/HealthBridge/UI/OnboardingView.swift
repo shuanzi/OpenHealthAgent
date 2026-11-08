@@ -2,80 +2,154 @@ import SwiftUI
 
 struct OnboardingView: View {
     @ObservedObject var model: AppModel
+    @State private var step: Step
+    @State private var managementPresented = false
+    private enum Step { case welcome, selection, pairing }
+
+    init(model: AppModel) {
+        self.model = model
+        _step = State(initialValue: model.hasRequestedAllSelectedGroups ? .pairing
+                       : (model.syncState.isPaired ? .selection : .welcome))
+    }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    Text("HealthBridge")
-                        .font(.largeTitle.bold())
-                        .accessibilityIdentifier("onboarding-title")
-
-                    onboardingStep(
-                        title: "1. 本地优先",
-                        text: "健康数据仅在这台 iPhone 与你配置的本地 Server 之间同步。用于 wellness / 自我管理，不提供诊断。",
-                        identifier: "onboarding-value-step"
-                    )
-
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("2. 选择核心读取权限")
-                            .font(.headline)
-                            .accessibilityIdentifier("onboarding-authorization-step")
-                        Text("HealthBridge 只读取所选数据，不会写入 HealthKit。")
-                        if model.syncState.isPaired {
-                            Text("本地 Server 已配对，请先请求所选核心读取权限。")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .accessibilityIdentifier("paired-awaiting-authorization")
-                        }
-                        ForEach(HealthDataGroup.allCases, id: \.self) { group in
-                            Toggle(
-                                isOn: Binding(
-                                    get: { model.selectedGroups.contains(group) },
-                                    set: { isSelected in
-                                        model.setGroup(group, selected: isSelected)
-                                    }
-                                )
-                            ) {
-                                Label(group.displayName, systemImage: group.systemImage)
-                            }
-                        }
-                        Button("请求所选核心读取权限") {
-                            Task { await model.requestAuthorization() }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(model.selectedGroups.isEmpty)
-                        .accessibilityIdentifier("request-health-authorization")
-                    }
-
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("3. 配对与同步状态")
-                            .font(.headline)
-                            .accessibilityIdentifier("onboarding-pairing-step")
-                        Text("保存本地 Server 配对后进入同步状态，查看本地队列与 Server 处理进度。")
-                        PairingView(model: model)
+            Group {
+                switch step {
+                case .welcome: welcome
+                case .selection:
+                    HealthSelectionView(model: model, onNext: { step = .pairing })
+                case .pairing: PairingView(model: model, isOnboarding: true)
+                }
+            }
+            .toolbar {
+                if step != .welcome {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { step = step == .pairing ? .selection : .welcome } label: {
+                            Label("返回", systemImage: "chevron.left")
+                        }.disabled(model.isBusy)
                     }
                 }
-                .padding()
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { managementPresented = true } label: { Image(systemName: "ellipsis.circle") }
+                        .frame(minWidth: 44, minHeight: 44)
+                        .accessibilityLabel("本机数据管理")
+                        .accessibilityIdentifier("onboarding-data-management")
+                }
             }
+            .sheet(isPresented: $managementPresented) {
+                NavigationStack {
+                    ScrollView { BridgePrivacyControls(model: model).padding(20) }
+                        .navigationTitle("本机数据")
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { managementPresented = false } } }
+                }
+            }
+        }
+        .onChange(of: model.syncState.isPaired) { _, paired in
+            if !paired { step = model.hasRequestedAllSelectedGroups ? .pairing : .welcome }
         }
     }
 
-    private func onboardingStep(
-        title: String,
-        text: String,
-        identifier: String
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.headline)
-            Text(text)
+    private var welcome: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 28) {
+                BridgeHeader(title: "HealthBridge", help: BridgeHelp.about, identifier: "onboarding-title")
+                VStack(spacing: 20) {
+                    HStack(spacing: 28) {
+                        Image(systemName: "iphone").font(.largeTitle)
+                        Image(systemName: "arrow.right")
+                        Image(systemName: "laptopcomputer").font(.largeTitle)
+                    }.accessibilityHidden(true)
+                    Text("iPhone → 本地服务").font(.subheadline)
+                }
+                .frame(maxWidth: .infinity).padding(28)
+                .background(BridgeStyle.surface, in: RoundedRectangle(cornerRadius: 24))
+                Label("只读 Apple 健康", systemImage: "heart").font(.headline)
+                Label("连接本地服务", systemImage: "checkmark.shield").font(.headline)
+                Label("随时暂停", systemImage: "hand.raised").font(.headline)
+                if model.requiresRemovalRetry, let message = model.removalMessage {
+                    BridgeError(message: message, identifier: "onboarding-removal-error")
+                }
+            }.padding(20)
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(identifier)
+        .safeAreaInset(edge: .bottom) {
+            Button { step = .selection } label: { Label("开始设置", systemImage: "arrow.right") }
+                .buttonStyle(BridgeButtonStyle())
+                .disabled(model.isBusy || model.requiresRemovalRetry)
+                .accessibilityIdentifier("start-setup")
+                .padding(20).background(BridgeStyle.background)
+        }
+    }
+}
+
+struct HealthSelectionView: View {
+    @ObservedObject var model: AppModel
+    var onNext: (() -> Void)?
+    @State private var groups: Set<HealthDataGroup>
+    @Environment(\.dismiss) private var dismiss
+
+    init(model: AppModel, onNext: (() -> Void)? = nil) {
+        self.model = model
+        self.onNext = onNext
+        _groups = State(initialValue: model.selectedGroups)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                BridgeHeader(title: "选择读取范围", help: BridgeHelp.selection, identifier: "selection-title")
+                ForEach(HealthDataGroup.displayOrder, id: \.self) { group in
+                    Toggle(isOn: Binding(
+                        get: { groups.contains(group) },
+                        set: { if $0 { groups.insert(group) } else { groups.remove(group) } }
+                    )) {
+                        HStack(spacing: 14) {
+                            BridgeIcon(name: group.systemImage)
+                            Text(group.displayName).font(.headline)
+                        }
+                    }
+                    .tint(.black)
+                    .disabled(model.isBusy || model.requiresRemovalRetry || (groups.count == 1 && groups.contains(group)))
+                    .accessibilityIdentifier("select-\(group.rawValue)")
+                    if group != HealthDataGroup.displayOrder.last { Divider().overlay(BridgeStyle.line) }
+                }
+                if model.syncState.isPaired && !model.hasRequestedAllSelectedGroups {
+                    Text("已配对，尚需确认读取权限").font(.subheadline)
+                        .accessibilityIdentifier("paired-awaiting-authorization")
+                }
+                if model.syncState.errorCategory == .healthData || model.syncState.errorCategory == .unknown {
+                    BridgeError(message: model.syncState.errorText ?? "读取请求未完成", identifier: "authorization-error")
+                }
+            }.padding(20)
+        }
+        .safeAreaInset(edge: .bottom) {
+            Button {
+                Task {
+                    guard model.updateSelection(groups) else { return }
+                    await model.requestAuthorization()
+                    guard model.hasRequestedAllSelectedGroups, model.syncState.errorCategory != .healthData else { return }
+                    if let onNext { onNext() } else { dismiss() }
+                }
+            } label: {
+                if model.authorizationOperationActive { ProgressView("正在请求…").tint(.white) }
+                else { Label(onNext == nil ? "保存读取范围" : "前往系统授权", systemImage: "arrow.up.right") }
+            }
+            .buttonStyle(BridgeButtonStyle())
+            .disabled(groups.isEmpty || model.isBusy || model.requiresRemovalRetry)
+            .accessibilityIdentifier("request-health-authorization")
+            .padding(20).background(BridgeStyle.background)
+        }
+        .toolbar {
+            if onNext == nil {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(model.isBusy) }
+            }
+        }
+        .interactiveDismissDisabled(model.isBusy)
     }
 }
 
 extension HealthDataGroup {
+    static let displayOrder: [HealthDataGroup] = [.activity, .sleep, .heart, .body]
     var displayName: String {
         switch self {
         case .activity: "活动与运动"
@@ -84,11 +158,18 @@ extension HealthDataGroup {
         case .body: "身体指标"
         }
     }
-
+    var shortName: String {
+        switch self {
+        case .activity: "活动"
+        case .sleep: "睡眠"
+        case .heart: "心率"
+        case .body: "身体"
+        }
+    }
     var systemImage: String {
         switch self {
         case .activity: "figure.walk"
-        case .sleep: "bed.double"
+        case .sleep: "moon"
         case .heart: "heart"
         case .body: "scalemass"
         }

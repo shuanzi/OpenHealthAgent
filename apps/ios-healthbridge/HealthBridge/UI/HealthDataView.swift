@@ -1,0 +1,54 @@
+import SwiftUI
+
+struct HealthDataView: View {
+    @ObservedObject var model: AppModel
+    @State private var selectionPresented = false
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 28) {
+                BridgeHeader(title: "健康数据", help: BridgeHelp.reading, identifier: "health-data-title")
+                VStack(spacing: 0) {
+                    ForEach(HealthDataGroup.displayOrder, id: \.self) { group in
+                        HStack(spacing: 14) {
+                            BridgeIcon(name: group.systemImage)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(group.displayName).font(.headline)
+                                Text(model.selectedGroups.contains(group)
+                                     ? (model.syncState.authorizationStates[group] ?? .notRequested).displayName : "未选择")
+                                    .font(.subheadline).foregroundStyle(BridgeStyle.secondary)
+                                    .accessibilityIdentifier("data-state-\(group.rawValue)")
+                            }
+                            Spacer(minLength: 0)
+                        }.padding(.vertical, 18)
+                        if group != HealthDataGroup.displayOrder.last { Divider().overlay(BridgeStyle.line) }
+                    }
+                }
+                if model.syncState.errorCategory == .healthData {
+                    BridgeError(message: SyncErrorCategory.healthData.userMessage, identifier: "health-read-error")
+                }
+            }.padding(20)
+        }
+        .safeAreaInset(edge: .bottom) {
+            Button("调整读取范围") { selectionPresented = true }
+                .buttonStyle(BridgeButtonStyle(secondary: true))
+                .disabled(model.isBusy || model.requiresRemovalRetry)
+                .accessibilityIdentifier("adjust-health-selection")
+                .padding(20).background(BridgeStyle.background)
+        }
+        .sheet(isPresented: $selectionPresented) {
+            NavigationStack { HealthSelectionView(model: model) }
+        }
+    }
+}
+
+extension AuthorizationGroupState {
+    var displayName: String {
+        switch self {
+        case .notRequested: "未请求读取"
+        case .requested: "已请求读取"
+        case .dataAvailable: "有可见数据"
+        case .noVisibleDataOrCheckSettings: "暂无可见数据"
+        case .error: "读取失败"
+        }
+    }
+}
