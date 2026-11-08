@@ -1,0 +1,93 @@
+{
+  "baseline": "8d3093dc61092d243e5bd20de582d00acd5f5fd8",
+  "files": [
+    {
+      "path": "ARCHITECTURE.md",
+      "sha256": "503387cd070c02b54ca339ed02425eeb3d8b7e88e47cbb5b71374e1247bcfaf5"
+    },
+    {
+      "path": "ASSUMPTIONS.md",
+      "sha256": "c50552d39422f58564310845f6030ffac8ba9c129cc3f3434800559abda31f18"
+    },
+    {
+      "path": "contracts/post_p6_ciphertext_relay.md",
+      "sha256": "d0b38f51f1c1c093fdeec6546b50141fb6d8181dd7981c2292454c69c0f6e930"
+    },
+    {
+      "path": "docs/STATUS.md",
+      "sha256": "e98be0ccec9f868bc6f51fb3de8c2a9ede79020ab319c0b19892962fb3dd03ed"
+    },
+    {
+      "path": "docs/catalog.yaml",
+      "sha256": "2e4e307adfb00feca4790e1d6874ad24b38e61fb6bad7b073a5b61cabcad01d0"
+    },
+    {
+      "path": "docs/deployment/relay_mac_local.md",
+      "sha256": "31564480d6e3efe86f6cd88077c36a921811db357687bd47430ed4855cad90d8"
+    },
+    {
+      "path": "docs/evidence/rm1_keychain_attempt1_manifest.json",
+      "sha256": "fa003566736b2d2c6b45efad3eb5bd38ddbdda6603e030d0dc1b97695d97cf6e"
+    },
+    {
+      "path": "docs/evidence/rm1_keychain_lifecycle_observed_results.json",
+      "sha256": "6ab9221a2f038747ff3a016cb4da6cd2ed9c190a9d12b5321c49c9f541171498"
+    },
+    {
+      "path": "docs/evidence/rm1_keychain_lifecycle_results.json",
+      "sha256": "bbd5fcb26e4e618370b7e87b7bc22b2ca022c458fcb2b472163e1e622a53f741"
+    },
+    {
+      "path": "docs/evidence/rm1_keychain_screen_experiment_manifest.json",
+      "sha256": "621c8ca64ceff35e5b6d167c69fb60c834a0ba5364fbc49a2d0d880826f26af6"
+    },
+    {
+      "path": "docs/evidence/rm1_keychain_signed_results.json",
+      "sha256": "373346e61ec457cdcf2ebb83c64de53c188ec092e2215d4a9e586fd98f0169ea"
+    },
+    {
+      "path": "docs/evidence/rm1_postreview_regression_results.json",
+      "sha256": "f4850c2bdd96ae31513ef1ad9150cf991eac667ee44890b9c40166ee89520473"
+    },
+    {
+      "path": "docs/evidence/rm1_postsign_regression_results.json",
+      "sha256": "ba9c7f9becee7a8ec1454f2c94ddac916d9b0eb69f68645c9321b87fdd0e774c"
+    },
+    {
+      "path": "docs/evidence/rm1_signing_checks.json",
+      "sha256": "43a8b0e951f6a4ab7bc1aaf7d155db39decfd01f660ada293cf0c9e75c32ec38"
+    },
+    {
+      "path": "mvp_task_package/contracts/post_p6_ciphertext_relay.md",
+      "sha256": "d0b38f51f1c1c093fdeec6546b50141fb6d8181dd7981c2292454c69c0f6e930"
+    },
+    {
+      "path": "packages/relay-security/README.md",
+      "sha256": "f4c5f9457cb0a8282e584d3469d82b8820f2ebfdcea94ce3ed42e84b0c9c9577"
+    },
+    {
+      "path": "packages/relay-security/Sources/RelayCryptoProbe/NativeKeychainLifecycle.swift",
+      "sha256": "b117041672b768b491406a6885eea5dc07d173c12b7e204a5da5ea51586d5629"
+    },
+    {
+      "path": "packages/relay-security/Sources/RelayCryptoProbe/main.swift",
+      "sha256": "02944948cd5a3c8239c31e2eb017bd1e047eb9c0afac1bc179bfa3953c25f4f5"
+    },
+    {
+      "path": "packages/relay-security/Tests/RelaySecurityTests/RelayKeychainTests.swift",
+      "sha256": "de0b8c47a01ce1ceebc9a08bf9f7e078ebd5cbc1204a365cb63b9ca3a9e5b3ee"
+    },
+    {
+      "path": "scripts/relay_tests/test_rm1_runner.py",
+      "sha256": "0ebfef65304e5bf8e2b2b0504a53d726dc28b04e03c9d423a6a0dbe20f742283"
+    },
+    {
+      "path": "scripts/rm1_keychain_lifecycle.py",
+      "sha256": "e0a1dbc5436441d85ad2df82e0310860872c70c78baaba5f8d6c7b5cb70b1721"
+    },
+    {
+      "path": "scripts/rm1_local_check.py",
+      "sha256": "69d11d39b2d416c1f50920aeb7b19f263970047f04a10e761afcd1917638cd74"
+    }
+  ]
+}

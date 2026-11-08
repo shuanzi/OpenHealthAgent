@@ -28,7 +28,11 @@ make rm1-local-check
 python3 scripts/rm1_local_check.py --report /tmp/rm1-new-results.json
 ```
 
-脚本在独立临时目录构建 Swift、执行双向互操作和原生 SQLCipher 测试、检查 iOS 17 目标兼容，然后执行原生 Keychain 存取/删除。当前脚本尚不执行物理锁定/解锁恢复，因此原生正向存取通过时也记录 R03=PARTIAL_NATIVE_LOCK_UNTESTED / 退出 2；缺 entitlement（-34018）则为 BLOCKED_SIGNING / 退出 2，均不当作 skip。只有补齐原生锁定/恢复证据后才能判定完整 RM1；其他 Keychain 错误退出 1 / FAIL。任何密码/SQLCipher 测试失败均阻止后续步骤。pytest 子进程清除继承的 PYTEST 配置、禁用插件自动加载及仓库 conftest，并核对 JUnit 中所有专项模块确实执行且没有 skip；不会将仅 collect 记为通过。
+脚本在独立临时目录构建 Swift、执行双向互操作和原生 SQLCipher 测试、检查 iOS 17 目标兼容，然后执行实际签名 Keychain 的存取、重复写入拒绝、错误 key_id/用途/仓库隔离、存储属性及删除后缺失检查。只有这些检查和全部专项测试通过才返回 0 / PASS；缺 entitlement（-34018）为 BLOCKED_SIGNING / 退出 2；其他 Keychain 错误退出 1 / FAIL。pytest 子进程清除继承的 PYTEST 配置、禁用插件自动加载及仓库 conftest，并核对 JUnit 中所有专项模块确实执行且没有 skip；不会将仅 collect 记为通过。
+
+R03 的锁定/访问拒绝路径通过明确标记的 OSStatus 注入检查错误传播、不返回先前读取的 key、无文件或明文回退，以及后续可用时重新读取。它不冒充真实 keybag 锁定实验。签名原生检查与这些负向测试共同覆盖本包基础适配器；运行服务的停止领取、仓库关闭和重试仍由 RM3 验收。
+
+此前将“图形锁屏必须立即导致 SecItem 拒绝”额外列为 RM1 门槛，属于对原合同的过度解释。本轮已撤销该额外门槛，保留不同步、WhenUnlockedThisDeviceOnly、禁止交互解锁和无降级要求。Apple 明确区分图形会话锁定与受保护数据的可用性；因此屏幕标记不能单独证明 Keychain 已锁定。[Apple 技术说明](https://developer.apple.com/forums/thread/850327)
 
 ## 新 profile 的密钥边界
 
@@ -38,9 +42,9 @@ Swift adapter 的 service 绑定仓库 UUID，account 绑定独立用途与 key_
 
 ## 已发现的平台约束
 
-2026-11-08，当前环境有效 codesigning identity 数量为 0，原生 Data Protection Keychain 存取返回 errSecMissingEntitlement（-34018）。这是签名条件，不是换成明文存储的理由。Swift/Python 互操作和 Darwin SQLCipher 可继续验证；Keychain 正向存取、实际锁定/解锁行为及后续接线保留待验收。2026-11-08 用户已选择保留原保护，补齐签名后再完成 Keychain 验收；文件钥匙串例外不采用。
+2026-11-08 首轮验收时，有效 codesigning identity 数量为 0，原生 Data Protection Keychain 返回 errSecMissingEntitlement（-34018）。用户选择保留原保护并授权创建本机开发证书后，已通过匹配的签名宿主进行原生存取/删除；旧 -34018 记录保留为历史结果。基础适配器的完整原生/负向检查以 [STATUS](../STATUS.md) 链接的新证据为准，不能仅凭证书或一个 roundtrip 判定。文件钥匙串例外不采用。
 
-保留当前保护，需要先具备有效 Mac 开发签名身份与允许目标 Keychain access group 的 entitlement/必要 provisioning，再对签名宿主进行原生验证。仅增加自签/adhoc entitlement 不等于系统授予权限。安装 identity 本身也不会让默认 SwiftPM 产物自动取得权限。文件钥匙串不证明 WhenUnlockedThisDeviceOnly 或相同的迁移保护，不能用于关闭本轮 R03 缺项。[Apple TN3137](https://developer.apple.com/documentation/Technotes/tn3137-on-mac-keychains)
+保留当前保护，需要先具备有效 Mac 开发签名身份与允许目标 Keychain access group 的 entitlement/必要 provisioning，再对签名宿主进行原生验证。仅增加自签/adhoc entitlement 不等于系统授予权限。安装 identity 本身也不会让默认 SwiftPM 产物自动取得权限。文件钥匙串不证明 WhenUnlockedThisDeviceOnly 或相同的迁移保护，不能替代 R03 的原生适配器检查。[Apple TN3137](https://developer.apple.com/documentation/Technotes/tn3137-on-mac-keychains)
 
 ### 补齐签名条件
 
@@ -48,7 +52,7 @@ Swift adapter 的 service 绑定仓库 UUID，account 绑定独立用途与 key_
 2. 在该团队的 Manage Certificates 中准备 `Apple Development` 身份。必须在本机钥匙串中同时有有效证书及对应私钥，只有下载的 `.cer` 或 profile 不够。已有身份可复用；不为本轮删除或撤销其他证书。Xcode 自动签名也可按需创建开发身份。[Apple 证书管理](https://help.apple.com/xcode/mac/current/en.lproj/dev154b28f09.html)
 3. 为独立的 RM1 macOS 测试应用准备匹配的 app identifier、开发 profile 与 Keychain access group entitlement，登记本机并用该团队进行签名。可用独立临时 macOS App 的 Signing & Capabilities / 自动签名生成这些资料；不要改动另一 worktree 的 iOS 工程。以实际授权后的产物为准，不能只手写 entitlement 来推定系统授权。[Apple 签名流程](https://help.apple.com/xcode/mac/current/en.lproj/dev60b6fbbc7.html)
 4. 用户完成账户登录/团队选择后，代理核对本机签名身份及该测试应用的 profile/entitlements，再执行下方命令。检查 profile 包含当前应用、签名证书、当前 Mac 和未到期的授权；具体 entitlement 以 profile 为准。仅有 Personal Team 或账号权限不足时，先记录 Xcode 的实际限制，不自动购买或升级会员。
-5. 先取得原生存取/删除证据，再在用户可配合的锁定/解锁窗口验证拒绝与恢复。两项证据均具备后才复核 R03、将 PR 退出草稿并进入审查/合并流程；不能仅凭 `codesign --verify` 或解锁态 roundtrip 宣告 RM1 完成。
+5. 运行完整 RM1 gate，取得实际签名原生检查及明确标注的错误注入证据，再复核 R03、进入 PR 审查/合并；不能仅凭 `codesign --verify` 或一个 roundtrip 宣告 RM1 完成。下方图形锁屏实验为可选平台诊断，不再作为门槛。
 
 签名私钥留在本机钥匙串，不需要导出或发送 `.p12`、私钥或账户密码。代理只需在本机读取证书指纹及 profile/entitlements 路径；这些资料不提交 Git。
 
@@ -66,7 +70,23 @@ python3 scripts/rm1_local_check.py \
 
 `RM1_SIGNING_SHA1` 仅为证书指纹。entitlements 必须含具体 `com.apple.application-identifier`、`com.apple.developer.team-identifier` 和 `keychain-access-groups`，并受该 profile 授权。文件内容与团队/设备标识不提交仓库。脚本将**本次刚构建的探针**复制进临时 `.app`、嵌入 profile、用指定身份签名并验证，再运行原生存取；不运行一个来源不明的外部 probe，也不自行注册证书/新增系统 profile。结束后删除临时 bundle。
 
-这条签名路径已补齐控制流与打包测试，但本机缺 identity，尚未进行真实签名成功验收。codesign 验证成功也不等于 Keychain 已授权，仍以实际 SecItem 调用和 gate 回执为准。锁定/解锁行为还需在受控登录用户环境核实。
+这条签名路径已实际完成开发签名及原生 SecItem 存取/删除。codesign 验证成功本身仍不等于 Keychain 已授权，必须保留实际调用证据。Personal Team 开发 profile 有期限，复跑前重新核对有效期、证书、当前 Mac 与权限；不要把开发签名当成生产分发验收。
+
+### 可选的图形锁屏实验（不作为 RM1 门槛）
+
+```bash
+python3 scripts/rm1_keychain_lifecycle.py \
+  --signing-identity "$RM1_SIGNING_SHA1" \
+  --entitlements /absolute/path/to/authorized.entitlements \
+  --provisioning-profile /absolute/path/to/authorized.provisionprofile \
+  --report /tmp/rm1-lifecycle-new-results.json
+```
+
+该入口重新构建当前源码、签名本次探针，仅创建一个随机的合成 Keychain 条目。等输出 `ready_for_manual_lock` 后，操作者在运行探针的 Mac 上通过苹果菜单锁屏，保持至少 15 秒，再手动解锁。期间不使用可能自动解锁的电脑控制工具；探针不操纵锁屏，也不解锁 Keychain。
+
+探针先检查存取、重复写入不覆盖、错误 key_id/用途/仓库拒绝以及实际存储属性。随后同时观测 IORegistry `IOConsoleLocked` 和 WindowServer 会话锁定标记，只有两者在读取前后均为锁定、至少三次返回 -25308、解锁后同一 key 恢复可读，并且最终删除后返回 -25300，才记 `screen_lock_experiment=PASS`，只说明本次观测。这些系统标记只用于本轮人工验收，不是生产访问控制，也不替代实际 SecItem 结果。保留状态变化与最大采样间隔，以识别进程暂停或没有覆盖锁屏窗口的情形。
+
+监听上限为 600 秒。未观察到完整周期且清理成功记 NOT_OBSERVED / 退出 2；屏幕标记为锁定时读到 key、错误返回或清理失败退出 1；前者表示“屏幕锁定必然等于 Keychain 不可用”的实验假设不成立，不能直接诊断为 Keychain 实现缺陷。不能将用户回复、超时或缺少观察事件当成 PASS。探针只清理自己创建的随机条目；探针创建条目前先输出随机 warehouse_id/key_id，runner 每个事件均更新本轮报告；中断或清理失败时据此定点清理，不含 key 内容。历史结果路径不能覆盖。
 
 ## 测试向量与回执
 

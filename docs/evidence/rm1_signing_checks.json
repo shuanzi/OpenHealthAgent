@@ -1,0 +1,22 @@
+{
+  "scope": "RM1 synthetic development signing",
+  "checked_at": "2026-11-08T13:26:03.666865+00:00",
+  "checks": {
+    "codesign_strict": true,
+    "profile_certificate_matches": true,
+    "team_matches": true,
+    "application_identifier_matches": true,
+    "keychain_group_app_only": true,
+    "keychain_groups_authorized": true,
+    "current_mac_provisioned": true,
+    "macos_profile": true,
+    "profile_unexpired": true
+  },
+  "profile_expires_at": "2026-11-15T13:12:50Z",
+  "development_only": true,
+  "get_task_allow": true,
+  "certificate_private_key_exported": false,
+  "model_calls": 0,
+  "railway_actions": 0,
+  "profile_group_authorization": "exact or terminal component wildcard; signed app group is concrete"
+}

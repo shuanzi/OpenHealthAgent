@@ -1,0 +1,38 @@
+{
+  "baseline": "8d3093dc61092d243e5bd20de582d00acd5f5fd8",
+  "scope": "screen-lock experiment; not a Keychain keybag lock guarantee",
+  "files": [
+    {
+      "path": "packages/relay-security/Package.swift",
+      "sha256": "388534aa75448c0a7496c5d5e9e0d8b04d666895c7887eed553f9ccdfd65f91f"
+    },
+    {
+      "path": "packages/relay-security/Sources/RelayCryptoProbe/NativeKeychainLifecycle.swift",
+      "sha256": "6b67671cf32b6f2532c2d1b2c4e01969ed58748c54b0b6330b61e620aece5f5f"
+    },
+    {
+      "path": "packages/relay-security/Sources/RelayCryptoProbe/main.swift",
+      "sha256": "3de7ac69d1720410ee4fc6b3755e5d561e79a80cecb981c873ff26386fb147a8"
+    },
+    {
+      "path": "packages/relay-security/Sources/RelaySecurity/CanonicalJSON.swift",
+      "sha256": "9a54c444eb9a4952af6c13274455fb2bec52e4784856727bc10caa86f88ac2ec"
+    },
+    {
+      "path": "packages/relay-security/Sources/RelaySecurity/RelayEnvelope.swift",
+      "sha256": "11f47d136711393f5a97ad90a972f2f06634213fcfb58c7ed5c9ac756fce2646"
+    },
+    {
+      "path": "packages/relay-security/Sources/RelaySecurity/RelayKeychain.swift",
+      "sha256": "29b29f5bbfa7787d56e03f695d28cd87f37c4046705b749d0143cd188c039255"
+    },
+    {
+      "path": "packages/relay-security/Sources/RelaySecurity/SigningPublicKeyPolicy.swift",
+      "sha256": "0e681e3c434e81ae4dd905cae1c4b5ab08c23f903725ea029c66c4a44c78e83a"
+    },
+    {
+      "path": "scripts/rm1_keychain_lifecycle.py",
+      "sha256": "a472d5ced46772ad69fe38ea107464e94665ff6bb3d3b0f1b0751e2071dff95a"
+    }
+  ]
+}
