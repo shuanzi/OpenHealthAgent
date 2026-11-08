@@ -9,6 +9,38 @@ entrypoints:
 - docs/STATUS.md
 - docs/maintenance.md
 documents:
+- path: docs/decisions/0005-railway-ciphertext-relay-mac.md
+  kind: decision
+  scope: relay-mac-synthetic
+  source: docs/decisions/0001-railway-post-p6-scope.md
+- path: docs/relay_mac_architecture.md
+  kind: design
+  scope: relay-mac-synthetic
+  source: docs/decisions/0005-railway-ciphertext-relay-mac.md
+- path: contracts/post_p6_ciphertext_relay.md
+  kind: contract
+  scope: relay-mac-synthetic
+  source: docs/decisions/0005-railway-ciphertext-relay-mac.md
+- path: mvp_task_package/contracts/post_p6_ciphertext_relay.md
+  kind: mirror
+  scope: relay-mac-synthetic
+  source: contracts/post_p6_ciphertext_relay.md
+- path: mvp_task_package/post_p6/relay_mac/README.md
+  kind: plan
+  scope: relay-mac-synthetic
+  source: contracts/post_p6_ciphertext_relay.md
+- path: docs/evidence/relay_mac_design.md
+  kind: evidence
+  scope: relay-mac-synthetic
+  source: mvp_task_package/post_p6/relay_mac/README.md
+- path: docs/decisions/0004-rw4-trial-source-build-exception.md
+  kind: decision
+  scope: rw4-trial-synthetic-exception
+  source: docs/decisions/0003-railway-encrypted-synthetic-storage.md
+- path: docs/evidence/rw4_trial_preparation.md
+  kind: evidence
+  scope: rw4-local-synthetic
+  source: mvp_task_package/post_p6/railway/RW4_cloud_storage_security.md
 - path: docs/decisions/0003-railway-encrypted-synthetic-storage.md
   kind: decision
   scope: rw4-local-synthetic
@@ -25,6 +57,14 @@ documents:
   kind: runbook
   scope: rw4-local-synthetic
   source: contracts/post_p6_cloud_storage_security.md
+- path: docs/deployment/rw4_remote_readiness.md
+  kind: runbook
+  scope: rw4-remote-preparation
+  source: contracts/post_p6_cloud_storage_security.md
+- path: docs/evidence/rw4_remote_preparation.md
+  kind: evidence
+  scope: rw4-local-synthetic
+  source: mvp_task_package/post_p6/railway/RW4_cloud_storage_security.md
 - path: docs/evidence/rw4_local_security.md
   kind: evidence
   scope: rw4-local-synthetic
@@ -270,6 +310,8 @@ mirror_roots:
 - source: fixtures
   target: mvp_task_package/fixtures
 mirrors:
+- source: contracts/post_p6_ciphertext_relay.md
+  target: mvp_task_package/contracts/post_p6_ciphertext_relay.md
 - source: contracts/post_p6_cloud_storage_security.md
   target: mvp_task_package/contracts/post_p6_cloud_storage_security.md
 - source: contracts/schema_rw4_storage.sql

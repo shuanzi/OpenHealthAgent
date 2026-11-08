@@ -1,0 +1,169 @@
+{
+  "baseline": "23fad417135a8b1c59ed54ab2a007336f2434764",
+  "files": [
+    {
+      "path": "AGENTS.md",
+      "sha256": "6866ba7936515deb5464501adf4aebf491a0ecff3204f3d561fe0dfffbba76b5"
+    },
+    {
+      "path": "ARCHITECTURE.md",
+      "sha256": "904b8e367436eda16ff250d9b687b2f35f329a6bd8cb85e3c5c3a39038362c3c"
+    },
+    {
+      "path": "ASSUMPTIONS.md",
+      "sha256": "f0a1e1aa8b0f26c69f5278dda53ad976657bd4777995f846868877371ff232b8"
+    },
+    {
+      "path": "Makefile",
+      "sha256": "e5474f1d14d3473a4ed8cf1805b401b190f624912a309814faf9c73bf866f9e2"
+    },
+    {
+      "path": "contracts/post_p6_cloud_storage_security.md",
+      "sha256": "1f04f27bb4d3850129ba9c1792a554dc7453a63190c7d1b4db218e9d52f94f95"
+    },
+    {
+      "path": "deployment/railway/health-worker/Dockerfile.dockerignore",
+      "sha256": "e4964fd43d54cb038fb5cbe52de9b1c0b2099a2dedd9608ea9f29b36fc87f53b"
+    },
+    {
+      "path": "deployment/railway/rw3-private/Dockerfile",
+      "sha256": "a9ba0a92e0df9cb3dbb13bf050366f33963d81f1daf0d367457e6105fa69fae4"
+    },
+    {
+      "path": "deployment/railway/rw3-private/Dockerfile.dockerignore",
+      "sha256": "957d419081ada000a288eb986d21b9f400bca01008b64d44d1d97eb18b4d9705"
+    },
+    {
+      "path": "deployment/railway/rw3-private/compose.yaml",
+      "sha256": "ef49e366936f5af6fe4b2bca8c0dbe4da55dffa9e0bd2ed26bc7232c0a7c7e23"
+    },
+    {
+      "path": "deployment/railway/rw3-private/faults.yaml",
+      "sha256": "be4a76843d07b8f07e502eaba9bbd5a9541a6e7d77ca4e9cb1711f48abefa8ba"
+    },
+    {
+      "path": "deployment/railway/rw3-private/protocol.py",
+      "sha256": "da3eedb273ea318d99858337f693f6b82305c22d7fa69397eb9e5bd3d1f3d23d"
+    },
+    {
+      "path": "deployment/railway/rw3-private/receiver.py",
+      "sha256": "c18f7491ccd433125480b69dd4a67c56ff39cc8601933fd76b3c83194d32e163"
+    },
+    {
+      "path": "deployment/railway/rw4-secure/Dockerfile",
+      "sha256": "e63890bda5cf4724833af18c32d59971703d5e973c2c4ba853d7f68a3435a14c"
+    },
+    {
+      "path": "deployment/railway/rw4-secure/Dockerfile.dockerignore",
+      "sha256": "b252ce19464d70f4304d56ee468b014a2e038f6d579921c194634348e2c9090d"
+    },
+    {
+      "path": "deployment/railway/rw4-secure/init_volume.py",
+      "sha256": "04fe887ee061ee7d6a19965be86719661de2040dc308bab78a2c565f1746cf1b"
+    },
+    {
+      "path": "deployment/railway/test-only/rw4_init_cases.py",
+      "sha256": "c1a347183c93c82cd0ea1031c066d96c48c270d13c420b3c3c379d36e9e763d5"
+    },
+    {
+      "path": "docs/README.md",
+      "sha256": "8f857c191a6ad919a040df6ac828e2def5f924c8f765d99f84d0f4b295a17b1d"
+    },
+    {
+      "path": "docs/STATUS.md",
+      "sha256": "582eb9eda2c2c2e80173747132bf51661414f2ac2886b760f244d32a52b0b94d"
+    },
+    {
+      "path": "docs/catalog.yaml",
+      "sha256": "5943973777558eea0d64bebb1655210b563696b6725767b0cbe63f3c4ae207c1"
+    },
+    {
+      "path": "docs/decision_links.md",
+      "sha256": "254b59ad80feee2e089d8370be0b6f13db867da8b38a26fcf89e8f06b3f7a5c6"
+    },
+    {
+      "path": "docs/decisions/0003-railway-encrypted-synthetic-storage.md",
+      "sha256": "ea81589b1a24f898892a758043441ec6cbf844514ecfd62354175f86668ad887"
+    },
+    {
+      "path": "docs/decisions/0004-rw4-trial-source-build-exception.md",
+      "sha256": "562d73866343c471cb6d5154fad09bafa93aec5c2cc8d318ff5bcefb9810a4e8"
+    },
+    {
+      "path": "docs/deployment/rw4_local_security.md",
+      "sha256": "a6b848c6457e5608ea2cfae45def7a157a64588a288d103f198947cb70598ae3"
+    },
+    {
+      "path": "docs/deployment/rw4_remote_readiness.md",
+      "sha256": "7d2438ce59edae5b7c4785abe0a77f4e89815eee272be2bcf340e5bcea6d14a3"
+    },
+    {
+      "path": "docs/evidence/rw4_remote_images.json",
+      "sha256": "364d963d38bb4cd879be3b8ee9ce31a9ab2bf5f83e0823105d48a6662313579b"
+    },
+    {
+      "path": "docs/evidence/rw4_remote_preparation.md",
+      "sha256": "4782e2de147152408a26d8edbe933ecc725da8ec1ed71ead2863075580025d91"
+    },
+    {
+      "path": "docs/evidence/rw4_remote_preparation_manifest.json",
+      "sha256": "74853ff58a0d16672de5c9a736b0db4ccc0a6ad2c85eb0c88f791e118759e6d1"
+    },
+    {
+      "path": "docs/evidence/rw4_trial_build_scan.json",
+      "sha256": "227a558411fd12b510e7efbb2e4646659c9d5fe6800d102c625426907b41a4c7"
+    },
+    {
+      "path": "docs/evidence/rw4_trial_images.json",
+      "sha256": "c69a15071b9e9ee006df5428f7d7f8a28e8011e7c3985e310464081700bda0f2"
+    },
+    {
+      "path": "docs/railway_deployment_plan.md",
+      "sha256": "1b19864870b439bc0712a69b37efb7f371842e78355989543ef203ff44d2598c"
+    },
+    {
+      "path": "docs/railway_implementation_plan.md",
+      "sha256": "2d380eb4886994728b907fadf2db0b046d6a1b6165aa4cf256b7616463780e94"
+    },
+    {
+      "path": "docs/railway_storage_security_proposal.md",
+      "sha256": "efc9f3c576efc86f5128e8eb9164a7d9e7e486c0238a8dfc3a3f18d7952df984"
+    },
+    {
+      "path": "docs/railway_technical_design.md",
+      "sha256": "6dcad878c70de9ec050c7e58510ad9adfcc1f9c9889faef091f5a1ff8ea429a5"
+    },
+    {
+      "path": "mvp_task_package/contracts/post_p6_cloud_storage_security.md",
+      "sha256": "1f04f27bb4d3850129ba9c1792a554dc7453a63190c7d1b4db218e9d52f94f95"
+    },
+    {
+      "path": "mvp_task_package/post_p6/railway/RW4_cloud_storage_security.md",
+      "sha256": "135457761da198f477550accf803d15d021af357c9cfb05e44044ea295e78c02"
+    },
+    {
+      "path": "scripts/rw3_private_check.py",
+      "sha256": "451905e3f457e6934c8c6aa68c54e9fea29ae5ab4274ca12fad56f81751f3b11"
+    },
+    {
+      "path": "scripts/rw4_build_isolation_check.py",
+      "sha256": "e33062b305c544a750a8adb7a2f7f629588fe64f456239e8179c95bcbb5dcdaa"
+    },
+    {
+      "path": "scripts/rw4_image_check.py",
+      "sha256": "8e0197e7f7330328ea0bed9a10a85e5c269f1f988311385a7476aaefcceada72"
+    },
+    {
+      "path": "scripts/rw4_init_check.py",
+      "sha256": "06760b9863aece53173faca779e0879b231a6d1169d8195469fbad0711b8916e"
+    },
+    {
+      "path": "scripts/rw4_local_check.py",
+      "sha256": "89c99543363ccfa3b82a3772c77d4b4b80c2262dd2e54591bbb8cb2aa772e299"
+    },
+    {
+      "path": "scripts/test_rw3_private_protocol.py",
+      "sha256": "82d61f3dde7c1d1fa4d6d4837559c4202da79ec2e6c1153cbe7b24c3418b2f44"
+    }
+  ]
+}
