@@ -1,5 +1,7 @@
 # ADR 0002：health-server 单体双入口与独立 worker
 
+> 后续部署目标在明确范围内由 [0005 密文中转＋Mac 本地处理](0005-railway-ciphertext-relay-mac.md)替代；本决定保留原适用范围和历史依据，不以新路线回填旧方案验收。当前停点见 [STATUS](../STATUS.md)。
+
 记录日期：2026-11-04。决策状态：`ACCEPTED`。来源为用户明确要求：“将技术方案和工作包更新为 health-server 单体双入口＋独立 worker 的部署方式，明确公网与私网边界及验收要求。先更新文档，暂不开始 Railway 实施”。执行状态只在 [STATUS](../STATUS.md)维护。
 
 ## 范围与取舍

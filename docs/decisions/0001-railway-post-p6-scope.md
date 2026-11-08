@@ -1,5 +1,7 @@
 # ADR 0001：Railway post-P6 适用范围
 
+> 后续部署目标在明确范围内由 [0005 密文中转＋Mac 本地处理](0005-railway-ciphertext-relay-mac.md)替代；本决定保留原适用范围和历史依据，不以新路线回填旧方案验收。当前停点见 [STATUS](../STATUS.md)。
+
 记录日期：2026-11-04。决策状态：`ACCEPTED`，仅限下述用户已认可范围。实施状态由 [STATUS](../STATUS.md)维护。
 
 ## 来源
