@@ -1,0 +1,82 @@
+# RM3 Mac 可信入库与独立 worker 运行说明
+
+此入口只适用于合成数据和一次性密钥，模型调用为零。当前完成范围以 [STATUS](../STATUS.md) 和[验收记录](../evidence/rm3_processor.md)为准；本说明不授权 Railway 部署，也不覆盖真实数据或当前签名 iPhone。
+
+## 运行组成
+
+`health_server.mac_runtime` 是唯一 SQLCipher 写入者，同时运行主动拉取循环和 `127.0.0.1` 的任务 API。它先验证设备签名和绑定，再解密；事实、批次幂等、commit_id、待处理任务、回执材料及审计一起提交。另一个事务才签 A2，后续 worker 成败不会改变入库事实。
+
+`MacKeychainBridge` 是可信 owner 的签名原生组件。Python owner 通过匿名管道请求密钥，不在 argv、env 或配置文件中传递秘密，不缓存跨操作的仓库 key/连接。桥接器保持 Data Protection Keychain、`WhenUnlockedThisDeviceOnly`、不同步、无文件回退。SQLCipher 使用 FULL/WAL、内存临时表；没有明文 Inbox 输出。
+
+`MacSyntheticWorker` 是独立签名原生进程。它使用 App Sandbox、仅出站网络权限、关闭调试，并只拥有 worker Keychain 访问组。owner 的仓库、解密、回执和消费密钥显式写入另一个组；不能放入两者共享的隐式 application-ID 组。worker 只收到仓库 ID、worker key_id 和 loopback 地址，从自己的组读取 token；不获得 owner 配置、桥接器或数据库路径。[Apple Keychain 组说明](https://developer.apple.com/documentation/security/ksecattraccessgroup)、[App Sandbox](https://developer.apple.com/documentation/security/protecting-user-data-with-app-sandbox)
+
+沙箱网络 entitlement 本身并非内核级 loopback 白名单；当前 worker 程序只接受 `http://127.0.0.1:<port>`，无模型、遥测或任意 URL 功能。不能仅凭 entitlement 可见宣布隔离通过：必须执行实际正向 token 和负向文件/密钥/helper 检查。
+
+## 依赖与签名
+
+使用原生 Darwin Python 3.12 和已验收的 SQLCipher 依赖，不用 Linux 容器替代。将 `deployment/local/relay-mac/runtime.lock` 安装到专用 venv；运行测试时再安装根 `requirements-dev.txt`。普通 `make test` 不收集依赖原生 SQLCipher 的 Mac 专项目录。
+
+```bash
+python3 -m pip install -r deployment/local/relay-mac/runtime.lock
+PYTHONPATH=services/health-server python3 -m pytest -q -c /dev/null --noconftest scripts/mac_processor_tests
+swift test --package-path packages/relay-security
+```
+
+签名使用已经授权的本机身份与 profile。执行前核实有效期、application ID、team 和所需访问组被 profile 允许；不创建或撤销证书。构建器从允许列表生成权限，不继承额外文件豁免或 application groups；拒绝 application ID 与 owner/worker 专用组碰撞。
+
+```bash
+python3 scripts/rm3_build_native.py \
+  --signing-identity <已有身份的SHA1> \
+  --entitlements <本机已有entitlements文件> \
+  --profile <本机已有profile文件> \
+  --output <新的空构建目录> --scratch <Swift构建目录>
+```
+
+产物包括 owner bridge、worker 和仅供验收的 `MacWorkerBoundaryProbe`。`build.json` 保存源码/可执行文件 hash 和本机公有标识；profile、签名身份、team、私钥和配置中的标识不提交仓库。执行验收前回读三个实际签名，检查 hash、访问组和 worker/probe 权限完全一致。
+
+## 仓库与启动配置
+
+常驻合成仓库使用 `~/Library/Application Support/OpenHealthAgent/synthetic-warehouses/<warehouse_id>/`，owner 目录 0700、DB 0600。不得放入 worker 的 `Library/Containers`、`Group Containers` 或应用包；配置会拒绝这些路径。仓库、桥接器和二进制路径确定后，必须按实际布局执行边界探针，不能把临时目录的拒绝结果外推为任意位置均安全。
+
+owner JSON 只含公有配置，固定字段为 `profile=relay-mac-synthetic`、`synthetic_only=true`、`root`、`warehouse_id`、五种用途的 `key_ids`、`consumer_principal_id`、`relay_origin`、`helper`、`port` 和 `pairings`。公钥绑定沿用[中转合同](../../contracts/post_p6_ciphertext_relay.md)。本轮本机验收仅允许明确的 loopback HTTP；其他 origin 必须 HTTPS，拒绝路径、query、fragment、用户信息和跳转。
+
+空目录必须显式执行 `python3 -m health_server.mac_admin --config <owner.json> init`。重复、半初始化、symlink、权限和仓库身份不符都拒绝，启动不会自动修复或重建仓库。受控撤销先停止 owner，再使用同一管理入口的 `revoke-device` 或 `revoke-credential`；撤销和脱敏审计同事务持久化。
+
+启动代理只生成可审阅 plist，不安装、不 bootstrap，不修改用户现有 LaunchAgents：
+
+```bash
+python3 scripts/rm3_launch_agents.py \
+  --python <专用venv的Python绝对路径> \
+  --source <仓库的services/health-server绝对路径> \
+  --owner-config <owner.json绝对路径> \
+  --worker-executable <签名MacSyntheticWorker绝对路径> \
+  --warehouse-id <合成仓库UUID> --worker-key-id <worker密钥UUID> \
+  --port 18787 --output <新的plist目录>
+```
+
+owner/worker 均为 Aqua 登录用户代理，umask 077、异常退出限速重启。worker 参数不含密钥或 owner 配置。最小诊断为 loopback `GET /healthz` 的状态和 processor 固定枚举；它不证明数据库就绪。退出等待实际入库任务及 API 线程结束，再释放唯一 runtime 锁。
+
+## 恢复与时间边界
+
+每次库操作重新取得 key，提交前复核；拒绝即回滚并关闭连接。未提交的旧 claim 不跨拒绝恢复继续使用，恢复后重新领取；已提交的批次保留 A2 材料，回执丢失可幂等重发。worker 自己的 key 缺失或冲突只拒绝分析请求，不阻断 owner 领取和签发 A2。
+
+出站请求的 DNS、连接、响应头和慢滴流正文共用 35 秒总期限；到期终止网络子进程并回收，随后才重试。禁用代理和重定向。claim 依据 relay HTTP Date 与 lease_until 计算剩余时间，减去请求耗时和舍入余量，再以本地经过时间复核，避免许可范围内的设备时钟偏差误判租约；缺失/错误 Date 拒绝本次 claim，不入库。
+
+入库前和实际 commit 前都检查租约；进程暂停、网络故障或 Keychain 不可用后重新验证。任务/API 故障使用固定错误，不写 payload 或原始异常。GUI 锁屏不是 Keychain 拒绝的保证；进程 SIGSTOP/SIGCONT 只证明进程暂停恢复，不证明整机睡眠。实际睡眠/唤醒证据按验收记录单独列明。
+
+## 原生验收与清理
+
+```bash
+python3 scripts/rm3_native_pipeline.py \
+  --native-build <本轮签名构建目录> \
+  --data-parent "$HOME/Library/Application Support/OpenHealthAgent/synthetic-warehouses" \
+  --report <新的本机结果JSON路径>
+```
+
+脚本创建独立临时 relay 与 Mac 仓库、随机 Keychain 项和公有配置；仅绑定 loopback。验收包括 A1 不入 Mac、真实 SecItem 缺失拒绝、A2 验签、独立 worker、进程恢复、加密文件与日志扫描。沙箱探针分别测试直接子进程和 Launch Services 启动路径；后者只使用公钥动作作正/负对照，不将私钥重定向到文件。
+
+`--data-parent` 在指定部署父目录下新建本轮独占临时子目录并清理，不读取或覆盖已有仓库；省略时仅验证系统临时目录。签名构建也应使用将要运行的实际位置。门禁拒绝 `python -O` / `PYTHONOPTIMIZE`，避免跳过断言后误记 PASS。
+
+每次创建 Keychain 项前先 fsync 本机恢复清单，内容只有 warehouse_id、用途、key_id 和 helper 路径。正常或失败退出均按该清单删除本轮项并核实 missing；若清理失败，保留清单并在结果中单列 `cleanup_pending`，不掩盖原始 OSStatus。强制终止后须先按该清单补清理，不删除其他 Keychain 项、用户仓库、证书或 profile。
+
+结果先置 RUNNING，失败写 FAIL，不遗留旧 PASS。测试进程和临时数据库清理；本机签名构建、依赖 venv、结果和必要恢复清单保留供复跑。验收脚本不会部署 Railway、安装启动代理或解除电脑锁定。

@@ -79,7 +79,7 @@ def native_cleanup_required(result):
     return None
 
 
-def signed_keychain_probe(binary, build, identity, entitlements, profile):
+def signed_keychain_probe(binary, build, identity, entitlements, profile, *, name="RelayCryptoProbe", info_extra=None):
     """Sign the exact just-built probe, in an ephemeral app with its authorized profile.
 
     The operator supplies an existing identity/profile; no enrollment or ad hoc
@@ -98,15 +98,15 @@ def signed_keychain_probe(binary, build, identity, entitlements, profile):
     if (not team or not app_id.startswith(team + '.') or '*' in app_id or not groups
             or any(not isinstance(group, str) or '*' in group for group in groups)):
         raise RuntimeError('concrete application/team and Keychain access group entitlements required')
-    app = Path(build) / 'RelayCryptoProbe.app'
+    app = Path(build) / (name + '.app')
     contents = app / 'Contents'
     (contents / 'MacOS').mkdir(parents=True)
-    executable = contents / 'MacOS/RelayCryptoProbe'
+    executable = contents / 'MacOS' / name
     shutil.copy2(binary, executable)
     shutil.copy2(profile, contents / 'embedded.provisionprofile')
     with (contents / 'Info.plist').open('wb') as file:
-        plistlib.dump({'CFBundleExecutable': 'RelayCryptoProbe', 'CFBundleIdentifier': app_id[len(team) + 1:],
-                      'CFBundlePackageType': 'APPL', 'CFBundleVersion': '1', 'CFBundleShortVersionString': '1.0'}, file)
+        plistlib.dump({'CFBundleExecutable': name, 'CFBundleIdentifier': app_id[len(team) + 1:],
+                      'CFBundlePackageType': 'APPL', 'CFBundleVersion': '1', 'CFBundleShortVersionString': '1.0'} | (info_extra or {}), file)
     # Do not print local identity details, profile contents or signing diagnostics.
     commands = [
         ['codesign', '--force', '--sign', identity, '--entitlements', str(entitlements),

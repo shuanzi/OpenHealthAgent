@@ -1,0 +1,31 @@
+{
+  "synthetic_only": true,
+  "model_calls": 0,
+  "railway_actions": 0,
+  "native_signed_entitlements_checked": true,
+  "native_executable_sha256": {
+    "MacKeychainBridge": "5269ad683e1ff8795a12541ef740e86f1875f723295921ee9c4c2e0909500ad3",
+    "MacSyntheticWorker": "57762ce265644d25df664315b7b037742ea8524d3b532b596100aedd3ad20f9f",
+    "MacWorkerBoundaryProbe": "96b15130513405655f23c093a0d9d4def9a8fbdfce6de39f7128d859cdf20491"
+  },
+  "native_source_sha256": {
+    "packages/relay-security/Package.swift": "b9b1a096f7494367b13f20227c2f50e4a877f5aa6210c86cb8e2e568cf4b9987",
+    "scripts/rm1_local_check.py": "16479b80027f3cc6e4591d97a3cb3778de95a720605515de343fcc3126fcd2fa",
+    "scripts/rm3_build_native.py": "2899a754170a03d1147c292c817b14fed20e6996578e079f5c02ca0f3f0532e5",
+    "packages/relay-security/Sources/MacKeychainBridge/main.swift": "d0affa35af67eadafbcf8289f90786ff2bedfc95199e14a0386b2f44a784d4f4",
+    "packages/relay-security/Sources/MacSyntheticWorker/main.swift": "7c83d9a7af24ebeb9393a3bac2db25ba3618302fcc3d1784c0a1c0206ac477f0",
+    "packages/relay-security/Sources/MacWorkerBoundaryProbe/main.swift": "451903edd5a6cc1ae57dba8180f44c52aa77711dc94253dc86f9f4f3f0ade2a4",
+    "packages/relay-security/Sources/RelayCryptoProbe/NativeKeychainLifecycle.swift": "b117041672b768b491406a6885eea5dc07d173c12b7e204a5da5ea51586d5629",
+    "packages/relay-security/Sources/RelayCryptoProbe/main.swift": "02944948cd5a3c8239c31e2eb017bd1e047eb9c0afac1bc179bfa3953c25f4f5",
+    "packages/relay-security/Sources/RelaySecurity/CanonicalJSON.swift": "9a54c444eb9a4952af6c13274455fb2bec52e4784856727bc10caa86f88ac2ec",
+    "packages/relay-security/Sources/RelaySecurity/NativeKeychainGroups.swift": "eda0641f9c25c063649fe53320ab1e10822e3967bc408615f15df8512b4c177f",
+    "packages/relay-security/Sources/RelaySecurity/RelayEnvelope.swift": "3051ff5e656c8261ca31b4c433dae8c3f4a287adab5c854cbfbfc39771e67c5d",
+    "packages/relay-security/Sources/RelaySecurity/RelayKeychain.swift": "f17c1ce68f5a250ad7ad5127049b93f3ce3ab6d334cc81b2ca727b333274af0e",
+    "packages/relay-security/Sources/RelaySecurity/SigningPublicKeyPolicy.swift": "0e681e3c434e81ae4dd905cae1c4b5ab08c23f903725ea029c66c4a44c78e83a"
+  },
+  "cleanup_pending": false,
+  "synthetic_keys_deleted": true,
+  "status": "FAIL",
+  "error_type": "KeyUnavailable",
+  "keychain_osstatus": -25308
+}
