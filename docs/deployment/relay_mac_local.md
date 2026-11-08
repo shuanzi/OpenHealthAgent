@@ -38,9 +38,19 @@ Swift adapter 的 service 绑定仓库 UUID，account 绑定独立用途与 key_
 
 ## 已发现的平台约束
 
-2026-11-08，当前环境有效 codesigning identity 数量为 0，原生 Data Protection Keychain 存取返回 errSecMissingEntitlement（-34018）。这是签名条件，不是换成明文存储的理由。Swift/Python 互操作和 Darwin SQLCipher 可继续验证；Keychain 正向存取、实际锁定/解锁行为及后续接线保留待验收。用户已收到两条路径的选择，未回复不构成降级许可。
+2026-11-08，当前环境有效 codesigning identity 数量为 0，原生 Data Protection Keychain 存取返回 errSecMissingEntitlement（-34018）。这是签名条件，不是换成明文存储的理由。Swift/Python 互操作和 Darwin SQLCipher 可继续验证；Keychain 正向存取、实际锁定/解锁行为及后续接线保留待验收。2026-11-08 用户已选择保留原保护，补齐签名后再完成 Keychain 验收；文件钥匙串例外不采用。
 
-保留当前保护，需要先具备有效 Mac 开发签名身份与允许目标 Keychain access group 的 entitlement/必要 provisioning，再对签名宿主进行原生验证。仅增加自签/adhoc entitlement 不等于系统授予权限。安装 identity 本身也不会让默认 SwiftPM 产物自动取得权限。若用户另行允许独立文件钥匙串用于合成实验，须明确记录例外；它不证明 WhenUnlockedThisDeviceOnly 或相同的迁移保护。[Apple TN3137](https://developer.apple.com/documentation/Technotes/tn3137-on-mac-keychains)
+保留当前保护，需要先具备有效 Mac 开发签名身份与允许目标 Keychain access group 的 entitlement/必要 provisioning，再对签名宿主进行原生验证。仅增加自签/adhoc entitlement 不等于系统授予权限。安装 identity 本身也不会让默认 SwiftPM 产物自动取得权限。文件钥匙串不证明 WhenUnlockedThisDeviceOnly 或相同的迁移保护，不能用于关闭本轮 R03 缺项。[Apple TN3137](https://developer.apple.com/documentation/Technotes/tn3137-on-mac-keychains)
+
+### 补齐签名条件
+
+1. 在本机 Xcode 的 Settings → Apple Accounts（旧版为 Accounts）登录拟用于开发的 Apple 账户，选择可用开发团队。账户登录和双重认证由用户完成，不把账号凭据交给探针。
+2. 在该团队的 Manage Certificates 中准备 `Apple Development` 身份。必须在本机钥匙串中同时有有效证书及对应私钥，只有下载的 `.cer` 或 profile 不够。已有身份可复用；不为本轮删除或撤销其他证书。Xcode 自动签名也可按需创建开发身份。[Apple 证书管理](https://help.apple.com/xcode/mac/current/en.lproj/dev154b28f09.html)
+3. 为独立的 RM1 macOS 测试应用准备匹配的 app identifier、开发 profile 与 Keychain access group entitlement，登记本机并用该团队进行签名。可用独立临时 macOS App 的 Signing & Capabilities / 自动签名生成这些资料；不要改动另一 worktree 的 iOS 工程。以实际授权后的产物为准，不能只手写 entitlement 来推定系统授权。[Apple 签名流程](https://help.apple.com/xcode/mac/current/en.lproj/dev60b6fbbc7.html)
+4. 用户完成账户登录/团队选择后，代理核对本机签名身份及该测试应用的 profile/entitlements，再执行下方命令。检查 profile 包含当前应用、签名证书、当前 Mac 和未到期的授权；具体 entitlement 以 profile 为准。仅有 Personal Team 或账号权限不足时，先记录 Xcode 的实际限制，不自动购买或升级会员。
+5. 先取得原生存取/删除证据，再在用户可配合的锁定/解锁窗口验证拒绝与恢复。两项证据均具备后才复核 R03、将 PR 退出草稿并进入审查/合并流程；不能仅凭 `codesign --verify` 或解锁态 roundtrip 宣告 RM1 完成。
+
+签名私钥留在本机钥匙串，不需要导出或发送 `.p12`、私钥或账户密码。代理只需在本机读取证书指纹及 profile/entitlements 路径；这些资料不提交 Git。
 
 ### 已有签名资料后的复跑入口
 
