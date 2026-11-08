@@ -55,7 +55,7 @@ def validate(event):
 
 
 def post(body, headers):
-    with closing(http.client.HTTPConnection("rw3-receiver", 8081, timeout=3)) as conn:
+    with closing(http.client.HTTPConnection("rw3-receiver.railway.internal", 8081, timeout=3)) as conn:
         conn.request("POST", HOOK, body, headers)
         response = conn.getresponse()
         response.read(128)

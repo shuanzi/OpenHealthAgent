@@ -10,7 +10,7 @@
 | 产品决定和适用范围 | confirmed 原文及 `docs/decisions/` 的有范围补充 |
 | API、schema、安全与 fixture | 根 `contracts/` / `fixtures/`；任务包目录为兼容镜像 |
 | 已实现架构 | 根 ARCHITECTURE，链接源码和有效合同 |
-| Railway 目标与详细参数 | deployment_plan 维护目标/理由；technical_design 维护技术细节；implementation_plan 维护修改与测试映射 |
+| 当前中转目标与参数 | 0005 维护范围差异；relay_mac_architecture 维护架构/复用；根 post_p6_ciphertext_relay 合同维护协议与参数；RM 工作包维护顺序/验收。原三份 Railway 全云方案保留历史范围 |
 | 包级依赖和验收条件 | 对应工作包，不复制技术参数表或动态进度 |
 | 当时实际运行结果 | 原阶段报告或新 `docs/evidence/`；不覆写历史日期和范围 |
 | 文档分类、来源关系、镜像与影响提示 | `catalog.yaml`；不复制进度和技术正文 |

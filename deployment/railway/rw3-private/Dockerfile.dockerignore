@@ -1,0 +1,13 @@
+**
+!deployment/
+deployment/*
+!deployment/railway/
+deployment/railway/*
+!deployment/railway/rw4-secure/
+deployment/railway/rw4-secure/*
+!deployment/railway/rw4-secure/init_volume.py
+!deployment/railway/rw3-private/
+deployment/railway/rw3-private/*
+!deployment/railway/rw3-private/protocol.py
+!deployment/railway/rw3-private/receiver.py
+!deployment/railway/rw3-private/sender.py

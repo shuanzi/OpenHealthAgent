@@ -4,6 +4,7 @@ import hashlib
 import http.client
 import json
 import os
+import socket
 import sqlite3
 import time
 from contextlib import closing
@@ -12,6 +13,14 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from protocol import HOOK, MAX_BODY, SUMMARY, authenticated, validate
 
 DB = "/data/db/receipts.db"
+
+
+class DualStackHTTPServer(HTTPServer):
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
 
 
 def metadata_only():
@@ -113,7 +122,7 @@ def render_next():
 if __name__ == "__main__":
     os.umask(0o077)
     initialize()
-    with HTTPServer(("0.0.0.0", 8081), Handler) as server:
+    with DualStackHTTPServer(("::", 8081), Handler) as server:
         server.signing_secret = os.environ["RW3_SIGNING_SECRET"]
         if len(server.signing_secret) < 32 or server.signing_secret == os.environ["RW3_READER_TOKEN"]:
             raise ValueError("synthetic signing credential required")
