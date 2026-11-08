@@ -1,0 +1,129 @@
+{
+  "baseline": "ec0355b75098ddb0dfc47d8c4c0cb765abcb5c42",
+  "files": [
+    {
+      "path": "AGENTS.md",
+      "sha256": "a030311de7328e459ea02f4c90444d9bac1842f6e67e1fe41a10a57d96e08d6e"
+    },
+    {
+      "path": "ARCHITECTURE.md",
+      "sha256": "772f1ccc4d2584e2eb018c2e60cc221bb0854f4240d5f69361736dcc2d897583"
+    },
+    {
+      "path": "ASSUMPTIONS.md",
+      "sha256": "4a08e01437134150b5ed2a35df58a06bab0b82f067d312b0610f3f025c513f5e"
+    },
+    {
+      "path": "Makefile",
+      "sha256": "2c9e823212dffd62f79844e606db517172052eaa04c2830f367236705d0d3baa"
+    },
+    {
+      "path": "contracts/post_p6_ciphertext_relay.md",
+      "sha256": "b7127e9185b2bea42d8f6a902c1ce73e91f6f7e89208675a202ca4ef59a56e2f"
+    },
+    {
+      "path": "deployment/local/relay-mac/requirements.in",
+      "sha256": "d09c295652d58d2321ef7b8c450e3afca110fc7817e85c4376868adf88976f1b"
+    },
+    {
+      "path": "deployment/local/relay-mac/requirements.lock",
+      "sha256": "c1e00a4669450ee3d2596ea60bafeae900f354289c95bcf272098b9ef025a509"
+    },
+    {
+      "path": "docs/README.md",
+      "sha256": "c7d47807118b51446c0f6643e8403c3f67ae67b947312241d777319c6a73e33b"
+    },
+    {
+      "path": "docs/STATUS.md",
+      "sha256": "a7555ab481035accacab6823b18cbe810dd9c863c2430dedc10a1e2a9ae54a66"
+    },
+    {
+      "path": "docs/catalog.yaml",
+      "sha256": "76cb0c2d115d4977cfdc1186b01a32a479059698e6faa63c90f7a077c6253996"
+    },
+    {
+      "path": "docs/deployment/relay_mac_local.md",
+      "sha256": "69da732df6bf23378d63a56d7c423b0d418b4ae58c2bbe90b740529e72127fa5"
+    },
+    {
+      "path": "docs/evidence/rm1_foundation_results.json",
+      "sha256": "eec782be6d3735ed9beed2a28e11e4bd8e966c0c9988e9483472df01ae849336"
+    },
+    {
+      "path": "fixtures/relay_rm1_vectors.json",
+      "sha256": "d663e037dc2336024a321b0d56e569b42a1e4552501e84e6f064dcea2c42dd0f"
+    },
+    {
+      "path": "mvp_task_package/contracts/post_p6_ciphertext_relay.md",
+      "sha256": "b7127e9185b2bea42d8f6a902c1ce73e91f6f7e89208675a202ca4ef59a56e2f"
+    },
+    {
+      "path": "mvp_task_package/fixtures/relay_rm1_vectors.json",
+      "sha256": "d663e037dc2336024a321b0d56e569b42a1e4552501e84e6f064dcea2c42dd0f"
+    },
+    {
+      "path": "mvp_task_package/post_p6/relay_mac/README.md",
+      "sha256": "dcaf78e9aa057f28b833516f8a2b94ebffd269cc882de060cc1b70afe1b97463"
+    },
+    {
+      "path": "packages/relay-security/Package.swift",
+      "sha256": "388534aa75448c0a7496c5d5e9e0d8b04d666895c7887eed553f9ccdfd65f91f"
+    },
+    {
+      "path": "packages/relay-security/README.md",
+      "sha256": "f0c7714cbfca20f316df24f48f9ac59f998a78062ad4d6028038c17ca40c71a6"
+    },
+    {
+      "path": "packages/relay-security/Sources/RelayCryptoProbe/main.swift",
+      "sha256": "f879839c3727819ff7000b8081aee61a8713e1d02d11467522a33cc6344d83ce"
+    },
+    {
+      "path": "packages/relay-security/Sources/RelaySecurity/CanonicalJSON.swift",
+      "sha256": "9a54c444eb9a4952af6c13274455fb2bec52e4784856727bc10caa86f88ac2ec"
+    },
+    {
+      "path": "packages/relay-security/Sources/RelaySecurity/RelayEnvelope.swift",
+      "sha256": "11f47d136711393f5a97ad90a972f2f06634213fcfb58c7ed5c9ac756fce2646"
+    },
+    {
+      "path": "packages/relay-security/Sources/RelaySecurity/RelayKeychain.swift",
+      "sha256": "29b29f5bbfa7787d56e03f695d28cd87f37c4046705b749d0143cd188c039255"
+    },
+    {
+      "path": "packages/relay-security/Sources/RelaySecurity/SigningPublicKeyPolicy.swift",
+      "sha256": "0e681e3c434e81ae4dd905cae1c4b5ab08c23f903725ea029c66c4a44c78e83a"
+    },
+    {
+      "path": "packages/relay-security/Tests/RelaySecurityTests/RelayKeychainTests.swift",
+      "sha256": "e86d09af9ca24a949f27d430f83b2f5daa1228939a64bdc8440ded0f44dbc986"
+    },
+    {
+      "path": "packages/relay-security/Tests/RelaySecurityTests/RelaySecurityTests.swift",
+      "sha256": "7de8d1558eb4f3628f5583991957f5d8b98ef014f888b5492f2e1836589beac8"
+    },
+    {
+      "path": "scripts/relay_tests/test_rm1_crypto.py",
+      "sha256": "a281cc0bdae2296e7570cc0f21a8d15bc7fcd4b09ab367f679011d00768bffd5"
+    },
+    {
+      "path": "scripts/relay_tests/test_rm1_interop.py",
+      "sha256": "936b5233765554373bc663623681669c2be052b2439e4738879636378d54e29e"
+    },
+    {
+      "path": "scripts/relay_tests/test_rm1_runner.py",
+      "sha256": "71f94208eb33554ad1f82d91d1d08307c88b5e0b05985197d329417976541465"
+    },
+    {
+      "path": "scripts/relay_tests/test_rm1_sqlcipher.py",
+      "sha256": "35c84331a40a9c32df3df89d70320fb33ae1d96fb84d7cf779953d9b3d1797cc"
+    },
+    {
+      "path": "scripts/rm1_local_check.py",
+      "sha256": "4ddf174ab2fbce2b591dabf1cdf84fc689c449a87380c91f329aa05676d71cd9"
+    },
+    {
+      "path": "services/health-server/health_server/relay_crypto.py",
+      "sha256": "b1274afc1a3c44870326c417ba89607d3c3245b982d03f65bea6a6a6afb41283"
+    }
+  ]
+}

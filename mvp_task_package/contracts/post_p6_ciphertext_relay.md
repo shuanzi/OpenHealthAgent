@@ -31,7 +31,7 @@
 | consumer HMAC key | Mac 与 relay；领取/提交回执 | 与 upload、worker 凭据不同；Mac Keychain，relay 绑定单一仓库 |
 | 本地 worker token | Mac server 与 worker；聚合/任务 API | 独立本机凭据，不授予 relay、原始库或密钥权限 |
 
-密钥全部由系统安全随机源生成，key_id 是随机标识，不由秘密派生。Keychain 禁止同步/迁移，按设备可用的保护等级保存；锁定、首次解锁前或访问控制拒绝时暂停相关操作，不回退文件/明文。X25519/Ed25519 按软件密钥存储评估，不能宣称由 Secure Enclave 提供不可导出保护。具体访问控制、iOS 17 和目标 macOS 兼容性须在 RM1 验证。[Apple Keychain 指南](https://developer.apple.com/documentation/cryptokit/storing-cryptokit-keys-in-the-keychain)
+密钥全部由系统安全随机源生成，key_id 是随机标识，不由秘密派生。Keychain 禁止同步/迁移，按设备可用的保护等级保存；锁定、首次解锁前或访问控制拒绝时暂停相关操作，不回退文件/明文。X25519/Ed25519 按软件密钥存储评估，不能宣称由 Secure Enclave 提供不可导出保护。具体访问控制、iOS 17 和目标 macOS 兼容性须在 RM1 验证。 这里的锁定指 Keychain／受保护数据不可用；macOS 图形锁屏与该状态不保证同步，不能把屏幕标记当作 SecItem 拒绝的保证。RM1 验证原生存取、隔离、删除和错误传播；Mac 运行服务停止领取、关闭仓库及条件恢复由 RM3 验收。[Apple Keychain 指南](https://developer.apple.com/documentation/cryptokit/storing-cryptokit-keys-in-the-keychain)
 
 配对是双向的本机可信操作：Mac 展示包含协议版本、relay origin、warehouse_id、pairing_epoch、加密公钥和回执公钥的 QR/指纹；手机核对并保存，再向 Mac 以可信本地方式回传 device_id 和签名公钥。relay 的凭据与公钥绑定由受控管理流程登记，不开放公网注册 API。仅从 relay 下载公钥或首次请求自动信任公钥不构成配对。
 
@@ -63,6 +63,8 @@ Mac 先核验已登记设备/代次、签名、收件 key_id 和长度，再解�
 ### A2 格式
 
 receipt_body 固定包含 protocol = oha-relay-receipt-v1、status = durably_committed、warehouse_id、device_id、pairing_epoch、batch_id、envelope_id、envelope_sha256、receipt_key_id、commit_id。commit_id 是 Mac 首次提交该逻辑批次时持久生成的 UUID，不包含健康内容。receipt 为 receipt_body 加 signature；签名消息为 UTF8("OHA-RELAY-RECEIPT-v1\n") || JCS(receipt_body)。
+
+CryptoKit 对同一消息的 Ed25519 签名可含随机性；互操作核验签名有效性与签名正文，而不要求两次签名字节相同。手机必须持久保存首次生成的完整信封字节用于同 envelope_id 的重试，不能重新签名改变 envelope_sha256。Mac 回执重发须保留已签回执，或让接收端在验签后按完整绑定字段及 commit_id 判定等价，不以签名字节不同制造重复事实。[Apple 签名说明](https://developer.apple.com/documentation/cryptokit/curve25519/signing/privatekey/signature%28for%3A%29)
 
 手机必须使用配对时钉住的 Mac 回执公钥，逐项比对本地所有权、信封 ID/hash、批次、receipt_key_id 和协议后验签。relay 返回的状态字段、HTTP 200 或附带新公钥不能替代该验证。回执重放到其他批次、信封、设备或仓库一律不通过。
 
@@ -161,3 +163,9 @@ UI 至少区分“待上传”“云端已收件，等待 Mac”“Mac 已入库
 功能链路必须证明 A1/A2、幂等、离线恢复、崩溃恢复、容量和到期竞争。数据保护必须证明密钥不出端、伪造 A2 不能清手机队列、错设备/旧代次/撤销拒绝、SQLCipher 与保护文件实际生效。构建和平台证据另列可见范围，不把未检出哨兵等同于完整隔离。
 
 协议向量、具体负向测试和工作包依赖见 [RM 验收矩阵](/mvp_task_package/post_p6/relay_mac/README.md#验收矩阵)。所有实施、远端部署、当前签名 iPhone 及真实数据门槛仍未执行。当前文档不把 HPKE、Keychain 或本地 DB 的设计描述当作实测结果。
+
+## RM1 输入与互操作约束
+
+配对仅接受可信本地登记、分别随机生成的手机签名和 Mac 回执签名公钥，拒绝两种用途共用同一公钥。签名前检查 Ed25519 公钥的规范编码与全部小阶点；实际 HPKE/Ed25519 运算仍交给维护中的库，不自制曲线或签名算法。对任意不受信公钥开放注册不在本轮范围。
+
+JCS 使用 binary64 数字语义。原生精确整数超出安全整数范围或 Decimal 会因转换而舍入时，编码入口拒绝，不静默修改健康事实；调用方必须先按实际 schema 提供明确数值类型。合规 wire 数字经过 JCS 字节核对后按 binary64 解析。两端固定向量和交叉验证是接入前置。

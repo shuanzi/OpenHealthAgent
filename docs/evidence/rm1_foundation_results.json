@@ -1,0 +1,37 @@
+{
+  "scope": "RM1 native synthetic only",
+  "model_calls": 0,
+  "railway_actions": 0,
+  "platform": {
+    "os": "27.2",
+    "arch": "arm64",
+    "python": "3.12.13",
+    "sqlcipher": "4.20.0 community"
+  },
+  "dependencies": {
+    "pyhpke": "0.6.5",
+    "cryptography": "50.0.2",
+    "rfc8785": "0.1.4",
+    "sqlcipher3": "0.6.5"
+  },
+  "python_tests_executed": {
+    "test_rm1_crypto": 38,
+    "test_rm1_runner": 7,
+    "test_rm1_sqlcipher": 1,
+    "test_rm1_interop": 8
+  },
+  "R01": "PASS",
+  "R02": "PASS",
+  "R04": "PASS",
+  "R03": "BLOCKED_SIGNING",
+  "keychain_status": "OSStatus -34018",
+  "signed_probe_requested": false,
+  "keychain_native_roundtrip": "BLOCKED_SIGNING",
+  "result": "PARTIAL",
+  "limits": [
+    "iOS 17 target typecheck is not signed device execution",
+    "Keychain lock/error unit injection is not a physical lock/unlock test",
+    "DB/WAL scan covers synthetic sentinel bytes, not all metadata",
+    "No real HealthKit, model calls, or Railway deployment"
+  ]
+}

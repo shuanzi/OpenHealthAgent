@@ -1,0 +1,26 @@
+{
+  "scope": "RM1 synthetic post-review regression",
+  "checked_at": "2026-11-08T13:49:52.190443+00:00",
+  "swift_tests_executed": [
+    "RelayKeychainTests.testFailClosedUnavailableLockedMissingAndDuplicate",
+    "RelayKeychainTests.testNonMigratingNonSynchronizingPurposeAndWarehouseScope",
+    "RelayKeychainTests.testUnavailableDoesNotReturnCachedKeyAndRecoveryReadsAgain",
+    "RelaySecurityTests.testCanonicalNumbersAndUnicode",
+    "RelaySecurityTests.testNativeLargeIntegersAreRejectedWithoutChangingFacts",
+    "RelaySecurityTests.testRoundTripReceiptAndWrongIdentity",
+    "RelaySecurityTests.testSigningKeyPolicy",
+    "RelaySecurityTests.testStrictWireRejectsDuplicatesAndBadUnicode"
+  ],
+  "python_tests_executed": {
+    "test_rm1_interop": 8,
+    "test_rm1_sqlcipher": 1,
+    "test_rm1_crypto": 38,
+    "test_rm1_runner": 10
+  },
+  "result": "PASS",
+  "model_calls": 0,
+  "railway_actions": 0,
+  "limits": [
+    "Native re-signing gate did not complete; these tests do not imply new signed probe execution"
+  ]
+}
