@@ -1,6 +1,6 @@
 # 密文中转协议 v1：合成验证合同
 
-适用决定为 [0005](/docs/decisions/0005-railway-ciphertext-relay-mac.md)。本文是待实现的协议基线，不表示已有代码兼容；本轮只更新文档。仅单人自用、一个逻辑 Mac 仓库、合成数据和一次性测试密钥，零模型调用。旧 mobile ingest、RW3 Webhook 和 RW4 云仓库 API 不因此改变。
+适用决定为 [0005](/docs/decisions/0005-railway-ciphertext-relay-mac.md)。本文是已批准的协议基线；各包实现及实测范围见 [STATUS](/docs/STATUS.md)，不能仅据设计文字宣称验收通过。仅单人自用、一个逻辑 Mac 仓库、合成数据和一次性测试密钥，零模型调用。旧 mobile ingest、RW3 Webhook 和 RW4 云仓库 API 不因此改变。
 
 ## 1. 身份、数据与确认
 
@@ -162,7 +162,7 @@ UI 至少区分“待上传”“云端已收件，等待 Mac”“Mac 已入库
 
 功能链路必须证明 A1/A2、幂等、离线恢复、崩溃恢复、容量和到期竞争。数据保护必须证明密钥不出端、伪造 A2 不能清手机队列、错设备/旧代次/撤销拒绝、SQLCipher 与保护文件实际生效。构建和平台证据另列可见范围，不把未检出哨兵等同于完整隔离。
 
-协议向量、具体负向测试和工作包依赖见 [RM 验收矩阵](/mvp_task_package/post_p6/relay_mac/README.md#验收矩阵)。所有实施、远端部署、当前签名 iPhone 及真实数据门槛仍未执行。当前文档不把 HPKE、Keychain 或本地 DB 的设计描述当作实测结果。
+协议向量、具体负向测试和工作包依赖见 [RM 验收矩阵](/mvp_task_package/post_p6/relay_mac/README.md#验收矩阵)。当前实施和验收状态见 [STATUS](/docs/STATUS.md)。远端部署、当前签名 iPhone 及真实数据门槛单独核实，不把 HPKE、Keychain 或本地 DB 的设计描述当作实测结果。
 
 ## RM1 输入与互操作约束
 
