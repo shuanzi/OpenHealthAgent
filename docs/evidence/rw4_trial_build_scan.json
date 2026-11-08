@@ -1,0 +1,30 @@
+{
+  "scope": "local synthetic only",
+  "images": [
+    {
+      "role": "server",
+      "local_image_id": "sha256:afcf029d5c9045f2b30004f66778836883008e89172298e357decb0f4380a11b",
+      "archive_files_scanned": 20,
+      "logs_config_history_all_exported_layers": "PASS",
+      "default_runtime": true
+    },
+    {
+      "role": "worker",
+      "local_image_id": "sha256:bda6535762365d830b684542468f1556e930964c153a2c3ae6243c2ba5b980a0",
+      "archive_files_scanned": 17,
+      "logs_config_history_all_exported_layers": "PASS",
+      "default_runtime": true
+    },
+    {
+      "role": "integration",
+      "local_image_id": "sha256:a4fe056a64a35a3e82d8909d3553d8d6e92fdc888173009e234b5aec421774e2",
+      "archive_files_scanned": 17,
+      "logs_config_history_all_exported_layers": "PASS",
+      "default_runtime": true
+    }
+  ],
+  "sentinel_controls": 3,
+  "railway_builder_key_isolation": "NOT_PROVEN",
+  "remote_artifacts_checked": false,
+  "published": false
+}

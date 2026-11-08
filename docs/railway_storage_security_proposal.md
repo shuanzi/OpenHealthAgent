@@ -1,8 +1,10 @@
 # RW4 云仓库安全方案
 
+> 当前后续目标已改为 [Railway 密文中转＋Mac 本地处理](/docs/decisions/0005-railway-ciphertext-relay-mac.md)，见[新架构](/docs/relay_mac_architecture.md)、[中转协议](/contracts/post_p6_ciphertext_relay.md)与 [RM 工作包](/mvp_task_package/post_p6/relay_mac/README.md)。以下保留原全云方案的技术依据和验收定义；与新拓扑、密钥位置及实施顺序冲突处不再作为后续执行指令。旧安全边界按新决定中明确保留的部分继续生效。
+
 本文记录 [RW4 工作包](../mvp_task_package/post_p6/railway/RW4_cloud_storage_security.md)的技术方案，基线为 PR #14 合并后的 `94cc0b4`。源码与官方资料核对日期为 2026-11-07。用户随后确认第 1 节三个取舍并授权本地合成实现；[范围决定](decisions/0003-railway-encrypted-synthetic-storage.md)与[云端存储合同](../contracts/post_p6_cloud_storage_security.md)记录已采用行为。本文其余内容描述目标与理由，实际覆盖范围见[本地验收记录](evidence/rw4_local_security.md)和 [STATUS](STATUS.md)。
 
-建议下一步先在独立本地容器中完成加密存储、撤销和删除测试，全部使用合成数据、确定性 worker，模型调用保持 0。通过后再核实云端环境和费用条件，安排远端合成验收。真实数据进入仍属于 RW6。
+本地加密、撤销和删除实现已有独立证据。用户现选择 [Trial 私有源码构建例外](decisions/0004-rw4-trial-source-build-exception.md)继续准备合成验收；具体配置、预算、初始化与回收见[执行准备](deployment/rw4_remote_readiness.md)。本轮仅完成文档及本地验证，远端配置/部署待确认。真实数据进入仍属于 RW6。
 
 ## 1. 已确认的取舍
 
@@ -72,7 +74,7 @@ health-server 的两个入口共享进程内存、DB 密钥和资源。同环境
 
 Railway 官方说明 sealed variable **同时提供给 builds 和 deployments**，仅其 UI/API 读回受到限制；复制服务/环境、PR 环境不会自动复制 sealed 值。[变量文档](https://docs.railway.com/variables#sealed-variables)
 
-因此建议生产目标使用预先构建的固定 digest 镜像，构建流水线不拥有运行服务的 key，也不使用带 key 的 Railway 源码构建。先以合成哨兵值验证镜像部署流程、日志及构建隔离，再记录配置证据。只在部署后“设置为 sealed”不能证明之前没有泄漏。
+正式目标使用私有、预先构建的固定 digest 镜像，构建流水线不拥有运行服务的 key，也不使用带 key 的 Railway 源码构建。仅本轮合成验收采用已确认的 Trial 例外：私有 GitHub 固定审核 SHA、关闭自动部署、一次性 key；sealed 仍向 builds 和 deployments 提供值。哨兵检查覆盖可见日志、配置/历史及可取得文件层，不证明平台从未取得 key；无法导出的远端层和平台内部保留继续记证据缺口。只在部署后“设置为 sealed”不能证明之前没有泄漏，正式目标也不因例外通过而满足。
 
 平台自行管理的磁盘/变量加密仍属于 Railway 的信任边界。[平台安全说明](https://docs.railway.com/enterprise/security)将基础设施保护与应用责任分开。选择 sealed 方案须接受这个边界；若要求 Railway 或部署管理员无法获得明文，本架构和上述两种普通 key 注入方式均不能给出该保证。
 
@@ -123,7 +125,7 @@ Railway 的卷删除有最长 **48 小时的可恢复窗口**，官方说明窗�
 | RW4-D 删除与说明 | iOS 独立动作、受控云删除工具、失败恢复 runbook 与云托管说明 | pending Outbox、删除中断、错误资源等负向用例通过；真实数据前补当前签名 iPhone 的删除交互证据 |
 | RW4-E 合成验收 | 本地完整证据后，核实并安排新环境/卷的远端合成验证 | 密钥注入、重部署、卷权限、删除边界、日志与费用条件均有实际证据；未完成项仍限制真实数据进入 |
 
-本地和远端分别记录结果，远端开始前重新核对套餐、卷数量/容量、区域、费用上限、平台日志/备份策略，以及部署只含固定镜像的流程。未超出现有范围的工程细节自主处理；新增费用或安全合同变化先提交具体差异。
+本地和远端分别记录结果，远端开始前重新核对套餐、卷数量/容量、区域、预算、平台日志/备份策略及固定审核提交流程。正式固定 digest 镜像目标保持独立；本轮 Trial 源码例外须按[执行准备](deployment/rw4_remote_readiness.md)分别记录功能、数据保护和构建隔离限制。未超出现有范围的工程细节自主处理；新增费用或安全合同变化先提交具体差异。
 
 核心验收用例：
 

@@ -1,0 +1,136 @@
+{
+  "baseline": "23fad417135a8b1c59ed54ab2a007336f2434764",
+  "scope": "DOC-RM only; changes relative to task-start dirty worktree",
+  "files": [
+    {
+      "path": "AGENTS.md",
+      "sha256": "29eab035e8159dfd78332e6dc3dda08eee051c0007bae08aaeef664ecf109ae4",
+      "before_sha256": "6866ba7936515deb5464501adf4aebf491a0ecff3204f3d561fe0dfffbba76b5"
+    },
+    {
+      "path": "ARCHITECTURE.md",
+      "sha256": "b5f209066169c34993a07dae08644a18da6c5f6337fc75537f7d7f212d377ae1",
+      "before_sha256": "904b8e367436eda16ff250d9b687b2f35f329a6bd8cb85e3c5c3a39038362c3c"
+    },
+    {
+      "path": "ASSUMPTIONS.md",
+      "sha256": "14cf85011aac30cf86cc75fe22b812ab12813b17fd1e96e67c3ee5b34c95bd75",
+      "before_sha256": "f0a1e1aa8b0f26c69f5278dda53ad976657bd4777995f846868877371ff232b8"
+    },
+    {
+      "path": "contracts/post_p6_ciphertext_relay.md",
+      "sha256": "3040944d4f516086264fc650c4c825ab2c2b4f7291d4b588acd898d245ed40e9",
+      "before_sha256": null
+    },
+    {
+      "path": "contracts/post_p6_cloud_storage_security.md",
+      "sha256": "187ff4df28eda083f19ab74eb86ef3b8e449bd81d25074285a048a9a81061429",
+      "before_sha256": "1f04f27bb4d3850129ba9c1792a554dc7453a63190c7d1b4db218e9d52f94f95"
+    },
+    {
+      "path": "docs/README.md",
+      "sha256": "959b9f278120f8134bbaf04d2dacf5055586dceec898c498af00ae430e99050f",
+      "before_sha256": "8f857c191a6ad919a040df6ac828e2def5f924c8f765d99f84d0f4b295a17b1d"
+    },
+    {
+      "path": "docs/STATUS.md",
+      "sha256": "8a1f6f9f23bd7be512aa1f144b649bb5f9e261d567b427a17f9952d2007d1e15",
+      "before_sha256": "582eb9eda2c2c2e80173747132bf51661414f2ac2886b760f244d32a52b0b94d"
+    },
+    {
+      "path": "docs/catalog.yaml",
+      "sha256": "9132dc7a54f669a64d7ce414e2080b67bc9438828d151942f99e8edc276b1b7b",
+      "before_sha256": "5943973777558eea0d64bebb1655210b563696b6725767b0cbe63f3c4ae207c1"
+    },
+    {
+      "path": "docs/decision_links.md",
+      "sha256": "0f89536ee9ea47635427dbb81268ef426d0fd43813adbf763db3a077057acde5",
+      "before_sha256": "254b59ad80feee2e089d8370be0b6f13db867da8b38a26fcf89e8f06b3f7a5c6"
+    },
+    {
+      "path": "docs/decisions/0001-railway-post-p6-scope.md",
+      "sha256": "d935d702c93f0ba7d5094aa275da91e741999feb587ceaf99ca4c35932e70277",
+      "before_sha256": "c20e0392f58c805a8afc725df32a48e0ef10c01fae0ac690545fc3fdc77e7267"
+    },
+    {
+      "path": "docs/decisions/0002-railway-dual-entry-monolith.md",
+      "sha256": "129cffa8df494d6d2554d141db3843c03bb936ece05af45f1b962a3c91d78a9e",
+      "before_sha256": "7dca9fdf69c8576d077b40e30614222a4d4b669a6931f12caab79a53ffbcc41c"
+    },
+    {
+      "path": "docs/decisions/0003-railway-encrypted-synthetic-storage.md",
+      "sha256": "916209d495f25c5908e9ce81458879eecf8c0219a07ebf228b665c75e16779b5",
+      "before_sha256": "ea81589b1a24f898892a758043441ec6cbf844514ecfd62354175f86668ad887"
+    },
+    {
+      "path": "docs/decisions/0004-rw4-trial-source-build-exception.md",
+      "sha256": "31534d1cb980b17a73d8d1ef3b2a9462d5083e2cd9bacf19995b25642e439d23",
+      "before_sha256": "562d73866343c471cb6d5154fad09bafa93aec5c2cc8d318ff5bcefb9810a4e8"
+    },
+    {
+      "path": "docs/decisions/0005-railway-ciphertext-relay-mac.md",
+      "sha256": "1694ce32a0d5c21fbbdda94c42eb85e1da8ae5f739725c34ab746be5a5602aaa",
+      "before_sha256": null
+    },
+    {
+      "path": "docs/deployment/rw4_remote_readiness.md",
+      "sha256": "7859b905d1e4dbb8ab3daba84c8e1847c6b72e9f28fc0466efcaa441c3675a3f",
+      "before_sha256": "7d2438ce59edae5b7c4785abe0a77f4e89815eee272be2bcf340e5bcea6d14a3"
+    },
+    {
+      "path": "docs/maintenance.md",
+      "sha256": "b55b014be348f816aadf204eac4c0ea169c15fe111e3f68ad47f83a2b1f1baed",
+      "before_sha256": "c998f9d2724f0b67b396247e080037a910ce763e00bc4b5e7cda1d7111dece56"
+    },
+    {
+      "path": "docs/railway_deployment_plan.md",
+      "sha256": "fae71d7249ae01b39fbf0fae741bb1d2abf48c0e5d43ba00e99969021a0af8af",
+      "before_sha256": "1b19864870b439bc0712a69b37efb7f371842e78355989543ef203ff44d2598c"
+    },
+    {
+      "path": "docs/railway_implementation_plan.md",
+      "sha256": "ae1f3d51bc5c241c8340b144cb24fc0314d5043a945527871fc2adca998f3178",
+      "before_sha256": "2d380eb4886994728b907fadf2db0b046d6a1b6165aa4cf256b7616463780e94"
+    },
+    {
+      "path": "docs/railway_storage_security_proposal.md",
+      "sha256": "d1168c0f5bc7cf64736be56a9b31e24ad5dd2a1e1c7d7163f26e79ca0778bcfb",
+      "before_sha256": "efc9f3c576efc86f5128e8eb9164a7d9e7e486c0238a8dfc3a3f18d7952df984"
+    },
+    {
+      "path": "docs/railway_technical_design.md",
+      "sha256": "2dc9bf9241ba0f12d8f2a917108fe270d4fc356134db7cf85b082e84f42f8ccf",
+      "before_sha256": "6dcad878c70de9ec050c7e58510ad9adfcc1f9c9889faef091f5a1ff8ea429a5"
+    },
+    {
+      "path": "docs/relay_mac_architecture.md",
+      "sha256": "20aab58ca9eedfe065e513fff10928d0fa65a9db2712fc64b4d657b91ff3d4a8",
+      "before_sha256": null
+    },
+    {
+      "path": "mvp_task_package/contracts/post_p6_ciphertext_relay.md",
+      "sha256": "3040944d4f516086264fc650c4c825ab2c2b4f7291d4b588acd898d245ed40e9",
+      "before_sha256": null
+    },
+    {
+      "path": "mvp_task_package/contracts/post_p6_cloud_storage_security.md",
+      "sha256": "187ff4df28eda083f19ab74eb86ef3b8e449bd81d25074285a048a9a81061429",
+      "before_sha256": "1f04f27bb4d3850129ba9c1792a554dc7453a63190c7d1b4db218e9d52f94f95"
+    },
+    {
+      "path": "mvp_task_package/post_p6/railway/README.md",
+      "sha256": "eba068bcd921833c63e18c4069c9774b3b48ddeba19d2625861ad64c8ece8fc2",
+      "before_sha256": "571f5fce0b1be1f56edd43352bd8609aa0d1133ffd977c26a49e0aff04bd64f2"
+    },
+    {
+      "path": "mvp_task_package/post_p6/railway/RW4_cloud_storage_security.md",
+      "sha256": "791db1d43991ee6fdc62ba2ea170670ca2137ba4cf99fede61b1ebfb103b127a",
+      "before_sha256": "135457761da198f477550accf803d15d021af357c9cfb05e44044ea295e78c02"
+    },
+    {
+      "path": "mvp_task_package/post_p6/relay_mac/README.md",
+      "sha256": "c597ddbf95f47fd4e9f707da57525b4cb2b6d48e50376cbd982944d361b6fbe5",
+      "before_sha256": null
+    }
+  ]
+}
