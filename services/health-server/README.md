@@ -39,3 +39,6 @@ export HEALTH_SERVER_ALLOW_PLAINTEXT_STORAGE=true
 export HEALTH_SERVER_DB_PATH=/tmp/openhealthagent-health.db
 python3 -m pytest services/health-server/tests
 ```
+
+
+RM3 的独立合成 Mac owner、SQLCipher 原子入库和本机任务 API 见 [运行说明](../../docs/deployment/relay_mac_processor.md)。该入口不复用旧云端 mobile API；当前原生门禁状态见 [验收记录](../../docs/evidence/rm3_processor.md)。

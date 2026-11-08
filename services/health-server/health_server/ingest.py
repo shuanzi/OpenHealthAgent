@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 import hashlib
 import json
 import math
@@ -269,7 +270,12 @@ class IngestRepository:
         self.delivery_recipient = delivery_recipient
         self.db_path = db_path
 
-    def ingest_batch(self, payload: Dict[str, Any]) -> IngestResult:
+    def ingest_batch(self, payload: Dict[str, Any], *, connection=None) -> IngestResult:
+        # The Mac owner supplies its existing SQLCipher transaction so facts,
+        # idempotency, jobs and receipt material commit atomically.
+        if connection is not None and not connection.in_transaction:
+            raise ValueError("external ingest requires an active transaction")
+        external_transaction = connection is not None
         payload_hash = _payload_hash(payload)
         batch_id = _required_text(payload, "batch_id")
         device_id = _required_text(payload, "device_id")
@@ -284,9 +290,10 @@ class IngestRepository:
         server_time = utc_now_iso()
         sent_at_utc = _to_utc_iso(_parse_datetime(sent_at))
 
-        with connect(self.db_path) as connection:
+        with (nullcontext(connection) if external_transaction else connect(self.db_path)) as connection:
             if is_secure(self.db_path):
-                connection.execute("BEGIN IMMEDIATE")
+                if not external_transaction:
+                    connection.execute("BEGIN IMMEDIATE")
                 require_device(connection, self.db_path, device_id)
             existing = connection.execute(
                 """
