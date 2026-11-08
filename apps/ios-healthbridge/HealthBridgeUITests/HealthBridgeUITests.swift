@@ -1,95 +1,335 @@
 import XCTest
 
 final class HealthBridgeUITests: XCTestCase {
-    func testAppLaunchesIntoOnboarding() {
+    override func setUp() {
+        super.setUp()
+        continueAfterFailure = false
+    }
+
+    func testFirstSetupThroughAuthorizationAndPairing() {
         let app = launch(state: "onboarding")
-
-        XCTAssertTrue(app.staticTexts["onboarding-title"].waitForExistence(timeout: 5))
+        app.buttons["onboarding-title-info"].tap()
+        XCTAssertTrue(app.staticTexts["info-text"].label.contains("不提供医疗诊断"))
+        app.buttons["close-info"].tap()
+        app.buttons["start-setup"].tap()
+        for group in ["sleep", "heart", "body"] { toggle("select-\(group)", in: app) }
+        XCTAssertFalse(app.switches["select-activity"].isEnabled)
+        app.buttons["request-health-authorization"].tap()
+        XCTAssertTrue(app.textFields["pairing-server-url"].waitForExistence(timeout: 5))
+        fillPairing(in: app)
+        assertKeyboardDoesNotCoverSave(in: app)
+        capture("首次设置-键盘", app)
+        app.buttons["save-pairing-button"].tap()
+        XCTAssertTrue(app.buttons["tab-data"].waitForExistence(timeout: 8))
+        waitForLabel("上传完成", of: app.staticTexts["sync-result-title"])
+        app.buttons["tab-data"].tap()
+        XCTAssertEqual(app.staticTexts["data-state-activity"].label, "已请求读取")
+        XCTAssertEqual(app.staticTexts["data-state-sleep"].label, "未选择")
+        capture("首次设置-完成", app)
     }
 
-    func testOnboardingExplainsLocalOnlyAuthorizationAndPairing() {
-        let app = launch(state: "onboarding")
-
-        XCTAssertTrue(element("onboarding-value-step", in: app).waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "不提供诊断")).firstMatch.exists)
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "本地 Server")).firstMatch.exists)
-        XCTAssertTrue(element("onboarding-authorization-step", in: app).exists)
-        XCTAssertTrue(app.staticTexts["活动与运动"].exists)
-        XCTAssertTrue(app.staticTexts["睡眠"].exists)
-        XCTAssertTrue(app.staticTexts["心率与体能"].exists)
-        XCTAssertTrue(app.staticTexts["身体指标"].exists)
-        app.swipeUp()
-        app.swipeUp()
-        XCTAssertTrue(element("onboarding-pairing-step", in: app).waitForExistence(timeout: 2))
-        XCTAssertTrue(app.textFields["pairing-server-url"].exists)
-        XCTAssertTrue(app.textFields["pairing-device-id"].exists)
-        XCTAssertTrue(app.secureTextFields["pairing-secret"].exists)
-        XCTAssertFalse(app.staticTexts["device-secret"].exists)
-    }
-
-    func testPairedWithoutAuthorizationRemainsOnAuthorizationOnboarding() {
-        let app = launch(state: "paired-unrequested")
-
-        XCTAssertTrue(app.staticTexts["onboarding-title"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["paired-awaiting-authorization"].exists)
-        XCTAssertTrue(app.buttons["request-health-authorization"].exists)
-        XCTAssertFalse(element("sync-status-title", in: app).exists)
-    }
-
-    func testPairedWithOnlySomeSelectedGroupsRequestedRemainsOnAuthorizationOnboarding() {
-        let app = launch(state: "paired-partial-authorization")
-
-        XCTAssertTrue(app.staticTexts["onboarding-title"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["paired-awaiting-authorization"].exists)
-        XCTAssertTrue(app.buttons["request-health-authorization"].exists)
-        XCTAssertFalse(element("sync-status-title", in: app).exists)
-    }
-
-    func testStatusShowsDistinctQueuesAndSyncControls() {
+    func testCoreNavigationDataAndNativeInfo() {
         let app = launch(state: "status")
-
-        XCTAssertTrue(element("sync-status-title", in: app).waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["本地待上传"].exists)
-        XCTAssertTrue(app.staticTexts["Server 待处理"].exists)
-        XCTAssertTrue(app.staticTexts["local-pending-value"].exists)
-        XCTAssertTrue(app.staticTexts["server-backlog-value"].exists)
-        XCTAssertTrue(app.buttons["manual-sync-button"].exists)
-        let pauseToggle = app.switches["pause-sync-toggle"]
-        XCTAssertTrue(pauseToggle.exists)
-        pauseToggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
-        let pauseState = element("pause-sync-state", in: app)
-        XCTAssertTrue(pauseState.waitForExistence(timeout: 2))
-        XCTAssertEqual(pauseState.label, "同步已暂停")
+        XCTAssertEqual(app.staticTexts["local-pending-value"].label, "0")
+        XCTAssertEqual(app.staticTexts["server-backlog-value"].label, "0")
+        capture("同步", app)
+        app.buttons["sync-data-entry"].tap()
+        XCTAssertTrue(app.staticTexts["health-data-title"].exists)
+        XCTAssertEqual(app.staticTexts["data-state-body"].label, "暂无可见数据")
+        capture("数据", app)
+        app.buttons["health-data-title-info"].tap()
+        XCTAssertTrue(app.staticTexts["info-text"].label.contains("不代表已获允许"))
+        XCTAssertTrue(app.buttons["close-info"].isHittable)
+        capture("原生说明浮层", app)
+        app.buttons["close-info"].tap()
+        app.buttons["tab-settings"].tap()
+        XCTAssertTrue(app.buttons["update-pairing"].isHittable)
+        reveal(app.buttons["delete-local-data"], in: app)
+        XCTAssertTrue(app.buttons["disconnect-sync"].exists)
+        capture("设置", app)
     }
 
-    func testErrorStateShowsOnlySanitizedCategory() {
+    func testPauseResumeAndSyncFeedback() {
+        let app = launch(state: "slow-sync")
+        app.buttons["tab-settings"].tap()
+        toggle("pause-sync-toggle", in: app)
+        app.buttons["tab-sync"].tap()
+        XCTAssertEqual(app.staticTexts["sync-result-title"].label, "同步已暂停")
+        XCTAssertEqual(app.staticTexts["server-backlog-value"].label, "状态未更新")
+        capture("暂停", app)
+        app.buttons["resume-sync-button"].tap()
+        XCTAssertEqual(app.staticTexts["server-backlog-value"].label, "状态未更新")
+        app.buttons["manual-sync-button"].tap()
+        waitForLabel("正在同步", of: app.staticTexts["sync-result-title"])
+        XCTAssertFalse(app.buttons["manual-sync-button"].isEnabled)
+        capture("同步中", app)
+        waitForLabel("上传完成", of: app.staticTexts["sync-result-title"])
+    }
+
+    func testOfflineKeepsQueueAndRetryRecovers() {
         let app = launch(state: "error")
-
-        XCTAssertTrue(app.staticTexts["sync-error-text"].waitForExistence(timeout: 5))
-        XCTAssertEqual(app.staticTexts["sync-error-text"].label, "无法连接本地 Server，请检查同一网络")
-        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "device-secret")).firstMatch.exists)
+        XCTAssertEqual(app.staticTexts["sync-result-title"].label, "连接中断")
+        XCTAssertEqual(app.staticTexts["local-pending-value"].label, "3")
+        XCTAssertEqual(app.staticTexts["server-backlog-value"].label, "状态未更新")
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "X-Signature")).firstMatch.exists)
+        capture("离线", app)
+        app.buttons["retry-failed-button"].tap()
+        waitForLabel("上传完成", of: app.staticTexts["sync-result-title"])
+        XCTAssertEqual(app.staticTexts["local-pending-value"].label, "0")
     }
 
-    func testProductionUnavailableStateShowsSanitizedStorageFailureAndNoActions() {
-        let app = launch(state: "unavailable")
+    func testPausedReadFailureCanResumeThenReviewAuthorization() {
+        let app = launch(state: "paused-health-error")
+        XCTAssertTrue(app.buttons["resume-sync-button"].isEnabled)
+        app.buttons["resume-sync-button"].tap()
+        app.buttons["review-authorization-button"].tap()
+        XCTAssertTrue(app.buttons["request-health-authorization"].waitForExistence(timeout: 3))
+        app.buttons["request-health-authorization"].tap()
+        XCTAssertTrue(app.buttons["manual-sync-button"].waitForExistence(timeout: 8))
+    }
 
-        let message = app.staticTexts["production-unavailable-message"]
-        XCTAssertTrue(message.waitForExistence(timeout: 5))
-        XCTAssertTrue(message.label.contains("无法打开受保护的本地存储"))
+    func testChangingSelectionKeepsCoreAndReauthorizesAddedGroup() {
+        let app = launch(state: "status")
+        app.buttons["tab-data"].tap()
+        app.buttons["adjust-health-selection"].tap()
+        toggle("select-body", in: app)
+        app.buttons["request-health-authorization"].tap()
+        waitForHittable(app.buttons["adjust-health-selection"])
+        XCTAssertEqual(app.staticTexts["data-state-body"].label, "未选择")
+        app.buttons["adjust-health-selection"].tap()
+        toggle("select-body", in: app)
+        app.buttons["request-health-authorization"].tap()
+        waitForHittable(app.buttons["adjust-health-selection"])
+        XCTAssertEqual(app.staticTexts["data-state-body"].label, "已请求读取")
+    }
+
+    func testServerProcessingIsDistinctFromUploadComplete() {
+        let app = launch(state: "processing")
+        XCTAssertEqual(app.staticTexts["sync-result-title"].label, "服务处理中")
+        XCTAssertEqual(app.staticTexts["local-pending-value"].label, "0")
+        XCTAssertEqual(app.staticTexts["server-backlog-value"].label, "3")
+        capture("服务处理中", app)
+    }
+
+    func testTerminalErrorsOfferExplanationWithoutBlindRetry() {
+        for state in ["contract", "conflict"] {
+            let app = launch(state: state)
+            XCTAssertTrue(app.staticTexts["sync-error-text"].exists)
+            XCTAssertFalse(app.buttons["retry-failed-button"].exists)
+            app.buttons["sync-recovery-info"].tap()
+            XCTAssertTrue(app.staticTexts["info-text"].label.contains("保留队列"))
+            app.buttons["close-info"].tap()
+            app.terminate()
+        }
+    }
+
+    func testUnrequestedAndPartiallyRequestedGroupsStayInSetup() {
+        for state in ["paired-unrequested", "paired-partial-authorization"] {
+            let app = launch(state: state)
+            XCTAssertTrue(app.staticTexts["paired-awaiting-authorization"].exists)
+            XCTAssertFalse(app.buttons["tab-sync"].exists)
+            app.buttons["request-health-authorization"].tap()
+            XCTAssertTrue(app.buttons["tab-sync"].waitForExistence(timeout: 8))
+            app.terminate()
+        }
+    }
+
+    func testAuthorizationFailureKeepsRequestAndManagementReachable() {
+        let app = launch(state: "authorization-error")
+        app.buttons["request-health-authorization"].tap()
+        XCTAssertTrue(app.staticTexts["authorization-error"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["manual-sync-button"].exists)
+        XCTAssertTrue(app.buttons["request-health-authorization"].isEnabled)
+        app.buttons["onboarding-data-management"].tap()
+        XCTAssertTrue(app.buttons["disconnect-sync"].waitForExistence(timeout: 3))
+    }
+
+    func testPairingFailureRetainsNonsecretInputsAndClearsSecret() {
+        let app = launch(state: "pairing-error")
+        fillPairing(in: app)
+        app.buttons["save-pairing-button"].tap()
+        XCTAssertTrue(app.staticTexts["pairing-validation-message"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.textFields["pairing-device-id"].value as? String, "synthetic-iphone")
+        XCTAssertEqual(app.secureTextFields["pairing-secret"].value as? String, "输入密钥")
+        XCTAssertFalse(app.buttons["save-pairing-button"].isEnabled)
+        XCTAssertFalse(app.buttons["tab-sync"].exists)
+    }
+
+    func testUpdatePairingAndCancelLocalDeletionPreserveCore() {
+        let app = launch(state: "status")
+        app.buttons["tab-settings"].tap()
+        app.buttons["update-pairing"].tap()
+        XCTAssertEqual(app.textFields["pairing-server-url"].value as? String, "http://localhost:8000")
+        XCTAssertEqual(app.secureTextFields["pairing-secret"].value as? String, "输入密钥")
+        app.secureTextFields["pairing-secret"].tap()
+        app.secureTextFields["pairing-secret"].typeText("synthetic-replacement")
+        app.buttons["save-pairing-button"].tap()
+        waitForHittable(app.buttons["update-pairing"])
+        reveal(app.buttons["delete-local-data"], in: app)
+        app.buttons["delete-local-data"].tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "未上传数据会丢失")).firstMatch.exists)
+        app.buttons["cancel-local-removal"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["tab-sync"].exists)
+    }
+
+    func testFailedCleanupPausesUntilRetryCompletes() {
+        let app = launch(state: "removal-error")
+        app.buttons["tab-settings"].tap()
+        confirmDeletion(in: app)
+        XCTAssertTrue(app.staticTexts["removal-message"].waitForExistence(timeout: 5))
+        app.buttons["tab-sync"].tap()
+        XCTAssertEqual(app.staticTexts["sync-result-title"].label, "同步已暂停")
+        XCTAssertFalse(app.buttons["resume-sync-button"].isEnabled)
+        app.buttons["tab-settings"].tap()
+        confirmDeletion(in: app)
+        XCTAssertTrue(app.buttons["start-setup"].waitForExistence(timeout: 5))
+    }
+
+    func testDisconnectReturnsToPairingAndCanReconnect() {
+        let app = launch(state: "status")
+        app.buttons["tab-settings"].tap()
+        reveal(app.buttons["disconnect-sync"], in: app)
+        app.buttons["disconnect-sync"].tap()
+        app.buttons["confirm-local-removal"].firstMatch.tap()
+        XCTAssertTrue(app.textFields["pairing-server-url"].waitForExistence(timeout: 5))
+        fillPairing(in: app)
+        app.buttons["save-pairing-button"].tap()
+        XCTAssertTrue(app.buttons["resume-sync-button"].waitForExistence(timeout: 8))
+        app.buttons["resume-sync-button"].tap()
+        XCTAssertTrue(app.buttons["manual-sync-button"].isEnabled)
+    }
+
+    func testUnavailableStorageFailsClosedWithHelp() {
+        let app = launch(state: "unavailable")
+        XCTAssertTrue(app.staticTexts["production-unavailable-message"].exists)
         XCTAssertFalse(app.buttons["request-health-authorization"].exists)
         XCTAssertFalse(app.buttons["save-pairing-button"].exists)
         XCTAssertFalse(app.buttons["manual-sync-button"].exists)
+        app.buttons["storage-unavailable-title-info"].tap()
+        XCTAssertTrue(app.staticTexts["info-text"].label.contains("不能授权、连接或同步"))
+        app.buttons["close-info"].tap()
+        capture("存储不可用", app)
     }
 
-    private func launch(state: String) -> XCUIApplication {
+    func testLargestTypeKeepsCoreControlsAndInfoReachable() {
+        let app = launch(state: "status", largestType: true)
+        XCTAssertGreaterThan(app.staticTexts["sync-result-title"].frame.height, 45)
+        XCTAssertTrue(app.buttons["manual-sync-button"].isHittable)
+        assertContained(app.buttons["tab-settings"], in: app)
+        capture("最大字体-同步", app)
+        app.buttons["tab-data"].tap()
+        reveal(app.staticTexts["data-state-body"], in: app)
+        XCTAssertTrue(app.buttons["adjust-health-selection"].isHittable)
+        capture("最大字体-数据", app)
+        app.swipeDown()
+        app.swipeDown()
+        app.buttons["health-data-title-info"].tap()
+        XCTAssertTrue(app.buttons["close-info"].isHittable)
+        capture("最大字体-说明", app)
+        app.buttons["close-info"].tap()
+        app.buttons["tab-settings"].tap()
+        reveal(app.buttons["delete-local-data"], in: app)
+        capture("最大字体-设置", app)
+    }
+
+    func testLargestTypePairingWithKeyboardAndBottomSafeArea() {
+        let app = launch(state: "pairing-error", largestType: true)
+        fillPairing(in: app)
+        assertKeyboardDoesNotCoverSave(in: app)
+        capture("最大字体-键盘", app)
+        app.buttons["save-pairing-button"].tap()
+        let error = app.staticTexts["pairing-validation-message"]
+        XCTAssertTrue(error.waitForExistence(timeout: 5))
+        reveal(error, in: app)
+    }
+
+    private func launch(state: String, largestType: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["--ui-test-state", state]
+        app.launchArguments = ["--ui-test-state", state, "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        if largestType { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
         app.launch()
         return app
     }
 
-    private func element(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any)[identifier]
+    private func toggle(_ identifier: String, in app: XCUIApplication) {
+        let control = app.switches[identifier]
+        reveal(control, in: app)
+        control.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+    }
+
+    private func fillPairing(in app: XCUIApplication) {
+        for (id, value) in [("pairing-server-url", "http://localhost:8000"), ("pairing-device-id", "synthetic-iphone")] {
+            let field = app.textFields[id]
+            reveal(field, in: app)
+            field.tap()
+            field.typeText(value)
+            if id == "pairing-device-id" { capture("键盘-设备标识", app) }
+        }
+        let secret = app.secureTextFields["pairing-secret"]
+        reveal(secret, in: app)
+        secret.tap()
+        secret.typeText("synthetic-only-secret")
+    }
+
+    private func confirmDeletion(in app: XCUIApplication) {
+        reveal(app.buttons["delete-local-data"], in: app)
+        app.buttons["delete-local-data"].tap()
+        app.buttons["confirm-local-removal"].firstMatch.tap()
+    }
+
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
+        let form = app.scrollViews.containing(.textField, identifier: "pairing-server-url").firstMatch
+        let scroll = form.exists ? form : app.scrollViews.firstMatch
+        for _ in 0..<12 {
+            let top = max(scroll.frame.minY, app.navigationBars.firstMatch.exists ? app.navigationBars.firstMatch.frame.maxY : 0)
+            let footerIDs = ["save-pairing-button", "request-health-authorization", "manual-sync-button",
+                             "adjust-health-selection", "resume-sync-button", "retry-failed-button", "tab-sync"]
+            let footerTop = footerIDs.compactMap { id -> CGFloat? in
+                let button = app.buttons[id]
+                return button.exists && button.isHittable ? button.frame.minY : nil
+            }.min() ?? scroll.frame.maxY
+            let bottom = min(scroll.frame.maxY, footerTop)
+            let center = CGPoint(x: element.frame.midX, y: element.frame.midY)
+            if element.isHittable && center.y > top + 12 && center.y < bottom - 12 { return }
+            let distance = min(100, (bottom - top) * 0.35)
+            let middle = (top + bottom) / 2
+            let direction: CGFloat = center.y < top + 12 ? 1 : -1
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let start = origin.withOffset(CGVector(dx: scroll.frame.midX, dy: middle - direction * distance / 2))
+            let end = origin.withOffset(CGVector(dx: scroll.frame.midX, dy: middle + direction * distance / 2))
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+        capture("无法定位-\(element.identifier)", app)
+        XCTAssertTrue(element.isHittable)
+    }
+
+    private func assertKeyboardDoesNotCoverSave(in app: XCUIApplication) {
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
+        let button = app.buttons["save-pairing-button"]
+        XCTAssertTrue(button.isHittable)
+        XCTAssertLessThanOrEqual(button.frame.maxY, keyboard.frame.minY + 1)
+        assertContained(button, in: app)
+    }
+
+    private func assertContained(_ element: XCUIElement, in app: XCUIApplication) {
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(element.frame))
+    }
+
+    private func waitForHittable(_ element: XCUIElement) {
+        expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: element)
+        waitForExpectations(timeout: 8)
+    }
+
+    private func waitForLabel(_ label: String, of element: XCUIElement) {
+        expectation(for: NSPredicate(format: "label == %@", label), evaluatedWith: element)
+        waitForExpectations(timeout: 8)
+    }
+
+    private func capture(_ name: String, _ app: XCUIApplication) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 }

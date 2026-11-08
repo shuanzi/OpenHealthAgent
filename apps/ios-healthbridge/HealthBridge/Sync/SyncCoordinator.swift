@@ -47,6 +47,7 @@ struct SyncViewState: Equatable, Sendable {
     var localPendingCount = 0
     var serverProcessingBacklogCount = 0
     var serverStatus: String?
+    var serverStatusIsCurrent = false
     var errorCategory: SyncErrorCategory?
 
     var errorText: String? {
@@ -143,8 +144,10 @@ actor SyncCoordinator {
 
     func sync(trigger: SyncTrigger, now: Date = Date()) async -> SyncViewState {
         state.isPaused = pauseState.isPaused()
+        state.serverStatusIsCurrent = false
         guard !state.isPaused else {
             state.isSyncing = false
+            state.localPendingCount = await localPendingCount()
             return state
         }
         guard !syncInProgress else {
@@ -187,6 +190,7 @@ actor SyncCoordinator {
             )
             state.serverStatus = Self.boundedServerStatus(serverStatus.serverStatus)
             state.lastSuccessAt = try Self.serverLastSuccessDate(serverStatus.lastSuccessAt)
+            state.serverStatusIsCurrent = true
         } catch is CancellationError {
             state.localPendingCount = await localPendingCount()
         } catch {

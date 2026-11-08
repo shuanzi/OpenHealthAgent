@@ -2,69 +2,115 @@ import SwiftUI
 
 struct RootView: View {
     @ObservedObject private var model: AppModel
+    @State private var coreWasReached: Bool
 
     @MainActor
     init(model: AppModel) {
         self.model = model
+        _coreWasReached = State(initialValue: model.isOnboardingComplete)
     }
 
     @MainActor
     init(isOnboardingComplete: Bool) {
-        model = .uiTest(stateName: isOnboardingComplete ? "status" : "onboarding")
+        self.init(model: .uiTest(stateName: isOnboardingComplete ? "status" : "onboarding"))
     }
 
     var body: some View {
-        if !model.isAvailable {
-            VStack(spacing: 16) {
-                Image(systemName: "lock.trianglebadge.exclamationmark")
-                    .font(.largeTitle)
-                Text("HealthBridge 暂不可用")
-                    .font(.title2.bold())
-                Text(model.unavailableMessage ?? "无法打开受保护的本地存储。")
-                    .multilineTextAlignment(.center)
-                    .accessibilityIdentifier("production-unavailable-message")
+        Group {
+            if !model.isAvailable {
+                StorageUnavailableView()
+            } else if model.isOnboardingComplete || (coreWasReached && model.syncState.isPaired) {
+                CoreTabsView(model: model)
+            } else {
+                OnboardingView(model: model)
             }
-            .padding()
-        } else if model.isOnboardingComplete {
-            SyncStatusView(model: model)
-                .safeAreaInset(edge: .bottom) { BridgePrivacyControls(model: model) }
-        } else {
-            OnboardingView(model: model)
-                .safeAreaInset(edge: .bottom) { BridgePrivacyControls(model: model) }
+        }
+        .background(BridgeStyle.background)
+        .foregroundStyle(BridgeStyle.ink)
+        .tint(BridgeStyle.ink)
+        .preferredColorScheme(.light)
+        .onChange(of: model.isOnboardingComplete) { _, complete in
+            if complete { coreWasReached = true }
+        }
+        .onChange(of: model.syncState.isPaired) { _, paired in
+            if !paired { coreWasReached = false }
         }
     }
 }
 
+private enum CoreTab: String, CaseIterable {
+    case sync = "同步", data = "数据", settings = "设置"
+    var icon: String {
+        switch self {
+        case .sync: "arrow.up.arrow.down"
+        case .data: "heart"
+        case .settings: "slider.horizontal.3"
+        }
+    }
+    var identifier: String {
+        switch self {
+        case .sync: "tab-sync"
+        case .data: "tab-data"
+        case .settings: "tab-settings"
+        }
+    }
+}
 
-private struct BridgePrivacyControls: View {
+private struct CoreTabsView: View {
     @ObservedObject var model: AppModel
-    @State private var action: BridgeRemovalAction?
+    @State private var tab: CoreTab = .sync
 
     var body: some View {
-        VStack {
-            HStack {
-                Button("断开同步") { action = .disconnect }
-                Button("删除本机 bridge 数据", role: .destructive) { action = .deleteLocal }
-            }
-            .disabled(model.removalActive)
-            if let message = model.removalMessage {
-                Text(message).font(.footnote)
+        Group {
+            switch tab {
+            case .sync: SyncStatusView(model: model, showData: { tab = .data })
+            case .data: HealthDataView(model: model)
+            case .settings: SettingsView(model: model)
             }
         }
-        .padding().background(.regularMaterial)
-        .confirmationDialog(
-            action == .deleteLocal ? "删除本机 bridge 数据？" : "断开同步？",
-            isPresented: Binding(get: { action != nil }, set: { if !$0 { action = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button("确认", role: .destructive) {
-                if let selected = action { Task { await model.removeLocalData(selected) } }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            HStack(spacing: 0) {
+                ForEach(CoreTab.allCases, id: \.self) { item in
+                    Button { tab = item } label: {
+                        VStack(spacing: 5) {
+                            Image(systemName: item.icon).font(.system(size: 21))
+                                .foregroundStyle(tab == item ? .white : Color(white: 0.627))
+                            Text(item.rawValue).font(.caption2.weight(.semibold))
+                                .foregroundStyle(tab == item ? BridgeStyle.selected : Color(white: 0.627))
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .padding(.vertical, 8).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(item.rawValue)
+                    .accessibilityAddTraits(tab == item ? .isSelected : [])
+                    .accessibilityIdentifier(item.identifier)
+                }
             }
-            Button("取消", role: .cancel) { action = nil }
-        } message: {
-            Text(action == .deleteLocal
-                 ? "将清除配对、凭据、缓存及所有待上传/失败队列，未上传数据会丢失。HealthKit 与云端数据保留。"
-                 : "将停止同步并移除本机配对凭据，保留待上传队列和云端数据。远端凭据需另行撤销。")
+            .background(.black, in: RoundedRectangle(cornerRadius: 34))
+            .padding(.horizontal, 16).padding(.bottom, 8)
+            .background(BridgeStyle.background)
+        }
+    }
+}
+
+private struct StorageUnavailableView: View {
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 28) {
+                BridgeHeader(title: "暂时无法使用", help: "受保护的本地存储无法打开。恢复前不能授权、连接或同步。请保留现有数据；若重开 App 后仍未恢复，检查设备状态后再试。", identifier: "storage-unavailable-title")
+                VStack(alignment: .leading, spacing: 24) {
+                    Image(systemName: "lock").font(.largeTitle).accessibilityHidden(true)
+                    Text("本地存储不可用").font(.title.weight(.semibold))
+                    Text("采集与上传已停止").font(.subheadline)
+                        .foregroundStyle(BridgeStyle.secondary)
+                        .accessibilityIdentifier("production-unavailable-message")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading).padding(24)
+                .background(BridgeStyle.surface, in: RoundedRectangle(cornerRadius: 24))
+                Text("重新打开 App 后重试。\n请保留现有数据。")
+                    .font(.subheadline).foregroundStyle(BridgeStyle.secondary)
+            }.padding(20)
         }
     }
 }

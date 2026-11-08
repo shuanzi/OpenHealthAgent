@@ -2,6 +2,16 @@ import XCTest
 @testable import HealthBridge
 
 final class AppModelTests: XCTestCase {
+    @MainActor
+    func testPauseAndResumeInvalidatePreviouslyFetchedServerCount() {
+        let model = AppModel.uiTest(stateName: "status")
+        XCTAssertTrue(model.syncState.serverStatusIsCurrent)
+        model.setPaused(true)
+        XCTAssertFalse(model.syncState.serverStatusIsCurrent)
+        model.setPaused(false)
+        XCTAssertFalse(model.syncState.serverStatusIsCurrent)
+    }
+
     override func tearDown() {
         MockURLProtocol.handler = nil
         super.tearDown()
@@ -232,6 +242,15 @@ final class AppModelTests: XCTestCase {
         let syncing = Task { await model.syncNow() }
         await gate.waitUntilEntered()
 
+        XCTAssertTrue(model.isBusy)
+        XCTAssertTrue(model.syncState.isSyncing)
+        XCTAssertFalse(model.syncState.serverStatusIsCurrent)
+        XCTAssertFalse(model.updateSelection([.heart]))
+        await model.syncNow()
+        await model.requestAuthorization()
+        XCTAssertEqual(recorder.snapshot().collectCount, 1)
+        XCTAssertTrue(recorder.snapshot().authorizationRequests.isEmpty)
+
         await model.savePairing(
             serverURL: "http://192.168.1.25:8000",
             deviceID: "iphone-2",
@@ -242,6 +261,9 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(recorder.snapshot().pairingValidations, 0)
         await gate.open()
         await syncing.value
+        XCTAssertFalse(model.isBusy)
+        XCTAssertFalse(model.syncState.isSyncing)
+        XCTAssertTrue(model.syncState.serverStatusIsCurrent)
     }
 
     @MainActor

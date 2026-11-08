@@ -8,6 +8,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var removalActive = false
     @Published private(set) var pairingValidationMessage: String?
     @Published private(set) var selectedGroups: Set<HealthDataGroup>
+    @Published private(set) var pairingConfiguration: PairingConfiguration?
     let isAvailable: Bool
     let unavailableMessage: String?
 
@@ -26,9 +27,9 @@ final class AppModel: ObservableObject {
     ) async throws -> Void
     private let retryFailedItems: @Sendable () async throws -> Void
     private let networkMonitor: NetworkMonitor?
-    private var syncOperationActive = false
-    private var pairingOperationActive = false
-    private var authorizationOperationActive = false
+    @Published private(set) var syncOperationActive = false
+    @Published private(set) var pairingOperationActive = false
+    @Published private(set) var authorizationOperationActive = false
     private let removeBridgeData: @Sendable (BridgeRemovalAction) async throws -> Void
     private let pendingRemoval: @Sendable () -> Bool
     private let persistPause: @Sendable (Bool) -> Void
@@ -37,6 +38,7 @@ final class AppModel: ObservableObject {
         coordinator: SyncCoordinator,
         initialState: SyncViewState = SyncViewState(),
         selectedGroups: Set<HealthDataGroup> = Set(HealthDataGroup.allCases),
+        pairingConfiguration: PairingConfiguration? = nil,
         authorizationRequest: @escaping @Sendable (
             Set<HealthDataGroup>
         ) async throws -> [HealthDataGroup: AuthorizationGroupState],
@@ -60,6 +62,7 @@ final class AppModel: ObservableObject {
         self.coordinator = coordinator
         syncState = initialState
         self.selectedGroups = selectedGroups
+        self.pairingConfiguration = pairingConfiguration
         self.authorizationRequest = authorizationRequest
         self.selectionSave = selectionSave
         self.pairingValidate = pairingValidate
@@ -82,6 +85,12 @@ final class AppModel: ObservableObject {
         isAvailable && syncState.isPaired && hasRequestedAllSelectedGroups
     }
 
+    var isBusy: Bool {
+        syncOperationActive || pairingOperationActive || authorizationOperationActive || removalActive
+    }
+
+    var requiresRemovalRetry: Bool { pendingRemoval() }
+
     func startNetworkMonitoring() {
         guard isAvailable else { return }
         networkMonitor?.start()
@@ -93,7 +102,7 @@ final class AppModel: ObservableObject {
     }
 
     func setGroup(_ group: HealthDataGroup, selected: Bool) {
-        guard isAvailable, !pendingRemoval(), !pairingOperationActive, !removalActive, !syncOperationActive else { return }
+        guard isAvailable, !pendingRemoval(), !isBusy else { return }
         var next = selectedGroups
         if selected {
             next.insert(group)
@@ -101,16 +110,24 @@ final class AppModel: ObservableObject {
             guard next.count > 1 else { return }
             next.remove(group)
         }
+        _ = updateSelection(next)
+    }
+
+    @discardableResult
+    func updateSelection(_ groups: Set<HealthDataGroup>) -> Bool {
+        guard isAvailable, !pendingRemoval(), !isBusy, !groups.isEmpty else { return false }
         do {
-            try selectionSave(next)
-            selectedGroups = next
+            try selectionSave(groups)
+            selectedGroups = groups
+            return true
         } catch {
             syncState.errorCategory = .unknown
+            return false
         }
     }
 
     func requestAuthorization() async {
-        guard isAvailable, !pendingRemoval(), !pairingOperationActive, !removalActive, !syncOperationActive else { return }
+        guard isAvailable, !pendingRemoval(), !isBusy else { return }
         authorizationOperationActive = true
         defer { authorizationOperationActive = false }
         let groups = selectedGroups
@@ -123,6 +140,7 @@ final class AppModel: ObservableObject {
             let states = try await authorizationRequest(groups)
             await coordinator.setAuthorizationStates(states)
             syncState = await coordinator.currentState()
+            authorizationOperationActive = false
             if syncState.isPaired, hasRequestedAllSelectedGroups {
                 await sync(trigger: .manual)
             }
@@ -135,7 +153,7 @@ final class AppModel: ObservableObject {
 
     func savePairing(serverURL: String, deviceID: String, secret: String) async {
         guard isAvailable else { return }
-        guard !pendingRemoval(), !removalActive, !syncOperationActive, !pairingOperationActive else {
+        guard !pendingRemoval(), !isBusy else {
             pairingValidationMessage = "同步进行中，暂时无法更新配对"
             return
         }
@@ -155,6 +173,7 @@ final class AppModel: ObservableObject {
             let secretData = Data(trimmedSecret.utf8)
             try await pairingValidate(configuration, secretData)
             try await pairingCommit(configuration, secretData)
+            pairingConfiguration = configuration
             pairingOperationActive = false
             pairingValidationMessage = nil
             await coordinator.setPaired(true)
@@ -181,16 +200,20 @@ final class AppModel: ObservableObject {
     }
 
     func retryFailed() async {
-        guard isAvailable, !pendingRemoval(), !pairingOperationActive, !removalActive, !syncOperationActive else { return }
+        guard isAvailable, !pendingRemoval(), !isBusy, !syncState.isPaused else { return }
         syncOperationActive = true
+        syncState.isSyncing = true
+        syncState.serverStatusIsCurrent = false
         do {
             try await retryFailedItems()
             syncOperationActive = false
+            syncState.isSyncing = false
             await sync(trigger: .manual)
         } catch {
             syncOperationActive = false
             var next = await coordinator.currentState()
             next.errorCategory = .unknown
+            next.serverStatusIsCurrent = false
             syncState = next
         }
     }
@@ -199,6 +222,7 @@ final class AppModel: ObservableObject {
         guard isAvailable, !removalActive, paused || !pendingRemoval() else { return }
         persistPause(paused)
         syncState.isPaused = paused
+        syncState.serverStatusIsCurrent = false
         coordinator.setPaused(paused)
     }
 
@@ -215,6 +239,7 @@ final class AppModel: ObservableObject {
             try await removeBridgeData(action)
             await coordinator.resetAfterRemoval(deleteLocal: action == .deleteLocal)
             syncState = await coordinator.currentState()
+            pairingConfiguration = nil
             if action == .deleteLocal { selectedGroups = Set(HealthDataGroup.allCases) }
             removalMessage = "本机操作已完成；云端数据仍保留，服务端凭据需另行撤销。"
         } catch {
@@ -227,16 +252,22 @@ final class AppModel: ObservableObject {
         guard isAvailable,
               !pendingRemoval(), !removalActive,
               !pairingOperationActive,
+              !authorizationOperationActive,
               !syncOperationActive,
               hasRequestedAllSelectedGroups else {
             return
         }
         syncOperationActive = true
-        defer { syncOperationActive = false }
+        syncState.isSyncing = !syncState.isPaused
+        syncState.serverStatusIsCurrent = false
+        defer {
+            syncOperationActive = false
+            syncState.isSyncing = false
+        }
         syncState = await coordinator.sync(trigger: trigger)
     }
 
-    private var hasRequestedAllSelectedGroups: Bool {
+    var hasRequestedAllSelectedGroups: Bool {
         !selectedGroups.isEmpty && selectedGroups.allSatisfy { group in
             (syncState.authorizationStates[group] ?? .notRequested) != .notRequested
         }
@@ -345,6 +376,7 @@ extension AppModel {
                 coordinator: coordinator,
                 initialState: initialState,
                 selectedGroups: selectedGroups,
+                pairingConfiguration: existingPairing,
                 authorizationRequest: { groups in
                     try await authorizationRequester.request(groups: groups)
                 },
@@ -370,47 +402,35 @@ extension AppModel {
     }
 
     static func uiTest(stateName: String?) -> AppModel {
+        if stateName == "unavailable" { return unavailable() }
+        let requested = Dictionary(uniqueKeysWithValues: HealthDataGroup.allCases.map { ($0, AuthorizationGroupState.requested) })
+        var state = SyncViewState(isPaired: true, authorizationStates: requested,
+                                  lastSuccessAt: Date(timeIntervalSince1970: 1_794_013_260),
+                                  serverStatus: "ok", serverStatusIsCurrent: true)
         switch stateName {
-        case "status":
-            testFixture(
-                state: SyncViewState(
-                    isPaired: true,
-                    authorizationStates: Dictionary(
-                        uniqueKeysWithValues: HealthDataGroup.allCases.map { ($0, .requested) }
-                    ),
-                    lastSuccessAt: Date(timeIntervalSince1970: 1_752_300_000),
-                    localPendingCount: 4,
-                    serverProcessingBacklogCount: 2,
-                    serverStatus: "ok"
-                )
-            )
+        case "status", "slow-sync", "removal-error":
+            state.authorizationStates[.activity] = .dataAvailable
+            state.authorizationStates[.sleep] = .dataAvailable
+            state.authorizationStates[.body] = .noVisibleDataOrCheckSettings
+        case "processing": state.serverProcessingBacklogCount = 3
         case "error":
-            testFixture(
-                state: SyncViewState(
-                    isPaired: true,
-                    authorizationStates: Dictionary(
-                        uniqueKeysWithValues: HealthDataGroup.allCases.map { ($0, .requested) }
-                    ),
-                    localPendingCount: 4,
-                    serverProcessingBacklogCount: 2,
-                    serverStatus: "unavailable",
-                    errorCategory: .network
-                )
-            )
-        case "unavailable":
-            unavailable()
-        case "paired-unrequested":
-            testFixture(state: SyncViewState(isPaired: true))
+            state.localPendingCount = 3
+            state.errorCategory = .network
+            state.serverStatusIsCurrent = false
+        case "paused", "paused-health-error":
+            state.isPaused = true
+            state.localPendingCount = 3
+            state.serverStatusIsCurrent = false
+            if stateName == "paused-health-error" { state.errorCategory = .healthData }
+        case "conflict": state.errorCategory = .conflict
+        case "contract": state.errorCategory = .contract
+        case "paired-unrequested", "authorization-error": state = SyncViewState(isPaired: true)
         case "paired-partial-authorization":
-            testFixture(
-                state: SyncViewState(
-                    isPaired: true,
-                    authorizationStates: [.sleep: .requested]
-                )
-            )
-        default:
-            testFixture(state: SyncViewState())
+            state = SyncViewState(isPaired: true, authorizationStates: [.sleep: .requested])
+        case "pairing-error": state = SyncViewState(authorizationStates: requested)
+        default: state = SyncViewState()
         }
+        return testFixture(state: state, scenario: stateName)
     }
 
     private static func unavailable() -> AppModel {
@@ -437,35 +457,75 @@ extension AppModel {
         )
     }
 
-    private static func testFixture(state: SyncViewState) -> AppModel {
+    private static func testFixture(state: SyncViewState, scenario: String?) -> AppModel {
+        let storage = SyntheticAppStorage(paired: state.isPaired, pending: state.localPendingCount,
+                                          failRemoval: scenario == "removal-error")
         let coordinator = SyncCoordinator(
             initialState: state,
-            loadPairing: { nil },
-            loadSecret: { _ in nil },
-            collect: { _, _ in },
+            loadPairing: { storage.configuration },
+            loadSecret: { _ in Data("synthetic-secret".utf8) },
+            collect: { _, _ in try await Task.sleep(for: .milliseconds(350)) },
             synchronizeRemote: { _, _, _ in
-                ServerSyncStatus(
-                    deviceID: "ui-test",
-                    lastBatchAt: nil,
-                    lastSuccessAt: nil,
-                    serverProcessingBacklogCount: 0,
-                    serverStatus: "ok"
-                )
+                try await Task.sleep(for: .milliseconds(scenario == "slow-sync" ? 1_500 : 350))
+                storage.upload()
+                return ServerSyncStatus(deviceID: "synthetic-iphone", lastBatchAt: nil,
+                                        lastSuccessAt: "2026-11-07T09:41:00Z",
+                                        serverProcessingBacklogCount: scenario == "processing" ? 3 : 0,
+                                        serverStatus: "ok")
             },
-            localPendingCount: { state.localPendingCount }
+            localPendingCount: { storage.pendingCount },
+            pauseState: SyncPauseState(paused: state.isPaused)
         )
         return AppModel(
-            coordinator: coordinator,
-            initialState: state,
-            selectedGroups: Set(HealthDataGroup.allCases),
+            coordinator: coordinator, initialState: state,
+            pairingConfiguration: storage.configuration,
             authorizationRequest: { groups in
-                Dictionary(uniqueKeysWithValues: groups.map { ($0, .requested) })
+                try await Task.sleep(for: .milliseconds(350))
+                if scenario == "authorization-error" { throw CancellationError() }
+                return Dictionary(uniqueKeysWithValues: groups.map { ($0, .requested) })
             },
             selectionSave: { _ in },
-            pairingValidate: { _, _ in },
-            pairingCommit: { _, _ in },
-            retryFailedItems: {}
+            pairingValidate: { _, _ in
+                try await Task.sleep(for: .milliseconds(700))
+                if scenario == "pairing-error" { throw PairingInputError.invalid }
+            },
+            pairingCommit: { configuration, _ in storage.pair(configuration) },
+            retryFailedItems: {},
+            removeBridgeData: { try storage.remove($0) },
+            pendingRemoval: { storage.removalPending }
         )
+    }
+}
+
+/// Explicit synthetic launches use memory only: no HealthKit, network, Keychain or persistent stores.
+private final class SyntheticAppStorage: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pairing: PairingConfiguration?
+    private var pending: Int
+    private var failRemoval: Bool
+    private var pendingRemoval = false
+
+    init(paired: Bool, pending: Int, failRemoval: Bool) {
+        pairing = paired ? PairingConfiguration(serverURL: URL(string: "http://localhost:8000")!, deviceID: "synthetic-iphone") : nil
+        self.pending = pending
+        self.failRemoval = failRemoval
+    }
+    var configuration: PairingConfiguration? { lock.withLock { pairing } }
+    var pendingCount: Int { lock.withLock { pending } }
+    var removalPending: Bool { lock.withLock { pendingRemoval } }
+    func pair(_ configuration: PairingConfiguration) { lock.withLock { pairing = configuration } }
+    func upload() { lock.withLock { pending = 0 } }
+    func remove(_ action: BridgeRemovalAction) throws {
+        try lock.withLock {
+            if failRemoval {
+                failRemoval = false
+                pendingRemoval = true
+                throw CancellationError()
+            }
+            pairing = nil
+            if action == .deleteLocal { pending = 0 }
+            pendingRemoval = false
+        }
     }
 }
 

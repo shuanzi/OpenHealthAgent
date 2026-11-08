@@ -1,98 +1,157 @@
 import SwiftUI
 
-struct SyncStatusView: View {
-    @ObservedObject var model: AppModel
+/// Only observed state determines the result. A status fetch or an empty queue alone is not an upload.
+enum SyncPresentation: Equatable {
+    case syncing, paused, failed(SyncErrorCategory), pending, processing, uploaded, ready
 
-    var body: some View {
-        NavigationStack {
-            List {
-                Section("同步队列") {
-                    LabeledContent("本地待上传") {
-                        Text("\(model.syncState.localPendingCount)")
-                            .accessibilityIdentifier("local-pending-value")
-                    }
-                    LabeledContent("Server 待处理") {
-                        Text("\(model.syncState.serverProcessingBacklogCount)")
-                            .accessibilityIdentifier("server-backlog-value")
-                    }
-                }
+    init(state: SyncViewState) {
+        if state.isSyncing { self = .syncing }
+        else if state.isPaused { self = .paused }
+        else if let error = state.errorCategory { self = .failed(error) }
+        else if state.localPendingCount > 0 { self = .pending }
+        else if state.serverStatusIsCurrent && state.serverProcessingBacklogCount > 0 { self = .processing }
+        else if state.serverStatusIsCurrent && state.lastSuccessAt != nil { self = .uploaded }
+        else { self = .ready }
+    }
 
-                Section("状态") {
-                    LabeledContent("配对", value: model.syncState.isPaired ? "已配对" : "未配对")
-                    LabeledContent("Server", value: model.syncState.serverStatus ?? "未知")
-                    LabeledContent("上次成功", value: lastSuccessText)
-                    if model.syncState.isPaused {
-                        Text("同步已暂停")
-                            .foregroundStyle(.orange)
-                    }
-                    if let errorText = model.syncState.errorText {
-                        Text(errorText)
-                            .foregroundStyle(.red)
-                            .accessibilityIdentifier("sync-error-text")
-                    }
-                }
-
-                Section("HealthKit 读取请求") {
-                    ForEach(HealthDataGroup.allCases, id: \.self) { group in
-                        LabeledContent(
-                            group.displayName,
-                            value: authorizationText(for: group)
-                        )
-                    }
-                }
-
-                Section("控制") {
-                    Toggle(
-                        "暂停同步",
-                        isOn: Binding(
-                            get: { model.syncState.isPaused },
-                            set: model.setPaused
-                        )
-                    )
-                    .accessibilityIdentifier("pause-sync-toggle")
-                    Text(model.syncState.isPaused ? "同步已暂停" : "同步运行中")
-                        .accessibilityIdentifier("pause-sync-state")
-                    Button("立即同步") {
-                        Task { await model.syncNow() }
-                    }
-                    .disabled(model.syncState.isPaused || model.syncState.isSyncing)
-                    .accessibilityIdentifier("manual-sync-button")
-                    Button("重试失败项") {
-                        Task { await model.retryFailed() }
-                    }
-                    .disabled(model.syncState.isPaused || model.syncState.isSyncing)
-                    .accessibilityIdentifier("retry-failed-button")
-                }
-
-                Section("本地 Server 配对") {
-                    DisclosureGroup("更新配对") {
-                        PairingView(model: model)
-                    }
-                }
-
-                Section {
-                    Text("HealthBridge 用于 wellness / 自我管理，不提供医疗诊断。数据仅同步到你配置的本地 Server。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .navigationTitle("同步状态")
-            .accessibilityIdentifier("sync-status-title")
+    var title: String {
+        switch self {
+        case .syncing: "正在同步"
+        case .paused: "同步已暂停"
+        case .failed(.network): "连接中断"
+        case .failed(.timeout): "连接超时"
+        case .failed(.server): "服务暂不可用"
+        case .failed(.healthData): "读取未完成"
+        case .failed(.pairing): "需要更新连接"
+        case .failed(.contract): "数据格式不兼容"
+        case .failed(.conflict): "批次冲突"
+        case .failed(.unknown): "同步未完成"
+        case .pending: "等待上传"
+        case .processing: "服务处理中"
+        case .uploaded: "上传完成"
+        case .ready: "可以同步"
         }
     }
 
-    private var lastSuccessText: String {
-        guard let date = model.syncState.lastSuccessAt else { return "尚无" }
-        return date.formatted(date: .abbreviated, time: .shortened)
+    var icon: String {
+        switch self {
+        case .syncing: "arrow.triangle.2.circlepath"
+        case .paused: "pause"
+        case .failed(.network), .failed(.timeout): "wifi.slash"
+        case .failed: "exclamationmark.circle"
+        case .pending: "arrow.up"
+        case .processing: "clock"
+        case .uploaded: "checkmark"
+        case .ready: "arrow.up.arrow.down"
+        }
+    }
+}
+
+struct SyncStatusView: View {
+    @ObservedObject var model: AppModel
+    var showData: () -> Void = {}
+    @State private var selectionPresented = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private var phase: SyncPresentation { SyncPresentation(state: model.syncState) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 28) {
+                BridgeHeader(title: "同步", help: BridgeHelp.sync, identifier: "sync-status-title")
+                VStack(alignment: .leading, spacing: 18) {
+                    if phase == .syncing {
+                        ProgressView().controlSize(.large).frame(width: 58, height: 58)
+                    } else {
+                        Image(systemName: phase.icon).font(.title)
+                            .frame(width: 58, height: 58)
+                            .background(BridgeStyle.disabled, in: Circle()).accessibilityHidden(true)
+                    }
+                    Text(model.hasRequestedAllSelectedGroups ? phase.title : "确认读取权限")
+                        .font(.title.weight(.semibold))
+                        .accessibilityIdentifier("sync-result-title")
+                    if phase == .paused || phase == .failed(.network) {
+                        Text("待上传数据保留在本机").font(.subheadline)
+                            .foregroundStyle(BridgeStyle.secondary)
+                    } else if let date = model.syncState.lastSuccessAt {
+                        Text(date.formatted(date: .abbreviated, time: .shortened))
+                            .font(.subheadline).foregroundStyle(BridgeStyle.secondary)
+                            .accessibilityLabel("上次上传成功：\(date.formatted())")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading).padding(24)
+                .background(phase == .paused || model.syncState.errorCategory != nil
+                            ? BridgeStyle.surface : BridgeStyle.background,
+                            in: RoundedRectangle(cornerRadius: 24))
+                queueSummary
+                if let error = model.syncState.errorText {
+                    BridgeError(message: error, identifier: "sync-error-text")
+                }
+                Button(action: showData) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        HStack {
+                            Text("读取范围").font(.headline)
+                            Spacer()
+                            Image(systemName: "chevron.right").foregroundStyle(BridgeStyle.secondary)
+                        }
+                        if !typeSize.isAccessibilitySize {
+                            HStack {
+                                ForEach(HealthDataGroup.displayOrder.filter { model.selectedGroups.contains($0) }, id: \.self) { group in
+                                    VStack(spacing: 7) {
+                                        BridgeIcon(name: group.systemImage)
+                                        Text(group.shortName).font(.caption).foregroundStyle(BridgeStyle.secondary)
+                                    }.frame(maxWidth: .infinity)
+                                }
+                            }
+                        }
+                    }.frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).accessibilityIdentifier("sync-data-entry")
+            }.padding(20)
+        }
+        .safeAreaInset(edge: .bottom) { primaryAction.padding(20).background(BridgeStyle.background) }
+        .sheet(isPresented: $selectionPresented) {
+            NavigationStack { HealthSelectionView(model: model) }
+        }
     }
 
-    private func authorizationText(for group: HealthDataGroup) -> String {
-        switch model.syncState.authorizationStates[group] ?? .notRequested {
-        case .notRequested: "未请求"
-        case .requested: "已请求"
-        case .dataAvailable: "数据可用"
-        case .noVisibleDataOrCheckSettings: "需检查 Health 设置或暂无数据"
-        case .error: "读取错误"
+    private var queueSummary: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 24))
+                                                : AnyLayout(HStackLayout(alignment: .top, spacing: 24))
+        return layout {
+            queue("本地待上传", value: "\(model.syncState.localPendingCount)", identifier: "local-pending-value")
+            queue("服务待处理", value: model.syncState.serverStatusIsCurrent && !model.syncState.isPaused
+                  ? "\(model.syncState.serverProcessingBacklogCount)" : "—", identifier: "server-backlog-value")
+        }.padding(.horizontal, 20)
+    }
+
+    private func queue(_ title: String, value: String, identifier: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.subheadline).foregroundStyle(BridgeStyle.secondary)
+            Text(value).font(.largeTitle.weight(.medium)).monospacedDigit()
+                .accessibilityIdentifier(identifier)
+                .accessibilityLabel(value == "—" ? "状态未更新" : value)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private var primaryAction: some View {
+        if phase == .paused {
+            Button { model.setPaused(false) } label: { Label("恢复同步", systemImage: "play") }
+                .buttonStyle(BridgeButtonStyle()).disabled(model.isBusy || model.requiresRemovalRetry)
+                .accessibilityIdentifier("resume-sync-button")
+        } else if !model.hasRequestedAllSelectedGroups || model.syncState.errorCategory == .healthData {
+            Button("确认读取权限") { selectionPresented = true }
+                .buttonStyle(BridgeButtonStyle()).disabled(model.isBusy || model.requiresRemovalRetry)
+                .accessibilityIdentifier("review-authorization-button")
+        } else if model.syncState.errorCategory == .contract || model.syncState.errorCategory == .conflict {
+            BridgeInfoButton(title: "处理同步问题", text: "请检查本地服务版本与批次冲突。修复前保留队列，不要反复提交或更换设备标识。", identifier: "sync-recovery-info")
+        } else {
+            let retry = model.syncState.errorCategory != nil
+            Button { Task { if retry { await model.retryFailed() } else { await model.syncNow() } } } label: {
+                if model.syncState.isSyncing { ProgressView("正在同步…").tint(.white) }
+                else { Label(retry ? "重试失败项" : "立即同步", systemImage: "arrow.triangle.2.circlepath") }
+            }
+            .buttonStyle(BridgeButtonStyle()).disabled(model.isBusy || model.requiresRemovalRetry)
+            .accessibilityIdentifier(retry ? "retry-failed-button" : "manual-sync-button")
         }
     }
 }
