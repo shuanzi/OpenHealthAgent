@@ -1,0 +1,62 @@
+{
+  "synthetic_only": true,
+  "model_calls": 0,
+  "railway_actions": 0,
+  "unit_tests": 44,
+  "before_restart": {
+    "phase": "before_restart",
+    "a1_persistent_candidate": true,
+    "header_deadline_seconds": 15.01,
+    "body_deadline_seconds": 15.01,
+    "oversized_header_rejected": true,
+    "allowlist_hmac": true,
+    "probe_with_31_slow_headers": true,
+    "bare_query_rejected": true
+  },
+  "after_restart": {
+    "phase": "after_restart",
+    "nonce_retained": true,
+    "a1_retained": true,
+    "claim_a2_verified": true,
+    "same_receipt_retry": true
+  },
+  "runtime_image_id": "sha256:3d7fe18faaeaece667a5381410cfc91f8a53523a99f9d9e1ac27ea55c87d6d45",
+  "runtime_default": true,
+  "volume_initialization": true,
+  "single_runtime": true,
+  "dual_stack": true,
+  "internal_network_only": true,
+  "egress_errno": "ENETUNREACH",
+  "unknown_egress_blocked": true,
+  "queue_integrity": true,
+  "private_sentinel_absent": true,
+  "runtime_logs_empty": true,
+  "build_isolation_proven": false,
+  "cleanup": [
+    "container",
+    "volume",
+    "network"
+  ],
+  "source_sha256": {
+    "deployment/railway/relay/Dockerfile": "96d6aeeac1fd47a240340a8ac4b07a42cf1bf77807ea84e695f82c7dbd009143",
+    "deployment/railway/relay/Dockerfile.dockerignore": "ac2aca617bc9a0c4f7f28212998cd9b25f600f00cbe4c2d800c359e302c204b5",
+    "deployment/railway/relay/requirements-runtime.lock": "d327714290d908943ef8b46af7138a9759779ffad0b81b1abb4421ee88645a15",
+    "deployment/railway/relay/requirements-test.in": "9da4d2d7a1be15be284e114391cdac5c84446170b8f48b3445535963b7d5f17e",
+    "deployment/railway/relay/requirements-test.lock": "649250f2cbdf168f51a0cf8acfe54a10628ef0d2cc7782b804359c0a4e13ea64",
+    "deployment/railway/relay/requirements.in": "b064a7093fbe5ff96e6c9d3d685ecc888cea490eead64347ca9e70a1d10cb100",
+    "scripts/relay_queue_tests/test_api.py": "5013acd706173df65b95db1c6af421203fa13ecc6b914248dd460a0091a80130",
+    "scripts/relay_queue_tests/test_budget.py": "7a675aa50d1e78d06bec4c4e373822fad8e1e2ebd9d581ed02c09bb338c464d2",
+    "scripts/relay_queue_tests/test_failures.py": "0c98f04ef810c2e0e2535c264d2075443f137ca297931a55515cbfa8925d533c",
+    "scripts/relay_queue_tests/test_queue.py": "21e7b3c41a3aa319c08fddbf84579ab867c554a912e5e46b622a43da9c1709bc",
+    "scripts/relay_runtime_probe.py": "08fcd6f01c76a939e8ad7c80d4e0159da78f43a90fb72771a5f79a71b6906615",
+    "scripts/rm2_local_check.py": "1696f466dc340a48bacdebc1489ffd31b540b0a8ff942ad353d472d11f9a311a",
+    "services/health-server/health_server/http_protocol.py": "2b2b73c4eb646ab5ec12816eeafe9323f37b9d7f23c3a3af9127bd00ffc102f5",
+    "services/health-server/health_server/relay_admin.py": "e8b1ab38102e6461fcac2f01768da8ec24517e83a79f08c5fbd923c9b765ba68",
+    "services/health-server/health_server/relay_api.py": "635d8a0dc8a6eab02c6214b4f5af7b04eb02e9ea8aee9228349cf5cc3756e15a",
+    "services/health-server/health_server/relay_config.py": "0175d04115f87931846cfad2639a6b61b307d8dacdae3cd7d2b97c5f87814d97",
+    "services/health-server/health_server/relay_crypto.py": "b1274afc1a3c44870326c417ba89607d3c3245b982d03f65bea6a6a6afb41283",
+    "services/health-server/health_server/relay_queue.py": "2cf82c6dbd49878cf5d1288a76bb5b9f288a19f05f4edafe20f3e1eeb6d10127",
+    "services/health-server/health_server/relay_runtime.py": "5538ccdc4a242cc933293a846b2ed8e585401bad3ccea6c53778dbdedf97f2e5"
+  },
+  "status": "PASS"
+}

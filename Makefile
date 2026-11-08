@@ -83,3 +83,7 @@ rw4-storage-tests:
 .PHONY: rm1-local-check
 rm1-local-check:
 	python3 scripts/rm1_local_check.py
+
+.PHONY: rm2-local-check
+rm2-local-check:
+	python3 scripts/rm2_local_check.py

@@ -1,12 +1,12 @@
 # 当前项目状态
 
-更新于 2026-11-08。PR #17、#18 已合入 main，本次同步基线为 `main@0ffcd9c`；本任务分支为 `codex/rm1-crypto-foundation`。iOS 界面与验收见下方 IOS-UI。RM1 密码与原生存储验证已通过；本机开发签名和 Keychain 原生存取已补齐，完整签名 gate 已返回 PASS，R01–R04 完成；图形锁屏不作为额外门槛。Railway 远端已验证基线仍为 RW2。
+更新于 2026-11-08。PR #19 已合入 main；本任务从 `main@702963f` 建立 `codex/rm2-ciphertext-relay`，RM2 本地密文队列已完成验收，准备阶段 PR。RM1 的 R01–R04 已通过，图形锁屏不作为额外门槛。Railway 远端已验证基线仍为 RW2，当前不配置或部署 Railway。
 
 用户已确认 RW4 的 sealed variable、健康正文仅存加密仓库、无在线换钥/恢复三个取舍，并授权本地合成实现。合同、加密合成 profile、持久撤销/防重放、派生文件保护、受控删除与 iOS 清理交互已实现，验证结果见[本地验收记录](evidence/rw4_local_security.md)。测试入口与撤销审计的后续修复已合并 [PR #16](https://github.com/shuanzi/OpenHealthAgent/pull/16)，见[修复验收](evidence/rw4_test_audit_fixes.md)。
 
 2026-11-08 已实时核实 PR #18 合并，本地 main 快进至 ec0355b；本任务在 codex/rm1-crypto-foundation 开始 RM1。用户已授权连续完成 RM1–RM4 的本地合成实现、按阶段提交 PR、修复审查问题并在审查通过后合并，再继续下一阶段。全程合成数据、零模型调用；不配置或部署 Railway，RM5 远端执行仍暂停。其他 worktree 的 iOS 工作保持独立。
 
-RM1 已交付 Swift/Python 密码基础库、固定向量、原生 Darwin SQLCipher 与 Keychain 适配器。用户完成本机签名授权后，当前源码的完整 gate 返回 0 / PASS：8 项 Swift、57 项 Python、七项签名原生 Keychain 检查及 SQLCipher 验证通过，R01–R04 完成。锁定/权限拒绝使用明确标注的 OSStatus 注入；不把图形锁屏当作 Keychain 不可用保证，也不以注入冒充实际 keybag 锁定。两位只读审查者的可执行发现已修复并复审关闭。[最终验收](evidence/rm1_acceptance.md)为本包完成证据；[签名与实验续报](evidence/rm1_native_keychain.md)、[最初 PARTIAL 记录](evidence/rm1_foundation.md)保留历史范围。[PR #19](https://github.com/shuanzi/OpenHealthAgent/pull/19)进入合并流程；下一包为 RM2。实现和验收按 [RM 工作包](../mvp_task_package/post_p6/relay_mac/README.md)，已批准协议见[中转合同](../contracts/post_p6_ciphertext_relay.md)。
+RM1 已交付 Swift/Python 密码基础库、固定向量、原生 Darwin SQLCipher 与 Keychain 适配器。用户完成本机签名授权后，当前源码的完整 gate 返回 0 / PASS：8 项 Swift、57 项 Python、七项签名原生 Keychain 检查及 SQLCipher 验证通过，R01–R04 完成。锁定/权限拒绝使用明确标注的 OSStatus 注入；不把图形锁屏当作 Keychain 不可用保证，也不以注入冒充实际 keybag 锁定。两位只读审查者的可执行发现已修复并复审关闭。[最终验收](evidence/rm1_acceptance.md)为本包完成证据；[签名与实验续报](evidence/rm1_native_keychain.md)、[最初 PARTIAL 记录](evidence/rm1_foundation.md)保留历史范围。[PR #19](https://github.com/shuanzi/OpenHealthAgent/pull/19)已合并；当前推进 RM2。实现和验收按 [RM 工作包](../mvp_task_package/post_p6/relay_mac/README.md)，已批准协议见[中转合同](../contracts/post_p6_ciphertext_relay.md)。
 
 前轮 Trial 私有源码构建例外、默认 runtime、哨兵扫描和受控新卷初始化的本地结果见[原验收](evidence/rw4_trial_preparation.md)。[旧四服务两卷执行准备](deployment/rw4_remote_readiness.md)暂停执行，不能直接套用到新路线；其配额和预算是历史快照。正式私有固定 digest 与无密钥构建目标不变，旧 RW4 远端、真机及构建隔离未满足项不因改用中转而标为通过。
 
@@ -27,7 +27,7 @@ RW0 已完成平台核实。RW1 已通过本地合成验收。RW2 已跑通签�
 | DOC-RW-READABILITY | ACCEPTED | DONE | PASS | [三份方案整理验收](evidence/railway_readability_acceptance.md)；自然段落、分工与分组验收，原技术约束保留 |
 | DOC-RM | ACCEPTED | DONE | PASS | [中转方案文档检查](evidence/relay_mac_design.md)；只覆盖文档，静态校验通过；当时 RM 实现和远端运行未开始，后续状态见 RM 行 |
 | RM1 | ACCEPTED | DONE | PASS | [最终原生验收](evidence/rm1_acceptance.md)；8 Swift/57 Python、实际签名 Keychain 七项、Darwin SQLCipher 通过；运行恢复属于 RM3 |
-| RM2 | ACCEPTED | NOT_STARTED | NOT_RUN | [密文队列](../mvp_task_package/post_p6/relay_mac/README.md#rm2-密文队列与接口边界)；依赖 RM1 通过 |
+| RM2 | ACCEPTED | DONE | PASS | [本地密文队列验收](evidence/rm2_queue.md)；44 项专项、226 项普通回归、真实 runtime 重启/边界与清理通过，阶段 PR 审查后合并 |
 | RM3 | ACCEPTED | NOT_STARTED | NOT_RUN | [Mac 入库与 worker](../mvp_task_package/post_p6/relay_mac/README.md#rm3-mac-可靠入库与独立-worker) |
 | RM4 | ACCEPTED | NOT_STARTED | NOT_RUN | [手机与本地故障验收](../mvp_task_package/post_p6/relay_mac/README.md#rm4-手机-outbox-与本地故障验收) |
 | RM5 | PROPOSED | NOT_STARTED | NOT_RUN | [远端合成验收](../mvp_task_package/post_p6/relay_mac/README.md#rm5-railway-远端合成验收)；本地通过后单独确认部署与费用 |

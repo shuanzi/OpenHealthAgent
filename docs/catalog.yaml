@@ -9,6 +9,14 @@ entrypoints:
 - docs/STATUS.md
 - docs/maintenance.md
 documents:
+- path: docs/evidence/rm2_queue.md
+  kind: evidence
+  scope: rm2-local-synthetic
+  source: mvp_task_package/post_p6/relay_mac/README.md
+- path: docs/deployment/relay_queue_local.md
+  kind: runbook
+  scope: rm2-local-synthetic
+  source: contracts/post_p6_ciphertext_relay.md
 - path: docs/evidence/rm1_acceptance.md
   kind: evidence
   scope: rm1-native-synthetic
