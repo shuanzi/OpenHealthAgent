@@ -422,8 +422,10 @@ extension AppModel {
             state.localPendingCount = 3
             state.serverStatusIsCurrent = false
             if stateName == "paused-health-error" { state.errorCategory = .healthData }
-        case "conflict": state.errorCategory = .conflict
-        case "contract": state.errorCategory = .contract
+        case "contract", "conflict":
+            state.errorCategory = stateName == "contract" ? .contract : .conflict
+            state.localPendingCount = 3
+            state.serverStatusIsCurrent = false
         case "paired-unrequested", "authorization-error": state = SyncViewState(isPaired: true)
         case "paired-partial-authorization":
             state = SyncViewState(isPaired: true, authorizationStates: [.sleep: .requested])
@@ -459,7 +461,8 @@ extension AppModel {
 
     private static func testFixture(state: SyncViewState, scenario: String?) -> AppModel {
         let storage = SyntheticAppStorage(paired: state.isPaired, pending: state.localPendingCount,
-                                          failRemoval: scenario == "removal-error")
+                                          failRemoval: scenario == "removal-error",
+                                          terminalFailure: scenario == "contract" ? .contract : (scenario == "conflict" ? .conflict : nil))
         let coordinator = SyncCoordinator(
             initialState: state,
             loadPairing: { storage.configuration },
@@ -467,7 +470,7 @@ extension AppModel {
             collect: { _, _ in try await Task.sleep(for: .milliseconds(350)) },
             synchronizeRemote: { _, _, _ in
                 try await Task.sleep(for: .milliseconds(scenario == "slow-sync" ? 1_500 : 350))
-                storage.upload()
+                try storage.upload()
                 return ServerSyncStatus(deviceID: "synthetic-iphone", lastBatchAt: nil,
                                         lastSuccessAt: "2026-11-07T09:41:00Z",
                                         serverProcessingBacklogCount: scenario == "processing" ? 3 : 0,
@@ -490,7 +493,7 @@ extension AppModel {
                 if scenario == "pairing-error" { throw PairingInputError.invalid }
             },
             pairingCommit: { configuration, _ in storage.pair(configuration) },
-            retryFailedItems: {},
+            retryFailedItems: { storage.retryFailed() },
             removeBridgeData: { try storage.remove($0) },
             pendingRemoval: { storage.removalPending }
         )
@@ -504,17 +507,27 @@ private final class SyntheticAppStorage: @unchecked Sendable {
     private var pending: Int
     private var failRemoval: Bool
     private var pendingRemoval = false
+    private var terminalFailure: ClientFailureCategory?
 
-    init(paired: Bool, pending: Int, failRemoval: Bool) {
+    init(paired: Bool, pending: Int, failRemoval: Bool, terminalFailure: ClientFailureCategory?) {
         pairing = paired ? PairingConfiguration(serverURL: URL(string: "http://localhost:8000")!, deviceID: "synthetic-iphone") : nil
         self.pending = pending
         self.failRemoval = failRemoval
+        self.terminalFailure = terminalFailure
     }
     var configuration: PairingConfiguration? { lock.withLock { pairing } }
     var pendingCount: Int { lock.withLock { pending } }
     var removalPending: Bool { lock.withLock { pendingRemoval } }
     func pair(_ configuration: PairingConfiguration) { lock.withLock { pairing = configuration } }
-    func upload() { lock.withLock { pending = 0 } }
+    func retryFailed() { lock.withLock { terminalFailure = nil } }
+    func upload() throws {
+        try lock.withLock {
+            if let terminalFailure {
+                throw HealthServerClientError(category: terminalFailure, isRetryable: false)
+            }
+            pending = 0
+        }
+    }
     func remove(_ action: BridgeRemovalAction) throws {
         try lock.withLock {
             if failRemoval {

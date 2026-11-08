@@ -12,6 +12,8 @@ HealthBridge 是 iOS 17.0+ 的本地优先采集器。它按组请求四类核�
 
 当前界面沿用已选 Minna Bank 配色：同步、数据、设置三个 tab；亮黄只用于选中的导航文字。首次设置依次完成读取范围和连接验证。补充规则通过点击 info 展开，错误与破坏性确认保持可见。设置内保留暂停、更新连接、断开同步和删除本机数据。
 
+数据格式不兼容或批次冲突时，失败队列保留且不自动重试。修复本地服务版本、配置或冲突后，点击“修复后重试”重新提交原批次；无需删除本机数据或更换设备标识。按钮旁的 info 提供恢复说明。回归结果见[PR #17 恢复入口修复](../../docs/evidence/ios_sync_recovery.md)。
+
 十页原型映射、合成状态与本轮小屏/大字体验证见[SwiftUI 落地记录](../../docs/evidence/ios_minna_swiftui.md)。显式 `--ui-test-state` 可用状态包括 `onboarding`、`status`、`error`、`paused`、`processing`、`unavailable`、`slow-sync`、`authorization-error`、`pairing-error`、`removal-error`、`contract`、`conflict`。这些 fixture 只在内存中运行，不访问真实健康数据或网络；正常启动仍进入生产存储和 HealthKit 路径。
 
 ## RW4 本机清理

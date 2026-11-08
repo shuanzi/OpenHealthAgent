@@ -515,6 +515,84 @@ final class AppModelTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testExplicitRecoveryUploadsPersistedTerminalBatchWithoutAutomaticRetry() async throws {
+        for category in [OutboxFailureCategory.contract, .conflict] {
+            let root = temporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let initialStore = try FileOutboxStore(root: root)
+            let batchID = "recover-\(category.rawValue)"
+            let id = try await initialStore.enqueue(makeBatch(batchID: batchID))
+            try await initialStore.markFailed(id, category: category, retryAt: nil)
+            let originalBody = try await initialStore.body(for: id)
+            // Reload the persisted failure, as after restarting the app.
+            let outbox = try FileOutboxStore(root: root)
+            let configuration = PairingConfiguration(
+                serverURL: URL(string: "http://192.168.1.20:8000")!, deviceID: "iphone-1"
+            )
+            let pipeline = RemoteSyncPipeline(
+                outboxStore: outbox, secretStore: AppModelSecretStore(),
+                protocolClasses: MockURLProtocol.protocolClasses,
+                uploadTimestampSource: { 1_720_700_123 },
+                statusTimestamps: SyncStatusTimestampCoordinator(wallClock: { 1_720_700_123 }, sleeper: {})
+            )
+            var methods: [String] = []
+            MockURLProtocol.handler = { request in
+                methods.append(request.httpMethod ?? "")
+                let isUpload = request.httpMethod == "POST"
+                if isUpload { XCTAssertEqual(MockURLProtocol.body(for: request), originalBody) }
+                let response = HTTPURLResponse(
+                    url: request.url!, statusCode: isUpload ? 202 : 200,
+                    httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"]
+                )!
+                let body = isUpload
+                    ? Data(#"{"status":"accepted","batch_id":"\#(batchID)","affected_dates":[],"server_time":"2026-07-12T10:00:00Z"}"#.utf8)
+                    : Data(#"{"device_id":"iphone-1","last_batch_at":null,"last_success_at":"2026-07-12T10:00:00Z","pending_outbox_count":0,"server_status":"ok"}"#.utf8)
+                return (response, body)
+            }
+            let initialState = SyncViewState(isPaired: true, authorizationStates: [.sleep: .requested])
+            let coordinator = SyncCoordinator(
+                initialState: initialState,
+                loadPairing: { configuration }, loadSecret: { _ in Data("stored-secret".utf8) },
+                collect: { _, _ in },
+                synchronizeRemote: { configuration, now, trigger in
+                    try await pipeline.synchronize(configuration: configuration, now: now, trigger: trigger)
+                },
+                localPendingCount: { await outbox.localPendingCount() }
+            )
+            let model = AppModel(
+                coordinator: coordinator, initialState: initialState, selectedGroups: [.sleep],
+                pairingConfiguration: configuration,
+                authorizationRequest: { _ in [.sleep: .requested] }, selectionSave: { _ in },
+                pairingValidate: { _, _ in }, pairingCommit: { _, _ in },
+                retryFailedItems: { try await outbox.retryAllFailed() }
+            )
+
+            await model.syncOnForeground()
+            await model.syncNow()
+            let networkState = await coordinator.sync(trigger: .networkRestored)
+            let blocked = try await outbox.item(id)
+            XCTAssertEqual(model.syncState.errorCategory?.rawValue, category.rawValue)
+            XCTAssertEqual(networkState.errorCategory?.rawValue, category.rawValue)
+            XCTAssertEqual(model.syncState.localPendingCount, 1)
+            XCTAssertEqual(blocked.state, .failed)
+            XCTAssertEqual(blocked.attemptCount, 1)
+            XCTAssertNil(blocked.nextRetryAt)
+            XCTAssertTrue(methods.isEmpty)
+
+            await model.retryFailed()
+
+            let recovered = try await outbox.item(id)
+            XCTAssertEqual(methods, ["POST", "GET"])
+            XCTAssertEqual(recovered.state, .sent)
+            XCTAssertEqual(recovered.batch.batchID, batchID)
+            XCTAssertNil(model.syncState.errorCategory)
+            XCTAssertEqual(model.syncState.localPendingCount, 0)
+            XCTAssertTrue(model.syncState.serverStatusIsCurrent)
+            MockURLProtocol.handler = nil
+        }
+    }
+
     func testReloadedSkippedTerminalFailureOutranksEarlierRetryableFailure() async throws {
         try await assertSkippedFailuresStopBeforeStatusGET(
             [

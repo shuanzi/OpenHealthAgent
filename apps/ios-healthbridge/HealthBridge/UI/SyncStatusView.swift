@@ -142,16 +142,20 @@ struct SyncStatusView: View {
             Button("确认读取权限") { selectionPresented = true }
                 .buttonStyle(BridgeButtonStyle()).disabled(model.isBusy || model.requiresRemovalRetry)
                 .accessibilityIdentifier("review-authorization-button")
-        } else if model.syncState.errorCategory == .contract || model.syncState.errorCategory == .conflict {
-            BridgeInfoButton(title: "处理同步问题", text: "请检查本地服务版本与批次冲突。修复前保留队列，不要反复提交或更换设备标识。", identifier: "sync-recovery-info")
         } else {
             let retry = model.syncState.errorCategory != nil
-            Button { Task { if retry { await model.retryFailed() } else { await model.syncNow() } } } label: {
-                if model.syncState.isSyncing { ProgressView("正在同步…").tint(.white) }
-                else { Label(retry ? "重试失败项" : "立即同步", systemImage: "arrow.triangle.2.circlepath") }
+            let needsRemediation = model.syncState.errorCategory == .contract || model.syncState.errorCategory == .conflict
+            HStack(spacing: 12) {
+                Button { Task { if retry { await model.retryFailed() } else { await model.syncNow() } } } label: {
+                    if model.syncState.isSyncing { ProgressView("正在同步…").tint(.white) }
+                    else { Label(needsRemediation ? "修复后重试" : (retry ? "重试失败项" : "立即同步"), systemImage: "arrow.triangle.2.circlepath") }
+                }
+                .buttonStyle(BridgeButtonStyle()).disabled(model.isBusy || model.requiresRemovalRetry)
+                .accessibilityIdentifier(retry ? "retry-failed-button" : "manual-sync-button")
+                if needsRemediation {
+                    BridgeInfoButton(title: "处理同步问题", text: "已停止自动重试。请先修复本地服务版本、配置或批次冲突，再点“修复后重试”。修复前保留队列，不要更换设备标识。", identifier: "sync-recovery-info")
+                }
             }
-            .buttonStyle(BridgeButtonStyle()).disabled(model.isBusy || model.requiresRemovalRetry)
-            .accessibilityIdentifier(retry ? "retry-failed-button" : "manual-sync-button")
         }
     }
 }

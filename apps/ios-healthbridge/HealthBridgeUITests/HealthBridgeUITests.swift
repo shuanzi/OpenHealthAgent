@@ -111,16 +111,37 @@ final class HealthBridgeUITests: XCTestCase {
         capture("服务处理中", app)
     }
 
-    func testTerminalErrorsOfferExplanationWithoutBlindRetry() {
+    func testTerminalErrorsKeepQueueUntilExplicitRecovery() {
         for state in ["contract", "conflict"] {
             let app = launch(state: state)
             XCTAssertTrue(app.staticTexts["sync-error-text"].exists)
-            XCTAssertFalse(app.buttons["retry-failed-button"].exists)
+            let retry = app.buttons["retry-failed-button"]
+            XCTAssertTrue(retry.isHittable)
+            XCTAssertEqual(retry.label, "修复后重试")
             app.buttons["sync-recovery-info"].tap()
             XCTAssertTrue(app.staticTexts["info-text"].label.contains("保留队列"))
             app.buttons["close-info"].tap()
+            waitForHittable(retry)
+            XCTAssertEqual(app.staticTexts["local-pending-value"].label, "3")
+            XCTAssertTrue(app.staticTexts["sync-error-text"].exists)
+            capture("修复后重试-\(state)", app)
+            retry.tap()
+            waitForLabel("上传完成", of: app.staticTexts["sync-result-title"])
+            XCTAssertEqual(app.staticTexts["local-pending-value"].label, "0")
+            XCTAssertFalse(app.staticTexts["sync-error-text"].exists)
             app.terminate()
         }
+    }
+
+    func testTerminalRecoveryIsReachableAtLargestType() {
+        let app = launch(state: "contract", largestType: true)
+        let retry = app.buttons["retry-failed-button"]
+        XCTAssertTrue(retry.isHittable)
+        XCTAssertEqual(retry.label, "修复后重试")
+        XCTAssertTrue(app.buttons["sync-recovery-info"].isHittable)
+        capture("修复后重试-最大字体", app)
+        retry.tap()
+        waitForLabel("上传完成", of: app.staticTexts["sync-result-title"])
     }
 
     func testUnrequestedAndPartiallyRequestedGroupsStayInSetup() {
