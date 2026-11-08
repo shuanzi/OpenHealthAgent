@@ -13,6 +13,7 @@
 | 开发与验证 Railway 合成环境 | [运行合同](../contracts/post_p6_railway_synthetic.md)、[平台核对](deployment/railway_baseline.md)、[RW1 本地验证](deployment/railway_core_validation.md) |
 | 验证通用私网接入 | [RW3 工作包](../mvp_task_package/post_p6/railway/RW3_generic_integration.md)、[私网协议](../contracts/post_p6_private_integration.md)、[普通接收器验收](evidence/rw3_private_protocol.md)、[常驻投递验收](evidence/rw3_persistent_delivery.md)、[通用 Skill](../packages/generic-health/skills/private-health-summary/SKILL.md) |
 | 查询原 RW4 云仓库准备（暂停远端） | [RW4 工作包](../mvp_task_package/post_p6/railway/RW4_cloud_storage_security.md)、[存储安全方案](railway_storage_security_proposal.md)、[运行合同](../contracts/post_p6_cloud_storage_security.md)、[本地 runbook](deployment/rw4_local_security.md)、[远端准备](deployment/rw4_remote_readiness.md)、[验收记录](evidence/rw4_local_security.md) |
+| 核对 iPhone 核心界面 | [SwiftUI 原型映射与验证](evidence/ios_minna_swiftui.md)、[iOS 使用说明](../apps/ios-healthbridge/README.md) |
 | 运行本地 MVP | [P6 本地 runbook](p6_local_runbook.md)、[server](../services/health-server/README.md)、[iOS](../apps/ios-healthbridge/README.md) |
 | 查询验收与发布限制 | [阶段历史索引](../mvp_task_package/checklists/PHASE_ACCEPTANCE.md)、[P6 E2E](p6_e2e_report.md)、[发布门槛](p6_release_gate_checklist.md)、[隐私草案](p6_privacy_security_app_review_draft.md) |
 | 维护文档 | [维护规则](maintenance.md)、[分类与镜像清单](catalog.yaml)、[整理方案历史](documentation_maintenance_plan.md)、[D0 盘点](evidence/d0_inventory.md) |
