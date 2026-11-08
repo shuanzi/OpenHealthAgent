@@ -1,0 +1,76 @@
+{
+  "runs": [
+    {
+      "name": "minnaFinalSE",
+      "summary": {
+        "status": "SUCCEEDED",
+        "durationMs": 221161,
+        "counts": {
+          "passed": 178,
+          "failed": 0,
+          "skipped": 0
+        },
+        "target": "simulator"
+      },
+      "artifacts": {
+        "buildLogPath": "~/Library/Developer/XcodeBuildMCP/workspaces/OpenHealthAgent-6c06716913a9/logs/test_sim_2026-11-07T16-22-44-227Z_pid96094_4cddd52f.log",
+        "xcresultPath": "/tmp/healthbridge-minna-final-se.xcresult",
+        "testProductsPath": "~/Library/Developer/XcodeBuildMCP/workspaces/OpenHealthAgent-6c06716913a9/test-products/test_sim_2026-11-07T16-22-44-228Z_pid96094_5e1776d4.xctestproducts"
+      }
+    },
+    {
+      "name": "minna17eRecheck",
+      "summary": {
+        "status": "SUCCEEDED",
+        "durationMs": 29939,
+        "counts": {
+          "passed": 4,
+          "failed": 0,
+          "skipped": 0
+        },
+        "target": "simulator"
+      },
+      "artifacts": {
+        "buildLogPath": "~/Library/Developer/XcodeBuildMCP/workspaces/OpenHealthAgent-6c06716913a9/logs/test_sim_2026-11-07T16-26-51-454Z_pid96094_46a86d31.log",
+        "xcresultPath": "/tmp/healthbridge-minna-17e-recheck.xcresult",
+        "testProductsPath": "~/Library/Developer/XcodeBuildMCP/workspaces/OpenHealthAgent-6c06716913a9/test-products/test_sim_2026-11-07T16-26-51-454Z_pid96094_53108e18.xctestproducts"
+      }
+    },
+    {
+      "name": "minnaSETypography",
+      "summary": {
+        "status": "SUCCEEDED",
+        "durationMs": 82143,
+        "counts": {
+          "passed": 3,
+          "failed": 0,
+          "skipped": 0
+        },
+        "target": "simulator"
+      },
+      "artifacts": {
+        "buildLogPath": "~/Library/Developer/XcodeBuildMCP/workspaces/OpenHealthAgent-6c06716913a9/logs/test_sim_2026-11-07T16-28-46-981Z_pid96094_f1ce674e.log",
+        "xcresultPath": "/tmp/healthbridge-minna-se-typography.xcresult",
+        "testProductsPath": "~/Library/Developer/XcodeBuildMCP/workspaces/OpenHealthAgent-6c06716913a9/test-products/test_sim_2026-11-07T16-28-46-981Z_pid96094_2181c6aa.xctestproducts"
+      }
+    },
+    {
+      "name": "minnaSEVisible",
+      "summary": {
+        "status": "SUCCEEDED",
+        "durationMs": 38106,
+        "counts": {
+          "passed": 1,
+          "failed": 0,
+          "skipped": 0
+        },
+        "target": "simulator"
+      },
+      "artifacts": {
+        "buildLogPath": "~/Library/Developer/XcodeBuildMCP/workspaces/OpenHealthAgent-6c06716913a9/logs/test_sim_2026-11-07T16-30-54-518Z_pid96094_ac68cd86.log",
+        "xcresultPath": "/tmp/healthbridge-minna-se-visible-content.xcresult",
+        "testProductsPath": "~/Library/Developer/XcodeBuildMCP/workspaces/OpenHealthAgent-6c06716913a9/test-products/test_sim_2026-11-07T16-30-54-518Z_pid96094_5b41e965.xctestproducts"
+      }
+    }
+  ]
+}

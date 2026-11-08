@@ -87,6 +87,10 @@
 
 用户于 2026-11-07 确认 sealed variable、健康正文仅持久化于加密仓库、无在线换钥/备份恢复的首版取舍。当前仅实现独立 `railway-secure-synthetic` / test profile，本地以随机环境变量模拟 key 注入；未配置 Railway。运行锁由 server 持有，删除命令必须在服务停止后取得同一锁文件；文件删除回执不代表平台物理擦除。iOS 验证使用当前已安装 iOS 26.4 模拟器，本轮不更改历史 P5 固定设备记录，也不替代当前签名 iPhone 验收。[云仓库合同](contracts/post_p6_cloud_storage_security.md)
 
+## iOS 核心界面落地（2026-11-08）
+
+本次按用户明确授权实现 Minna Bank 风格的同步、数据、设置和首次设置/异常流程，核心功能保持既有本地协议。info 使用原生点击浮层，辅助功能大字体时转为可滚动 sheet。模拟器使用当前安装的 iOS 26.4（iPhone 17e 与 SE 3），不改写历史 P5 固定环境；合成数据仅验证界面和模型接线，不能替代当前签名 iPhone 的 HealthKit 与 Data Protection 验收。映射与运行证据见[本轮记录](docs/evidence/ios_minna_swiftui.md)。
+
 ## Railway 密文中转＋Mac 本地处理：文档基线
 
 - 用户接受几分钟至当天的处理延迟；当天完成仍依赖手机取得上传运行机会、Mac 当天在线且 Keychain 可用，不能据此承诺后台实时同步。
