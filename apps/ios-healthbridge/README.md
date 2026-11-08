@@ -8,6 +8,12 @@ HealthBridge 是 iOS 17.0+ 的本地优先采集器。它按组请求四类核�
 
 阶段沿革：P0 时本目录不包含业务实现；当前 P5 才加入下述 iOS App、测试与验收入口。
 
+## 三个核心页
+
+当前界面沿用已选 Minna Bank 配色：同步、数据、设置三个 tab；亮黄只用于选中的导航文字。首次设置依次完成读取范围和连接验证。补充规则通过点击 info 展开，错误与破坏性确认保持可见。设置内保留暂停、更新连接、断开同步和删除本机数据。
+
+十页原型映射、合成状态与本轮小屏/大字体验证见[SwiftUI 落地记录](../../docs/evidence/ios_minna_swiftui.md)。显式 `--ui-test-state` 可用状态包括 `onboarding`、`status`、`error`、`paused`、`processing`、`unavailable`、`slow-sync`、`authorization-error`、`pairing-error`、`removal-error`、`contract`、`conflict`。这些 fixture 只在内存中运行，不访问真实健康数据或网络；正常启动仍进入生产存储和 HealthKit 路径。
+
 ## RW4 本机清理
 
 App 增加“断开同步”和“删除本机 bridge 数据”两个确认入口。断开保留待上传队列；删除会清空应用队列、anchor、配对和 Keychain secret，确认框明确未上传数据丢失。失败保持暂停并支持重试，远端凭据撤销与云仓库删除各自独立。具体边界见[本地安全 runbook](../../docs/deployment/rw4_local_security.md)。
@@ -64,7 +70,7 @@ PYTHONPATH=services/health-server python3 -m uvicorn health_server.app:app \
 1. 在 Xcode 为 `HealthBridge` 选择本地 Team，安装到真实 iPhone。
 2. 启动已预注册 device ID/secret 的本地 `health-server`，完成 App 配对。
 3. 按组选择活动与运动、睡眠、心率与体能或身体指标，并请求读取权限；确认系统没有出现 HealthKit 写入或暂缓敏感类型请求。
-4. 触发一次手动同步，确认“本地待上传”和“Server 待处理”分别显示。
+4. 触发一次手动同步，确认“本地待上传”和“服务待处理”分别显示。
 5. 断开网络后再次手动同步，确认采集 batch 保留在本地 Outbox 且错误只显示脱敏分类。
 6. 恢复网络，等待网络恢复触发或点击“立即同步/重试失败项”，确认待上传数收敛且同一 batch 不重复入库。
 7. 暂停同步后确认不采集、不上传；恢复后再手动同步。

@@ -1,0 +1,141 @@
+{
+  "baseline": "23fad417135a8b1c59ed54ab2a007336f2434764",
+  "files": [
+    {
+      "path": "ASSUMPTIONS.md",
+      "sha256": "6b1137cf6ed524aec238e85dfd932b54878c690ce139ddfe129f1d8fe77248bd"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge.xcodeproj/project.pbxproj",
+      "sha256": "d2b49a7cddb74f1512c694bafb7f0858c008db9ea1a381c817375f6c36f899b3"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/App/AppModel.swift",
+      "sha256": "e40b63bc05ee4e8e3eaee453cddee5fc4b30102d29430b2df978fd38092d7fea"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/Sync/SyncCoordinator.swift",
+      "sha256": "56ca5c5f9fe22fae39df00ec38695bf8990f3a455b1445851a9c3e57f9a53364"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/UI/BridgeStyle.swift",
+      "sha256": "ab90650f2a9af1c438f144ad5f3d43ac6c4d27accd1d9c525ea621ef76340f25"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/UI/HealthDataView.swift",
+      "sha256": "8a0fd926e22eced80cfcb2e3f3267b7227c26cd20c055997ca5c68c1b56a3a2d"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/UI/OnboardingView.swift",
+      "sha256": "11b09509cf7995602c537db8feb37a4229b96f64800de5a9fc0ffa76cb8c4adf"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/UI/PairingView.swift",
+      "sha256": "0ae3f65a629490048ee6d549406ee40f5fc3117fba96f374fd2198ac67fd4a78"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/UI/RootView.swift",
+      "sha256": "ab04bd14cd8e7b2583283573e1ace77f70128892c705803b4c31d73093893abe"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/UI/SettingsView.swift",
+      "sha256": "8a1ecb1328da8da304451001e91bb1ccb3c04a572dedb7a642462ca491823bec"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/UI/SyncStatusView.swift",
+      "sha256": "1329af8b9042421f207f23dd1607082276d47d14f35b70fde37d6c5d04e9142b"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeTests/AppModelTests.swift",
+      "sha256": "6aa2eb58e550e957d9a7e61b311addeb4fec717cdcc90bcb3aa5e22dc3a96476"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeTests/AppShellTests.swift",
+      "sha256": "b48de106f2b4503e796ae551517cb9c3660a62eefbd39acb0545b2c89d64d2c8"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeTests/SyncCoordinatorTests.swift",
+      "sha256": "50d82a4d698b724d3ccb8399920e4d4bf12d94b6be18e6dbafbef9f41d75fb2a"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeUITests/HealthBridgeUITests.swift",
+      "sha256": "90c164857b0f04e44cf62b0943677593a7ff6a0049facf7f1c26f71e3f1bad42"
+    },
+    {
+      "path": "apps/ios-healthbridge/README.md",
+      "sha256": "3b04f2d4b13ffd94baaf74658417ebbff5f37c442ee257c9eddd040ecd40cad0"
+    },
+    {
+      "path": "docs/README.md",
+      "sha256": "36ee77bc4588f9e0a9169ec5872b604efd6646974dfecd6be5ec54ad8b77f21c"
+    },
+    {
+      "path": "docs/STATUS.md",
+      "sha256": "d796697102d06e1773f1bd92d7166af400e77a9f79eca6d80bb4ec3fe005096e"
+    },
+    {
+      "path": "docs/evidence/assets/ios-minna/data-17e.png",
+      "sha256": "de13dd40e2475b6a1fe1ca6d887bb6ad8fede04ff151171570b2299f828c338a"
+    },
+    {
+      "path": "docs/evidence/assets/ios-minna/info-17e.png",
+      "sha256": "99865a087a7726bf2c161c4836cc2d2a26b2989544f1d1350551f874de7e8d31"
+    },
+    {
+      "path": "docs/evidence/assets/ios-minna/keyboard-se.png",
+      "sha256": "63ca0943f59036e8af8af28480606e236a6242ca0cbf8a628392f02b6869dbbb"
+    },
+    {
+      "path": "docs/evidence/assets/ios-minna/largest-data-se.png",
+      "sha256": "3034e1602351582892e49a06698d7fc48883a46b21eddc31dfeeb9c95d60749a"
+    },
+    {
+      "path": "docs/evidence/assets/ios-minna/largest-info-se.png",
+      "sha256": "7c33e52dda08021e679a283f8fa9af2a7a00b058cac5d99ddf0c566c59a9ee56"
+    },
+    {
+      "path": "docs/evidence/assets/ios-minna/largest-keyboard-se.png",
+      "sha256": "025355bd88259767a3845ed035322f9ceac9ed5d172c6b416df999a4a974419f"
+    },
+    {
+      "path": "docs/evidence/assets/ios-minna/largest-secret-se.png",
+      "sha256": "ad56cf6ea8821d7cff02703a0bc296ade24440820ab2e20cea02d9edbc5f76a8"
+    },
+    {
+      "path": "docs/evidence/assets/ios-minna/largest-settings-se.png",
+      "sha256": "349d2d1caadbe58c721c4153b0d57a43de93bd868014fd34f18b04610c9fc068"
+    },
+    {
+      "path": "docs/evidence/assets/ios-minna/largest-sync-se.png",
+      "sha256": "2649a54d6653ca2907c837ae8cf791130192653c5ec8d25991af1e1dbde23882"
+    },
+    {
+      "path": "docs/evidence/assets/ios-minna/offline-se.png",
+      "sha256": "53dc51bfceee0fcfa267a16db8fdbed235fab3b3b81308c62db25f27a7a1ee1d"
+    },
+    {
+      "path": "docs/evidence/assets/ios-minna/paused-se.png",
+      "sha256": "50b0841c3bf11548e4111c4c92e3ba27309ac488ea5f7afc0b1e74b6e9d59cdc"
+    },
+    {
+      "path": "docs/evidence/assets/ios-minna/processing-se.png",
+      "sha256": "63670edc8e230567777f3e005c2fa822d32f04904a7fd45eed65dba8a70dd10d"
+    },
+    {
+      "path": "docs/evidence/assets/ios-minna/settings-17e.png",
+      "sha256": "c2477ab6b243118faae690cddd224eea74a62c1d30fdd4ca76f31e87a1f62f74"
+    },
+    {
+      "path": "docs/evidence/assets/ios-minna/sync-17e.png",
+      "sha256": "ef65de369b36e1d7e3df10cf863fbca678c39a5b4c34eb0da38e35914cc02878"
+    },
+    {
+      "path": "docs/evidence/assets/ios-minna/unavailable-se.png",
+      "sha256": "5bff14316bfc2f7a05d410b402a2839c030bd84b1ccf75e769943ba39125e336"
+    },
+    {
+      "path": "docs/evidence/ios_minna_test_results.json",
+      "sha256": "9dcddc704666d47fec52060b97d6c94e9274af19667aa2818d0ed92e5998fc7e"
+    }
+  ]
+}

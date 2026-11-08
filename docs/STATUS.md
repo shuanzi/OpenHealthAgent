@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新于 2026-11-07。PR #15 已合入 main（`b52c423`），RW4 本地合成实现及断开后重连修复已进入主分支。Railway 远端已验证基线仍为 RW2。
+iOS 界面更新于 2026-11-08，见下方 IOS-UI；Railway 状态沿用 2026-11-07 记录。PR #15 已合入 main（`b52c423`），RW4 本地合成实现及断开后重连修复已进入主分支。Railway 远端已验证基线仍为 RW2。
 
 用户已确认 RW4 的 sealed variable、健康正文仅存加密仓库、无在线换钥/恢复三个取舍，并授权本地合成实现。合同、加密合成 profile、持久撤销/防重放、派生文件保护、受控删除与 iOS 清理交互已实现，验证结果见[本地验收记录](evidence/rw4_local_security.md)。后续审查修复位于 `OpenHealthAgent-rw4-storage` / `codex/rw4-test-audit-fixes`，见[测试入口与撤销审计验收](evidence/rw4_test_audit_fixes.md)。全程合成数据、零模型调用；本轮不部署 Railway，D3 暂缓。
 
@@ -24,6 +24,7 @@ RW0 已完成平台核实。RW1 已通过本地合成验收。RW2 已跑通签�
 | RW2 | ACCEPTED | DONE | PASS | [远端合成验收记录](deployment/railway_synthetic_acceptance.md)；T25 超时后的名额保留与释放已在远端核实 |
 | RW3 | ACCEPTED | DONE | PASS | [私网持久投递验收](evidence/rw3_persistent_delivery.md)；首个普通接收器和 OpenClaw 通过本地合成验证，Railway 远端基线仍为 RW2 |
 | RW4 | ACCEPTED | IN_PROGRESS | PARTIAL | [本地合成验收](evidence/rw4_local_security.md)、[断开后重连修复](evidence/rw4_pairing_reconnect.md)、[测试入口与撤销审计修复](evidence/rw4_test_audit_fixes.md)；远端 sealed/重部署/平台删除与当前签名 iPhone 未验收，整包尚未完成 |
+| IOS-UI | ACCEPTED | DONE | PASS | [Minna Bank 核心页与合成验证](evidence/ios_minna_swiftui.md)；同步、数据、设置及首次设置/异常流程，小屏和最大字体验证通过；不替代签名 iPhone 验收 |
 | RW5 | PROPOSED | NOT_STARTED | NOT_RUN | [云模型](../mvp_task_package/post_p6/railway/RW5_cloud_model.md)；用途、Provider、费用和控制待确认 |
 | RW6 | PROPOSED | NOT_STARTED | NOT_RUN | [个人数据验收](../mvp_task_package/post_p6/railway/RW6_personal_data_acceptance.md)；需明确数据授权 |
 
