@@ -6,7 +6,7 @@
 
 2026-11-08 已实时核实 PR #18 合并，本地 main 快进至 ec0355b；本任务在 codex/rm1-crypto-foundation 开始 RM1。用户已授权连续完成 RM1–RM4 的本地合成实现、按阶段提交 PR、修复审查问题并在审查通过后合并，再继续下一阶段。全程合成数据、零模型调用；不配置或部署 Railway，RM5 远端执行仍暂停。其他 worktree 的 iOS 工作保持独立。
 
-RM1 已交付 Swift/Python 密码基础库、固定向量、原生 Darwin SQLCipher 与 Keychain 适配器。R01/R02/R04 通过；本机有效签名身份为 0，Data Protection Keychain 返回 -34018，R03 保留阻断。不得将模拟状态注入当作原生正向验收；详情见[本轮记录](evidence/rm1_foundation.md)。实现和验收按 [RM 工作包](../mvp_task_package/post_p6/relay_mac/README.md)，已批准协议见[中转合同](../contracts/post_p6_ciphertext_relay.md)。
+RM1 已交付 Swift/Python 密码基础库、固定向量、原生 Darwin SQLCipher 与 Keychain 适配器。R01/R02/R04 通过；本机有效签名身份为 0，Data Protection Keychain 返回 -34018，R03 保留阻断。用户已选择保留原保护，补齐签名后再完成 Keychain 验收，不采用文件钥匙串例外；[PR #19](https://github.com/shuanzi/OpenHealthAgent/pull/19)保持草稿。不得将模拟状态注入当作原生正向验收；详情见[本轮记录](evidence/rm1_foundation.md)。实现和验收按 [RM 工作包](../mvp_task_package/post_p6/relay_mac/README.md)，已批准协议见[中转合同](../contracts/post_p6_ciphertext_relay.md)。
 
 前轮 Trial 私有源码构建例外、默认 runtime、哨兵扫描和受控新卷初始化的本地结果见[原验收](evidence/rw4_trial_preparation.md)。[旧四服务两卷执行准备](deployment/rw4_remote_readiness.md)暂停执行，不能直接套用到新路线；其配额和预算是历史快照。正式私有固定 digest 与无密钥构建目标不变，旧 RW4 远端、真机及构建隔离未满足项不因改用中转而标为通过。
 
@@ -53,7 +53,7 @@ RW0 已完成平台核实。RW1 已通过本地合成验收。RW2 已跑通签�
 | P1–P3 历史证据不足 | 保留待核实；需要新的验收结论时运行适用检查并记录新证据，不伪造历史日期 |
 | 生产数据保护与删除 | RW4：本地实现与合成证据见[验收记录](evidence/rw4_local_security.md)；后续远端和真实设备条件独立核实 |
 | 原 RW4 远端准备 | 保留本地实现与历史验收，不继续四服务两卷执行；旧包未完成项仍待验收，新路线按 [RM 工作包](../mvp_task_package/post_p6/relay_mac/README.md)另行推进 |
-| 密文中转后续实现 | RM1 等待有效 Mac 开发签名条件，或用户明确允许并限定合成替代方案；[复跑入口](deployment/relay_mac_local.md)已补齐。RM2–RM4 依赖 RM1，不越过缺口；Railway 部署仍暂停 |
+| 密文中转后续实现 | 用户已确认保留原保护，RM1 等待有效 Mac 开发签名条件，不采用合成文件钥匙串替代；[复跑入口](deployment/relay_mac_local.md)已补齐。RM2–RM4 依赖 RM1，不越过缺口；Railway 部署仍暂停 |
 | 当前签名 iPhone 与云端接入 | RW6：当前 App 仍为本地地址策略；真实数据、地域、同意和当前构建需独立验收 |
 | RW3 之后的范围 | RW4 已完成本地实现并记录验证范围。RW3 远端部署、其他接收端、RW5 模型和 RW6 真实数据尚未开始，不把本地验收当作远端部署结果 |
 | 模型与云版本发布 | RW5 及后续发布合同分别确认，沿用最小权限与风险输出拒绝 |
