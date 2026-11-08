@@ -1,12 +1,12 @@
 # 当前项目状态
 
-更新于 2026-11-07。PR #15、#16 均已合入 main，本地主工作区及准备分支已快进同步至 `23fad41`；RW4 本地合成实现、断开后重连和测试入口/撤销审计修复均已进入主分支。Railway 远端已验证基线仍为 RW2。
+更新于 2026-11-08。PR #18 已合入 main，本地 main 已快进至 `ec0355b`；本任务分支为 `codex/rm1-crypto-foundation`。RM1 密码与原生存储验证已通过，Keychain 正向验收受本机签名条件阻断。Railway 远端已验证基线仍为 RW2。
 
 用户已确认 RW4 的 sealed variable、健康正文仅存加密仓库、无在线换钥/恢复三个取舍，并授权本地合成实现。合同、加密合成 profile、持久撤销/防重放、派生文件保护、受控删除与 iOS 清理交互已实现，验证结果见[本地验收记录](evidence/rw4_local_security.md)。测试入口与撤销审计的后续修复已合并 [PR #16](https://github.com/shuanzi/OpenHealthAgent/pull/16)，见[修复验收](evidence/rw4_test_audit_fixes.md)。
 
-当前工作位于 OpenHealthAgent-rw4-remote-prep / codex/rw4-remote-prep，基线 23fad41；保留前轮未提交的 RW4 本地准备。用户现已认可 [Railway 密文中转＋Mac 本地处理](decisions/0005-railway-ciphertext-relay-mac.md)，本轮只更新文档，不改代码、不配置或部署 Railway。后续仍仅合成数据、零模型调用，D3 暂缓。
+2026-11-08 已实时核实 PR #18 合并，本地 main 快进至 ec0355b；本任务在 codex/rm1-crypto-foundation 开始 RM1。用户已授权连续完成 RM1–RM4 的本地合成实现、按阶段提交 PR、修复审查问题并在审查通过后合并，再继续下一阶段。全程合成数据、零模型调用；不配置或部署 Railway，RM5 远端执行仍暂停。其他 worktree 的 iOS 工作保持独立。
 
-新目标由[架构与差异](relay_mac_architecture.md)、[中转协议](../contracts/post_p6_ciphertext_relay.md)及 [RM 工作包](../mvp_task_package/post_p6/relay_mac/README.md)维护：云端仅密文队列；Mac 持有解密/数据库/回执签名密钥；手机在验证 Mac A2 前保留批次。RM1–RM5 尚未实施，本轮完成文档后汇报，等待后续实施指令。
+RM1 已交付 Swift/Python 密码基础库、固定向量、原生 Darwin SQLCipher 与 Keychain 适配器。R01/R02/R04 通过；本机有效签名身份为 0，Data Protection Keychain 返回 -34018，R03 保留阻断。不得将模拟状态注入当作原生正向验收；详情见[本轮记录](evidence/rm1_foundation.md)。实现和验收按 [RM 工作包](../mvp_task_package/post_p6/relay_mac/README.md)，已批准协议见[中转合同](../contracts/post_p6_ciphertext_relay.md)。
 
 前轮 Trial 私有源码构建例外、默认 runtime、哨兵扫描和受控新卷初始化的本地结果见[原验收](evidence/rw4_trial_preparation.md)。[旧四服务两卷执行准备](deployment/rw4_remote_readiness.md)暂停执行，不能直接套用到新路线；其配额和预算是历史快照。正式私有固定 digest 与无密钥构建目标不变，旧 RW4 远端、真机及构建隔离未满足项不因改用中转而标为通过。
 
@@ -25,11 +25,11 @@ RW0 已完成平台核实。RW1 已通过本地合成验收。RW2 已跑通签�
 | DOC-RW-DUAL | ACCEPTED | DONE | PASS | [双入口文档更新验收](evidence/railway_dual_entry_design_acceptance.md)；仅文档，运行验收未执行 |
 | DOC-RW-STE | SUPERSEDED_IN_SCOPE | DONE | PASS | [原 STE 检查记录](evidence/railway_ste_rewrite_acceptance.md)；用户撤销该写法，由[可读性整理](evidence/railway_readability_acceptance.md)替代 |
 | DOC-RW-READABILITY | ACCEPTED | DONE | PASS | [三份方案整理验收](evidence/railway_readability_acceptance.md)；自然段落、分工与分组验收，原技术约束保留 |
-| DOC-RM | ACCEPTED | DONE | PASS | [中转方案文档检查](evidence/relay_mac_design.md)；只覆盖文档，静态校验通过；RM 实现和远端运行未开始 |
-| RM1 | PROPOSED | NOT_STARTED | NOT_RUN | [密码互操作与本地密钥](../mvp_task_package/post_p6/relay_mac/README.md#rm1-密码互操作与本地密钥基础)；等待实施确认 |
-| RM2 | PROPOSED | NOT_STARTED | NOT_RUN | [密文队列](../mvp_task_package/post_p6/relay_mac/README.md#rm2-密文队列与接口边界)；等待 RM1 及实施确认 |
-| RM3 | PROPOSED | NOT_STARTED | NOT_RUN | [Mac 入库与 worker](../mvp_task_package/post_p6/relay_mac/README.md#rm3-mac-可靠入库与独立-worker) |
-| RM4 | PROPOSED | NOT_STARTED | NOT_RUN | [手机与本地故障验收](../mvp_task_package/post_p6/relay_mac/README.md#rm4-手机-outbox-与本地故障验收) |
+| DOC-RM | ACCEPTED | DONE | PASS | [中转方案文档检查](evidence/relay_mac_design.md)；只覆盖文档，静态校验通过；当时 RM 实现和远端运行未开始，后续状态见 RM 行 |
+| RM1 | ACCEPTED | BLOCKED | PARTIAL | [原生合成验收](evidence/rm1_foundation.md)；密码互操作/SQLCipher 通过，原生 Keychain 正向存取缺有效签名与 entitlement；未降级保护 |
+| RM2 | ACCEPTED | NOT_STARTED | NOT_RUN | [密文队列](../mvp_task_package/post_p6/relay_mac/README.md#rm2-密文队列与接口边界)；依赖 RM1 通过 |
+| RM3 | ACCEPTED | NOT_STARTED | NOT_RUN | [Mac 入库与 worker](../mvp_task_package/post_p6/relay_mac/README.md#rm3-mac-可靠入库与独立-worker) |
+| RM4 | ACCEPTED | NOT_STARTED | NOT_RUN | [手机与本地故障验收](../mvp_task_package/post_p6/relay_mac/README.md#rm4-手机-outbox-与本地故障验收) |
 | RM5 | PROPOSED | NOT_STARTED | NOT_RUN | [远端合成验收](../mvp_task_package/post_p6/relay_mac/README.md#rm5-railway-远端合成验收)；本地通过后单独确认部署与费用 |
 | RW0 | ACCEPTED | DONE | PASS | [基线与合同验收](evidence/rw0_railway_baseline.md) |
 | RW1 | ACCEPTED | DONE | PASS | [本地验证记录](deployment/railway_core_validation.md) |
@@ -53,7 +53,7 @@ RW0 已完成平台核实。RW1 已通过本地合成验收。RW2 已跑通签�
 | P1–P3 历史证据不足 | 保留待核实；需要新的验收结论时运行适用检查并记录新证据，不伪造历史日期 |
 | 生产数据保护与删除 | RW4：本地实现与合成证据见[验收记录](evidence/rw4_local_security.md)；后续远端和真实设备条件独立核实 |
 | 原 RW4 远端准备 | 保留本地实现与历史验收，不继续四服务两卷执行；旧包未完成项仍待验收，新路线按 [RM 工作包](../mvp_task_package/post_p6/relay_mac/README.md)另行推进 |
-| 密文中转后续实现 | RM1 优先核实密码互操作、Darwin SQLCipher 和 Keychain；本轮文档完成后停下，不自动改代码或部署 |
+| 密文中转后续实现 | RM1 等待有效 Mac 开发签名条件，或用户明确允许并限定合成替代方案；[复跑入口](deployment/relay_mac_local.md)已补齐。RM2–RM4 依赖 RM1，不越过缺口；Railway 部署仍暂停 |
 | 当前签名 iPhone 与云端接入 | RW6：当前 App 仍为本地地址策略；真实数据、地域、同意和当前构建需独立验收 |
 | RW3 之后的范围 | RW4 已完成本地实现并记录验证范围。RW3 远端部署、其他接收端、RW5 模型和 RW6 真实数据尚未开始，不把本地验收当作远端部署结果 |
 | 模型与云版本发布 | RW5 及后续发布合同分别确认，沿用最小权限与风险输出拒绝 |
