@@ -50,7 +50,7 @@ PYTHONPATH=services/health-server python3 scripts/rm4_local_pipeline.py \
 
 ## 证据限制
 
-Swift 核心、模拟器、原生 Mac 和当前签名 iPhone 分别记录。本地 probe 使用内存手机测试密钥，不能证明 iPhone Keychain 或文件 Data Protection。模拟器上的保护属性/读写失败注入也不能证明重启首次解锁前的硬件行为。当前签名 iPhone 的 Complete Protection 与实际锁定/解锁已有[独立证据](../evidence/rm4_iphone.md)；首次解锁前、真实队列后台运行与 R18 整机睡眠仍独立待验收。用户要求优先实体 iPhone，Mac 睡眠继续暂缓。无此证据时不将整包写成 PASS，不扩大到真实数据或 Railway 部署。
+Swift 核心、模拟器、原生 Mac 和当前签名 iPhone 分别记录。本地 probe 使用内存手机测试密钥，不能证明 iPhone Keychain 或文件 Data Protection。模拟器上的保护属性/读写失败注入也不能证明重启首次解锁前的硬件行为。当前签名 iPhone 的 Complete Protection 与实际锁定/解锁已有[独立证据](../evidence/rm4_iphone.md)；真实队列前后台与重开已有[分段观察证据](../evidence/rm4_iphone_lifecycle_review_fix.md)，实际重启后的批次、身份保留和重试恢复见[重启记录](../evidence/rm4_iphone_reboot.md)。首次解锁前原生 API 行为尚未观测，R18 整机睡眠仍独立待验收。用户要求优先实体 iPhone，Mac 睡眠继续暂缓。无此证据时不将整包写成 PASS，不扩大到真实数据或 Railway 部署。
 
 ## 当前签名 iPhone 验收
 
@@ -98,3 +98,9 @@ python3 scripts/rm4_iphone_lifecycle.py \
 每个 `--output` 必须是新目录，失败不会沿用旧 PASS。运行前确认产品来自当前源码；工具在调用设备测试前检查所有宿主/依赖 App 的实际独立 bundle ID、代码签名、默认 Keychain 组和 profile，不以安装后才执行的 Swift guard 保护原 App。保持设备解锁和连接；观察约三分钟，自动前台 68 秒、后台 68 秒、回前台并重开。只读回文件元数据，不复制健康正文。判据覆盖整个队列，避免按到期顺序调度时漏看其他条目；回前台快照必须在进程终止前单独完成，重开另取快照。`verify` 在设备内比对准备时的原批次/信封 hash 与真实签名身份；`cleanup` 只清理本次公开 journal 绑定的合成归属。
 
 `prepare` 遇到已有 journal 或队列会拒绝覆盖；失败/中断后先用 `cleanup` 恢复，不删除原 App 或其他钥匙串条目。观察复跑时如果已有多个合成条目，需要用 `--tracked-entry` 明确指定最初批次的公开文件名，不自动猜测。可在 `verify` 与 `cleanup` 之间进行人工重启/首次解锁补测；必须记录新鲜系统状态与实际门禁结果，不能仅凭用户已重启或开发工具断连宣称保护通过。当前结果见[生命周期验收](../evidence/rm4_iphone_lifecycle.md)。
+
+### 重启与本轮清理结果
+
+本轮实际重启后，首次解锁前的开发通道无法使用，锁定状态、App 启动和容器读取均返回 CoreDevice 4016。它只证明这些开发操作未能完成，不能代替 Keychain 或受保护文件 API 拒绝的证据，也不能代替新鲜的首次解锁状态读回。此项继续待验收，不降低保护要求。
+
+用户首次解锁后，系统明确返回 `unlockedSinceBoot=true`、`passcodeRequired=false`。再次执行 `verify`，原批次与信封 hash、无 A2 标记及真实签名公钥核对通过；不带 fixture 参数启动实际 App 后，队列重试恢复。随后 `cleanup` 通过，签名/upload key 均读回不存在，原生测试目录、relay Outbox 与公开清理 journal 目录为空，父目录列举确认 checkpoint 目录不存在。独立合成 App 保留安装，原 App 不受影响；本轮证据见[重启与清理记录](../evidence/rm4_iphone_reboot.md)。后续复跑须从新的合成准备阶段开始，不能复用已清理批次。
