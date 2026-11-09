@@ -119,6 +119,16 @@ Mac 和 relay 都禁止关闭同步持久化来提前返回确认；SQLite/SQLCi
 
 release reason 仅允许 transient_storage、key_unavailable、invalid_envelope、revoked_device、batch_conflict；前两项退避重试，后三项隔离。reason 不包含原始异常、明文或密钥。隔离只停止自动领取，不能确认手机完成；被隔离信封仍按 TTL 清理。超过重试阈值同样隔离，需本机诊断后受控恢复，不自动丢弃手机副本。
 
+### RM3 本机任务接口
+
+Mac owner 只监听 127.0.0.1，单进程独占 SQLCipher。除匿名最小 `GET /healthz` 外，本机只开放 bearer worker token 鉴权的 `POST /local/v1/tasks/claim`、`POST /local/v1/tasks/{job_id}/complete` 和 `POST /local/v1/tasks/{job_id}/release`。不挂载旧 ingest、raw、docs 或管理路由。token、设备及仓库绑定按持久状态核对，不以“本机地址”代替鉴权。
+
+claim 的 body 为 `{}`，空队列 204；有任务返回 job_id、lease_id、lease_until、context。context 固定为 `protocol=oha-local-context-v1`、`allowed_scope=summary` 和至多最近七个受影响日期的 daily_metrics（date、metrics），不含原始样本标识或 metadata。任务租约采用本合同的 120 秒期限；分析失败/过期可重领，事实和 A2 不回滚。
+
+complete 的 body 为 lease_id 和 result；首轮 result 固定为 `protocol=oha-local-analysis-v1`、context_sha256、processed_days 及确定性非医疗提示。服务端按任务内持久 context 复算、精确校验 JSON 值与类型，拒绝任意报告。release 只带 lease_id；过期租约不能完成新领取。worker token 的撤销在同一写事务检查，并写脱敏操作审计。
+
+私钥和消费凭据使用 owner 独立 Keychain 组；worker 只拥有自己的组并运行在 App Sandbox 内。owner 通过鉴权 API 提供聚合内容，worker 不直接读取 SQLCipher、原始样本或调用密钥管理。具体签名、目录布局及实际正/负验收见 [RM3 runbook](/docs/deployment/relay_mac_processor.md)；路径或权限声明不代替运行证据。
+
 ## 6. 保留期限、容量与过期
 
 下列为首轮合成验证的工程默认值，不是可用性承诺。修改集中在本表并更新相应验收向量，不在多个工作包复制常量。

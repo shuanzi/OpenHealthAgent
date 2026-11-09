@@ -1,6 +1,6 @@
 # Railway 密文中转＋Mac 本地处理：架构与实现方案
 
-本方案是后续目标，尚未实现。决定见 [0005](decisions/0005-railway-ciphertext-relay-mac.md)，协议参数唯一维护在[中转合同](../contracts/post_p6_ciphertext_relay.md)，顺序与验收见 [RM 工作包](../mvp_task_package/post_p6/relay_mac/README.md)。现有源码能力仍见[架构地图](../ARCHITECTURE.md)，动态状态见 [STATUS](STATUS.md)。
+本方案维护目标架构，分包实现和实际验收以 STATUS 为准。决定见 [0005](decisions/0005-railway-ciphertext-relay-mac.md)，协议参数唯一维护在[中转合同](../contracts/post_p6_ciphertext_relay.md)，顺序与验收见 [RM 工作包](../mvp_task_package/post_p6/relay_mac/README.md)。现有源码能力仍见[架构地图](../ARCHITECTURE.md)，动态状态见 [STATUS](STATUS.md)。
 
 ## 1. 目标数据流
 
@@ -46,7 +46,7 @@ Cloud 可信范围缩小为可用性、流量路由与元数据管理。即使�
 | Railway 上 worker、sender、receiver | 首轮仅 Mac worker；通用接入包保留本地/明确可信边界 | 既有 Skill、Markdown 和摘要协议不等于已经具备公网安全接入；首轮不做云端结果回传或公网读摘要 |
 | 四服务两卷与 runtime 镜像准备 | 新 relay 一个服务一个卷，重新准备 runtime 构建和初始化 | 不部署旧 validation 阶段；不沿用旧预算或执行批准自动创建资源 |
 
-这是部署边界、移动同步语义和持久化事务的变更，不能通过“把现有 worker 移回 Mac”完成。原 RW4 分支中的未提交代码准备保持原样，本轮只写文档；将来按 RM 包独立实现，不把旧实现冒称 relay 能力。
+这是部署边界、移动同步语义和持久化事务的变更，不能通过“把现有 worker 移回 Mac”完成。原 RW4 云仓库准备保留历史范围；按 RM 包独立实施，不把旧实现冒称 relay 能力。
 
 ## 4. 公网和本机入口
 
@@ -63,6 +63,8 @@ Mac 服务初版只监听 loopback；worker 使用独立凭据。relay 上传凭
 “几分钟”目标从手机已成功交付 A1 且 Mac 在线、Keychain 可用开始计算；“当天”要求 Mac 当天实际获得运行时间并连通 relay。iOS 后台调度和首次解锁不受本项目保证，从 HealthKit 产生样本到上传之间也可能等待用户打开 App。界面分别显示采集、云端收件、Mac 入库和分析更新时间，不以队列健康冒充结果新鲜。
 
 Mac 崩溃后用本地幂等记录恢复，云端租约丢失可重新领取。Mac 已提交但回执上传失败时重发签名回执；手机长时间未查询导致云端回执过期时，使用同一逻辑批次重新投递，由 Mac 去重并生成新信封对应的回执。正常路径、竞争和故障条件详见合同，不承诺跨手机、云端、Mac 的分布式 exactly-once。
+
+RM3 将可信拉取、事务与 A2 生成集成在 `mac_runtime`，独立原生 worker 使用 App Sandbox 与独立 Keychain 组。启动配置、API、失败恢复与实际隔离复验见 [Mac 处理器 runbook](deployment/relay_mac_processor.md)。实现存在不代表签名原生门禁通过；运行状态统一在 STATUS 维护。
 
 ## 6. 构建、存储与验收边界
 
