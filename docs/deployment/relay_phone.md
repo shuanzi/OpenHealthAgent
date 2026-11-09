@@ -72,6 +72,6 @@ xcodebuild test \
 
 没有 profile 时可在已授权的开发签名范围内使用 `-allowProvisioningUpdates -allowProvisioningDeviceRegistration`。iOS 开发者信任与设备密码由用户在手机处理；自动化不解锁设备。`RelayDeviceAcceptanceTests` 只在上述独立标识和实体设备上执行，普通模拟器套件明确跳过。两个读取 Mac 工作区源码的旧检查仅在模拟器执行，不把它们的物理设备跳过计为通过。
 
-新增测试使用真实 Keychain 与应用容器，验证保护等级、用途/仓库隔离、原子 staging 属性、失败写入保留、A1/A2 和断开重连。协议对端是测试内受控响应，不建立网络连接；这不等于 iPhone 经 HTTPS 连到 Mac 的端到端验证。公开清理 journal 先于测试 key 创建，正常结束校验 key 删除；测试中断后下次设备测试只清理本验收目录列出的随机条目。
+新增测试使用真实 Keychain 与应用容器，验证保护等级、用途/仓库隔离、原子 staging 属性、失败写入保留、A1/A2 和断开重连。协议对端是测试内受控响应，不建立网络连接；这不等于 iPhone 经 HTTPS 连到 Mac 的端到端验证。公开清理 journal 在暂存目录写完整后才发布正式目录，然后才创建测试 key；未发布的初始化暂存目录可安全恢复清理，正式目录的 journal 不可读则保留并报错。正常结束校验 key 删除，测试中断后下次设备测试只清理本验收目录列出的随机条目。
 
 手动保护检查单独选择 `testManualProtectedDataUnavailableAndRecovery`，并在 XCTest runner 的环境中设置 `RM4_DEVICE_LOCK_PROBE=1`。看到日志 `RM4_DEVICE_LOCK_READY` 后才请用户锁定 **iPhone**，观察真实受保护数据不可用、文件/Keychain 拒绝以及解锁后恢复。不以 Mac 锁屏、属性读回、注入或超时替代这项证据，也不把已解锁后的再锁定等同于重启首次解锁前。原始日志留在本机，只提交脱敏结果；结果与尚未满足项见[真机记录](../evidence/rm4_iphone.md)。
