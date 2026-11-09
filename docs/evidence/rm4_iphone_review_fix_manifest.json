@@ -1,0 +1,8 @@
+{
+  "baseline": "476bc84af6c84fc96f9b99a7f4de814de48bd93e",
+  "files": {
+    "apps/ios-healthbridge/HealthBridgeTests/RelayDeviceAcceptanceTests.swift": "d4e5d707573c5b9e35fcba3b3bcde482554d9b3773b9e675e35a6863d9d7c480",
+    "docs/deployment/relay_phone.md": "8c09e3b2fcba47092dd5dc84dae41dad7979ffce617e65896851107615320dbc",
+    "docs/evidence/rm4_iphone.md": "089977d8abd31d434227aecf9e40a7230246b510ff564aad2e17ea5307bec70a"
+  }
+}
