@@ -195,6 +195,118 @@ final class RelayDeviceAcceptanceTests: XCTestCase {
 
 private func deviceUUID() -> String { UUID().uuidString.lowercased() }
 
+/// Creates a real pending queue for the production App's lifecycle check, in the isolated bundle only.
+/// Native setup/verification hosts use the existing UI fixture argument so they cannot race the App scheduler.
+@MainActor
+final class RelayDeviceLifecycleTests: XCTestCase {
+    private struct Journal: Codable {
+        let pairing: PhonePairing
+        let batchID: String
+        var batchHash: String?
+        var envelopeHash: String?
+    }
+    private var support: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    }
+    private var appRoot: URL { support.appendingPathComponent("HealthBridge") }
+    private var journalFiles: PhoneFiles { PhoneFiles(root: support.appendingPathComponent("RM4DeviceLifecycle")) }
+
+    func testProductionQueueLifecycle() async throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Requires a physical iPhone")
+        #endif
+        let phase = ProcessInfo.processInfo.environment["RM4_DEVICE_LIFECYCLE_PHASE"]
+        guard let phase, ["prepare", "verify", "cleanup"].contains(phase),
+              Bundle.main.bundleIdentifier == "local.openhealthagent.rm4synthetic.HealthBridge",
+              ProcessInfo.processInfo.arguments.contains("--ui-test-state") else {
+            throw XCTSkip("Requires isolated synthetic bundle and an explicit lifecycle phase")
+        }
+        XCTAssertTrue(UIApplication.shared.isProtectedDataAvailable)
+        if phase == "prepare" { try await prepare() }
+        else { try await verifyOrClean(clean: phase == "cleanup") }
+    }
+
+    private func prepare() async throws {
+        let root = appRoot.appendingPathComponent("relay-outbox")
+        guard try journalFiles.read("journal.json", limit: 16_384) == nil,
+              try PhoneFiles(root: root).names().isEmpty else {
+            throw PhoneOutboxError.removalPending
+        }
+        let device = Curve25519.Signing.PrivateKey()
+        let recipient = Curve25519.KeyAgreement.PrivateKey()
+        let receipt = Curve25519.Signing.PrivateKey()
+        let upload = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        let pairing = try PhonePairing(origin: URL(string: "https://synthetic.invalid")!, warehouseID: deviceUUID(),
+            deviceID: deviceUUID(), epoch: deviceUUID(), recipientKeyID: deviceUUID(), deviceSigningKeyID: deviceUUID(),
+            receiptKeyID: deviceUUID(), uploadPrincipalID: deviceUUID(), uploadKeyID: deviceUUID(),
+            recipientPublic: recipient.publicKey.rawRepresentation, devicePublic: device.publicKey.rawRepresentation,
+            receiptPublic: receipt.publicKey.rawRepresentation)
+        var journal = Journal(pairing: pairing, batchID: deviceUUID())
+        // All public cleanup identifiers are durable before any key is created.
+        try journalFiles.write(JSONEncoder().encode(journal), to: "journal.json")
+        let keys = PhoneKeychain()
+        try keys.saveNew(device.rawRepresentation, warehouseID: pairing.warehouseID, purpose: .deviceSignature,
+                         keyID: pairing.deviceSigningKeyID)
+        let peer = DeviceRelay()
+        let box = PhoneOutbox(root: root, keys: keys, send: { try await peer.send($0) })
+        try await box.activate(pairing, uploadKey: upload)
+        let batch = try CanonicalJSON.encode(["batch_id": journal.batchID, "device_id": pairing.deviceID,
+                                              "synthetic": "RM4_DEVICE_LIFECYCLE_ONLY"])
+        _ = try await box.enqueue(batch: batch, checkpoint: nil)
+        let a1 = try await box.synchronize()
+        XCTAssertEqual(a1.awaitingMac, 1)
+        let saved = await peer.envelope
+        journal.batchHash = PhoneRelayHTTP.digest(batch)
+        journal.envelopeHash = PhoneRelayHTTP.digest(try XCTUnwrap(saved))
+        try journalFiles.write(JSONEncoder().encode(journal), to: "journal.json")
+        print("RM4_DEVICE_LIFECYCLE_PREPARED")
+    }
+
+    private func verifyOrClean(clean: Bool) async throws {
+        let raw = try XCTUnwrap(journalFiles.read("journal.json", limit: 16_384))
+        let journal = try JSONDecoder().decode(Journal.self, from: raw)
+        let pairing = journal.pairing
+        let root = appRoot.appendingPathComponent("relay-outbox")
+        let box = PhoneOutbox(root: root)
+        let owner = try await box.owner()
+        if let owner { XCTAssertEqual(owner, pairing); guard owner == pairing else { throw PhoneOutboxError.ownerMismatch } }
+        if !clean {
+            XCTAssertEqual(owner, pairing)
+            let state = try await box.snapshot()
+            XCTAssertGreaterThanOrEqual(state.unconfirmedCount, 1)
+            let record = try XCTUnwrap(PhoneFiles(root: root).read(journal.batchID + ".plist", limit: 3 * 1024 * 1024))
+            let entry = try XCTUnwrap(PropertyListSerialization.propertyList(from: record, format: nil) as? [String: Any])
+            XCTAssertEqual(PhoneRelayHTTP.digest(try XCTUnwrap(entry["batch"] as? Data)), journal.batchHash)
+            XCTAssertEqual(PhoneRelayHTTP.digest(try XCTUnwrap(entry["envelope"] as? Data)), journal.envelopeHash)
+            XCTAssertNil(entry["verifiedReceipt"])
+            let key = try PhoneKeychain().load(warehouseID: pairing.warehouseID, purpose: .deviceSignature,
+                                               keyID: pairing.deviceSigningKeyID)
+            XCTAssertEqual(try Curve25519.Signing.PrivateKey(rawRepresentation: key).publicKey.rawRepresentation,
+                           pairing.devicePublic)
+            print("RM4_DEVICE_LIFECYCLE_QUEUE_AND_IDENTITY_RETAINED")
+            return
+        }
+        let checkpointRoot = appRoot.appendingPathComponent("relay-checkpoints")
+        try await box.deleteLocalData(clearCheckpoint: {
+            if FileManager.default.fileExists(atPath: checkpointRoot.path) {
+                try FileManager.default.removeItem(at: checkpointRoot)
+            }
+        })
+        let keys = PhoneKeychain()
+        for (purpose, id) in [(RelayKeyPurpose.deviceSignature, pairing.deviceSigningKeyID), (.upload, pairing.uploadKeyID)] {
+            try keys.delete(warehouseID: pairing.warehouseID, purpose: purpose, keyID: id)
+            do {
+                _ = try keys.load(warehouseID: pairing.warehouseID, purpose: purpose, keyID: id)
+                XCTFail("Synthetic lifecycle key was not deleted")
+            } catch RelayError.unavailableKeychain(errSecItemNotFound) {}
+        }
+        let remaining = try await box.snapshot()
+        XCTAssertEqual(remaining.unconfirmedCount, 0)
+        try journalFiles.remove("journal.json")
+        print("RM4_DEVICE_LIFECYCLE_CLEANED")
+    }
+}
+
 private func assertProtected(_ url: URL) throws {
     let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
     XCTAssertEqual(attributes[.protectionKey] as? FileProtectionType, .complete)

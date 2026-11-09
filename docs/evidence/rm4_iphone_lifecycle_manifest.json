@@ -1,0 +1,11 @@
+{
+  "baseline": "1db009a9c4b16ca5db2a97b9f5cf49956fc95da9",
+  "files": {
+    "apps/ios-healthbridge/HealthBridgeTests/RelayDeviceAcceptanceTests.swift": "15758ada9d2d92c59cb59e232396ca72afdb1199987875ffe22c62517027aa89",
+    "apps/ios-healthbridge/HealthBridgeUITests/HealthBridgeUITests.swift": "30d225a2b6fde414cd5df74ab1e9d7fff78c18da1ea86d7f1941409f60c4390e",
+    "docs/STATUS.md": "fb88922570b20a4d832ac9ba3833d82f14844ca59efa51935ef55b7e70b4ef33",
+    "docs/deployment/relay_phone.md": "9709650c734152e00f26fb7145b7e88162851da56a6614f8f2e27ee4116b94b2",
+    "docs/evidence/rm4_iphone_lifecycle_results.json": "c99b86f13c5ada34b9fc01ff7c7565684b4410b8325d5924a4520364cd4e52ac",
+    "scripts/rm4_iphone_lifecycle.py": "7a52394b5544d9c06e1f846b5f6863dba91e614aebdb30c6d3d727212dc04b40"
+  }
+}

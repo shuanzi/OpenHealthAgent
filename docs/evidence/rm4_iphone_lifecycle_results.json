@@ -1,0 +1,77 @@
+{
+  "status": "PARTIAL",
+  "checked_at": "2026-11-09T22:53:25.653324+08:00",
+  "baseline": "1db009a9c4b16ca5db2a97b9f5cf49956fc95da9",
+  "device": {
+    "kind": "physical iPhone",
+    "os": "18.7.7"
+  },
+  "data_class": "synthetic",
+  "model_calls": 0,
+  "railway_operations": 0,
+  "observe": {
+    "status": "PASS",
+    "phase": "observe",
+    "data_class": "synthetic",
+    "model_calls": 0,
+    "railway_operations": 0,
+    "exit_code": 0,
+    "observations": {
+      "foreground_early": {
+        "mtime": "2026-11-09T14:45:42.000Z",
+        "present": true,
+        "entry_count": 4,
+        "queue_mtimes": [
+          "2026-11-09T14:45:30.000Z",
+          "2026-11-09T14:45:42.000Z",
+          "2026-11-09T14:47:24.000Z"
+        ]
+      },
+      "background_early": {
+        "mtime": "2026-11-09T14:45:42.000Z",
+        "present": true,
+        "entry_count": 4,
+        "queue_mtimes": [
+          "2026-11-09T14:45:42.000Z",
+          "2026-11-09T14:47:24.000Z",
+          "2026-11-09T14:48:27.000Z"
+        ]
+      },
+      "background_late": {
+        "mtime": "2026-11-09T14:45:42.000Z",
+        "present": true,
+        "entry_count": 4,
+        "queue_mtimes": [
+          "2026-11-09T14:45:42.000Z",
+          "2026-11-09T14:47:24.000Z",
+          "2026-11-09T14:48:27.000Z"
+        ]
+      },
+      "after_relaunch": {
+        "mtime": "2026-11-09T14:49:43.000Z",
+        "present": true,
+        "entry_count": 4,
+        "queue_mtimes": [
+          "2026-11-09T14:48:27.000Z",
+          "2026-11-09T14:49:43.000Z",
+          "2026-11-09T14:49:56.000Z"
+        ]
+      }
+    },
+    "checks": {
+      "foreground_retry_observed": true,
+      "no_retry_during_background": true,
+      "retry_resumed_after_foreground": true
+    }
+  },
+  "native_after_relaunch": {
+    "status": "PASS",
+    "phase": "verify",
+    "data_class": "synthetic",
+    "model_calls": 0,
+    "railway_operations": 0,
+    "exit_code": 0
+  },
+  "before_first_unlock": "NOT_RUN",
+  "cleanup": "PENDING_AFTER_REBOOT_CHECK"
+}

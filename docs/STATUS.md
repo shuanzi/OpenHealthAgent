@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新于 2026-11-09。PR #19–#22 已合入 main；本轮从 `main@d1d82ba` 新建 `codex/rm4-iphone-acceptance`。RM1、RM2 本地验收完成，RM3/RM4 主功能已审查合并。用户要求先进行实体 iPhone 验收，R18 Mac 睡眠继续暂缓；真机专项进展见[当前验收](evidence/rm4_iphone.md)，未完成设备条件保留。Railway 远端已验证基线仍为 RW2，当前不配置或部署 Railway。
+更新于 2026-11-09。PR #19–#23 已合入 main；本轮从 `main@1db009a` 新建 `codex/rm4-iphone-lifecycle`。RM1、RM2 本地验收完成，RM3/RM4 主功能已审查合并。用户要求先进行实体 iPhone 验收，R18 Mac 睡眠继续暂缓；真机保护专项见[首轮验收](evidence/rm4_iphone.md)，真实队列前后台与重开见[生命周期验收](evidence/rm4_iphone_lifecycle.md)，未完成设备条件保留。Railway 远端已验证基线仍为 RW2，当前不配置或部署 Railway。
 
 用户已确认 RW4 的 sealed variable、健康正文仅存加密仓库、无在线换钥/恢复三个取舍，并授权本地合成实现。合同、加密合成 profile、持久撤销/防重放、派生文件保护、受控删除与 iOS 清理交互已实现，验证结果见[本地验收记录](evidence/rw4_local_security.md)。测试入口与撤销审计的后续修复已合并 [PR #16](https://github.com/shuanzi/OpenHealthAgent/pull/16)，见[修复验收](evidence/rw4_test_audit_fixes.md)。
 
@@ -29,7 +29,7 @@ RW0 已完成平台核实。RW1 已通过本地合成验收。RW2 已跑通签�
 | RM1 | ACCEPTED | DONE | PASS | [最终原生验收](evidence/rm1_acceptance.md)；8 Swift/57 Python、实际签名 Keychain 七项、Darwin SQLCipher 通过；运行恢复属于 RM3 |
 | RM2 | ACCEPTED | DONE | PASS | [本地密文队列验收](evidence/rm2_queue.md)；44 项专项、226 项普通回归、真实 runtime 重启/边界与清理通过，[PR #20](https://github.com/shuanzi/OpenHealthAgent/pull/20) 已通过审查并合并 |
 | RM3 | ACCEPTED | IN_PROGRESS | PARTIAL | [主要功能交付](evidence/rm3_delivery.md)、[原生验收](evidence/rm3_native_resume.md)；真实 Keychain、沙箱隔离、A2 和独立 worker 通过，R18 整机睡眠按 2026-11-09 用户指令放到主要功能之后，[PR #21](https://github.com/shuanzi/OpenHealthAgent/pull/21) 已审查合并，已推进 RM4；[旧 PARTIAL](evidence/rm3_processor.md)保留历史 |
-| RM4 | ACCEPTED | IN_PROGRESS | PARTIAL | [手机与本地合成交付](evidence/rm4_phone.md)；主要协议/分页/恢复、Swift→relay→原生 Mac/worker 通过；[当前真机验收](evidence/rm4_iphone.md)：原生 Keychain、Complete Protection 文件、A1/A2、实际 iPhone 锁定/解锁及真机回归/UI 通过；首次解锁前/真实队列后台条件待验，不把属性或内存协议 peer 当作全链路证据 |
+| RM4 | ACCEPTED | IN_PROGRESS | PARTIAL | [手机与本地合成交付](evidence/rm4_phone.md)；主要协议/分页/恢复、Swift→relay→原生 Mac/worker 通过；[当前真机验收](evidence/rm4_iphone.md)：原生 Keychain、Complete Protection 文件、A1/A2、实际 iPhone 锁定/解锁及真机回归/UI 通过；[真实队列前后台与重开](evidence/rm4_iphone_lifecycle.md)已通过，首次解锁前条件待验，不把属性或内存协议 peer 当作全链路证据 |
 | RM5 | PROPOSED | NOT_STARTED | NOT_RUN | [远端合成验收](../mvp_task_package/post_p6/relay_mac/README.md#rm5-railway-远端合成验收)；本地通过后单独确认部署与费用 |
 | RW0 | ACCEPTED | DONE | PASS | [基线与合同验收](evidence/rw0_railway_baseline.md) |
 | RW1 | ACCEPTED | DONE | PASS | [本地验证记录](deployment/railway_core_validation.md) |
