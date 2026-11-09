@@ -6,6 +6,28 @@ final class HealthBridgeUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testRelayTwoLevelStatesAndSyntheticOnboarding() {
+        for (fixture, title) in [("relay-queued", "待上传"), ("relay-awaiting", "云端已收件，等待 Mac"),
+                                 ("relay-committed", "Mac 已入库"), ("relay-attention", "需处理")] {
+            let app = launch(state: fixture)
+            XCTAssertEqual(app.staticTexts["sync-result-title"].label, title)
+            XCTAssertTrue(app.staticTexts["分析更新时间：暂不可用"].exists)
+            XCTAssertFalse(app.staticTexts["server-backlog-value"].exists)
+            if fixture == "relay-awaiting" {
+                app.buttons["tab-settings"].tap()
+                reveal(app.buttons["delete-local-data"], in: app)
+                app.buttons["delete-local-data"].tap()
+                XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "包括云端已收件")).firstMatch.exists)
+                app.buttons["cancel-local-removal"].firstMatch.tap()
+            }
+            app.terminate()
+        }
+        let app = launch(state: "onboarding")
+        app.buttons["start-synthetic-relay"].tap()
+        XCTAssertTrue(app.textFields["relay-offer"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["request-health-authorization"].exists)
+    }
+
     func testFirstSetupThroughAuthorizationAndPairing() {
         let app = launch(state: "onboarding")
         app.buttons["onboarding-title-info"].tap()

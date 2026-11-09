@@ -815,6 +815,64 @@ final class HealthKitReaderTests: XCTestCase {
         XCTAssertEqual(mappedSleep.startTime.rawValue, "2026-07-12T08:00:00+08:00")
     }
 
+    func testRelayRequeriesOversizePageFromSameAnchorBeforeCommitting() async throws {
+        let page = RelayPageFake(record: makeSleepRecord())
+        let state = ReaderStateStoreFake()
+        let outbox = ReaderOutboxFake()
+        let old = HKQueryAnchor(fromValue: 8)
+        let identifier = HKCategoryTypeIdentifier.sleepAnalysis.rawValue
+        await state.seed(anchor: old, for: identifier)
+        let reader = HealthKitReader(healthStore: page, outboxStore: outbox, stateStore: state, groups: [.sleep],
+            batchIDGenerator: { self.batchUUID }, relayBatchPreflight: { batch in
+                if batch.sleepSegments.count > 25 { throw RelayPageFailure.tooLarge }
+            })
+        try await reader.collectIncremental(deviceID: UUID().uuidString.lowercased(), now: instant)
+        XCTAssertEqual(page.limits, [100, 50, 25])
+        XCTAssertTrue(page.anchors.allSatisfy { $0 === old })
+        let batches = await outbox.enqueuedBatches
+        XCTAssertEqual(batches.count, 1)
+        XCTAssertEqual(batches[0].sleepSegments.count, 25)
+        XCTAssertEqual(batches[0].batchID, batchUUID.uuidString.lowercased())
+        let committed = try await state.anchor(for: identifier)
+        XCTAssertEqual(committed, HKQueryAnchor(fromValue: 25))
+    }
+
+    func testRelaySingleOversizeOrCapacityFailureKeepsOldCheckpoint() async throws {
+        for capacityFailure in [false, true] {
+            let page = RelayPageFake(record: makeSleepRecord())
+            let state = ReaderStateStoreFake()
+            let outbox = ReaderOutboxFake()
+            let old = HKQueryAnchor(fromValue: 9)
+            let identifier = HKCategoryTypeIdentifier.sleepAnalysis.rawValue
+            await state.seed(anchor: old, for: identifier)
+            if capacityFailure { await outbox.setFailure(RelayPageFailure.capacity) }
+            let reader = HealthKitReader(healthStore: page, outboxStore: outbox, stateStore: state,
+                groups: [.sleep], relayBatchPreflight: { _ in
+                    if !capacityFailure { throw RelayPageFailure.tooLarge }
+                })
+            do { try await reader.collectIncremental(deviceID: UUID().uuidString.lowercased(), now: instant); XCTFail("must pause") }
+            catch { XCTAssertEqual(error as? RelayPageFailure, capacityFailure ? .capacity : .tooLarge) }
+            let committed = try await state.anchor(for: identifier)
+            let batches = await outbox.enqueuedBatches
+            XCTAssertEqual(committed, old)
+            XCTAssertTrue(batches.isEmpty)
+            if !capacityFailure { XCTAssertEqual(page.limits.last, 1) }
+        }
+    }
+
+    func testRelayCommitsTypesIndividuallyInsteadOfOldCombinedCheckpoint() async throws {
+        let recorder = ReaderEventRecorder()
+        let page = RelayPageFake(record: makeSleepRecord())
+        let state = ReaderStateStoreFake(recorder: recorder)
+        let outbox = ReaderOutboxFake(recorder: recorder)
+        let reader = HealthKitReader(healthStore: page, outboxStore: outbox, stateStore: state,
+            groups: [.sleep, .body], relayBatchPreflight: { _ in })
+        try await reader.collectIncremental(deviceID: UUID().uuidString.lowercased(), now: instant)
+        let commits = recorder.events.filter { $0.hasPrefix("commit") }
+        XCTAssertGreaterThan(commits.count, 1)
+        XCTAssertTrue(commits.allSatisfy { $0 == "commitBatch:1" })
+    }
+
     private func makeReader(
         healthStore: any HealthStoreReading,
         outbox: ReaderOutboxFake,
@@ -1173,4 +1231,23 @@ private enum ReaderTestError: Error, Equatable {
     case enqueueFailed
     case stateCommitFailed
     case checkpointClearFailed
+}
+
+private enum RelayPageFailure: Error, Equatable { case tooLarge, capacity }
+private final class RelayPageFake: HealthStorePageReading {
+    var isHealthDataAvailable = true
+    let record: HealthStoreRecord
+    var limits: [Int] = []
+    var anchors: [HKQueryAnchor?] = []
+    init(record: HealthStoreRecord) { self.record = record }
+    func requestReadAuthorization(readTypes: Set<HKObjectType>) async throws {}
+    func anchoredChanges(for type: HKSampleType, anchor: HKQueryAnchor?) async throws -> AnchoredChanges {
+        try await anchoredChanges(for: type, anchor: anchor, limit: 100)
+    }
+    func anchoredChanges(for type: HKSampleType, anchor: HKQueryAnchor?, limit: Int) async throws -> AnchoredChanges {
+        limits.append(limit); anchors.append(anchor)
+        let records: [HealthStoreRecord] = type.identifier == HKCategoryTypeIdentifier.sleepAnalysis.rawValue
+            ? Array(repeating: record, count: limit) : []
+        return AnchoredChanges(records: records, deletedUUIDs: [], newAnchor: HKQueryAnchor(fromValue: limit))
+    }
 }

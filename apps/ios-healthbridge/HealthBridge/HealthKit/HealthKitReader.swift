@@ -7,10 +7,10 @@ protocol HealthBatchEnqueuing: Actor {
         batch: IngestBatch,
         checkpoint: HealthStateCheckpoint,
         now: Date
-    ) throws -> UUID
-    func checkpointedItemIDs() -> [UUID]
-    func checkpoint(for id: UUID) throws -> HealthStateCheckpoint?
-    func markCheckpointCommitted(_ id: UUID) throws
+    ) async throws -> UUID
+    func checkpointedItemIDs() async throws -> [UUID]
+    func checkpoint(for id: UUID) async throws -> HealthStateCheckpoint?
+    func markCheckpointCommitted(_ id: UUID) async throws
 }
 
 extension FileOutboxStore: HealthBatchEnqueuing {}
@@ -51,6 +51,7 @@ actor HealthKitReader {
     private let warningReporter: any HealthReaderWarningReporting
     private let mapper = HealthPayloadMapper()
     private var isCollecting = false
+    private let relayBatchPreflight: ((IngestBatch) throws -> Void)?
 
     init(
         healthStore: any HealthStoreReading,
@@ -59,7 +60,8 @@ actor HealthKitReader {
         groups: Set<HealthDataGroup> = Set(HealthDataGroup.allCases),
         timeZone: TimeZone = .current,
         batchIDGenerator: @escaping () -> UUID = UUID.init,
-        warningReporter: any HealthReaderWarningReporting = HealthReaderLogger()
+        warningReporter: any HealthReaderWarningReporting = HealthReaderLogger(),
+        relayBatchPreflight: ((IngestBatch) throws -> Void)? = nil
     ) {
         self.healthStore = healthStore
         self.outboxStore = outboxStore
@@ -68,6 +70,7 @@ actor HealthKitReader {
         timestampFormatter = RFC3339TimestampFormatter(timeZone: timeZone)
         self.batchIDGenerator = batchIDGenerator
         self.warningReporter = warningReporter
+        self.relayBatchPreflight = relayBatchPreflight
     }
 
     func collectIncremental(deviceID: String, now: Date = Date()) async throws {
@@ -78,6 +81,11 @@ actor HealthKitReader {
         defer { isCollecting = false }
         try Task.checkCancellation()
         if try await recoverExistingCheckpoints() {
+            return
+        }
+
+        if let preflight = relayBatchPreflight {
+            try await collectRelayPages(deviceID: deviceID, now: now, preflight: preflight)
             return
         }
 
@@ -159,8 +167,70 @@ actor HealthKitReader {
         try await stateStore.commit(changes: pendingChanges)
     }
 
+    // Each relay page owns its checkpoint. A failed page never advances that type's anchor.
+    // Requery from the old anchor with a smaller limit; never truncate a page and keep its anchor.
+    private func collectRelayPages(deviceID: String, now: Date,
+                                   preflight: (IngestBatch) throws -> Void) async throws {
+        guard let paged = healthStore as? any HealthStorePageReading else { throw CancellationError() }
+        let types = Set(groups.flatMap { HealthDataCatalog.readTypes(for: $0) })
+            .sorted { $0.identifier < $1.identifier }
+        var firstFailure: Error?
+        for type in types {
+            try Task.checkCancellation()
+            do {
+                let oldAnchor = try await stateStore.anchor(for: type.identifier)
+                var limit = HealthStoreAdapter.pageLimit
+                while true {
+                    let changes = try await paged.anchoredChanges(for: type, anchor: oldAnchor, limit: limit)
+                    try Task.checkCancellation()
+                    var samples: [HealthSamplePayload] = []
+                    var workouts: [WorkoutPayload] = []
+                    var sleep: [SleepSegmentPayload] = []
+                    var snapshots: [HealthObjectSnapshot] = []
+                    var removed: Set<UUID> = []
+                    for record in changes.records {
+                        let payload = try map(record)
+                        append(payload, samples: &samples, workouts: &workouts, sleepSegments: &sleep)
+                        snapshots.append(HealthObjectSnapshot(uuid: record.uuid, typeIdentifier: type.identifier, payload: payload))
+                    }
+                    for uuid in changes.deletedUUIDs {
+                        guard let snapshot = try await stateStore.snapshot(for: uuid), snapshot.typeIdentifier == type.identifier else {
+                            await warningReporter.recordPartialSync(typeIdentifier: type.identifier)
+                            continue
+                        }
+                        append(Self.tombstone(from: snapshot.payload), samples: &samples, workouts: &workouts, sleepSegments: &sleep)
+                        removed.insert(uuid)
+                    }
+                    let visible = !changes.records.isEmpty || !changes.deletedUUIDs.isEmpty
+                    let checkpoint = try HealthStateCheckpoint(changes: [HealthStateChange(
+                        typeIdentifier: type.identifier, anchor: visible ? changes.pageAnchor : oldAnchor,
+                        snapshots: snapshots, removedUUIDs: removed)])
+                    if samples.isEmpty && workouts.isEmpty && sleep.isEmpty {
+                        try await stateStore.commit(checkpoint: checkpoint)
+                        break
+                    }
+                    let batch = IngestBatch(deviceID: deviceID, batchID: batchIDGenerator().uuidString.lowercased(),
+                        sentAt: try timestampFormatter.timestamp(for: now), source: .healthkit,
+                        samples: samples, workouts: workouts, sleepSegments: sleep)
+                    do { try preflight(batch) }
+                    catch {
+                        guard limit > 1 else { throw error }
+                        limit = max(1, limit / 2)
+                        continue
+                    }
+                    let id = try await outboxStore.enqueue(batch: batch, checkpoint: checkpoint, now: now)
+                    try await stateStore.commit(checkpoint: checkpoint)
+                    try await outboxStore.markCheckpointCommitted(id)
+                    break
+                }
+            } catch is CancellationError { throw CancellationError() }
+            catch { if firstFailure == nil { firstFailure = error } }
+        }
+        if let firstFailure { throw firstFailure }
+    }
+
     private func recoverExistingCheckpoints() async throws -> Bool {
-        let itemIDs = await outboxStore.checkpointedItemIDs()
+        let itemIDs = try await outboxStore.checkpointedItemIDs()
         guard !itemIDs.isEmpty else {
             return false
         }

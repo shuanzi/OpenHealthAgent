@@ -82,8 +82,10 @@ struct BridgePrivacyControls: View {
             Button("取消", role: .cancel) { action = nil }.accessibilityIdentifier("cancel-local-removal")
         } message: { selected in
             Text(selected == .deleteLocal
-                 ? "将清除本机配对、凭据、缓存及所有待上传和失败队列，未上传数据会丢失。不会删除 Apple 健康或云端数据。"
-                 : "将停止同步并移除本机配对凭据，保留待上传队列和云端数据。远端凭据需另行撤销。")
+                 ? (model.isRelayMode
+                    ? "将清除本机配对、凭据、缓存和所有未获 Mac 入库回执的批次（包括云端已收件），这些本机数据将丢失且可能无法补回。不会删除 Apple 健康、云端或 Mac 仓库数据。"
+                    : "将清除本机配对、凭据、缓存及所有待上传和失败队列，未上传数据会丢失。不会删除 Apple 健康或服务端数据。")
+                 : "将停止同步并移除活动传输凭据，保留未确认队列及其签名身份。云端和 Mac 数据保留，远端凭据需另行撤销。")
         }
     }
 }

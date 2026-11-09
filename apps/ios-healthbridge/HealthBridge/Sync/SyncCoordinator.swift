@@ -49,9 +49,17 @@ struct SyncViewState: Equatable, Sendable {
     var serverStatus: String?
     var serverStatusIsCurrent = false
     var errorCategory: SyncErrorCategory?
+    var isRelay = false
+    var relayPendingUpload = 0
+    var relayAwaitingMac = 0
+    var relayNeedsAttention = 0
+    var relayLocalIssue: String?
 
     var errorText: String? {
-        errorCategory?.userMessage
+        if isRelay, errorCategory != nil {
+            return "同步未完成，未确认批次保留在本机。请检查连接、受保护存储和配对；容量不足时先等待 Mac 确认。"
+        }
+        return errorCategory?.userMessage
     }
 }
 
@@ -117,6 +125,8 @@ actor SyncCoordinator {
     func currentState() -> SyncViewState {
         state
     }
+
+    nonisolated func isPaused() -> Bool { pauseState.isPaused() }
 
     nonisolated func setPaused(_ paused: Bool) {
         pauseState.setPaused(paused)
