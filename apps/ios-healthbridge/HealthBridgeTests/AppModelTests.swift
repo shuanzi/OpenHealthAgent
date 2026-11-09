@@ -293,6 +293,9 @@ final class AppModelTests: XCTestCase {
     }
 
     func testProductionCatchDoesNotUseUITestFixture() throws {
+        #if !targetEnvironment(simulator)
+        throw XCTSkip("Source inspection requires the Mac checkout; covered on Simulator")
+        #endif
         let testsFile = URL(fileURLWithPath: #filePath)
         let source = testsFile
             .deletingLastPathComponent()
@@ -312,6 +315,9 @@ final class AppModelTests: XCTestCase {
     }
 
     func testHealthBridgeAppHasOneForegroundSyncCallSite() throws {
+        #if !targetEnvironment(simulator)
+        throw XCTSkip("Source inspection requires the Mac checkout; covered on Simulator")
+        #endif
         let testsFile = URL(fileURLWithPath: #filePath)
         let source = testsFile
             .deletingLastPathComponent()

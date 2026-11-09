@@ -1,0 +1,97 @@
+{
+  "status": "PARTIAL",
+  "checked_at": "2026-11-09T22:28:29.738900+08:00",
+  "baseline": "d1d82baa4537024790b3fa40629f2d50a814572b",
+  "data_class": "synthetic",
+  "model_calls": 0,
+  "railway_operations": 0,
+  "device": {
+    "kind": "physical iPhone",
+    "model": "iPhone XS Max",
+    "os": "18.7.7",
+    "transport": "USB",
+    "developer_mode": true
+  },
+  "signing": {
+    "signature_verify_exit": 0,
+    "bundle": "local.openhealthagent.rm4synthetic.HealthBridge",
+    "profile_platform": [
+      "iOS",
+      "xrOS",
+      "visionOS"
+    ],
+    "expires": "2026-11-16 14:13:22",
+    "device_in_profile": true,
+    "healthkit": true,
+    "debuggable": true,
+    "profile_app_matches_signature": true,
+    "explicit_shared_keychain_groups": false,
+    "default_application_keychain_group_allowed": true,
+    "keychain_native_access": "PASS"
+  },
+  "checks": {
+    "native_keychain_attributes_isolation_deletion": "PASS",
+    "native_complete_protection_staging_write_failure": "PASS",
+    "native_phone_A1_forged_A2_reconnect_A2_cleanup": "PASS",
+    "simulator_source_checks": {
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    "physical_unit_initial": {
+      "total": 174,
+      "passed": 171,
+      "failed": 2,
+      "skipped": 1,
+      "failure_reason": "two source inspections reference Mac checkout; corrected to simulator-only"
+    },
+    "physical_corrected_suite": {
+      "total": 174,
+      "passed": 171,
+      "failed": 0,
+      "skipped": 3,
+      "skips": [
+        "2 Mac source inspections (separately passed on simulator)",
+        "1 opt-in manual protection check"
+      ]
+    },
+    "physical_ui": {
+      "passed": 1,
+      "failed": 0,
+      "scope": "four relay state fixtures, A1 deletion warning and synthetic onboarding entry"
+    },
+    "manual_protected_data_unavailable_recovery": {
+      "status": "PASS",
+      "passed": 1,
+      "failed": 0,
+      "duration_seconds": 37.142,
+      "observed": [
+        "isProtectedDataAvailable=false",
+        "Complete Protection read denied",
+        "native Keychain errSecInteractionNotAllowed",
+        "original bytes and key readable after unlock"
+      ]
+    },
+    "before_first_unlock": "NOT_RUN",
+    "background_polling_with_live_queue": "NOT_RUN",
+    "physical_phone_to_mac_https": "NOT_RUN",
+    "documentation": {
+      "status": "PASS",
+      "markdown": 132,
+      "links": 818,
+      "mirrors": 18,
+      "checker_tests": 33
+    },
+    "production_static_scan": "PASS"
+  },
+  "cleanup": {
+    "native_tests": "PASS; every test verified errSecItemNotFound after deleting its scoped keys",
+    "device_registry_readback": "PASS; 0 entries under RM4DeviceAcceptance",
+    "installed_synthetic_apps": "retained for follow-up; original app unchanged"
+  },
+  "limitations": [
+    "in-process synthetic protocol peer is not an HTTP or Mac integration test",
+    "simulator source checks are not hardware evidence",
+    "R18 Mac sleep deferred by user"
+  ]
+}
