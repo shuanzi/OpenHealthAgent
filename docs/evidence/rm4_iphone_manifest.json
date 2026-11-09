@@ -1,0 +1,12 @@
+{
+  "baseline": "d1d82baa4537024790b3fa40629f2d50a814572b",
+  "files": {
+    "apps/ios-healthbridge/HealthBridge.xcodeproj/project.pbxproj": "6314ab973b95e5fcc141d93ef64fd26a41e441c04c2498ab905e5331acadd61e",
+    "apps/ios-healthbridge/HealthBridgeTests/AppModelTests.swift": "933883bf7e63ee279a230d3c0dfd1add216a18e0e6701fef075a3711bef2e1f6",
+    "apps/ios-healthbridge/HealthBridgeTests/RelayDeviceAcceptanceTests.swift": "24a636f6c0bfccfb8bb97f4d0df8683150d744b56ce11b2773aa460f82c7ef6c",
+    "docs/STATUS.md": "6857a5e68e76215a96bde70423e4000ac500335a6cc50c20709c77338dda43eb",
+    "docs/deployment/relay_phone.md": "9f39fb5ff1aa9c92f25cf1e51ac59744cd3e67624f050783e5ea4e152e347708",
+    "docs/evidence/rm4_iphone_results.json": "1a4c74c3fb5165506a6957eb69931624950668f6fe98be61c08e93c5a58ef639",
+    "mvp_task_package/post_p6/relay_mac/README.md": "bb9a2b31f59d9ef78436e955304965fa77c5a39eb8497d3fe4bc80beadcdcbeb"
+  }
+}

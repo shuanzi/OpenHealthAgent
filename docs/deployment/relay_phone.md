@@ -50,4 +50,28 @@ PYTHONPATH=services/health-server python3 scripts/rm4_local_pipeline.py \
 
 ## 证据限制
 
-Swift 核心、模拟器、原生 Mac 和当前签名 iPhone 分别记录。本地 probe 使用内存手机测试密钥，不能证明 iPhone Keychain 或文件 Data Protection。模拟器上的保护属性/读写失败注入也不能证明重启首次解锁前的硬件行为。当前签名 iPhone 的 Complete Protection、实际后台运行与 R18 整机睡眠仍独立待验收；用户已要求把真实睡眠放到主要功能之后。无此证据时不将整包写成 PASS，不扩大到真实数据或 Railway 部署。
+Swift 核心、模拟器、原生 Mac 和当前签名 iPhone 分别记录。本地 probe 使用内存手机测试密钥，不能证明 iPhone Keychain 或文件 Data Protection。模拟器上的保护属性/读写失败注入也不能证明重启首次解锁前的硬件行为。当前签名 iPhone 的 Complete Protection 与实际锁定/解锁已有[独立证据](../evidence/rm4_iphone.md)；首次解锁前、真实队列后台运行与 R18 整机睡眠仍独立待验收。用户要求优先实体 iPhone，Mac 睡眠继续暂缓。无此证据时不将整包写成 PASS，不扩大到真实数据或 Railway 部署。
+
+## 当前签名 iPhone 验收
+
+2026-11-09 用户要求先验实体 iPhone，Mac 睡眠继续暂缓。使用独立 `local.openhealthagent.rm4synthetic.HealthBridge` 标识与容器，保留现有 HealthBridge 安装及数据。开发签名只用于本轮合成验收；本机 team/device 参数不写入仓库。先核对签名、profile 有效期、设备登记、应用标识和默认 Keychain 组授权，再启动测试。
+
+在本机配置 `RM4_DEVICE_UDID` 与 `RM4_DEVELOPMENT_TEAM` 后执行：
+
+```bash
+xcodebuild test \
+  -project apps/ios-healthbridge/HealthBridge.xcodeproj -scheme HealthBridge \
+  -destination "platform=iOS,id=$RM4_DEVICE_UDID" \
+  -derivedDataPath /tmp/oha-rm4-device-build \
+  -parallel-testing-enabled NO \
+  -only-testing:HealthBridgeTests \
+  -only-testing:HealthBridgeUITests/HealthBridgeUITests/testRelayTwoLevelStatesAndSyntheticOnboarding \
+  DEVELOPMENT_TEAM="$RM4_DEVELOPMENT_TEAM" CODE_SIGN_STYLE=Automatic \
+  'PRODUCT_BUNDLE_IDENTIFIER=local.openhealthagent.rm4synthetic.$(PRODUCT_NAME:rfc1034identifier)'
+```
+
+没有 profile 时可在已授权的开发签名范围内使用 `-allowProvisioningUpdates -allowProvisioningDeviceRegistration`。iOS 开发者信任与设备密码由用户在手机处理；自动化不解锁设备。`RelayDeviceAcceptanceTests` 只在上述独立标识和实体设备上执行，普通模拟器套件明确跳过。两个读取 Mac 工作区源码的旧检查仅在模拟器执行，不把它们的物理设备跳过计为通过。
+
+新增测试使用真实 Keychain 与应用容器，验证保护等级、用途/仓库隔离、原子 staging 属性、失败写入保留、A1/A2 和断开重连。协议对端是测试内受控响应，不建立网络连接；这不等于 iPhone 经 HTTPS 连到 Mac 的端到端验证。公开清理 journal 在暂存目录写完整后才发布正式目录，然后才创建测试 key；未发布的初始化暂存目录可安全恢复清理，正式目录的 journal 不可读则保留并报错。正常结束校验 key 删除，测试中断后下次设备测试只清理本验收目录列出的随机条目。
+
+手动保护检查单独选择 `testManualProtectedDataUnavailableAndRecovery`，并在 XCTest runner 的环境中设置 `RM4_DEVICE_LOCK_PROBE=1`。看到日志 `RM4_DEVICE_LOCK_READY` 后才请用户锁定 **iPhone**，观察真实受保护数据不可用、文件/Keychain 拒绝以及解锁后恢复。不以 Mac 锁屏、属性读回、注入或超时替代这项证据，也不把已解锁后的再锁定等同于重启首次解锁前。原始日志留在本机，只提交脱敏结果；结果与尚未满足项见[真机记录](../evidence/rm4_iphone.md)。
