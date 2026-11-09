@@ -35,6 +35,28 @@ final class RelayDeviceAcceptanceTests: XCTestCase {
         return value
     }
 
+    func testInterruptedJournalPreparationCanRecoverBeforeKeyCreation() throws {
+        let fm = FileManager.default
+        for partialJournal in [false, true] {
+            let warehouse = deviceUUID()
+            let stage = DeviceFixture.registry.appendingPathComponent(".preparing-" + warehouse)
+            try fm.createDirectory(at: stage, withIntermediateDirectories: true,
+                                   attributes: [.protectionKey: FileProtectionType.complete])
+            if partialJournal {
+                try Data("incomplete-public-journal".utf8).write(to: stage.appendingPathComponent("cleanup.json"),
+                                                               options: .completeFileProtection)
+            }
+            try DeviceFixture.recoverCleanup()
+            XCTAssertFalse(fm.fileExists(atPath: stage.path))
+        }
+        // A published journal is never discarded merely because it is unreadable.
+        let published = DeviceFixture.registry.appendingPathComponent(deviceUUID())
+        try fm.createDirectory(at: published, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: published) }
+        XCTAssertThrowsError(try DeviceFixture.recoverCleanup())
+        XCTAssertTrue(fm.fileExists(atPath: published.path))
+    }
+
     func testNativeKeychainProtectionIsolationAndDeletion() throws {
         let f = try fixture()
         let keys = try RelayKeychain(warehouseID: f.pairing.warehouseID)
@@ -200,11 +222,14 @@ private struct DeviceFixture {
             recipientPublic: recipient.publicKey.rawRepresentation, devicePublic: device.publicKey.rawRepresentation,
             receiptPublic: receipt.publicKey.rawRepresentation)
         root = Self.registry.appendingPathComponent(pairing.warehouseID)
-        // Public cleanup journal precedes native key creation; crash recovery never scans other app keys.
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true,
+        // Publish only a complete public journal, before any native key can exist.
+        // A .preparing directory is never used for key creation or queue writes.
+        let stage = Self.registry.appendingPathComponent(".preparing-" + pairing.warehouseID)
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true,
                                                 attributes: [.protectionKey: FileProtectionType.complete])
-        try JSONEncoder().encode(pairing).write(to: root.appendingPathComponent("cleanup.json"),
+        try JSONEncoder().encode(pairing).write(to: stage.appendingPathComponent("cleanup.json"),
                                                 options: [.atomic, .completeFileProtection])
+        try FileManager.default.moveItem(at: stage, to: root)
         try keys.saveNew(device.rawRepresentation, warehouseID: pairing.warehouseID, purpose: .deviceSignature,
                          keyID: pairing.deviceSigningKeyID)
     }
@@ -227,6 +252,12 @@ private struct DeviceFixture {
     static func recoverCleanup() throws {
         guard FileManager.default.fileExists(atPath: registry.path) else { return }
         for directory in try FileManager.default.contentsOfDirectory(at: registry, includingPropertiesForKeys: nil) {
+            if directory.lastPathComponent.hasPrefix(".preparing-"),
+               RelayEnvelope.validUUID(String(directory.lastPathComponent.dropFirst(".preparing-".count))),
+               try FileManager.default.attributesOfItem(atPath: directory.path)[.type] as? FileAttributeType == .typeDirectory {
+                try FileManager.default.removeItem(at: directory)
+                continue
+            }
             try clean(directory)
         }
     }
