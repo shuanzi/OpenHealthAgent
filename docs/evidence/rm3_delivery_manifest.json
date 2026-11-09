@@ -1,0 +1,10 @@
+{
+  "code_baseline": "bcbd2a0",
+  "checked_at": "2026-11-09T09:24:34+08:00",
+  "files": {
+    "docs/STATUS.md": "62bd04cf412029289067e11d9256515b668351c3a8fa3ee8f948fb4923ef31a4",
+    "docs/catalog.yaml": "41efc61e01a254bb402398e3608443b3c3525c5e76fc8d93b2a80e2c3004f870",
+    "docs/deployment/relay_mac_processor.md": "2aa8ad63d4f56f3673541a3f738474585829ddb2367246ecdd799ca90a825f39",
+    "mvp_task_package/post_p6/relay_mac/README.md": "706648632b7605c8d58254112eadbc7507de3470f54ab7e79cc4ee6a2d098cf6"
+  }
+}

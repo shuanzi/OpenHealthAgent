@@ -79,6 +79,6 @@ python3 scripts/rm3_native_pipeline.py \
 
 每次创建 Keychain 项前先 fsync 本机恢复清单，内容只有 warehouse_id、用途、key_id 和 helper 路径。正常或失败退出均按该清单删除本轮项并核实 missing；若清理失败，保留清单并在结果中单列 `cleanup_pending`，不掩盖原始 OSStatus。强制终止后须先按该清单补清理，不删除其他 Keychain 项、用户仓库、证书或 profile。
 
-完整 RM3 验收另加 `--manual-sleep`：脚本先确认 A1 已入队并暂停本轮 owner，输出 `MANUAL_SLEEP_READY` 后，由操作者让 Mac 真实睡眠约 15 秒并唤醒解锁。只监听 `NSWorkspace.willSleepNotification` / `didWakeNotification`，同时核对 `mach_continuous_time` 与 `mach_absolute_time` 的经过时间差至少 5 秒；因此进程暂停或 GUI 锁屏本身不能满足这一项。脚本不发起睡眠、不改变电源设置、不自动解锁；唤醒后先确认四类 owner key 与 loopback relay 可用，再恢复同一个 owner PID并开始 300 秒入库计时；短暂网络错误继续轮询，永久鉴权失败直接拒绝。随后验证原信封 A2、单次事实和 worker 任务。观察器只存在于验收脚本，不随 owner/worker 运行。
+2026-11-09 用户明确将睡眠期间拉取与恢复放到主要功能之后，本轮不再要求该人工动作；在 RM4 主功能本地验收后补测，不能因此标记睡眠项通过。完整 RM3 验收另加 `--manual-sleep`：脚本先确认 A1 已入队并暂停本轮 owner，输出 `MANUAL_SLEEP_READY` 后，由操作者让 Mac 真实睡眠约 15 秒并唤醒解锁。只监听 `NSWorkspace.willSleepNotification` / `didWakeNotification`，同时核对 `mach_continuous_time` 与 `mach_absolute_time` 的经过时间差至少 5 秒；因此进程暂停或 GUI 锁屏本身不能满足这一项。脚本不发起睡眠、不改变电源设置、不自动解锁；唤醒后先确认四类 owner key 与 loopback relay 可用，再恢复同一个 owner PID并开始 300 秒入库计时；短暂网络错误继续轮询，永久鉴权失败直接拒绝。随后验证原信封 A2、单次事实和 worker 任务。观察器只存在于验收脚本，不随 owner/worker 运行。
 
 结果先置 RUNNING，失败写 FAIL，不遗留旧 PASS。测试进程和临时数据库清理；本机签名构建、依赖 venv、结果和必要恢复清单保留供复跑。验收脚本不会部署 Railway、安装启动代理或解除电脑锁定。
