@@ -1,0 +1,88 @@
+{
+  "status": "PASS",
+  "scope": "lifecycle review fixes only",
+  "checked_at": "2026-11-09T23:09:32.125216+08:00",
+  "baseline": "c3993c547d0d419b739346c0fa7e0e3328b03a72",
+  "unit_tests": {
+    "passed": 4,
+    "failed": 0
+  },
+  "observe": {
+    "status": "PASS",
+    "phase": "observe",
+    "data_class": "synthetic",
+    "model_calls": 0,
+    "railway_operations": 0,
+    "isolated_signed_products_verified": true,
+    "exit_code": 0,
+    "observations": {
+      "foreground_early": {
+        "mtime": "2026-11-09T14:49:43.000Z",
+        "present": true,
+        "entry_count": 4,
+        "queue_mtimes": [
+          "2026-11-09T14:49:43.000Z",
+          "2026-11-09T14:49:56.000Z",
+          "2026-11-09T15:05:03.000Z"
+        ]
+      },
+      "background_early": {
+        "mtime": "2026-11-09T15:06:07.000Z",
+        "present": true,
+        "entry_count": 4,
+        "queue_mtimes": [
+          "2026-11-09T14:49:56.000Z",
+          "2026-11-09T15:05:03.000Z",
+          "2026-11-09T15:06:07.000Z"
+        ]
+      },
+      "background_late": {
+        "mtime": "2026-11-09T15:06:07.000Z",
+        "present": true,
+        "entry_count": 4,
+        "queue_mtimes": [
+          "2026-11-09T14:49:56.000Z",
+          "2026-11-09T15:05:03.000Z",
+          "2026-11-09T15:06:07.000Z"
+        ]
+      },
+      "after_foreground": {
+        "mtime": "2026-11-09T15:06:07.000Z",
+        "present": true,
+        "entry_count": 4,
+        "queue_mtimes": [
+          "2026-11-09T15:05:03.000Z",
+          "2026-11-09T15:06:07.000Z",
+          "2026-11-09T15:07:23.000Z"
+        ]
+      },
+      "after_relaunch": {
+        "mtime": "2026-11-09T15:06:07.000Z",
+        "present": true,
+        "entry_count": 4,
+        "queue_mtimes": [
+          "2026-11-09T15:06:07.000Z",
+          "2026-11-09T15:07:23.000Z",
+          "2026-11-09T15:07:45.000Z"
+        ]
+      }
+    },
+    "checks": {
+      "foreground_retry_observed": true,
+      "no_retry_during_background": true,
+      "retry_resumed_after_foreground": true,
+      "retry_after_relaunch_observed": true
+    }
+  },
+  "native_after_relaunch": {
+    "status": "PASS",
+    "phase": "verify",
+    "data_class": "synthetic",
+    "model_calls": 0,
+    "railway_operations": 0,
+    "isolated_signed_products_verified": true,
+    "exit_code": 0
+  },
+  "before_first_unlock": "NOT_RUN",
+  "cleanup": "PENDING_AFTER_REBOOT_CHECK"
+}
