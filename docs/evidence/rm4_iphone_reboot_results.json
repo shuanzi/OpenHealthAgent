@@ -1,0 +1,81 @@
+{
+  "status": "PARTIAL",
+  "scope": "physical iPhone reboot and cleanup",
+  "checked_at": "2026-11-09T23:27:21.529900+08:00",
+  "baseline": "c9629099c34e9b6e77fbedfbcc54417eff326c1b",
+  "data_class": "synthetic",
+  "model_calls": 0,
+  "railway_operations": 0,
+  "before_first_unlock": {
+    "status": "NOT_OBSERVED",
+    "reboot_reported_by_user": true,
+    "fresh_lock_state_available": false,
+    "devicectl_lock_state_error": {
+      "domain": "com.apple.dt.CoreDeviceError",
+      "code": 4016
+    },
+    "app_launch_error": {
+      "domain": "com.apple.dt.CoreDeviceError",
+      "code": 4016
+    },
+    "container_listing_error": {
+      "domain": "com.apple.dt.CoreDeviceError",
+      "code": 4016
+    },
+    "xcdevice_available": false,
+    "native_file_and_keychain_denial_observed": false
+  },
+  "after_first_unlock": {
+    "passcode_required": false,
+    "unlocked_since_boot": true,
+    "native_queue_and_signing_identity": {
+      "status": "PASS",
+      "phase": "verify",
+      "data_class": "synthetic",
+      "model_calls": 0,
+      "railway_operations": 0,
+      "isolated_signed_products_verified": true,
+      "exit_code": 0
+    },
+    "production_retry": {
+      "status": "PASS",
+      "production_launch_exit": 0,
+      "before": [
+        "2026-11-09T15:06:07.000Z",
+        "2026-11-09T15:07:23.000Z",
+        "2026-11-09T15:07:45.000Z"
+      ],
+      "after": [
+        "2026-11-09T15:07:23.000Z",
+        "2026-11-09T15:07:45.000Z",
+        "2026-11-09T15:22:02.000Z"
+      ],
+      "fixture_arguments": false
+    }
+  },
+  "cleanup": {
+    "native": {
+      "status": "PASS",
+      "phase": "cleanup",
+      "data_class": "synthetic",
+      "model_calls": 0,
+      "railway_operations": 0,
+      "isolated_signed_products_verified": true,
+      "exit_code": 0
+    },
+    "directory_readback": {
+      "lifecycle_journal_entries": 0,
+      "relay_outbox_entries": 0,
+      "native_acceptance_entries": 0,
+      "checkpoint_direct_listing_exit": 1,
+      "checkpoint_absent_in_successful_parent_listing": true
+    },
+    "original_app_modified": false,
+    "isolated_app_uninstalled": false
+  },
+  "limitations": [
+    "No direct before-first-unlock native API observation",
+    "No physical iPhone HTTPS-to-relay-to-Mac success path",
+    "Mac sleep R18 deferred"
+  ]
+}
