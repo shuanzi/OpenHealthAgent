@@ -1,0 +1,53 @@
+# RM4 手机中转模式与本地合成验收
+
+适用范围为 [RM4](../../mvp_task_package/post_p6/relay_mac/README.md#rm4-手机-outbox-与本地故障验收)和[中转合同](../../contracts/post_p6_ciphertext_relay.md)。当前结论见 [STATUS](../STATUS.md)。本轮实现不配置 Railway、不调用模型；App 的中转入口硬接合成数据源，不读取用户 HealthKit。旧本地直连模式保持原入口。
+
+## 配对与恢复
+
+首次设置页选择“配置密文中转（仅合成数据）”，可直接进入配对，不经过系统健康授权。Mac 通过可信本地通道提供 JCS 配对文件，手机先显示 SHA-256 指纹；用户在 Mac 核对后，才创建本机签名身份。
+
+配对文件固定字段为 `protocol=oha-relay-pairing-v1`、`origin`、`warehouse_id`、`pairing_epoch`、`recipient_key_id`、`receipt_key_id`、`recipient_public`、`receipt_public`。UUID 为小写标准格式，公钥为无填充 base64url。生产 App 只接受 HTTPS origin，没有 HTTP 测试开关；原生 CLI 的回环 HTTP 仅供本地合成验证。不能用 relay 下载的公钥替代人工核对。
+
+手机输出 `oha-relay-device-enrollment-v1` 公开登记材料，包括设备/签名 key ID、公钥及 upload principal/key ID。受控管理端把同一设备公钥登记到 Mac 和 relay，另为 relay 登记独立的随机 32 字节 upload key。手机输入该 key 的 base64url 值，明确确认登记后，先以候选 HMAC 查询随机未知信封；只有固定鉴权后 404 成功，才持久激活。此请求不包含健康正文。手机不获得 consumer 或平台管理 token。
+
+上传和签名密钥分别进入 `WhenUnlockedThisDeviceOnly`、不同步的 Keychain 项。草稿只含公开归属/公钥，先记录 key ID 再创建私钥；创建失败留下可重试清理的身份记录，不在锁定或丢 key 时自动生成替代身份。
+
+“断开同步”暂停并删除活动 upload key，保留独立 owner、签名身份、原始批次和信封。同归属重新核对配对文件即可恢复。若 upload ID 已撤销，断开后点“更新上传凭据登记”，登记新的 upload principal/key ID；设备/仓库/代次、公钥和待确认批次不变。新凭据尚未登记时无法激活。跨仓库、代次、设备或公钥不会自动改写旧队列。
+
+## 收件、入库与清理
+
+受保护 Outbox 原子保存原始批次、首次完整信封字节和 checkpoint 后，才推进该类型 HealthKit 读取位置。中转采集路径每类型一页；超大页从同一原 anchor 缩小查询条数，单条仍超限、容量不足或写入失败均保留原位置。测试数据源与真实 adapter 使用同一分页/持久化接线，当前中转入口只接前者。
+
+A1 仅显示“云端已收件，等待 Mac”。手机逐项核对 owner、信封 hash/ID、batch 和钉住公钥，验签 A2 后先持久记录确认，再清理正文。清理失败可在重开存储后完成。A2 不代表分析完成，界面将分析更新时间明确显示为暂不可用，不虚构云端报告状态。
+
+手机取得运行机会时同步；前台每 60 秒查询已排期条目，单次最多八个请求，按到期时间排队以免新上传被旧轮询饿死。退后台取消调度，不注册持续后台任务。单请求资源预算 35 秒、响应上限 16 KiB，拒绝重定向、Cookie/共享凭据和非固定协议响应。隔离状态继续查询，以便受控恢复后的 A2 或 TTL 到期可以收敛。
+
+410 触发重新加密；首次未知 404 记录本机时间，持续至少 15 分钟仍未知才更换信封。同一批次的自动信封总数上限按合同，耗尽后显示需处理，用户明确重试才重开额度。临时网络失败、429/507/5xx 退避并复用原信封字节。完整限额以[合同参数表](../../contracts/post_p6_ciphertext_relay.md#6-保留期限容量与过期)为准。
+
+“删除本机数据”有独立确认，明确包含已获 A1 但无 A2 的本机副本，可能无法补回。操作 journal 在删除前保存；批次、checkpoint、关联凭据/签名身份均完成后才移除身份。删除与断开失败保持暂停。它不删除 Apple 健康、relay 或 Mac 仓库。首次解锁前或受保护文件不可用时拒绝工作；解锁通知/再次前台会重开失败的存储，不能把打不开解释成空队列。
+
+## 复跑入口
+
+```bash
+swift test --package-path packages/relay-security --scratch-path /tmp/oha-rm4-core-build
+PYTHONPATH=scripts python3 -m pytest -q scripts/test_p5_acceptance.py
+python3 scripts/p5_acceptance.py
+```
+
+iOS 单元与 UI 使用当前可用模拟器运行 `HealthBridge` scheme；本轮设备/结果记录在验收报告，不改写 P5 历史固定设备要求。UI fixture 的 `relay-queued`、`relay-awaiting`、`relay-committed` 和 `relay-attention` 只用内存合成状态。
+
+端到端先按 [RM3 签名构建](relay_mac_processor.md)使用已有授权身份构建当前源码，再运行：
+
+```bash
+swift build --package-path packages/relay-security --scratch-path /tmp/oha-rm4-phone-build
+PYTHONPATH=services/health-server python3 scripts/rm4_local_pipeline.py \
+  --native-build /path/to/current-signed-build \
+  --phone-binary /tmp/oha-rm4-phone-build/debug/PhoneSyntheticProbe \
+  --report /tmp/rm4-local-result.json
+```
+
+脚本通过匿名管道交付一次性合成输入。实际 Swift 手机库经 HTTP 访问本地 relay，再由原生 Mac owner 与独立签名沙箱 worker 完成链路。TTL/回执保留测试通过隔离工具缩短时钟模拟，不修改 runtime 参数或新增公网测试路由。运行前核对源文件/签名；失败覆盖结果状态，不能复用旧 PASS。清理只涉及本次临时目录、进程与随机 Keychain scope；清理未完成保留公开恢复清单并报失败。
+
+## 证据限制
+
+Swift 核心、模拟器、原生 Mac 和当前签名 iPhone 分别记录。本地 probe 使用内存手机测试密钥，不能证明 iPhone Keychain 或文件 Data Protection。模拟器上的保护属性/读写失败注入也不能证明重启首次解锁前的硬件行为。当前签名 iPhone 的 Complete Protection、实际后台运行与 R18 整机睡眠仍独立待验收；用户已要求把真实睡眠放到主要功能之后。无此证据时不将整包写成 PASS，不扩大到真实数据或 Railway 部署。

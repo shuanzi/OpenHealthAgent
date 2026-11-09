@@ -122,15 +122,19 @@ final class BridgeRemovalController: @unchecked Sendable {
     private let pairing: PairingStoring
     private let secrets: SecretStoring
     private let deleteFiles: @Sendable () async throws -> Void
+    private let disconnectAdditional: @Sendable () async throws -> Void
     private static let pendingKey = "privacy.pendingRemoval"
     private static let pausedKey = "privacy.paused"
 
     init(defaults: UserDefaults = .standard, pairing: PairingStoring,
-         secrets: SecretStoring, deleteFiles: @escaping @Sendable () async throws -> Void) {
+         secrets: SecretStoring,
+         disconnectAdditional: @escaping @Sendable () async throws -> Void = {},
+         deleteFiles: @escaping @Sendable () async throws -> Void) {
         self.defaults = defaults
         self.pairing = pairing
         self.secrets = secrets
         self.deleteFiles = deleteFiles
+        self.disconnectAdditional = disconnectAdditional
     }
 
     var hasPendingRemoval: Bool { defaults.string(forKey: Self.pendingKey) != nil }
@@ -144,6 +148,7 @@ final class BridgeRemovalController: @unchecked Sendable {
         guard action == requested else { throw BridgeRemovalError.incompatibleRetry }
         savePaused(true)
         defaults.set(action.rawValue, forKey: Self.pendingKey)
+        if action == .disconnect { try await disconnectAdditional() }
         if let configuration = pairing.load() {
             try secrets.delete(for: configuration.deviceID)
         }

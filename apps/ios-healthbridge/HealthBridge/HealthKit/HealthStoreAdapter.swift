@@ -44,6 +44,10 @@ protocol HealthStoreReading {
     ) async throws -> AnchoredChanges
 }
 
+protocol HealthStorePageReading: HealthStoreReading {
+    func anchoredChanges(for type: HKSampleType, anchor: HKQueryAnchor?, limit: Int) async throws -> AnchoredChanges
+}
+
 typealias HealthAnchoredQueryCompletion = @Sendable (
     [HKSample]?,
     [HKDeletedObject]?,
@@ -81,7 +85,7 @@ struct RFC3339TimestampFormatter {
     }
 }
 
-final class HealthStoreAdapter: HealthStoreReading, @unchecked Sendable {
+final class HealthStoreAdapter: HealthStorePageReading, @unchecked Sendable {
     static let pageLimit = 100
 
     private let healthStore: HKHealthStore
@@ -113,6 +117,11 @@ final class HealthStoreAdapter: HealthStoreReading, @unchecked Sendable {
         for type: HKSampleType,
         anchor: HKQueryAnchor?
     ) async throws -> AnchoredChanges {
+        try await anchoredChanges(for: type, anchor: anchor, limit: Self.pageLimit)
+    }
+
+    func anchoredChanges(for type: HKSampleType, anchor: HKQueryAnchor?, limit: Int) async throws -> AnchoredChanges {
+        guard (1...Self.pageLimit).contains(limit) else { throw CancellationError() }
         let operation = HealthAnchoredQueryOperation()
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
@@ -124,7 +133,7 @@ final class HealthStoreAdapter: HealthStoreReading, @unchecked Sendable {
                 let cancellation = anchoredQueryExecutor.execute(
                     type: type,
                     anchor: anchor,
-                    limit: Self.pageLimit
+                    limit: limit
                 ) { [weak self] samples, deletedObjects, pageAnchor, error in
                     guard let self else {
                         operation.finish(.failure(CancellationError()))
