@@ -1,12 +1,18 @@
 # iOS HealthBridge
 
-> 本文描述当前本地 iOS 能力与操作；Railway 目标不会自动改变 App 地址策略或真机验收。当前进度和发布限制见 [STATUS](../../docs/STATUS.md)。
+> 本文保留原本地直连说明；新增 RM4 密文中转仅用于合成数据，使用单独的 HTTPS 配对和两级确认，见下节。当前进度和发布限制见 [STATUS](../../docs/STATUS.md)。
 
 HealthBridge 是 iOS 17.0+ 的本地优先采集器。它按组请求四类核心 HealthKit 读取权限，将增量数据写入本机受保护 Outbox，并使用 HMAC 发送到用户明确配置的本地 `health-server`。
 
-它不是医疗诊断产品，不写入 HealthKit，不请求暂缓敏感数据，不连接云端或第三方服务，也不上传 telemetry。
+它不是医疗诊断产品，不写入 HealthKit，不请求暂缓敏感数据，也不上传 telemetry。旧直连不连接云端；新的合成中转模式只访问用户经本地核对并固定的 relay origin。
 
 阶段沿革：P0 时本目录不包含业务实现；当前 P5 才加入下述 iOS App、测试与验收入口。
+
+## RM4 合成中转模式
+
+首次设置可直接选择“配置密文中转（仅合成数据）”，无需系统健康授权。它使用 `RelayPhone` 共用库与独立 Outbox/checkpoint，不读取个人 HealthKit。A1 云端收件保留原始批次；只有经验签的 Mac A2 才清理。界面区分待上传、等待 Mac、Mac 已入库与需处理，分析更新时间暂不可用。
+
+本机可信公钥配对、上传凭据更换、断开/删除与本地验证步骤见 [RM4 runbook](../../docs/deployment/relay_phone.md)。旧模式的设备地址规则、202 完成语义不用于中转模式。当前签名 iPhone 保护/后台与真实数据接入仍待验收，不能以本轮自动测试代替。
 
 ## 三个核心页
 
@@ -30,7 +36,7 @@ App 增加“断开同步”和“删除本机 bridge 数据”两个确认入�
 make ios-healthbridge-check
 ```
 
-该命令运行 unit/UI tests、P5 scanner regression 和静态验收。scanner 冻结核心 HealthKit identifier 与系统 framework/import allowlist，并拒绝 HealthKit store 别名写入、非空 share、dynamic identifier、package/binary/linker dependency、公网 literal/interpolation/拼接 origin，以及把测试目录 Swift 误加入 production Sources。单独执行方式：
+该命令运行 unit/UI tests、P5 scanner regression 和静态验收。scanner 冻结核心 HealthKit identifier 与系统 framework/import allowlist，并拒绝 HealthKit store 别名写入、非空 share、dynamic identifier、未经授权的 package/binary/linker dependency（RM4 仅允许仓库内两项 library）、公网 literal/interpolation/拼接 origin，以及把测试目录 Swift 误加入 production Sources。单独执行方式：
 
 ```bash
 xcodebuild test \

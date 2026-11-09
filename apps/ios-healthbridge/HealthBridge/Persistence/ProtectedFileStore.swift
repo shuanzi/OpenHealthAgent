@@ -82,8 +82,11 @@ struct ProtectedFileStore {
     static func ensureDirectory(_ directory: URL) throws {
         try FileManager.default.createDirectory(
             at: directory,
-            withIntermediateDirectories: true
+            withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.complete]
         )
+        try FileManagerSecurityApplier().applyCompleteProtection(to: directory)
+        try FileManagerSecurityApplier().excludeFromBackup(directory)
     }
 
     func write(_ data: Data, to file: URL) throws {
@@ -93,7 +96,7 @@ struct ProtectedFileStore {
         )
         defer { try? FileManager.default.removeItem(at: stagedFile) }
 
-        try data.write(to: stagedFile, options: .atomic)
+        try data.write(to: stagedFile, options: [.atomic, .completeFileProtection])
         try securityApplier.applyCompleteProtection(to: stagedFile)
         try securityApplier.excludeFromBackup(stagedFile)
         try publisher.publish(stagedFile, to: file)

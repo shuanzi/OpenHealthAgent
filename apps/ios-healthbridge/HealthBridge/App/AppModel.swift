@@ -1,5 +1,7 @@
 import Foundation
 import HealthKit
+import RelayPhone
+import UIKit
 
 @MainActor
 final class AppModel: ObservableObject {
@@ -9,6 +11,12 @@ final class AppModel: ObservableObject {
     @Published private(set) var pairingValidationMessage: String?
     @Published private(set) var selectedGroups: Set<HealthDataGroup>
     @Published private(set) var pairingConfiguration: PairingConfiguration?
+    @Published private(set) var isRelayMode = false
+    @Published private(set) var relayEnrollment: String?
+    @Published private(set) var relayFingerprint: String?
+    private var relayController: RelayPhoneController?
+    private var relayCollector: ((Set<HealthDataGroup>, Date) async throws -> Void)?
+    private var legacyCanSwitch: (() async -> Bool)?
     let isAvailable: Bool
     let unavailableMessage: String?
 
@@ -61,6 +69,7 @@ final class AppModel: ObservableObject {
     ) {
         self.coordinator = coordinator
         syncState = initialState
+        isRelayMode = initialState.isRelay
         self.selectedGroups = selectedGroups
         self.pairingConfiguration = pairingConfiguration
         self.authorizationRequest = authorizationRequest
@@ -128,6 +137,11 @@ final class AppModel: ObservableObject {
 
     func requestAuthorization() async {
         guard isAvailable, !pendingRemoval(), !isBusy else { return }
+        if isRelayMode {
+            syncState.authorizationStates = Dictionary(uniqueKeysWithValues: selectedGroups.map { ($0, .requested) })
+            if syncState.isPaired { await sync(trigger: .manual) }
+            return
+        }
         authorizationOperationActive = true
         defer { authorizationOperationActive = false }
         let groups = selectedGroups
@@ -139,7 +153,8 @@ final class AppModel: ObservableObject {
             try selectionSave(groups)
             let states = try await authorizationRequest(groups)
             await coordinator.setAuthorizationStates(states)
-            syncState = await coordinator.currentState()
+            if isRelayMode { syncState.authorizationStates = states }
+            else { syncState = await coordinator.currentState() }
             authorizationOperationActive = false
             if syncState.isPaired, hasRequestedAllSelectedGroups {
                 await sync(trigger: .manual)
@@ -155,6 +170,10 @@ final class AppModel: ObservableObject {
         guard isAvailable else { return }
         guard !pendingRemoval(), !isBusy else {
             pairingValidationMessage = "同步进行中，暂时无法更新配对"
+            return
+        }
+        guard !isRelayMode else {
+            pairingValidationMessage = "请先明确清除中转模式的本机数据，再切换本地直连。"
             return
         }
         pairingOperationActive = true
@@ -205,16 +224,23 @@ final class AppModel: ObservableObject {
         syncState.isSyncing = true
         syncState.serverStatusIsCurrent = false
         do {
-            try await retryFailedItems()
+            if isRelayMode, let relayController { try await relayController.outbox.retryAttention() }
+            else { try await retryFailedItems() }
             syncOperationActive = false
             syncState.isSyncing = false
             await sync(trigger: .manual)
         } catch {
             syncOperationActive = false
-            var next = await coordinator.currentState()
-            next.errorCategory = .unknown
-            next.serverStatusIsCurrent = false
-            syncState = next
+            syncState.isSyncing = false
+            if isRelayMode {
+                syncState.errorCategory = .unknown
+                await refreshRelayState()
+            } else {
+                var next = await coordinator.currentState()
+                next.errorCategory = .unknown
+                next.serverStatusIsCurrent = false
+                syncState = next
+            }
         }
     }
 
@@ -240,7 +266,11 @@ final class AppModel: ObservableObject {
             await coordinator.resetAfterRemoval(deleteLocal: action == .deleteLocal)
             syncState = await coordinator.currentState()
             pairingConfiguration = nil
-            if action == .deleteLocal { selectedGroups = Set(HealthDataGroup.allCases) }
+            if action == .deleteLocal {
+                selectedGroups = Set(HealthDataGroup.allCases)
+                isRelayMode = false; relayEnrollment = nil; relayFingerprint = nil
+            }
+            if isRelayMode { await refreshRelayState() }
             removalMessage = "本机操作已完成；云端数据仍保留，服务端凭据需另行撤销。"
         } catch {
             syncState.isPaused = true
@@ -264,7 +294,114 @@ final class AppModel: ObservableObject {
             syncOperationActive = false
             syncState.isSyncing = false
         }
-        syncState = await coordinator.sync(trigger: trigger)
+        if isRelayMode { await synchronizeRelay() }
+        else { syncState = await coordinator.sync(trigger: trigger) }
+    }
+
+    func previewRelayPairing(offerText: String) {
+        guard !isBusy else { return }
+        relayEnrollment = nil; relayFingerprint = nil
+        do { relayFingerprint = try RelayMacOffer(text: offerText).fingerprint; pairingValidationMessage = nil }
+        catch { pairingValidationMessage = "配对文件无效。请从 Mac 取得规范 JSON 文件。" }
+    }
+
+    func prepareRelayPairing(offerText: String, fingerprintVerified: Bool) async {
+        guard isAvailable, !isBusy, !pendingRemoval(), fingerprintVerified, let relayController else { return }
+        pairingOperationActive = true
+        relayEnrollment = nil
+        defer { pairingOperationActive = false }
+        do {
+            guard await legacyCanSwitch?() == true else {
+                pairingValidationMessage = "请先完成或清除原有直连队列，并断开原连接。"
+                return
+            }
+            let offer = try RelayMacOffer(text: offerText)
+            guard relayFingerprint == offer.fingerprint else { throw PhoneOutboxError.invalidPairing }
+            relayEnrollment = try await relayController.prepare(offer: offer)
+            relayFingerprint = offer.fingerprint
+            isRelayMode = true
+            syncState.isRelay = true
+            syncState.authorizationStates = Dictionary(uniqueKeysWithValues: selectedGroups.map { ($0, .requested) })
+            pairingValidationMessage = nil
+        } catch {
+            relayEnrollment = nil; relayFingerprint = nil
+            isRelayMode = relayController.hasIdentity
+            syncState.isRelay = isRelayMode
+            pairingValidationMessage = "无法准备中转配对。请核对 Mac 提供的规范配对文件；已有身份不得自动替换。"
+        }
+    }
+
+    func renewRelayTransportRegistration() async {
+        guard isAvailable, !isBusy, !pendingRemoval(), let relayController, relayEnrollment != nil else { return }
+        pairingOperationActive = true
+        defer { pairingOperationActive = false }
+        do {
+            relayEnrollment = try await relayController.renewTransportRegistration()
+            pairingValidationMessage = nil
+        } catch { pairingValidationMessage = "请先断开同步，再更新上传凭据登记。原队列与签名身份继续保留。" }
+    }
+
+    func activateRelayPairing(uploadKey: String, locallyVerified: Bool) async {
+        guard isAvailable, !isBusy, !pendingRemoval(), locallyVerified, relayEnrollment != nil,
+              let relayController else { return }
+        pairingOperationActive = true
+        defer { pairingOperationActive = false }
+        do {
+            try await relayController.activate(uploadKey: uploadKey.trimmingCharacters(in: .whitespacesAndNewlines))
+            isRelayMode = true
+            pairingValidationMessage = nil
+            await refreshRelayState()
+        } catch {
+            pairingValidationMessage = "无法激活配对。请核对本机登记与上传凭据，保持原队列和公钥不变。"
+        }
+    }
+
+    private func refreshRelayState() async {
+        guard let relayController else { return }
+        syncState.isRelay = true
+        do {
+            syncState.isPaired = try await relayController.outbox.activePairing() != nil
+            let snapshot = try await relayController.outbox.snapshot()
+            syncState.localPendingCount = snapshot.unconfirmedCount
+            syncState.relayPendingUpload = snapshot.pendingUpload
+            syncState.relayAwaitingMac = snapshot.awaitingMac
+            syncState.relayNeedsAttention = snapshot.needsAttention
+            syncState.lastSuccessAt = snapshot.lastCommittedAt
+        } catch { syncState.errorCategory = .unknown }
+    }
+
+    func pollRelayReceipts() async {
+        guard isAvailable, isRelayMode, !isBusy, !pendingRemoval(), !syncState.isPaused else { return }
+        syncOperationActive = true
+        defer { syncOperationActive = false }
+        await synchronizeRelay(collect: false)
+    }
+
+    private func synchronizeRelay(collect: Bool = true) async {
+        guard let relayController, UIApplication.shared.isProtectedDataAvailable else { return }
+        syncState.errorCategory = nil
+        await refreshRelayState()
+        guard !syncState.isPaused, syncState.isPaired else { return }
+        if collect {
+            syncState.relayLocalIssue = nil
+            do { try await relayCollector?(selectedGroups, Date()) }
+            catch is CancellationError { return }
+            catch {
+                switch error as? PhoneOutboxError {
+                case .capacity: syncState.relayLocalIssue = "本机队列容量已满，采集暂停；旧批次保留，等待 Mac 回执后可继续。"
+                case .batchTooLarge: syncState.relayLocalIssue = "单条数据超过批次上限，该类型采集暂停，原读取位置保留。"
+                default: syncState.relayLocalIssue = "本机读取或受保护存储暂不可用，原读取位置与队列保留。"
+                }
+            }
+        }
+        guard !syncState.isPaused else { await refreshRelayState(); return }
+        // The UI prevents removal/pairing during a pass. Pausing stops the next request.
+        do {
+            _ = try await relayController.outbox.synchronize(shouldContinue: { [coordinator] in
+                !coordinator.isPaused()
+            })
+        } catch { syncState.errorCategory = .network }
+        await refreshRelayState()
     }
 
     var hasRequestedAllSelectedGroups: Bool {
@@ -297,6 +434,7 @@ extension AppModel {
             ).appendingPathComponent("HealthBridge", isDirectory: true)
             try ProtectedFileStore.ensureDirectory(applicationSupport)
 
+            let relay = try RelayPhoneController(root: applicationSupport)
             let outboxStore = try FileOutboxStore(root: applicationSupport)
             let stateStore = try HealthStateStore(root: applicationSupport)
             let pairingStore = PairingStore()
@@ -304,9 +442,11 @@ extension AppModel {
             let selectionStore = HealthSelectionStore()
             let healthStore = HealthStoreAdapter()
             let statusTimestamps = SyncStatusTimestampCoordinator()
-            let removal = BridgeRemovalController(pairing: pairingStore, secrets: secretStore) {
+            let removal = BridgeRemovalController(pairing: pairingStore, secrets: secretStore,
+                disconnectAdditional: { try await relay.outbox.disconnect() }) {
                 try await outboxStore.removeAll()
                 try await stateStore.removeAll()
+                try await relay.clear()
                 selectionStore.clear()
             }
             let pauseState = SyncPauseState(paused: removal.isPaused)
@@ -372,7 +512,7 @@ extension AppModel {
                 secretStore: secretStore,
                 pendingDeviceIDs: { await outboxStore.pendingDeviceIDs() }
             )
-            return AppModel(
+            let model = AppModel(
                 coordinator: coordinator,
                 initialState: initialState,
                 selectedGroups: selectedGroups,
@@ -399,6 +539,21 @@ extension AppModel {
                 persistPause: { removal.savePaused($0) },
                 networkMonitor: NetworkMonitor()
             )
+            model.relayController = relay
+            model.isRelayMode = relay.hasIdentity
+            if relay.hasIdentity {
+                model.syncState.isRelay = true
+                model.syncState.isPaired = relay.outbox.initialIsActive
+                model.syncState.authorizationStates = Dictionary(uniqueKeysWithValues: selectedGroups.map { ($0, .requested) })
+            }
+            model.relayCollector = { groups, now in
+                try await relay.collect(groups: groups, healthStore: SyntheticRelayHealthStore(), now: now)
+            }
+            model.legacyCanSwitch = {
+                let pending = await outboxStore.localPendingCount()
+                return pairingStore.load() == nil && pending == 0
+            }
+            return model
     }
 
     static func uiTest(stateName: String?) -> AppModel {
@@ -408,6 +563,14 @@ extension AppModel {
                                   lastSuccessAt: Date(timeIntervalSince1970: 1_794_013_260),
                                   serverStatus: "ok", serverStatusIsCurrent: true)
         switch stateName {
+        case "relay-queued", "relay-awaiting", "relay-committed", "relay-attention":
+            state.isRelay = true
+            state.serverStatusIsCurrent = false
+            state.lastSuccessAt = stateName == "relay-committed" ? Date(timeIntervalSince1970: 1_794_013_260) : nil
+            state.relayPendingUpload = stateName == "relay-queued" ? 1 : 0
+            state.relayAwaitingMac = stateName == "relay-awaiting" ? 1 : 0
+            state.relayNeedsAttention = stateName == "relay-attention" ? 1 : 0
+            state.localPendingCount = stateName == "relay-committed" ? 0 : 1
         case "status", "slow-sync", "removal-error":
             state.authorizationStates[.activity] = .dataAvailable
             state.authorizationStates[.sleep] = .dataAvailable

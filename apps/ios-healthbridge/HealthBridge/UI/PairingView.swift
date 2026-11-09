@@ -6,13 +6,18 @@ struct PairingView: View {
     @State private var serverURL: String
     @State private var deviceID: String
     @State private var secret = ""
+    @State private var relayMode: Bool
+    @State private var offer = ""
+    @State private var verified = false
+    @State private var fingerprintVerified = false
     @FocusState private var focused: Field?
     @Environment(\.dismiss) private var dismiss
     private enum Field: Hashable { case server, device, secret }
 
-    init(model: AppModel, isOnboarding: Bool = false) {
+    init(model: AppModel, isOnboarding: Bool = false, forceRelay: Bool = false) {
         self.model = model
         self.isOnboarding = isOnboarding
+        _relayMode = State(initialValue: forceRelay || model.isRelayMode)
         _serverURL = State(initialValue: model.pairingConfiguration?.serverURL.absoluteString ?? "")
         _deviceID = State(initialValue: model.pairingConfiguration?.deviceID ?? "")
     }
@@ -21,7 +26,43 @@ struct PairingView: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    BridgeHeader(title: "连接本地服务", help: BridgeHelp.pairing, identifier: "pairing-title")
+                    BridgeHeader(title: relayMode ? "连接密文中转" : "连接本地服务", help: BridgeHelp.pairing, identifier: "pairing-title")
+                    Picker("连接方式", selection: $relayMode) {
+                        Text("本地直连").tag(false)
+                        Text("密文中转").tag(true)
+                    }.pickerStyle(.segmented).disabled(model.isBusy)
+                    if relayMode {
+                        Text("仅用于本轮合成验收。请从可信本地通道取得 Mac 配对文件，并核对指纹。")
+                            .font(.subheadline)
+                        field("Mac 配对文件") {
+                            TextField("粘贴规范 JSON", text: $offer, axis: .vertical)
+                                .accessibilityIdentifier("relay-offer")
+                        }
+                        Button("查看配对指纹") { model.previewRelayPairing(offerText: offer) }
+                            .buttonStyle(BridgeButtonStyle()).disabled(offer.isEmpty || model.isBusy)
+                        if let fingerprint = model.relayFingerprint {
+                            Text("Mac 配对指纹：\(fingerprint)").font(.caption.monospaced()).textSelection(.enabled)
+                            Toggle("已在 Mac 核对以上指纹", isOn: $fingerprintVerified)
+                            Button("准备本机身份") {
+                                verified = false
+                                Task { await model.prepareRelayPairing(offerText: offer, fingerprintVerified: fingerprintVerified) }
+                            }.buttonStyle(BridgeButtonStyle()).disabled(!fingerprintVerified || model.isBusy)
+                        }
+                        if let enrollment = model.relayEnrollment {
+                            Text("将下列公开身份通过可信本地通道登记到 Mac 和中转服务：").font(.subheadline)
+                            Text(enrollment).font(.caption.monospaced()).textSelection(.enabled)
+                            Button("更新上传凭据登记") {
+                                verified = false; secret = ""
+                                Task { await model.renewRelayTransportRegistration() }
+                            }.disabled(model.isBusy)
+                            Text("上传凭据被撤销时，先断开同步，再更新登记；保留原队列和签名身份。")
+                                .font(.caption).foregroundStyle(BridgeStyle.secondary)
+                            Toggle("已完成 Mac 与中转服务的身份登记", isOn: $verified)
+                        }
+                        field("上传密钥（base64url）") {
+                            SecureField("只存入本机钥匙串", text: $secret)
+                        }
+                    } else {
                     field("服务地址") {
                         TextField("http://Mac.local:8000", text: $serverURL)
                             .keyboardType(.URL).focused($focused, equals: .server)
@@ -40,6 +81,7 @@ struct PairingView: View {
                             .submitLabel(.done).onSubmit { focused = nil }
                             .accessibilityIdentifier("pairing-secret")
                     }
+                    }
                     if let message = model.pairingValidationMessage {
                         BridgeError(message: message, identifier: "pairing-validation-message")
                     }
@@ -54,18 +96,24 @@ struct PairingView: View {
                 let submittedSecret = secret
                 secret = ""
                 Task {
-                    await model.savePairing(serverURL: serverURL, deviceID: deviceID, secret: submittedSecret)
+                    if relayMode {
+                        await model.activateRelayPairing(uploadKey: submittedSecret, locallyVerified: verified)
+                    } else {
+                        await model.savePairing(serverURL: serverURL, deviceID: deviceID, secret: submittedSecret)
+                    }
                     if model.syncState.isPaired && model.pairingValidationMessage == nil && !isOnboarding { dismiss() }
                 }
             } label: {
                 if model.pairingOperationActive { ProgressView("正在验证连接…").tint(.white) }
-                else { Label("验证并保存", systemImage: "link") }
+                else { Label(relayMode ? "确认登记并保存" : "验证并保存", systemImage: "link") }
             }
             .buttonStyle(BridgeButtonStyle())
-            .disabled(model.isBusy || model.requiresRemovalRetry || serverURL.isEmpty || deviceID.isEmpty || secret.isEmpty)
+            .disabled(model.isBusy || model.requiresRemovalRetry || secret.isEmpty || (relayMode ? (!verified || model.relayEnrollment == nil) : (serverURL.isEmpty || deviceID.isEmpty)))
             .accessibilityIdentifier("save-pairing-button")
             .padding(20).background(BridgeStyle.background)
         }
+        .onChange(of: offer) { _, _ in verified = false; fingerprintVerified = false; model.previewRelayPairing(offerText: offer) }
+        .onChange(of: relayMode) { _, _ in secret = ""; verified = false }
         .toolbar {
             if !isOnboarding {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(model.isBusy) }

@@ -53,6 +53,14 @@ struct SyncStatusView: View {
     @State private var selectionPresented = false
     @Environment(\.dynamicTypeSize) private var typeSize
     private var phase: SyncPresentation { SyncPresentation(state: model.syncState) }
+    private var displayedTitle: String {
+        let state = model.syncState
+        guard state.isRelay, !state.isSyncing, !state.isPaused, state.errorCategory == nil else { return phase.title }
+        if state.relayNeedsAttention > 0 || state.relayLocalIssue != nil { return "需处理" }
+        if state.relayPendingUpload > 0 { return "待上传" }
+        if state.relayAwaitingMac > 0 { return "云端已收件，等待 Mac" }
+        return state.lastSuccessAt == nil ? "可以同步" : "Mac 已入库"
+    }
 
     var body: some View {
         ScrollView {
@@ -66,7 +74,7 @@ struct SyncStatusView: View {
                             .frame(width: 58, height: 58)
                             .background(BridgeStyle.disabled, in: Circle()).accessibilityHidden(true)
                     }
-                    Text(model.hasRequestedAllSelectedGroups ? phase.title : "确认读取权限")
+                    Text(model.hasRequestedAllSelectedGroups ? displayedTitle : "确认读取权限")
                         .font(.title.weight(.semibold))
                         .accessibilityIdentifier("sync-result-title")
                     if phase == .paused || phase == .failed(.network) {
@@ -82,7 +90,20 @@ struct SyncStatusView: View {
                 .background(phase == .paused || model.syncState.errorCategory != nil
                             ? BridgeStyle.surface : BridgeStyle.background,
                             in: RoundedRectangle(cornerRadius: 24))
-                queueSummary
+                if model.syncState.isRelay {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("密文中转 · 仅合成数据").font(.headline)
+                        Text("待上传：\(model.syncState.relayPendingUpload)")
+                        Text("云端已收件，等待 Mac：\(model.syncState.relayAwaitingMac)")
+                        Text("需处理：\(model.syncState.relayNeedsAttention)")
+                        Text("分析更新时间：暂不可用").foregroundStyle(BridgeStyle.secondary)
+                        Text("Mac 入库回执不代表分析已完成。未确认批次保留在本机。")
+                            .font(.caption).foregroundStyle(BridgeStyle.secondary)
+                    }.accessibilityIdentifier("relay-queue-state")
+                } else { queueSummary }
+                if let issue = model.syncState.relayLocalIssue {
+                    BridgeError(message: issue, identifier: "relay-local-issue")
+                }
                 if let error = model.syncState.errorText {
                     BridgeError(message: error, identifier: "sync-error-text")
                 }
@@ -143,7 +164,7 @@ struct SyncStatusView: View {
                 .buttonStyle(BridgeButtonStyle()).disabled(model.isBusy || model.requiresRemovalRetry)
                 .accessibilityIdentifier("review-authorization-button")
         } else {
-            let retry = model.syncState.errorCategory != nil
+            let retry = model.syncState.errorCategory != nil || model.syncState.relayNeedsAttention > 0
             let needsRemediation = model.syncState.errorCategory == .contract || model.syncState.errorCategory == .conflict
             HStack(spacing: 12) {
                 Button { Task { if retry { await model.retryFailed() } else { await model.syncNow() } } } label: {
