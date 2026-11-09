@@ -6,6 +6,40 @@ final class HealthBridgeUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testPhysicalProductionQueueForegroundBackgroundAndRelaunch() throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Physical iPhone lifecycle evidence only")
+        #endif
+        guard ProcessInfo.processInfo.environment["RM4_DEVICE_LIFECYCLE_UI"] == "1" else {
+            throw XCTSkip("Requires the prepared isolated synthetic production queue")
+        }
+        let app = XCUIApplication(bundleIdentifier: "local.openhealthagent.rm4synthetic.HealthBridge")
+        // No --ui-test-state: the real production host, stores and foreground scheduler run here.
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        XCTAssertTrue(app.buttons["tab-settings"].waitForExistence(timeout: 10))
+        print("RM4_LIFECYCLE_FOREGROUND_READY")
+        Thread.sleep(forTimeInterval: 68)
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5)
+                      || app.state == .runningBackgroundSuspended)
+        print("RM4_LIFECYCLE_BACKGROUND_READY")
+        Thread.sleep(forTimeInterval: 68)
+        print("RM4_LIFECYCLE_BACKGROUND_END")
+        app.activate()
+        XCTAssertTrue(app.buttons["tab-settings"].waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 10)
+        print("RM4_LIFECYCLE_FOREGROUND_RESUMED_READY")
+        Thread.sleep(forTimeInterval: 10)
+        print("RM4_LIFECYCLE_TERMINATING")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["tab-settings"].waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 10)
+        app.terminate()
+        print("RM4_LIFECYCLE_RELAUNCH_DONE")
+    }
+
     func testRelayTwoLevelStatesAndSyntheticOnboarding() {
         for (fixture, title) in [("relay-queued", "待上传"), ("relay-awaiting", "云端已收件，等待 Mac"),
                                  ("relay-committed", "Mac 已入库"), ("relay-attention", "需处理")] {

@@ -75,3 +75,26 @@ xcodebuild test \
 新增测试使用真实 Keychain 与应用容器，验证保护等级、用途/仓库隔离、原子 staging 属性、失败写入保留、A1/A2 和断开重连。协议对端是测试内受控响应，不建立网络连接；这不等于 iPhone 经 HTTPS 连到 Mac 的端到端验证。公开清理 journal 在暂存目录写完整后才发布正式目录，然后才创建测试 key；未发布的初始化暂存目录可安全恢复清理，正式目录的 journal 不可读则保留并报错。正常结束校验 key 删除，测试中断后下次设备测试只清理本验收目录列出的随机条目。
 
 手动保护检查单独选择 `testManualProtectedDataUnavailableAndRecovery`，并在 XCTest runner 的环境中设置 `RM4_DEVICE_LOCK_PROBE=1`。看到日志 `RM4_DEVICE_LOCK_READY` 后才请用户锁定 **iPhone**，观察真实受保护数据不可用、文件/Keychain 拒绝以及解锁后恢复。不以 Mac 锁屏、属性读回、注入或超时替代这项证据，也不把已解锁后的再锁定等同于重启首次解锁前。原始日志留在本机，只提交脱敏结果；结果与尚未满足项见[真机记录](../evidence/rm4_iphone.md)。
+
+### 真实队列的前后台和重开
+
+使用当前源码按上述独立标识完成 `build-for-testing`，再运行[设备生命周期工具](../../scripts/rm4_iphone_lifecycle.py)。准备/核对宿主明确使用 fixture UI，避免 App 调度与测试读写相互竞争；观察阶段启动不带 fixture 参数的真实 App。测试 origin 固定为不可达的 `https://synthetic.invalid`，不会访问 Railway；A1 仅用于准备状态，不代表远端收件。
+
+```bash
+python3 scripts/rm4_iphone_lifecycle.py \
+  --device "$RM4_DEVICE_UDID" --derived-data /tmp/oha-rm4-device-build \
+  --phase prepare --output /tmp/rm4-device-prepare
+python3 scripts/rm4_iphone_lifecycle.py \
+  --device "$RM4_DEVICE_UDID" --derived-data /tmp/oha-rm4-device-build \
+  --phase observe --output /tmp/rm4-device-observe
+python3 scripts/rm4_iphone_lifecycle.py \
+  --device "$RM4_DEVICE_UDID" --derived-data /tmp/oha-rm4-device-build \
+  --phase verify --output /tmp/rm4-device-verify
+python3 scripts/rm4_iphone_lifecycle.py \
+  --device "$RM4_DEVICE_UDID" --derived-data /tmp/oha-rm4-device-build \
+  --phase cleanup --output /tmp/rm4-device-cleanup
+```
+
+每个 `--output` 必须是新目录，失败不会沿用旧 PASS。运行前确认产品来自当前源码；工具在调用设备测试前检查所有宿主/依赖 App 的实际独立 bundle ID、代码签名、默认 Keychain 组和 profile，不以安装后才执行的 Swift guard 保护原 App。保持设备解锁和连接；观察约三分钟，自动前台 68 秒、后台 68 秒、回前台并重开。只读回文件元数据，不复制健康正文。判据覆盖整个队列，避免按到期顺序调度时漏看其他条目；回前台快照必须在进程终止前单独完成，重开另取快照。`verify` 在设备内比对准备时的原批次/信封 hash 与真实签名身份；`cleanup` 只清理本次公开 journal 绑定的合成归属。
+
+`prepare` 遇到已有 journal 或队列会拒绝覆盖；失败/中断后先用 `cleanup` 恢复，不删除原 App 或其他钥匙串条目。观察复跑时如果已有多个合成条目，需要用 `--tracked-entry` 明确指定最初批次的公开文件名，不自动猜测。可在 `verify` 与 `cleanup` 之间进行人工重启/首次解锁补测；必须记录新鲜系统状态与实际门禁结果，不能仅凭用户已重启或开发工具断连宣称保护通过。当前结果见[生命周期验收](../evidence/rm4_iphone_lifecycle.md)。
