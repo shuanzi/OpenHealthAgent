@@ -4,6 +4,7 @@ struct OnboardingView: View {
     @ObservedObject var model: AppModel
     @State private var step: Step
     @State private var managementPresented = false
+    @State private var syntheticRelay = false
     private enum Step { case welcome, selection, pairing }
 
     init(model: AppModel) {
@@ -19,13 +20,16 @@ struct OnboardingView: View {
                 case .welcome: welcome
                 case .selection:
                     HealthSelectionView(model: model, onNext: { step = .pairing })
-                case .pairing: PairingView(model: model, isOnboarding: true)
+                case .pairing: PairingView(model: model, isOnboarding: true, forceRelay: syntheticRelay)
                 }
             }
             .toolbar {
                 if step != .welcome {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button { step = step == .pairing ? .selection : .welcome } label: {
+                        Button {
+                            if syntheticRelay { step = .welcome; syntheticRelay = false }
+                            else { step = step == .pairing ? .selection : .welcome }
+                        } label: {
                             Label("返回", systemImage: "chevron.left")
                         }.disabled(model.isBusy)
                     }
@@ -67,6 +71,9 @@ struct OnboardingView: View {
                 Label("只读 Apple 健康", systemImage: "heart").font(.headline)
                 Label("连接本地服务", systemImage: "checkmark.shield").font(.headline)
                 Label("随时暂停", systemImage: "hand.raised").font(.headline)
+                Button("配置密文中转（仅合成数据）") { syntheticRelay = true; step = .pairing }
+                    .buttonStyle(BridgeButtonStyle()).disabled(model.isBusy || model.requiresRemovalRetry)
+                    .accessibilityIdentifier("start-synthetic-relay")
                 if model.requiresRemovalRetry, let message = model.removalMessage {
                     BridgeError(message: message, identifier: "onboarding-removal-error")
                 }
@@ -132,7 +139,7 @@ struct HealthSelectionView: View {
                 }
             } label: {
                 if model.authorizationOperationActive { ProgressView("正在请求…").tint(.white) }
-                else { Label(onNext == nil ? "保存读取范围" : "前往系统授权", systemImage: "arrow.up.right") }
+                else { Label(model.isRelayMode ? "保存合成数据范围" : (onNext == nil ? "保存读取范围" : "前往系统授权"), systemImage: "arrow.up.right") }
             }
             .buttonStyle(BridgeButtonStyle())
             .disabled(groups.isEmpty || model.isBusy || model.requiresRemovalRetry)

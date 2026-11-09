@@ -104,6 +104,7 @@ ALLOWED_APPLE_IMPORTS = {
     "OSLog",
     "Security",
     "SwiftUI",
+    "UIKit",
 }
 
 ALLOWED_EXPLICIT_FRAMEWORKS = {
@@ -506,10 +507,62 @@ def _swift_string_constants(
     return sorted(set(results)), binding_lines, unresolved_lines
 
 
+def _approved_relay_package(project: str) -> bool:
+    """RM4 exception: two first-party libraries from one exact in-repo package."""
+    parsed = _parse_openstep_dictionary(project)
+    objects = parsed.get("objects", {}) if parsed else {}
+    locals_ = {key: value for key, value in objects.items()
+               if isinstance(value, dict) and value.get("isa") == "XCLocalSwiftPackageReference"}
+    products = {key: value for key, value in objects.items()
+                if isinstance(value, dict) and value.get("isa") == "XCSwiftPackageProductDependency"}
+    if len(locals_) != 1 or len(products) != 2:
+        return False
+    ref, local = next(iter(locals_.items()))
+    if local != {"isa": "XCLocalSwiftPackageReference", "relativePath": "../../packages/relay-security"}:
+        return False
+    if {value.get("productName") for value in products.values()} != {"RelayPhone", "RelaySecurity"}:
+        return False
+    if any(set(value) != {"isa", "package", "productName"} or value["package"] != ref for value in products.values()):
+        return False
+    for value in objects.values():
+        if not isinstance(value, dict):
+            continue
+        if value.get("isa") == "XCRemoteSwiftPackageReference":
+            return False
+        if "packageReferences" in value and value["packageReferences"] != [ref]:
+            return False
+        if "packageProductDependencies" in value and (
+            value.get("name") != "HealthBridge" or set(value["packageProductDependencies"]) != set(products)
+        ):
+            return False
+    return True
+
+
+def _relay_manifest_findings(manifest: str) -> list[str]:
+    # The approved app libraries have no remote/binary/plugin dependency. Mac tools
+    # in this same package remain separate executable products, never app products.
+    code = _strip_swift_comments(manifest)
+    if re.search(r"\.\s*(?:package|binaryTarget|plugin|unsafeFlags)\s*\(", code):
+        return ["relay package has unapproved external/build dependency"]
+    security = re.findall(r'\.target\(name:\s*"RelaySecurity"\s*\)', code)
+    phone = re.findall(r'\.target\(name:\s*"RelayPhone",\s*dependencies:\s*\["RelaySecurity"\]\s*\)', code)
+    if len(security) != 1 or len(phone) != 1:
+        return ["relay app library dependency graph changed"]
+    return []
+
+
 def scan_forbidden(root: Path) -> list[str]:
     """Return privacy/scope violations found in production iOS declarations."""
     findings: list[str] = []
     fixture_root = root.resolve() != APP_ROOT.resolve()
+    project_path = root / "HealthBridge.xcodeproj/project.pbxproj"
+    approved_relay = project_path.is_file() and _approved_relay_package(project_path.read_text())
+    if approved_relay:
+        manifest = root.parent.parent / "packages/relay-security/Package.swift"
+        if not manifest.is_file():
+            findings.append("approved relay package manifest is missing")
+        else:
+            findings.extend(_relay_manifest_findings(manifest.read_text()))
     for path in sorted(root.rglob("*")):
         if not path.is_file() or not _is_production_file(
             path.relative_to(root), fixture_root=fixture_root
@@ -527,7 +580,10 @@ def scan_forbidden(root: Path) -> list[str]:
                 code,
                 re.MULTILINE,
             ):
-                if match.group(1) not in ALLOWED_APPLE_IMPORTS:
+                relay_import = approved_relay and match.group(1) in {"RelayPhone", "RelaySecurity"} and path.relative_to(root).as_posix() in {
+                    "HealthBridge/App/AppModel.swift", "HealthBridge/Persistence/RelayPhoneController.swift"
+                }
+                if match.group(1) not in ALLOWED_APPLE_IMPORTS and not relay_import:
                     findings.append(
                         _finding(
                             path,
@@ -705,7 +761,7 @@ def scan_forbidden(root: Path) -> list[str]:
             )
 
         if path.suffix == ".pbxproj":
-            for token in PACKAGE_TOKENS:
+            for token in (() if _approved_relay_package(source) else PACKAGE_TOKENS):
                 for match in re.finditer(re.escape(token), source):
                     findings.append(
                         _finding(

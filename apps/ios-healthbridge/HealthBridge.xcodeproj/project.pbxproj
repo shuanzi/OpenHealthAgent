@@ -50,6 +50,10 @@
 		B10000000000000000000001 /* BridgeStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000002 /* BridgeStyle.swift */; };
 		B10000000000000000000003 /* HealthDataView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000004 /* HealthDataView.swift */; };
 		B10000000000000000000005 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000006 /* SettingsView.swift */; };
+		C10000000000000000000001 /* RelayPhoneController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C10000000000000000000002 /* RelayPhoneController.swift */; };
+		C10000000000000000000003 /* RelayPhone in Frameworks */ = {isa = PBXBuildFile; productRef = C10000000000000000000004 /* RelayPhone */; };
+		C10000000000000000000005 /* RelaySecurity in Frameworks */ = {isa = PBXBuildFile; productRef = C10000000000000000000006 /* RelaySecurity */; };
+		C10000000000000000000008 /* RelayAppTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C10000000000000000000009 /* RelayAppTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -118,6 +122,8 @@
 		B10000000000000000000002 /* BridgeStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeStyle.swift; sourceTree = "<group>"; };
 		B10000000000000000000004 /* HealthDataView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthDataView.swift; sourceTree = "<group>"; };
 		B10000000000000000000006 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		C10000000000000000000002 /* RelayPhoneController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayPhoneController.swift; sourceTree = "<group>"; };
+		C10000000000000000000009 /* RelayAppTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayAppTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -126,6 +132,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000000000000000000001 /* HealthKit.framework in Frameworks */,
+				C10000000000000000000003 /* RelayPhone in Frameworks */,
+				C10000000000000000000005 /* RelaySecurity in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -213,6 +221,7 @@
 				A10000000000000000000051 /* PairingStore.swift */,
 				A10000000000000000000053 /* KeychainSecretStore.swift */,
 				A1000000000000000000007E /* HealthSelectionStore.swift */,
+				C10000000000000000000002 /* RelayPhoneController.swift */,
 			);
 			path = Persistence;
 			sourceTree = "<group>";
@@ -258,6 +267,7 @@
 				A1000000000000000000004F /* PairingSecurityTests.swift */,
 				A1000000000000000000006E /* SyncCoordinatorTests.swift */,
 				A1000000000000000000007C /* AppModelTests.swift */,
+				C10000000000000000000009 /* RelayAppTests.swift */,
 			);
 			path = HealthBridgeTests;
 			sourceTree = "<group>";
@@ -302,6 +312,10 @@
 			buildRules = (
 			);
 			dependencies = (
+			);
+			packageProductDependencies = (
+				C10000000000000000000004 /* RelayPhone */,
+				C10000000000000000000006 /* RelaySecurity */,
 			);
 			name = HealthBridge;
 			productName = HealthBridge;
@@ -382,6 +396,7 @@
 			);
 			mainGroup = A10000000000000000000013;
 			productRefGroup = A10000000000000000000018 /* Products */;
+			packageReferences = (C10000000000000000000007 /* XCLocalSwiftPackageReference "relay-security" */,);
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
@@ -449,6 +464,7 @@
 				B10000000000000000000003 /* HealthDataView.swift in Sources */,
 				B10000000000000000000001 /* BridgeStyle.swift in Sources */,
 				A1000000000000000000007D /* HealthSelectionStore.swift in Sources */,
+				C10000000000000000000001 /* RelayPhoneController.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -469,6 +485,7 @@
 				A10000000000000000000061 /* OutboxUploaderTests.swift in Sources */,
 				A1000000000000000000006D /* SyncCoordinatorTests.swift in Sources */,
 				A1000000000000000000007B /* AppModelTests.swift in Sources */,
+				C10000000000000000000008 /* RelayAppTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -494,6 +511,14 @@
 			targetProxy = A1000000000000000000000A /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		C10000000000000000000007 /* XCLocalSwiftPackageReference "relay-security" */ = {isa = XCLocalSwiftPackageReference; relativePath = ../../packages/relay-security; };
+/* End XCLocalSwiftPackageReference section */
+/* Begin XCSwiftPackageProductDependency section */
+		C10000000000000000000004 /* RelayPhone */ = {isa = XCSwiftPackageProductDependency; package = C10000000000000000000007; productName = RelayPhone; };
+		C10000000000000000000006 /* RelaySecurity */ = {isa = XCSwiftPackageProductDependency; package = C10000000000000000000007; productName = RelaySecurity; };
+/* End XCSwiftPackageProductDependency section */
 
 /* Begin XCBuildConfiguration section */
 		A10000000000000000000027 /* Debug */ = {

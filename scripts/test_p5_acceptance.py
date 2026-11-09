@@ -1185,3 +1185,20 @@ def test_verify_deliverables_requires_dynamic_urls_to_pass_local_validator(tmp_p
 
     assert "user-entered server URL bypasses LocalServerURLValidator" in findings
     assert "persisted server URL bypasses LocalServerURLValidator" in findings
+
+
+def test_rm4_library_exception_is_exact():
+    from p5_acceptance import _approved_relay_package, APP_ROOT
+    project = (APP_ROOT / "HealthBridge.xcodeproj/project.pbxproj").read_text()
+    assert _approved_relay_package(project)
+    assert not _approved_relay_package(project.replace("../../packages/relay-security", "../../packages/untrusted"))
+    assert not _approved_relay_package(project.replace("productName = RelayPhone", "productName = MacSyntheticWorker"))
+    assert not _approved_relay_package(project.replace("isa = XCLocalSwiftPackageReference", "isa = XCRemoteSwiftPackageReference"))
+
+
+def test_rm4_package_manifest_rejects_transitive_external_dependency():
+    from p5_acceptance import _relay_manifest_findings, ROOT
+    manifest = (ROOT / "packages/relay-security/Package.swift").read_text()
+    assert not _relay_manifest_findings(manifest)
+    assert _relay_manifest_findings(manifest + '\n.package(url: "https://example.invalid/sdk", from: "1.0.0")')
+    assert _relay_manifest_findings(manifest.replace('dependencies: ["RelaySecurity"]', 'dependencies: ["RelaySecurity", "Injected"]'))

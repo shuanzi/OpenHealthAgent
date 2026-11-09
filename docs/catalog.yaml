@@ -9,6 +9,14 @@ entrypoints:
 - docs/STATUS.md
 - docs/maintenance.md
 documents:
+- path: docs/evidence/rm4_phone.md
+  kind: evidence
+  scope: rm4-local-synthetic
+  source: mvp_task_package/post_p6/relay_mac/README.md
+- path: docs/deployment/relay_phone.md
+  kind: runbook
+  scope: rm4-local-synthetic
+  source: contracts/post_p6_ciphertext_relay.md
 - path: docs/evidence/rm3_delivery.md
   kind: evidence
   scope: rm3-local-synthetic

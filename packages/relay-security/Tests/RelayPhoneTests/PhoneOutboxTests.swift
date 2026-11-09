@@ -1,0 +1,598 @@
+import CryptoKit
+import Foundation
+import RelaySecurity
+import Security
+import XCTest
+@testable import RelayPhone
+
+final class PhoneOutboxTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_900_000_000)
+
+    func testQuarantineKeepsPollingForA2AndExpiryWithoutPhoneReset() async throws {
+        for expires in [false, true] {
+            let fixture = try makeFixture()
+            let box = fixture.outbox()
+            try await box.activate(fixture.pairing, uploadKey: fixture.upload)
+            let id = uuid()
+            try await box.enqueue(batch: fixture.batch(id), checkpoint: nil, now: now)
+            _ = try await box.synchronize(now: now)
+            let envelope = try await fixture.firstEnvelope()
+            await fixture.relay.set(.quarantined)
+            let quarantine = try await box.synchronize(now: now + 61)
+            XCTAssertEqual(quarantine.needsAttention, 1)
+            if expires { await fixture.relay.set(.rejected(410)) }
+            else { await fixture.relay.set(.committed(try fixture.receipt(for: envelope))) }
+            let resumed = try await box.synchronize(now: now + 122)
+            XCTAssertEqual(resumed.needsAttention, 0)
+            XCTAssertEqual(resumed.unconfirmedCount, expires ? 1 : 0)
+            XCTAssertEqual(resumed.pendingUpload, expires ? 1 : 0)
+        }
+    }
+
+    func testInterruptedActivationCannotReplaceRetryableRegistration() async throws {
+        let fixture = try makeFixture()
+        let box = fixture.outbox()
+        let initial = try await box.canRenewTransportRegistration()
+        XCTAssertTrue(initial)
+        try fixture.keys.saveNew(Data(repeating: 7, count: 32), warehouseID: fixture.pairing.warehouseID,
+                                 purpose: .upload, keyID: fixture.pairing.uploadKeyID)
+        await expect(.credentialUnavailable) { try await box.activate(fixture.pairing, uploadKey: fixture.upload) }
+        let active = try await box.activePairing()
+        XCTAssertNil(active)
+        let incomplete = try await box.canRenewTransportRegistration()
+        XCTAssertFalse(incomplete)
+        let reopened = fixture.outbox()
+        let stillIncomplete = try await reopened.canRenewTransportRegistration()
+        XCTAssertFalse(stillIncomplete)
+        try await reopened.disconnect()
+        let disconnected = try await reopened.canRenewTransportRegistration()
+        XCTAssertTrue(disconnected)
+    }
+
+    func testRejectedCredentialDoesNotPublishActivePairingOrPersistUploadKey() async throws {
+        let fixture = try makeFixture()
+        let box = fixture.outbox()
+        await fixture.relay.setActivationStatus(401)
+        await expect(.relayRejected) { try await box.activate(fixture.pairing, uploadKey: fixture.upload) }
+        let active = try await box.activePairing()
+        XCTAssertNil(active)
+        let owner = try await box.owner()
+        XCTAssertNil(owner)
+        XCTAssertThrowsError(try fixture.keys.load(warehouseID: fixture.pairing.warehouseID, purpose: .upload,
+                                                  keyID: fixture.pairing.uploadKeyID))
+        let challenge = await fixture.relay.activationRequests.first
+        XCTAssertEqual(challenge?.httpMethod, "GET")
+        XCTAssertNil(challenge?.httpBody)
+        XCTAssertTrue(RelayEnvelope.validUUID(challenge?.url?.lastPathComponent ?? ""))
+        await fixture.relay.setActivationStatus(404)
+        try await box.activate(fixture.pairing, uploadKey: fixture.upload)
+        let recovered = try await box.activePairing()
+        XCTAssertEqual(recovered, fixture.pairing)
+    }
+
+    func testCheckpointA1AndForgedOrWrongEnvelopeA2RetainBatch() async throws {
+        let fixture = try makeFixture()
+        let box = fixture.outbox()
+        try await box.activate(fixture.pairing, uploadKey: fixture.upload)
+        let batchID = uuid()
+        let checkpoint = Data("synthetic-checkpoint".utf8)
+        try await box.enqueue(batch: fixture.batch(batchID), checkpoint: checkpoint, now: now)
+
+        let beforeCheckpoint = try await box.synchronize(now: now)
+        XCTAssertEqual(beforeCheckpoint.pendingUpload, 1)
+        let notSent = await fixture.relay.requests
+        XCTAssertTrue(notSent.isEmpty)
+        let storedCheckpoint = try await box.checkpoint(for: batchID)
+        XCTAssertEqual(storedCheckpoint, checkpoint)
+        try await box.markCheckpointCommitted(batchID)
+
+        let afterA1 = try await box.synchronize(now: now)
+        XCTAssertEqual(afterA1.awaitingMac, 1)
+        XCTAssertNil(afterA1.lastCommittedAt)
+        let envelope = try await fixture.firstEnvelope()
+        let correctReceipt = try fixture.receipt(for: envelope)
+        var forged = try CanonicalJSON.object(correctReceipt)
+        forged["signature"] = RelayEnvelope.base64(Data(repeating: 9, count: 64))
+        await fixture.relay.set(.committed(try CanonicalJSON.encode(forged)))
+        await expect(.invalidRelayResponse) { try await box.synchronize(now: self.now + 61) }
+        let afterForgery = try await box.snapshot()
+        XCTAssertEqual(afterForgery.needsAttention, 1)
+        XCTAssertNil(afterForgery.lastCommittedAt)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.entry(batchID).path))
+
+        let wrongEnvelope = try RelayEnvelope.seal(
+            batch: CanonicalJSON.object(CanonicalJSON.normalize(fixture.batch(batchID))),
+            pairing: fixture.pairing.cryptoPairing(), signingKey: fixture.device
+        )
+        try await box.retryAttention()
+        await fixture.relay.set(.committed(try fixture.receipt(for: wrongEnvelope)))
+        await expect(.invalidRelayResponse) { try await box.synchronize(now: self.now + 62) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.entry(batchID).path))
+
+        try await box.retryAttention()
+        await fixture.relay.set(.committed(correctReceipt))
+        let committed = try await box.synchronize(now: now + 63)
+        XCTAssertEqual(committed.unconfirmedCount, 0)
+        XCTAssertNotNil(committed.lastCommittedAt)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.entry(batchID).path))
+        let requests = await fixture.relay.requests
+        XCTAssertEqual(requests.map(\.httpMethod), ["POST", "GET", "GET", "GET"])
+        XCTAssertEqual(Set(requests.compactMap { $0.value(forHTTPHeaderField: "X-Relay-Nonce") }).count, 4)
+    }
+
+    func testPersistedVerifiedReceiptFinishesCleanupAfterRestart() async throws {
+        let fixture = try makeFixture()
+        let id = uuid()
+        let failOnce = OneShotFault()
+        let box = fixture.outbox(hooks: .init(beforeRemoving: { file in
+            if file.lastPathComponent == id + ".plist" { try failOnce.trigger() }
+        }))
+        try await box.activate(fixture.pairing, uploadKey: fixture.upload)
+        try await box.enqueue(batch: fixture.batch(id), checkpoint: nil, now: now)
+        _ = try await box.synchronize(now: now)
+        let envelope = try await fixture.firstEnvelope()
+        await fixture.relay.set(.committed(try fixture.receipt(for: envelope)))
+        await expect(.storageUnavailable) { try await box.synchronize(now: self.now + 61) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.entry(id).path))
+
+        let reopened = fixture.outbox()
+        let before = try await reopened.snapshot()
+        XCTAssertEqual(before.unconfirmedCount, 0)
+        XCTAssertNotNil(before.lastCommittedAt)
+        let after = try await reopened.synchronize(now: now + 62)
+        XCTAssertEqual(after, before)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.entry(id).path))
+        let requests = await fixture.relay.requests
+        XCTAssertEqual(requests.count, 2)
+    }
+
+    func testTemporaryFailureReusesEnvelopeAndPersistent404Or410RenewsWithLimit() async throws {
+        let fixture = try makeFixture()
+        let box = fixture.outbox()
+        try await box.activate(fixture.pairing, uploadKey: fixture.upload)
+        let id = uuid()
+        let batch = fixture.batch(id)
+        try await box.enqueue(batch: batch, checkpoint: nil, now: now)
+        await fixture.relay.set(.unavailable)
+        await expect(.transportUnavailable) { try await box.synchronize(now: self.now) }
+        await fixture.relay.set(.accepted)
+        _ = try await box.synchronize(now: now + 6)
+        let firstEnvelope = try await fixture.firstEnvelope()
+        let firstID = try envelopeID(firstEnvelope)
+        let firstRequests = await fixture.relay.requests
+        XCTAssertEqual(firstRequests.compactMap(\.httpBody), [firstEnvelope, firstEnvelope])
+
+        await fixture.relay.set(.rejected(404))
+        for elapsed in [67.0, 200.0, 968.0] {
+            _ = try await box.synchronize(now: now + elapsed)
+        }
+        let missingRequests = await fixture.relay.requests
+        XCTAssertEqual(missingRequests.suffix(3).map { $0.url?.lastPathComponent }, [firstID, firstID, firstID])
+        await fixture.relay.set(.accepted)
+        _ = try await box.synchronize(now: now + 969)
+
+        await fixture.relay.set(.rejected(410))
+        _ = try await box.synchronize(now: now + 1030)
+        await fixture.relay.set(.accepted)
+        _ = try await box.synchronize(now: now + 1031)
+        await fixture.relay.set(.rejected(410))
+        let exhausted = try await box.synchronize(now: now + 1092)
+        XCTAssertEqual(exhausted.needsAttention, 1)
+        let exhaustedRequests = await fixture.relay.requests
+        let envelopes = exhaustedRequests.compactMap(\.httpBody)
+        let distinct = Array(envelopes.dropFirst())
+        XCTAssertEqual(Set(try distinct.map(envelopeID)).count, 3)
+        for envelope in distinct {
+            let opened = try RelayEnvelope.open(envelope, pairing: fixture.pairing.cryptoPairing(),
+                                                key: fixture.recipient)
+            XCTAssertEqual(opened["batch_id"] as? String, id)
+            XCTAssertEqual(try CanonicalJSON.encode(XCTUnwrap(opened["batch"])), try CanonicalJSON.normalize(batch))
+        }
+        _ = try await box.synchronize(now: now + 5000)
+        let pausedRequests = await fixture.relay.requests
+        XCTAssertEqual(pausedRequests.count, exhaustedRequests.count)
+
+        try await box.retryAttention()
+        _ = try await box.synchronize(now: now + 5001)
+        await fixture.relay.set(.accepted)
+        let explicitRetry = try await box.synchronize(now: now + 5002)
+        XCTAssertEqual(explicitRetry.awaitingMac, 1)
+        let afterRetry = await fixture.relay.requests
+        XCTAssertEqual(Set(try afterRetry.compactMap(\.httpBody).map(envelopeID)).count, 4)
+    }
+
+    func testDisconnectRetainsOwnerAndSigningIdentityAcrossRestart() async throws {
+        let fixture = try makeFixture()
+        let box = fixture.outbox()
+        try await box.activate(fixture.pairing, uploadKey: fixture.upload)
+        try await box.enqueue(batch: fixture.batch(uuid()), checkpoint: nil, now: now)
+        fixture.keys.failDeletingUpload = true
+        await expect(.credentialUnavailable) { try await box.disconnect() }
+
+        let reopened = fixture.outbox()
+        XCTAssertTrue(reopened.initialDisconnectPending)
+        XCTAssertFalse(reopened.initialRemovalPending)
+        XCTAssertFalse(reopened.initialIsActive)
+        XCTAssertEqual(reopened.initialOwner, fixture.pairing)
+        await expect(.removalPending) { try await reopened.synchronize(now: self.now) }
+        fixture.keys.failDeletingUpload = false
+        try await reopened.disconnect()
+        let owner = try await reopened.owner()
+        let inactive = try await reopened.activePairing()
+        XCTAssertEqual(owner, fixture.pairing)
+        XCTAssertNil(inactive)
+        XCTAssertThrowsError(try fixture.keys.load(warehouseID: fixture.pairing.warehouseID, purpose: .upload,
+                                                  keyID: fixture.pairing.uploadKeyID))
+        XCTAssertEqual(try fixture.keys.load(warehouseID: fixture.pairing.warehouseID, purpose: .deviceSignature,
+                                             keyID: fixture.pairing.deviceSigningKeyID), fixture.device.rawRepresentation)
+
+        let wrong = try fixture.replacement(origin: URL(string: "https://other.example")!)
+        await expect(.ownerMismatch) { try await reopened.activate(wrong, uploadKey: fixture.upload) }
+        let rotated = try fixture.replacement(uploadKeyID: uuid())
+        try await reopened.activate(rotated, uploadKey: fixture.upload)
+        let resumed = try await reopened.synchronize(now: now + 1)
+        XCTAssertEqual(resumed.awaitingMac, 1)
+        let requests = await fixture.relay.requests
+        XCTAssertEqual(requests.first?.value(forHTTPHeaderField: "X-Relay-Key-Id"), rotated.uploadKeyID)
+    }
+
+    func testProtectedStagingFailedPublishAndCapacityDoNotAdvanceCheckpoint() async throws {
+        let fixture = try makeFixture()
+        let id = uuid()
+        let failOnce = OneShotFault()
+        let box = fixture.outbox(countLimit: 1, hooks: .init(
+            beforeWriting: { stage in
+                let attrs = try FileManager.default.attributesOfItem(atPath: stage.path)
+                XCTAssertEqual(attrs[.size] as? Int, 0)
+                #if os(iOS)
+                XCTAssertEqual(attrs[.protectionKey] as? FileProtectionType, .complete)
+                #endif
+                XCTAssertEqual(try stage.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+            },
+            beforePublishing: { _, destination in
+                if destination.lastPathComponent == id + ".plist" { try failOnce.trigger() }
+            }
+        ))
+        try await box.activate(fixture.pairing, uploadKey: fixture.upload)
+        let checkpoint = Data("synthetic-state".utf8)
+        await expect(.storageUnavailable) {
+            try await box.enqueue(batch: fixture.batch(id), checkpoint: checkpoint, now: self.now)
+        }
+        let checkpointed = try await box.checkpointedIDs()
+        XCTAssertTrue(checkpointed.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.entry(id).path))
+
+        try await box.enqueue(batch: fixture.batch(id), checkpoint: checkpoint, now: now)
+        await expect(.capacity) {
+            try await box.enqueue(batch: fixture.batch(uuid()), checkpoint: checkpoint, now: self.now)
+        }
+        let afterFull = try await box.checkpointedIDs()
+        XCTAssertEqual(afterFull, [id])
+        let recoveredCheckpoint = try await box.checkpoint(for: id)
+        XCTAssertEqual(recoveredCheckpoint, checkpoint)
+
+        let byteLimited = try makeFixture()
+        let limitedBox = byteLimited.outbox(bytesLimit: 3 * 1024 * 1024)
+        try await limitedBox.activate(byteLimited.pairing, uploadKey: byteLimited.upload)
+        await expect(.capacity) {
+            try await limitedBox.enqueue(batch: byteLimited.batch(uuid()), checkpoint: checkpoint, now: self.now)
+        }
+        let noWrites = try await limitedBox.snapshot()
+        XCTAssertEqual(noWrites.unconfirmedCount, 0)
+
+        let oversized = try makeFixture()
+        let oversizedBox = oversized.outbox()
+        try await oversizedBox.activate(oversized.pairing, uploadKey: oversized.upload)
+        await expect(.batchTooLarge) {
+            try await oversizedBox.enqueue(batch: oversized.batch(uuid(), padding: 512 * 1024),
+                                            checkpoint: checkpoint, now: self.now)
+        }
+        let noOversizeCheckpoint = try await oversizedBox.checkpointedIDs()
+        XCTAssertTrue(noOversizeCheckpoint.isEmpty)
+    }
+
+    func testUnavailableProtectedKeyStopsUploadAndEnvelopeCreation() async throws {
+        let fixture = try makeFixture()
+        let box = fixture.outbox()
+        try await box.activate(fixture.pairing, uploadKey: fixture.upload)
+        let id = uuid()
+        try await box.enqueue(batch: fixture.batch(id), checkpoint: nil, now: now)
+        fixture.keys.locked = true
+        await expect(.credentialUnavailable) { try await box.synchronize(now: self.now) }
+        await expect(.credentialUnavailable) {
+            try await box.enqueue(batch: fixture.batch(uuid()), checkpoint: Data([1]), now: self.now)
+        }
+        let requests = await fixture.relay.requests
+        XCTAssertTrue(requests.isEmpty)
+        let locked = try await box.snapshot()
+        XCTAssertEqual(locked.pendingUpload, 1)
+        fixture.keys.locked = false
+        let afterUnlock = try await box.synchronize(now: now + 1)
+        XCTAssertEqual(afterUnlock.awaitingMac, 1)
+    }
+
+    func testExplicitDeletionResumesAfterCheckpointCleanupFailureWhileDisconnected() async throws {
+        let fixture = try makeFixture()
+        let box = fixture.outbox()
+        try await box.activate(fixture.pairing, uploadKey: fixture.upload)
+        try await box.enqueue(batch: fixture.batch(uuid()), checkpoint: Data([1]), now: now)
+        try await box.disconnect()
+        await expect(.storageUnavailable) {
+            try await box.deleteLocalData { throw PhoneOutboxError.storageUnavailable }
+        }
+
+        let reopened = fixture.outbox()
+        XCTAssertTrue(reopened.initialRemovalPending)
+        XCTAssertFalse(reopened.initialDisconnectPending)
+        XCTAssertEqual(reopened.initialOwner, fixture.pairing)
+        await expect(.removalPending) { try await reopened.activate(fixture.pairing, uploadKey: fixture.upload) }
+        try await reopened.deleteLocalData {}
+        let cleared = try await reopened.owner()
+        XCTAssertNil(cleared)
+        XCTAssertThrowsError(try fixture.keys.load(warehouseID: fixture.pairing.warehouseID, purpose: .deviceSignature,
+                                                  keyID: fixture.pairing.deviceSigningKeyID))
+        let requests = await fixture.relay.requests
+        XCTAssertTrue(requests.isEmpty)
+    }
+
+    func testPauseDuringNetworkKeepsRequestStateAndRejectsConcurrentRemoval() async throws {
+        let fixture = try makeFixture()
+        let gate = HeldResponse()
+        let paused = LockedFlag()
+        let box = PhoneOutbox(root: fixture.root, keys: fixture.keys, send: { request in
+            if request.httpMethod == "POST" { await gate.wait() }
+            return try await fixture.relay.send(request)
+        })
+        try await box.activate(fixture.pairing, uploadKey: fixture.upload)
+        try await box.enqueue(batch: fixture.batch(uuid()), checkpoint: nil, now: now)
+        let syncTime = now
+        let running = Task { try await box.synchronize(shouldContinue: { !paused.value }, now: syncTime) }
+        await gate.waitUntilStarted()
+        await expect(.busy) { try await box.disconnect() }
+        await expect(.busy) { try await box.deleteLocalData {} }
+        paused.value = true
+        await gate.release()
+        let afterPause = try await running.value
+        XCTAssertEqual(afterPause.pendingUpload, 1)
+        XCTAssertEqual(afterPause.awaitingMac, 0)
+        let oldRequests = await fixture.relay.requests
+        let resumed = try await box.synchronize(now: now + 1)
+        XCTAssertEqual(resumed.awaitingMac, 1)
+        let resumedRequests = await fixture.relay.requests
+        XCTAssertEqual(oldRequests[0].httpBody, resumedRequests[1].httpBody)
+    }
+
+    private func makeFixture() throws -> Fixture {
+        let fixture = try Fixture()
+        addTeardownBlock { try? FileManager.default.removeItem(at: fixture.root) }
+        return fixture
+    }
+
+    private func expect<T>(_ error: PhoneOutboxError, _ action: () async throws -> T,
+                           file: StaticString = #filePath, line: UInt = #line) async {
+        do {
+            _ = try await action()
+            XCTFail("Expected \(error)", file: file, line: line)
+        } catch let failure as PhoneOutboxError {
+            XCTAssertEqual(failure, error, file: file, line: line)
+        } catch {
+            XCTFail("Unexpected error type", file: file, line: line)
+        }
+    }
+}
+
+private struct Fixture: Sendable {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("oha-rm4-unit-" + uuid(), isDirectory: true)
+    let keys = MemoryKeys()
+    let relay = ScriptedRelay()
+    let device = Curve25519.Signing.PrivateKey()
+    let recipient = Curve25519.KeyAgreement.PrivateKey()
+    let receiptKey = Curve25519.Signing.PrivateKey()
+    let upload = Data(repeating: 65, count: 32)
+    let pairing: PhonePairing
+
+    init() throws {
+        pairing = try PhonePairing(
+            origin: XCTUnwrap(URL(string: "https://relay.example")), warehouseID: uuid(), deviceID: uuid(), epoch: uuid(),
+            recipientKeyID: uuid(), deviceSigningKeyID: uuid(), receiptKeyID: uuid(), uploadPrincipalID: uuid(),
+            uploadKeyID: uuid(), recipientPublic: recipient.publicKey.rawRepresentation,
+            devicePublic: device.publicKey.rawRepresentation, receiptPublic: receiptKey.publicKey.rawRepresentation
+        )
+        try keys.saveNew(device.rawRepresentation, warehouseID: pairing.warehouseID, purpose: .deviceSignature,
+                         keyID: pairing.deviceSigningKeyID)
+    }
+
+    func batch(_ id: String, padding: Int = 4) -> Data {
+        Data(#" { "batch_id":"\#(id)", "device_id":"\#(pairing.deviceID)", "synthetic":"\#(String(repeating: "a", count: padding))" } "#.utf8)
+    }
+
+    func entry(_ id: String) -> URL { root.appendingPathComponent(id + ".plist") }
+
+    func outbox(
+        countLimit: Int = 1000, bytesLimit: Int = 200 * 1024 * 1024, hooks: PhoneFiles.Hooks = .init()
+    ) -> PhoneOutbox {
+        PhoneOutbox(root: root, keys: keys, countLimit: countLimit, bytesLimit: bytesLimit, fileHooks: hooks,
+                    send: { try await relay.send($0) })
+    }
+
+    func replacement(origin: URL? = nil, uploadKeyID: String? = nil) throws -> PhonePairing {
+        try PhonePairing(
+            origin: origin ?? pairing.origin, warehouseID: pairing.warehouseID, deviceID: pairing.deviceID,
+            epoch: pairing.epoch, recipientKeyID: pairing.recipientKeyID, deviceSigningKeyID: pairing.deviceSigningKeyID,
+            receiptKeyID: pairing.receiptKeyID, uploadPrincipalID: pairing.uploadPrincipalID,
+            uploadKeyID: uploadKeyID ?? pairing.uploadKeyID, recipientPublic: pairing.recipientPublic,
+            devicePublic: pairing.devicePublic, receiptPublic: pairing.receiptPublic
+        )
+    }
+
+    func firstEnvelope() async throws -> Data {
+        let requests = await relay.requests
+        return try XCTUnwrap(requests.first?.httpBody)
+    }
+
+    func receipt(for envelope: Data) throws -> Data {
+        try RelayEnvelope.signReceipt(envelope, pairing: pairing.cryptoPairing(), key: receiptKey, commitID: uuid())
+    }
+}
+
+private actor ScriptedRelay {
+    enum Reply {
+        case accepted, quarantined, committed(Data), rejected(Int), unavailable
+    }
+
+    private var reply = Reply.accepted
+    private var saved: [String: Data] = [:]
+    private var activationStatus = 404
+    private(set) var requests: [URLRequest] = []
+    private(set) var activationRequests: [URLRequest] = []
+
+    func set(_ reply: Reply) { self.reply = reply }
+    func setActivationStatus(_ code: Int) { activationStatus = code }
+
+    func send(_ request: URLRequest) throws -> PhoneHTTPResult {
+        let id: String
+        if let body = request.httpBody {
+            id = try envelopeID(body)
+            saved[id] = body
+        } else {
+            id = try XCTUnwrap(request.url?.lastPathComponent)
+            if saved[id] == nil {
+                activationRequests.append(request)
+                return PhoneHTTPResult(status: activationStatus, body: Data(#"{"error":"relay_request_rejected"}"#.utf8))
+            }
+        }
+        requests.append(request)
+        switch reply {
+        case .unavailable:
+            throw PhoneOutboxError.transportUnavailable
+        case .rejected(let code):
+            return PhoneHTTPResult(status: code, body: Data(#"{"error":"relay_request_rejected"}"#.utf8))
+        case .accepted, .quarantined, .committed:
+            let envelope = try XCTUnwrap(saved[id])
+            let hash = PhoneRelayHTTP.digest(envelope)
+            let status: String
+            let code: Int
+            let extra: String
+            if case .committed(let receipt) = reply {
+                status = "committed"
+                code = 200
+                extra = #", "receipt": \#(String(decoding: receipt, as: UTF8.self))"#
+            } else {
+                if case .quarantined = reply { status = "quarantined" } else { status = "queued" }
+                code = request.httpMethod == "POST" ? 202 : 200
+                extra = ""
+            }
+            let response = """
+            {
+              "protocol": "oha-relay-status-v1",
+              "status": "\(status)",
+              "first_accepted_at": 1900000000,
+              "expires_at": 1900259200,
+              "envelope_id": "\(id)",
+              "envelope_sha256": "\(hash)"\(extra)
+            }
+            """
+            return PhoneHTTPResult(status: code, body: Data(response.utf8))
+        }
+    }
+}
+
+private final class MemoryKeys: PhoneKeyAccess, @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String: Data] = [:]
+    private var isLocked = false
+    private var failUploadDelete = false
+
+    var locked: Bool {
+        get { lock.withLock { isLocked } }
+        set { lock.withLock { isLocked = newValue } }
+    }
+
+    var failDeletingUpload: Bool {
+        get { lock.withLock { failUploadDelete } }
+        set { lock.withLock { failUploadDelete = newValue } }
+    }
+
+    func saveNew(_ data: Data, warehouseID: String, purpose: RelayKeyPurpose, keyID: String) throws {
+        try lock.withLock {
+            if isLocked { throw RelayError.unavailableKeychain(errSecInteractionNotAllowed) }
+            let key = warehouseID + purpose.rawValue + keyID
+            guard values[key] == nil else { throw RelayError.unavailableKeychain(errSecDuplicateItem) }
+            values[key] = data
+        }
+    }
+
+    func load(warehouseID: String, purpose: RelayKeyPurpose, keyID: String) throws -> Data {
+        try lock.withLock {
+            if isLocked { throw RelayError.unavailableKeychain(errSecInteractionNotAllowed) }
+            guard let value = values[warehouseID + purpose.rawValue + keyID] else {
+                throw RelayError.unavailableKeychain(errSecItemNotFound)
+            }
+            return value
+        }
+    }
+
+    func delete(warehouseID: String, purpose: RelayKeyPurpose, keyID: String) throws {
+        try lock.withLock {
+            if isLocked || (purpose == .upload && failUploadDelete) {
+                throw RelayError.unavailableKeychain(errSecInteractionNotAllowed)
+            }
+            values[warehouseID + purpose.rawValue + keyID] = nil
+        }
+    }
+}
+
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored = false
+    var value: Bool {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+}
+
+private final class OneShotFault: @unchecked Sendable {
+    private let lock = NSLock()
+    private var didFail = false
+    func trigger() throws {
+        try lock.withLock {
+            if !didFail {
+                didFail = true
+                throw PhoneOutboxError.storageUnavailable
+            }
+        }
+    }
+}
+
+private actor HeldResponse {
+    private var started = false
+    private var resume: CheckedContinuation<Void, Never>?
+    private var ready: CheckedContinuation<Void, Never>?
+
+    func wait() async {
+        if started { return }
+        await withCheckedContinuation {
+            resume = $0
+            started = true
+            ready?.resume()
+            ready = nil
+        }
+    }
+
+    func waitUntilStarted() async {
+        if started { return }
+        await withCheckedContinuation { ready = $0 }
+    }
+
+    func release() {
+        resume?.resume()
+        resume = nil
+    }
+}
+
+private func uuid() -> String { UUID().uuidString.lowercased() }
+
+private func envelopeID(_ raw: Data) throws -> String {
+    let header = try CanonicalJSON.object(raw)["header"] as? [String: String]
+    return try XCTUnwrap(header?["envelope_id"])
+}

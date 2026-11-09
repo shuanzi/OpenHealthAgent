@@ -1,0 +1,631 @@
+import CryptoKit
+import Foundation
+import RelaySecurity
+import Security
+
+public struct PhoneOutboxSnapshot: Equatable, Sendable {
+    public let pendingUpload: Int
+    public let awaitingMac: Int
+    public let needsAttention: Int
+    public let lastCommittedAt: Date?
+
+    public var unconfirmedCount: Int { pendingUpload + awaitingMac + needsAttention }
+}
+
+public actor PhoneOutbox {
+    private enum Phase: String, Codable {
+        case activating, active, disconnecting, inactive, deleting
+    }
+
+    private struct Control: Codable {
+        var pairing: PhonePairing
+        var phase: Phase
+        var lastCommittedAt: Date?
+    }
+
+    private enum Attention: String, Codable {
+        case quarantined, invalidReply, rejected, renewalLimit
+    }
+
+    private struct Entry: Codable {
+        let id: String
+        let batch: Data
+        var checkpoint: Data?
+        var envelopeID: String
+        var envelope: Data
+        var createdEnvelopes = 1
+        var retryWindowBase = 0
+        var accepted = false
+        var attention: Attention?
+        var missingSince: Date?
+        var transientFailures = 0
+        var nextAttemptAt: Date
+        var verifiedReceipt: Data?
+        var committedAt: Date?
+    }
+
+    /// Startup display hints only. Read the actor methods for current pairing and access.
+    public nonisolated let initialOwner: PhonePairing?
+    public nonisolated let initialIsActive: Bool
+    public nonisolated let initialRemovalPending: Bool
+    public nonisolated let initialDisconnectPending: Bool
+
+    private static let controlName = "owner.plist"
+    private static let controlLimit = 16 * 1024
+    private static let plaintextLimit = 512 * 1024
+    private static let envelopeLimit = 1024 * 1024
+    private static let checkpointLimit = 1024 * 1024
+    private static let entryLimit = 3 * 1024 * 1024
+    private static let receiptGrowthReserve = 10 * 1024
+    private static let pollInterval: TimeInterval = 60
+    private static let missingInterval: TimeInterval = 15 * 60
+    private let files: PhoneFiles
+    private let keys: any PhoneKeyAccess
+    private let allowLoopbackHTTP: Bool
+    private let send: @Sendable (URLRequest) async throws -> PhoneHTTPResult
+    private let countLimit: Int
+    private let bytesLimit: Int
+    private var syncing = false
+    private var erasing = false
+
+    public init(root: URL, keys: any PhoneKeyAccess = PhoneKeychain(), allowLoopbackHTTP: Bool = false) {
+        let http = PhoneRelayHTTP()
+        self.init(root: root, keys: keys, allowLoopbackHTTP: allowLoopbackHTTP, send: { try await http.send($0) })
+    }
+
+    init(
+        root: URL, keys: any PhoneKeyAccess, allowLoopbackHTTP: Bool = false,
+        countLimit: Int = 1000, bytesLimit: Int = 200 * 1024 * 1024,
+        fileHooks: PhoneFiles.Hooks = PhoneFiles.Hooks(),
+        send: @escaping @Sendable (URLRequest) async throws -> PhoneHTTPResult
+    ) {
+        let files = PhoneFiles(root: root, hooks: fileHooks)
+        self.files = files
+        self.keys = keys
+        self.allowLoopbackHTTP = allowLoopbackHTTP
+        self.countLimit = countLimit
+        self.bytesLimit = bytesLimit
+        self.send = send
+        let saved = try? Self.readControl(files, allowLoopbackHTTP: allowLoopbackHTTP)
+        initialOwner = saved?.pairing
+        initialIsActive = saved?.phase == .active
+        initialRemovalPending = saved?.phase == .deleting
+        initialDisconnectPending = saved?.phase == .disconnecting
+    }
+
+    public func owner() throws -> PhonePairing? {
+        try control()?.pairing
+    }
+
+    public func canRenewTransportRegistration() throws -> Bool {
+        try requireIdle()
+        guard let saved = try control() else { return true }
+        return saved.phase == .inactive
+    }
+
+    public func activePairing() throws -> PhonePairing? {
+        guard let saved = try control(), saved.phase == .active else { return nil }
+        return saved.pairing
+    }
+
+    public func removalPending() throws -> Bool { try control()?.phase == .deleting }
+
+    public func disconnectPending() throws -> Bool { try control()?.phase == .disconnecting }
+
+    public func activate(_ pairing: PhonePairing, uploadKey: Data, now: Date = Date()) async throws {
+        try requireIdle()
+        try pairing.validate(allowLoopbackHTTP: allowLoopbackHTTP)
+        guard uploadKey.count == 32 else { throw PhoneOutboxError.credentialUnavailable }
+
+        let saved = try control()
+        if let saved {
+            guard saved.phase != .deleting else { throw PhoneOutboxError.removalPending }
+            guard pairing.hasSameOwner(as: saved.pairing) else { throw PhoneOutboxError.ownerMismatch }
+            if saved.phase == .disconnecting { throw PhoneOutboxError.removalPending }
+            if [.active, .activating].contains(saved.phase), saved.pairing != pairing {
+                throw PhoneOutboxError.ownerMismatch
+            }
+        }
+        let deviceKey = try signingKey(for: pairing)
+        guard deviceKey.rawRepresentation != uploadKey else { throw PhoneOutboxError.credentialUnavailable }
+        if saved?.phase == .active {
+            guard try loadUploadKey(for: pairing) == uploadKey else { throw PhoneOutboxError.credentialUnavailable }
+            return
+        }
+
+        // Confirm the scoped HMAC credential with a status lookup for a fresh
+        // random ID. This sends no batch and accepts no pairing material from relay.
+        syncing = true
+        defer { syncing = false }
+        let challenge = try PhoneRelayHTTP.request(pairing: pairing, uploadKey: uploadKey,
+                                                   envelopeID: UUID().uuidString.lowercased(), envelope: nil, now: now)
+        let response = try await send(challenge)
+        try Task.checkCancellation()
+        guard response.status == 404, PhoneRelayStatus.isRelayRejection(response.body) else {
+            throw PhoneOutboxError.relayRejected
+        }
+
+        try files.discardInterruptedWrites()
+        var candidate = Control(pairing: pairing, phase: .activating, lastCommittedAt: saved?.lastCommittedAt)
+        try writeControl(candidate)
+        do {
+            do {
+                let existing = try keys.load(warehouseID: pairing.warehouseID, purpose: .upload, keyID: pairing.uploadKeyID)
+                guard existing == uploadKey else { throw PhoneOutboxError.credentialUnavailable }
+            } catch RelayError.unavailableKeychain(errSecItemNotFound) {
+                try keys.saveNew(uploadKey, warehouseID: pairing.warehouseID, purpose: .upload, keyID: pairing.uploadKeyID)
+            }
+        } catch {
+            throw PhoneOutboxError.credentialUnavailable
+        }
+        candidate.phase = .active
+        try writeControl(candidate)
+    }
+
+    public func disconnect() throws {
+        try requireIdle()
+        guard var saved = try control(), saved.phase != .inactive else { return }
+        guard saved.phase != .deleting else { throw PhoneOutboxError.removalPending }
+        try files.discardInterruptedWrites()
+        saved.phase = .disconnecting
+        try writeControl(saved)
+        try deleteKey(.upload, pairing: saved.pairing, keyID: saved.pairing.uploadKeyID)
+        saved.phase = .inactive
+        try writeControl(saved)
+    }
+
+    /// Called only after the user confirms local deletion. Checkpoint cleanup must be
+    /// idempotent because an interrupted erasure is completed with the same operation.
+    public func deleteLocalData(clearCheckpoint: @Sendable () async throws -> Void) async throws {
+        try requireIdle()
+        erasing = true
+        defer { erasing = false }
+
+        let ids = try entryIDs()
+        let saved = try control()
+        try files.discardInterruptedWrites()
+        if var saved {
+            saved.phase = .deleting
+            try writeControl(saved)
+        }
+        for id in ids { try files.remove(Self.fileName(id)) }
+        do {
+            try await clearCheckpoint()
+        } catch {
+            throw PhoneOutboxError.storageUnavailable
+        }
+        if let pairing = saved?.pairing {
+            try deleteKey(.upload, pairing: pairing, keyID: pairing.uploadKeyID)
+            try deleteKey(.deviceSignature, pairing: pairing, keyID: pairing.deviceSigningKeyID)
+            try files.remove(Self.controlName)
+        }
+    }
+
+    @discardableResult
+    public func enqueue(batch: Data, checkpoint: Data?, now: Date = Date()) throws -> String {
+        guard !erasing else { throw PhoneOutboxError.removalPending }
+        let saved = try requireActive()
+        try files.discardInterruptedWrites()
+        let ids = try entryIDs()
+        guard checkpoint.map({ $0.count <= Self.checkpointLimit }) ?? true else {
+            throw PhoneOutboxError.capacity
+        }
+        let (raw, body, id) = try canonicalBatch(batch, pairing: saved.pairing)
+        if ids.contains(id) {
+            let existing = try entry(id)
+            guard existing.batch == raw, existing.checkpoint == checkpoint else {
+                throw PhoneOutboxError.invalidBatch
+            }
+            return id
+        }
+        if ids.count >= countLimit {
+            let unconfirmed = try ids.reduce(into: 0) { count, id in
+                if try entry(id).verifiedReceipt == nil { count += 1 }
+            }
+            guard unconfirmed < countLimit else { throw PhoneOutboxError.capacity }
+        }
+        let (envelopeID, envelope) = try makeEnvelope(body, pairing: saved.pairing)
+        let pending = Entry(id: id, batch: raw, checkpoint: checkpoint, envelopeID: envelopeID,
+                            envelope: envelope, nextAttemptAt: now)
+        let data = try encode(pending, limit: Self.entryLimit)
+        // Leave room for the largest replacement and the eventual receipt markers
+        // even when the queue is full. The staging file counts towards the byte limit.
+        let reserve = Self.entryLimit + Self.controlLimit + (ids.count + 1) * Self.receiptGrowthReserve
+        try ensureSpace(for: data.count, reserve: reserve)
+        try files.write(data, to: Self.fileName(id))
+        return id
+    }
+
+    public func checkpointedIDs() throws -> [String] {
+        guard !erasing else { throw PhoneOutboxError.removalPending }
+        _ = try requireActive()
+        return try entryIDs().filter { try entry($0).checkpoint != nil }
+    }
+
+    public func checkpoint(for id: String) throws -> Data? {
+        guard !erasing else { throw PhoneOutboxError.removalPending }
+        _ = try requireActive()
+        guard try entryIDs().contains(id) else { return nil }
+        return try entry(id).checkpoint
+    }
+
+    public func markCheckpointCommitted(_ id: String) throws {
+        guard !erasing else { throw PhoneOutboxError.removalPending }
+        var saved = try requireActive()
+        guard try entryIDs().contains(id) else { return }
+        var pending = try entry(id)
+        if pending.checkpoint != nil {
+            pending.checkpoint = nil
+            try writeEntry(pending)
+        }
+        if pending.verifiedReceipt != nil { try finishAcknowledged(pending, control: &saved) }
+    }
+
+    public func snapshot() throws -> PhoneOutboxSnapshot {
+        let saved = try control()
+        var pendingUpload = 0
+        var awaitingMac = 0
+        var needsAttention = 0
+        var lastCommittedAt = saved?.lastCommittedAt
+        for id in try entryIDs() {
+            let pending = try entry(id)
+            if let committedAt = pending.committedAt {
+                lastCommittedAt = max(lastCommittedAt ?? committedAt, committedAt)
+            } else if pending.attention != nil {
+                needsAttention += 1
+            } else if pending.accepted {
+                awaitingMac += 1
+            } else {
+                pendingUpload += 1
+            }
+        }
+        return PhoneOutboxSnapshot(pendingUpload: pendingUpload, awaitingMac: awaitingMac,
+                                   needsAttention: needsAttention, lastCommittedAt: lastCommittedAt)
+    }
+
+    /// The explicit user action starts a new renewal allowance for exhausted batches.
+    /// The total number of envelopes ever created remains persisted.
+    public func retryAttention() throws {
+        try requireIdle()
+        _ = try requireActive()
+        try files.discardInterruptedWrites()
+        for id in try entryIDs() {
+            var pending = try entry(id)
+            guard let reason = pending.attention else { continue }
+            if reason == .renewalLimit { pending.retryWindowBase = pending.createdEnvelopes }
+            pending.attention = nil
+            pending.nextAttemptAt = .distantPast
+            try writeEntry(pending)
+        }
+    }
+
+    public func synchronize(
+        shouldContinue: @Sendable () -> Bool = { true }, now: Date = Date()
+    ) async throws -> PhoneOutboxSnapshot {
+        try requireIdle()
+        var saved = try requireActive()
+        syncing = true
+        defer { syncing = false }
+        guard shouldContinue() else { return try snapshot() }
+        try files.discardInterruptedWrites()
+        let clock = ContinuousClock()
+        let start = clock.now
+        var requestCount = 0
+        // Old ready work runs before recently polled batches. A bounded pass
+        // cannot starve new uploads behind an offline Mac's older A1 records.
+        let ready = try entryIDs().compactMap { id -> (id: String, next: Date)? in
+            let pending = try entry(id)
+            guard pending.checkpoint == nil else { return nil }
+            if pending.verifiedReceipt != nil { return (id, .distantPast) }
+            return pending.attention == nil || pending.attention == .quarantined ? (id, pending.nextAttemptAt) : nil
+        }.sorted { ($0.next, $0.id) < ($1.next, $1.id) }
+        for item in ready {
+            try Task.checkCancellation()
+            guard shouldContinue() else { break }
+            var pending = try entry(item.id)
+            if pending.verifiedReceipt != nil {
+                try finishAcknowledged(pending, control: &saved, shouldContinue: shouldContinue)
+                continue
+            }
+            let elapsed = start.duration(to: clock.now).components
+            let requestTime = now.addingTimeInterval(Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18)
+            guard pending.nextAttemptAt <= requestTime, requestCount < 8 else { break }
+
+            let request = try makeRequest(for: pending, pairing: saved.pairing, now: requestTime)
+            guard shouldContinue() else { break }
+            requestCount += 1
+            let response: PhoneHTTPResult
+            do {
+                response = try await send(request)
+            } catch {
+                try Task.checkCancellation()
+                guard shouldContinue() else { break }
+                if (error as? PhoneOutboxError) == .invalidRelayResponse {
+                    pending.attention = .invalidReply
+                    try writeEntry(pending)
+                    throw PhoneOutboxError.invalidRelayResponse
+                }
+                try postpone(&pending, now: requestTime)
+                throw PhoneOutboxError.transportUnavailable
+            }
+            try Task.checkCancellation()
+            guard shouldContinue() else { break }
+            try apply(response, to: &pending, control: &saved, now: requestTime, shouldContinue: shouldContinue)
+        }
+        return try snapshot()
+    }
+
+    private func apply(
+        _ response: PhoneHTTPResult, to pending: inout Entry, control saved: inout Control,
+        now: Date, shouldContinue: @Sendable () -> Bool
+    ) throws {
+        if response.status == 200 || response.status == 202 {
+            let status: PhoneRelayStatus
+            do {
+                status = try PhoneRelayStatus.decode(response, envelopeID: pending.envelopeID,
+                                                     envelope: pending.envelope, polling: pending.accepted)
+                if case .committed(let receipt) = status {
+                    try verifyReceipt(receipt, entry: pending, pairing: saved.pairing)
+                }
+            } catch {
+                guard shouldContinue() else { return }
+                pending.attention = .invalidReply
+                try writeEntry(pending)
+                throw PhoneOutboxError.invalidRelayResponse
+            }
+            guard shouldContinue() else { return }
+            pending.accepted = true
+            pending.missingSince = nil
+            pending.transientFailures = 0
+            pending.nextAttemptAt = now.addingTimeInterval(Self.pollInterval)
+            switch status {
+            case .accepted:
+                pending.attention = nil
+                try writeEntry(pending)
+            case .quarantined:
+                pending.attention = .quarantined
+                try writeEntry(pending)
+            case .committed(let receipt):
+                pending.verifiedReceipt = receipt
+                pending.committedAt = now
+                try writeEntry(pending)
+                try finishAcknowledged(pending, control: &saved, shouldContinue: shouldContinue)
+            }
+            return
+        }
+
+        if [404, 410].contains(response.status), PhoneRelayStatus.isRelayRejection(response.body) {
+            let elapsedMissing = pending.missingSince.map { now.timeIntervalSince($0) } ?? 0
+            if response.status == 410 || elapsedMissing >= Self.missingInterval {
+                try renew(&pending, pairing: saved.pairing, now: now, shouldContinue: shouldContinue)
+            } else {
+                pending.missingSince = pending.missingSince ?? now
+                pending.nextAttemptAt = now.addingTimeInterval(Self.pollInterval)
+                try writeEntry(pending)
+            }
+            return
+        }
+
+        if [408, 429, 507].contains(response.status) || (500...599).contains(response.status) {
+            try postpone(&pending, now: now, retryAfter: response.retryAfter)
+            throw PhoneOutboxError.transportUnavailable
+        }
+        pending.attention = .rejected
+        try writeEntry(pending)
+        throw PhoneOutboxError.relayRejected
+    }
+
+    private func renew(
+        _ pending: inout Entry, pairing: PhonePairing, now: Date, shouldContinue: @Sendable () -> Bool
+    ) throws {
+        guard pending.createdEnvelopes - pending.retryWindowBase < 3, pending.createdEnvelopes < Int.max else {
+            pending.attention = .renewalLimit
+            try writeEntry(pending)
+            return
+        }
+        let body = try CanonicalJSON.object(pending.batch, limit: Self.plaintextLimit)
+        let (id, envelope) = try makeEnvelope(body, pairing: pairing)
+        guard shouldContinue() else { return }
+        pending.envelopeID = id
+        pending.envelope = envelope
+        pending.createdEnvelopes += 1
+        pending.accepted = false
+        pending.attention = nil
+        pending.missingSince = nil
+        pending.transientFailures = 0
+        pending.nextAttemptAt = now
+        try writeEntry(pending)
+    }
+
+    private func postpone(_ pending: inout Entry, now: Date, retryAfter: TimeInterval? = nil) throws {
+        pending.transientFailures = min(8, pending.transientFailures + 1)
+        let backoff = min(300, TimeInterval(5 * (1 << (pending.transientFailures - 1))))
+        let serverDelay = retryAfter.flatMap { $0.isFinite ? min(300, $0) : nil } ?? 0
+        pending.nextAttemptAt = now.addingTimeInterval(max(backoff, serverDelay))
+        try writeEntry(pending)
+    }
+
+    private func finishAcknowledged(
+        _ pending: Entry, control saved: inout Control, shouldContinue: @Sendable () -> Bool = { true }
+    ) throws {
+        guard shouldContinue(), pending.checkpoint == nil,
+              let receipt = pending.verifiedReceipt, let at = pending.committedAt else { return }
+        try verifyReceipt(receipt, entry: pending, pairing: saved.pairing)
+        guard shouldContinue() else { return }
+        if saved.lastCommittedAt.map({ $0 < at }) ?? true {
+            saved.lastCommittedAt = at
+            try writeControl(saved)
+        }
+        guard shouldContinue() else { return }
+        try files.remove(Self.fileName(pending.id))
+    }
+
+    private func verifyReceipt(_ receipt: Data, entry: Entry, pairing: PhonePairing) throws {
+        let crypto = try pairing.cryptoPairing()
+        try verifyEnvelopeBinding(entry, pairing: crypto)
+        try RelayEnvelope.verifyReceipt(receipt, envelope: entry.envelope, pairing: crypto)
+    }
+
+    private func verifyEnvelopeBinding(_ entry: Entry, pairing: RelayPairing) throws {
+        let object = try RelayEnvelope.verify(entry.envelope, pairing: pairing)
+        guard let header = object["header"] as? [String: String],
+              header["envelope_id"] == entry.envelopeID, header["batch_id"] == entry.id else {
+            throw PhoneOutboxError.storageUnavailable
+        }
+    }
+
+    private func canonicalBatch(_ data: Data, pairing: PhonePairing) throws -> (Data, [String: Any], String) {
+        guard data.count <= Self.envelopeLimit else { throw PhoneOutboxError.batchTooLarge }
+        let raw: Data
+        do {
+            raw = try CanonicalJSON.normalize(data)
+        } catch {
+            throw PhoneOutboxError.invalidBatch
+        }
+        guard raw.count <= Self.plaintextLimit else { throw PhoneOutboxError.batchTooLarge }
+        guard let body = try? CanonicalJSON.object(raw, limit: Self.plaintextLimit),
+              body["device_id"] as? String == pairing.deviceID,
+              let id = body["batch_id"] as? String, RelayEnvelope.validUUID(id) else {
+            throw PhoneOutboxError.invalidBatch
+        }
+        let plaintext = try CanonicalJSON.encode([
+            "warehouse_id": pairing.warehouseID, "device_id": pairing.deviceID, "pairing_epoch": pairing.epoch,
+            "batch_id": id, "batch": body
+        ])
+        guard plaintext.count <= Self.plaintextLimit else { throw PhoneOutboxError.batchTooLarge }
+        return (raw, body, id)
+    }
+
+    private func makeEnvelope(_ batch: [String: Any], pairing: PhonePairing) throws -> (String, Data) {
+        let key = try signingKey(for: pairing)
+        let envelopeID = UUID().uuidString.lowercased()
+        let envelope: Data
+        do {
+            envelope = try RelayEnvelope.seal(batch: batch, pairing: pairing.cryptoPairing(),
+                                              signingKey: key, envelopeID: envelopeID)
+        } catch {
+            throw PhoneOutboxError.invalidBatch
+        }
+        guard envelope.count <= Self.envelopeLimit else { throw PhoneOutboxError.batchTooLarge }
+        return (envelopeID, envelope)
+    }
+
+    private func makeRequest(for pending: Entry, pairing: PhonePairing, now: Date) throws -> URLRequest {
+        _ = try signingKey(for: pairing)
+        if !pending.accepted { try verifyEnvelopeBinding(pending, pairing: pairing.cryptoPairing()) }
+        return try PhoneRelayHTTP.request(pairing: pairing, uploadKey: loadUploadKey(for: pairing),
+                                          envelopeID: pending.envelopeID,
+                                          envelope: pending.accepted ? nil : pending.envelope, now: now)
+    }
+
+    private func signingKey(for pairing: PhonePairing) throws -> Curve25519.Signing.PrivateKey {
+        do {
+            let raw = try keys.load(warehouseID: pairing.warehouseID, purpose: .deviceSignature,
+                                    keyID: pairing.deviceSigningKeyID)
+            let key = try Curve25519.Signing.PrivateKey(rawRepresentation: raw)
+            guard key.publicKey.rawRepresentation == pairing.devicePublic else {
+                throw PhoneOutboxError.credentialUnavailable
+            }
+            return key
+        } catch {
+            throw PhoneOutboxError.credentialUnavailable
+        }
+    }
+
+    private func loadUploadKey(for pairing: PhonePairing) throws -> Data {
+        do {
+            let key = try keys.load(warehouseID: pairing.warehouseID, purpose: .upload, keyID: pairing.uploadKeyID)
+            guard key.count == 32 else { throw PhoneOutboxError.credentialUnavailable }
+            return key
+        } catch {
+            throw PhoneOutboxError.credentialUnavailable
+        }
+    }
+
+    private func deleteKey(_ purpose: RelayKeyPurpose, pairing: PhonePairing, keyID: String) throws {
+        do {
+            try keys.delete(warehouseID: pairing.warehouseID, purpose: purpose, keyID: keyID)
+        } catch {
+            throw PhoneOutboxError.credentialUnavailable
+        }
+    }
+
+    private func requireIdle() throws {
+        guard !syncing, !erasing else { throw PhoneOutboxError.busy }
+    }
+
+    private func requireActive() throws -> Control {
+        guard let saved = try control() else { throw PhoneOutboxError.pairingRequired }
+        guard saved.phase != .deleting && saved.phase != .disconnecting else { throw PhoneOutboxError.removalPending }
+        guard saved.phase == .active else { throw PhoneOutboxError.pairingRequired }
+        return saved
+    }
+
+    private static func readControl(_ files: PhoneFiles, allowLoopbackHTTP: Bool) throws -> Control? {
+        guard let data = try files.read(controlName, limit: controlLimit) else { return nil }
+        do {
+            let saved = try PropertyListDecoder().decode(Control.self, from: data)
+            try saved.pairing.validate(allowLoopbackHTTP: allowLoopbackHTTP)
+            return saved
+        } catch {
+            throw PhoneOutboxError.storageUnavailable
+        }
+    }
+
+    private func control() throws -> Control? {
+        let saved = try Self.readControl(files, allowLoopbackHTTP: allowLoopbackHTTP)
+        if saved == nil, try !entryIDs().isEmpty { throw PhoneOutboxError.storageUnavailable }
+        return saved
+    }
+
+    private func writeControl(_ saved: Control) throws {
+        let data = try encode(saved, limit: Self.controlLimit)
+        try ensureSpace(for: data.count)
+        try files.write(data, to: Self.controlName)
+    }
+
+    private static func fileName(_ id: String) -> String { id + ".plist" }
+
+    private func entryIDs() throws -> [String] {
+        try files.names().compactMap { name in
+            if name == Self.controlName || PhoneFiles.isStage(name) { return nil }
+            guard name.hasSuffix(".plist"), RelayEnvelope.validUUID(String(name.dropLast(6))) else {
+                throw PhoneOutboxError.storageUnavailable
+            }
+            return String(name.dropLast(6))
+        }.sorted()
+    }
+
+    private func entry(_ id: String) throws -> Entry {
+        guard RelayEnvelope.validUUID(id),
+              let data = try files.read(Self.fileName(id), limit: Self.entryLimit),
+              let pending = try? PropertyListDecoder().decode(Entry.self, from: data), pending.id == id,
+              RelayEnvelope.validUUID(pending.envelopeID),
+              pending.createdEnvelopes > 0, (0...pending.createdEnvelopes).contains(pending.retryWindowBase),
+              (0...8).contains(pending.transientFailures),
+              (pending.verifiedReceipt == nil) == (pending.committedAt == nil) else {
+            throw PhoneOutboxError.storageUnavailable
+        }
+        return pending
+    }
+
+    private func writeEntry(_ pending: Entry) throws {
+        let data = try encode(pending, limit: Self.entryLimit)
+        try ensureSpace(for: data.count)
+        try files.write(data, to: Self.fileName(pending.id))
+    }
+
+    private func encode<T: Encodable>(_ value: T, limit: Int) throws -> Data {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        guard let data = try? encoder.encode(value), data.count <= limit else {
+            throw PhoneOutboxError.storageUnavailable
+        }
+        return data
+    }
+
+    private func ensureSpace(for extra: Int, reserve: Int = 0) throws {
+        let used = try files.names().reduce(0) { sum, name in try sum + files.size(of: name) }
+        guard used <= bytesLimit - extra - reserve else { throw PhoneOutboxError.capacity }
+    }
+}

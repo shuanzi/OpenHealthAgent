@@ -107,3 +107,10 @@
 - 首轮无有效 Mac 签名身份时，Data Protection Keychain 返回 -34018；随后已获用户授权并完成本机开发签名及原生存取。图形锁屏不等同 Keychain 不可用，不将前者另设为验收门槛；原生检查与 OSStatus 注入分别记录，不改用文件钥匙串。当前完整 gate 的复跑状态见 STATUS。详情见[原生运行说明](docs/deployment/relay_mac_local.md)。
 
 - 2026-11-08 用户已选择保留原 Keychain 保护，补齐 Mac 开发签名后再完成 R03；不采用文件钥匙串合成例外。当前签名准备和停点见[运行说明](docs/deployment/relay_mac_local.md#补齐签名条件)与 STATUS；此前验收回执不因该选择改写为 PASS。
+
+## RM4 本地合成实现
+
+- 当前中转 App 入口硬接合成 reader，不因用户可以配对 HTTPS relay 就允许读取个人 HealthKit；旧本地直连保持原行为。
+- 合同的“长期 404”首轮按首次未知起持续 15 分钟实现；前台有运行机会时每 60 秒排期，单次最多八个请求。临时故障不换信封，隔离仍查状态，超过自动换信封上限需显式恢复。
+- App 只链接仓库内 RelayPhone/RelaySecurity 两个 library；Mac helper/验证 probe 不进入 iOS target，P5 扫描保留第三方/二进制依赖禁令并记录精确本地库例外。
+- 当前签名 iPhone 证据缺项、用户后置的真实睡眠和 RM5 远端均独立保留；不把主功能自动化通过记为整包或发布通过。
