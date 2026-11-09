@@ -15,6 +15,7 @@ import time
 import urllib.request
 import uuid
 from rm3_build_native import native_source_hashes,native_entitlements
+from rm3_power_check import observed_sleep
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'services/health-server'))
@@ -22,7 +23,7 @@ import uvicorn
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from health_server.mac_config import MacConfig
 from health_server.mac_keys import NativeKeys,KeyUnavailable
-from health_server.mac_relay import MacPuller,RelayClient
+from health_server.mac_relay import MacPuller,RelayClient,RelayUnavailable
 from health_server.mac_store import MacWarehouse
 from health_server.relay_config import RelayConfig,parse_pairing
 from health_server.relay_crypto import b64,canonical,seal_batch,verify_receipt
@@ -34,13 +35,15 @@ from health_server.relay_runtime import RelayProtocol
 def uid():return str(uuid.uuid4())
 
 
-def wait_for(callback,timeout=80):
+def wait_for(callback,timeout=300):
     start=time.monotonic()
     while time.monotonic()-start<timeout:
         try:
             result=callback()
             if result:return result
         except (OSError,ValueError):pass
+        except RelayUnavailable as error:
+            if error.status not in (None,408,429,500,502,503,504,507):raise
         time.sleep(1.25)
     raise RuntimeError('native synthetic acceptance deadline exceeded')
 
@@ -80,7 +83,7 @@ def run(args,result):
         root=Path(temporary)
         relay_socket=socket.create_server(('127.0.0.1',0));owner_socket=socket.create_server(('127.0.0.1',0))
         relay_port=relay_socket.getsockname()[1];owner_port=owner_socket.getsockname()[1];owner_socket.close()
-        server=None;thread=None
+        server=None;thread=None;power_log=None;observer=None
         try:
             for purpose,key_id in ids.items():keys.create(purpose,key_id)
             device=ed25519.Ed25519PrivateKey.generate();upload=os.urandom(32)
@@ -161,9 +164,29 @@ def run(args,result):
             raw2=seal_batch(batch(),p,device);a12=phone.request('POST','/relay/v1/envelopes',raw2)
             time.sleep(.5)
             assert phone.request('GET','/relay/v1/envelopes/'+a12['envelope_id'])['status']=='queued'
+            if getattr(args,'manual_sleep',False):
+                source=ROOT/'scripts/rm3_power_observer.swift';binary=root/'PowerObserver'
+                subprocess.run(['xcrun','swiftc',str(source),'-o',str(binary)],check=True,capture_output=True,timeout=60)
+                events=root/'power-events.jsonl';power_log=events.open('wb')
+                observer=subprocess.Popen([str(binary)],stdout=power_log,stderr=subprocess.PIPE,env={})
+                processes.append(observer)
+                wait_for(lambda:events.exists() and '"ready"' in events.read_text(),10)
+                print('MANUAL_SLEEP_READY: synthetic A1 queued; use Apple menu Sleep, wait 15 seconds, then wake and unlock this Mac.',flush=True)
+                result['system_sleep']=wait_for(lambda:observed_sleep(events),900)
+                result['power_observer_source_sha256']=hashlib.sha256(source.read_bytes()).hexdigest()
+                assert process.poll() is None
+                def available():
+                    try:
+                        for purpose in ('warehouse','recipient','receipt','consumer'):keys.load(purpose,ids[purpose])
+                        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(origin+'/healthz',timeout=5) as response:
+                            return response.status==200
+                    except KeyUnavailable:return False
+                wait_for(available,300)
+                result['system_sleep']['ready_unix']=time.time()
             process.send_signal(signal.SIGCONT)
             start=time.monotonic();status2=wait_for(lambda:status_of(a12))
             result['process_resume_commit_seconds']=round(time.monotonic()-start,3)
+            assert result['process_resume_commit_seconds']<300
             verify_receipt(canonical(status2['receipt']),raw2,p)
             result['native_http_a2_verified']=True
             # Independent process gets only its own key ID and loopback endpoint.
@@ -203,6 +226,7 @@ def run(args,result):
                     except subprocess.TimeoutExpired:process.kill();process.communicate()
             if server:server.should_exit=True
             if thread:thread.join(10)
+            if power_log:power_log.close()
             relay_socket.close()
             cleanup=[]
             for purpose,key_id in reversed(list(ids.items())):
@@ -226,6 +250,7 @@ def run(args,result):
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--native-build',type=Path,required=True)
     parser.add_argument('--data-parent',type=Path,help='create an isolated temporary warehouse under this actual deployment parent')
+    parser.add_argument('--manual-sleep',action='store_true',help='wait for one operator-controlled real system sleep/wake cycle')
     parser.add_argument('--report',type=Path,required=True)
     args=parser.parse_args()
     base=dict(synthetic_only=True,model_calls=0,railway_actions=0)

@@ -81,3 +81,22 @@ def test_optimized_python_cannot_issue_native_pass(tmp_path):
     assert result.returncode!=0
     assert b'optimized Python disables acceptance checks' in result.stderr
     assert json.loads(report.read_text())['status']=='FAIL'
+
+
+def test_poll_keeps_full_five_minute_budget_through_transient_errors(monkeypatch):
+    from health_server.mac_relay import RelayUnavailable
+    clock=[0.0];calls=[0]
+    monkeypatch.setattr(gate.time,'monotonic',lambda:clock[0])
+    monkeypatch.setattr(gate.time,'sleep',lambda seconds:clock.__setitem__(0,clock[0]+seconds))
+    def eventually():
+        calls[0]+=1
+        if calls[0]==1:raise RelayUnavailable(503)
+        return clock[0]>=95
+    assert gate.wait_for(eventually) is True
+    assert 95<=clock[0]<300
+
+
+def test_poll_does_not_hide_permanent_authentication_error():
+    from health_server.mac_relay import RelayUnavailable
+    def rejected():raise RelayUnavailable(401)
+    with pytest.raises(RelayUnavailable):gate.wait_for(rejected)
