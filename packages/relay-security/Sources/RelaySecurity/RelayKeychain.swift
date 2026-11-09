@@ -3,7 +3,7 @@ import Security
 import LocalAuthentication
 
 public enum RelayKeyPurpose: String, CaseIterable {
-    case warehouse, recipient, receipt, deviceSignature, upload, consumer
+    case warehouse, recipient, receipt, deviceSignature, upload, consumer, worker
 }
 
 // The data-protection implementation requires an appropriately signed host on Mac.
@@ -26,21 +26,24 @@ struct SystemKeychain: KeychainAccess {
 public final class RelayKeychain {
     private let warehouseID: String
     private let backend: KeychainAccess
-    public convenience init(warehouseID: String) throws { try self.init(warehouseID:warehouseID,backend:SystemKeychain()) }
-    init(warehouseID: String, backend: KeychainAccess) throws {
+    private let accessGroup: String?
+    public convenience init(warehouseID: String, accessGroup: String? = nil) throws { try self.init(warehouseID:warehouseID,backend:SystemKeychain(),accessGroup:accessGroup) }
+    init(warehouseID: String, backend: KeychainAccess, accessGroup: String? = nil) throws {
         guard RelayEnvelope.validUUID(warehouseID) else { throw RelayError.invalidProtocol }
-        self.warehouseID=warehouseID;self.backend=backend
+        self.warehouseID=warehouseID;self.backend=backend;self.accessGroup=accessGroup
     }
     private func query(_ purpose: RelayKeyPurpose, _ keyID: String) throws -> [CFString: Any] {
         guard RelayEnvelope.validUUID(keyID) else { throw RelayError.invalidProtocol }
         let context=LAContext()
         context.interactionNotAllowed=true
-        return [kSecClass:kSecClassGenericPassword,
+        var value:[CFString:Any]=[kSecClass:kSecClassGenericPassword,
                 kSecAttrService:"local.openhealthagent.relay.v1."+warehouseID,
                 kSecAttrAccount:purpose.rawValue+":"+keyID,
                 kSecAttrSynchronizable:false,
                 kSecUseDataProtectionKeychain:true,
                 kSecUseAuthenticationContext:context]
+        if let group=accessGroup { value[kSecAttrAccessGroup]=group }
+        return value
     }
     public func saveNew(_ value: Data, purpose: RelayKeyPurpose, keyID: String) throws {
         guard value.count==32 else { throw RelayError.invalidProtocol }

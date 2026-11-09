@@ -29,7 +29,7 @@ public enum RelayEnvelope {
     static let envelopeDomain = Data("OHA-RELAY-ENVELOPE-v1\n".utf8)
     static let receiptDomain = Data("OHA-RELAY-RECEIPT-v1\n".utf8)
     static let hpkeDomain = Data("OHA-RELAY-HPKE-v1\n".utf8)
-    static func validUUID(_ value: String) -> Bool { UUID(uuidString: value)?.uuidString.lowercased() == value }
+    public static func validUUID(_ value: String) -> Bool { UUID(uuidString: value)?.uuidString.lowercased() == value }
     public static func base64(_ data: Data) -> String {
         data.base64EncodedString().replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
