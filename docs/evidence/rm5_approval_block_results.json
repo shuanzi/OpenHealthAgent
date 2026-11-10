@@ -1,6 +1,6 @@
 {
   "status": "PARTIAL",
-  "checked_at": "2026-11-10T14:41:00Z",
+  "checked_at": "2026-11-10T14:39:51Z",
   "code_baseline": "0aba52246b8ae7cb339cc722ce2667d282c8c387",
   "deploy_sha": "7f92ccb774c8dbd633fe9301ae08a9ee0b15f294",
   "user_authorization": {
@@ -50,7 +50,7 @@
     "environment_id": "80e1d30d-cc1c-46b2-9275-75aa24222cf2",
     "deadline_utc": "2026-11-10T15:52:35Z"
   },
-  "usage_usd": 6.690133333333332e-7,
+  "usage_usd": 6.690133333333332e-07,
   "usage_is_final": false,
   "rw2_observed_baseline_unchanged": true,
   "service_snapshots": [

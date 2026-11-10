@@ -1,7 +1,7 @@
 ---
 evidence_id: rm5-approval-block-2026-11-10
 work_packages: [RM5]
-checked_at: '2026-11-10T22:41:00+08:00'
+checked_at: '2026-11-10T22:39:51+08:00'
 code_baseline: 0aba52246b8ae7cb339cc722ce2667d282c8c387
 worktree_state: dirty
 change_manifest: docs/evidence/rm5_approval_block_manifest.json
