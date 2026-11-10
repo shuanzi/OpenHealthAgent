@@ -46,6 +46,7 @@ class Session:
     def __init__(self, args):
         if not __debug__: raise RuntimeError('optimized Python is not accepted')
         self.args=args
+        args.output=args.output.expanduser().resolve()
         args.output.mkdir(mode=0o700,parents=True,exist_ok=False)
         self.result={'status':'RUNNING','model_calls':0,'scope':'local-self-test' if args.self_test else 'remote-synthetic',
                      'phone_keychain_proven':False,'machine_sleep_proven':False,'checks':{}}

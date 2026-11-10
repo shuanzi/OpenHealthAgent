@@ -54,6 +54,25 @@ def test_empty_session_cleanup_is_not_acceptance(tmp_path):
     assert session.result['status']=='INCOMPLETE'
 
 
+def test_relative_output_still_loads_owner_config_from_warehouse_cwd(tmp_path,monkeypatch):
+    from argparse import Namespace
+    monkeypatch.chdir(tmp_path)
+    session=Session(Namespace(output=Path('session'),self_test=True))
+    config=session.args.output/'owner.json';config.write_text('{}')
+    session.data=tmp_path/'warehouse';session.data.mkdir()
+    calls=[]
+    def popen(command,**kwargs):
+        filename=Path(command[command.index('--config')+1])
+        assert filename.is_absolute() and filename==config
+        assert filename.read_text()=='{}'
+        assert kwargs['cwd']==session.data
+        calls.append(command)
+        return object()
+    monkeypatch.setattr('rm5_remote_session.subprocess.Popen',popen)
+    session.start_owner()
+    assert len(calls)==1
+
+
 def test_cleanup_failure_preserves_recovery_journal(tmp_path, monkeypatch):
     from argparse import Namespace
     args=Namespace(output=tmp_path/'session',self_test=True)

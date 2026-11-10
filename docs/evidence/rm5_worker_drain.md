@@ -1,7 +1,7 @@
 ---
 evidence_id: rm5-worker-drain-2026-11-10
 work_packages: [RM5]
-checked_at: '2026-11-10T16:33:00+08:00'
+checked_at: '2026-11-10T16:30:33+08:00'
 code_baseline: c83cdbfb59f8639f6e8ba0e44f5ded81aab17b78
 worktree_state: dirty
 change_manifest: docs/evidence/rm5_worker_drain_manifest.json
