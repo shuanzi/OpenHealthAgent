@@ -49,7 +49,8 @@ class Session:
         self.result={'status':'RUNNING','model_calls':0,'scope':'local-self-test' if args.self_test else 'remote-synthetic',
                      'phone_keychain_proven':False,'machine_sleep_proven':False,'checks':{}}
         self.phone=None;self.owner=None;self.local_relay=None;self.keys=None;self.created=[];self.data=None
-        self.replay=None;self.batches=[];self.lease=None;self.poll_offset=0
+        self.replay=None;self.batches=[];self.lease=None
+        self.deadline=time.monotonic()+6*3600
 
     def save(self):
         (self.args.output/'result.json').write_text(json.dumps(self.result,indent=2)+'\n')
@@ -184,23 +185,26 @@ class Session:
         code,_=request(self.args.origin,'GET','/relay/v1/envelopes/'+old,
                        credential=self.upload,local=self.args.self_test)
         assert code in (404,410)
-        self.poll_offset+=65
-        state=self.phone.command('sync',now=time.time()+self.poll_offset)['state']
-        assert state['unconfirmed']==1
-        if code==404:
-            self.poll_offset+=901
-            state=self.phone.command('sync',now=time.time()+self.poll_offset)['state']
+        def renewed(state):
             assert state['unconfirmed']==1
+            return json.loads(phone_entry(self.phone_root,batch['batch_id'])['envelope'])['header']['envelope_id']!=old
+        # The Swift clock controls both scheduling AND HMAC timestamps. Use real
+        # time throughout; a missing receipt must actually remain missing 15min.
+        self.poll_phone(renewed,1080 if code==404 else 90)
         entry=phone_entry(self.phone_root,batch['batch_id'])
         envelope=entry['envelope'];new=json.loads(envelope)['header']['envelope_id']
         assert new!=old
-        self.poll_offset+=1
-        state=self.phone.command('sync',now=time.time()+self.poll_offset)['state']
-        assert state['awaiting_mac']==1 and state['unconfirmed']==1
+        self.poll_phone(lambda state:state['awaiting_mac']==1 and state['unconfirmed']==1,90)
         batch.update(envelope_id=new,hash=hashlib.sha256(envelope).hexdigest())
         self.public_state()
         self.result['checks']['same_batch_renewed_after_'+str(code)]=True
-        return {'renewed':True,'trigger_status':code,'unconfirmed':1,'injected_poll_clock':True}
+        return {'renewed':True,'trigger_status':code,'unconfirmed':1,'injected_poll_clock':False}
+
+    def poll_phone(self, predicate, timeout):
+        remaining=self.deadline-time.monotonic()
+        if remaining<timeout:raise TimeoutError('insufficient session window for real polling')
+        print(json.dumps({'phase':'waiting_for_real_phone_poll','max_seconds':timeout}),flush=True)
+        return wait_for(lambda:predicate(self.phone.command('sync')['state']),timeout)
 
     def pipeline(self,release_phone=True):
         if not self.batches:raise RuntimeError('queue a batch first')
@@ -228,10 +232,7 @@ class Session:
         counts=warehouse_counts(self.warehouse)
         assert counts['jobs_done']==len(self.batches) and counts['worker_audit']==len(self.batches)
         if release_phone:
-            # Poll scheduling fast-forward only; HTTP timestamps still use the real clock.
-            self.poll_offset+=120
-            state=self.phone.command('sync',now=time.time()+self.poll_offset)['state']
-            assert state['unconfirmed']==0 and state['has_a2']
+            self.poll_phone(lambda state:state['unconfirmed']==0 and state['has_a2'],90)
             assert all(not (self.phone_root/(b['batch_id']+'.plist')).exists() for b in pending)
             self.result['checks']['a2_verified_by_swift_before_release']=True
         else:
@@ -321,7 +322,7 @@ def main():
             for action in ('boundaries','queue','run','queue','recover'):
                 print(json.dumps({'action':action,'result':session.command(action)}),flush=True)
         else:
-            deadline=time.monotonic()+6*3600
+            deadline=session.deadline
             while time.monotonic()<deadline:
                 ready,_,_=select.select([sys.stdin],[],[],max(0,deadline-time.monotonic()))
                 if not ready:raise TimeoutError('synthetic session window expired')

@@ -1,0 +1,6 @@
+{
+  "scripts/rm5_remote_session.py": "17f38741d318f94d9af66700f06d67d5d0d70635721eb1fba7d56a78bdf7371d",
+  "scripts/test_rm5_tools.py": "4d11a61b7d9c39b0b4b6cd570a5b4595f566d7436c79273b8f1e26b52d049cfc",
+  "docs/deployment/relay_remote_synthetic_plan.md": "89c4680c54164af8dafc11fd932dbc93785e90bb1b072afe783c8a18c536bca3",
+  "docs/evidence/rm5_execution_review_fix_results.json": "fe54deab83add2a5e0847e4ee3d95717a73fdd385bccd39983548c1bb78808ec"
+}

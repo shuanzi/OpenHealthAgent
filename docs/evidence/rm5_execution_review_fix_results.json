@@ -1,0 +1,10 @@
+{
+  "tool_tests": {
+    "passed": 15,
+    "exit_code": 0
+  },
+  "native_session": "BLOCKED_KEYCHAIN_-25308",
+  "remote_tests": "NOT_RUN",
+  "model_calls": 0,
+  "railway_mutations": 0
+}
