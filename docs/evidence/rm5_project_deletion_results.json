@@ -1,0 +1,65 @@
+{
+  "status": "PARTIAL",
+  "checked_at": "2026-11-10T14:55:01+00:00",
+  "scope": "RM5 cleanup readback only; remote functional acceptance NOT_RUN",
+  "project_delete_action": "CONFIRMED",
+  "dashboard": {
+    "active_projects": 1,
+    "deleted_projects": 1,
+    "active_project_name": "openhealthagent"
+  },
+  "environment_connector_result": "Project not found",
+  "project_list_includes_deleted": true,
+  "raw_platform_state": {
+    "environment": {
+      "deletedAt": null,
+      "id": "80e1d30d-cc1c-46b2-9275-75aa24222cf2",
+      "volumeInstances": {
+        "edges": [
+          {
+            "node": {
+              "deletedAt": null,
+              "id": "b72cb472-05c4-4197-8868-24f07e387a3e",
+              "isPendingDeletion": false,
+              "serviceId": null,
+              "volumeId": "a9b48e22-94fb-45f8-858d-3adc985780b3"
+            }
+          }
+        ]
+      }
+    },
+    "project": {
+      "deletedAt": "2026-11-12T14:51:49.432Z",
+      "id": "d00bdc8d-1588-435f-89c0-5d592776e47e",
+      "name": "openhealthagent-rm5-synthetic",
+      "services": {
+        "edges": []
+      },
+      "volumes": {
+        "edges": [
+          {
+            "node": {
+              "id": "a9b48e22-94fb-45f8-858d-3adc985780b3",
+              "name": "relay-queue"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "volume_final_reclamation": "NOT_VERIFIED",
+  "physical_erasure": "NOT_VERIFIED",
+  "usage_snapshot_usd": 7.144106666666666e-07,
+  "usage_is_final": false,
+  "rw2_baseline_unchanged": true,
+  "rw2_deployments": [
+    "b191307c-08c5-443f-a57b-850dc658ca46",
+    "c562cdb2-9fa0-4ed8-bd26-e5eb5918fcdf"
+  ],
+  "rw2_volume": "648414e5-434f-4758-a8f7-5af93f9fb50f",
+  "new_deployments": 0,
+  "health_batches_uploaded": 0,
+  "business_model_calls": 0,
+  "prior_local_cleanup": "PASS per rm5_approval_block",
+  "prior_github_installation_removed": 180530072
+}
