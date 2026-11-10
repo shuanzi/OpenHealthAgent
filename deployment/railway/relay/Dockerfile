@@ -4,6 +4,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app
 COPY deployment/railway/relay/requirements-runtime.lock /tmp/runtime.lock
 RUN pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: --require-hashes -r /tmp/runtime.lock && mkdir /data && chown 10001:10001 /data && chmod 0700 /data
 COPY services/health-server/health_server/__init__.py services/health-server/health_server/relay_*.py services/health-server/health_server/http_protocol.py /app/health_server/
+COPY deployment/railway/relay/init_volume.py /opt/rm5/init_volume.py
 USER 10001:10001
 EXPOSE 8080
 CMD ["python", "-m", "health_server.relay_runtime"]

@@ -1,6 +1,6 @@
 # RM5 远端合成验收计划
 
-2026-11-10。用户授权准备 RM5，**部署须等本轮确认**。本文件是执行提案，不是远端验收结果。本次只核对代码、官方文档及账号只读状态，不创建或修改 Railway 资源。当前状态见 [STATUS](../STATUS.md)，协议及期限只以[中转合同](../../contracts/post_p6_ciphertext_relay.md)为准，验收范围见 [RM5](../../mvp_task_package/post_p6/relay_mac/README.md#rm5-railway-远端合成验收)。
+2026-11-10。用户已确认按本计划推进，授权下述独立合成窗口、预算及清理范围。本文件是执行计划，不是远端验收结果；P0 本地验证与审查通过后才创建资源。当前状态见 [STATUS](../STATUS.md)，协议及期限只以[中转合同](../../contracts/post_p6_ciphertext_relay.md)为准，验收范围见 [RM5](../../mvp_task_package/post_p6/relay_mac/README.md#rm5-railway-远端合成验收)。
 
 建议保留 Trial 和私有源码构建：新建一个独立项目，一个常驻 relay、一个新卷；同环境直连验收时增加一个临时探针服务，无公网、无卷，结束即回收。Mac health-server、SQLCipher、解密/回执私钥和独立 worker 继续在本机。全部使用新合成归属、一次性凭据和确定性 worker，模型调用为零。
 
@@ -10,7 +10,7 @@
 
 用户于 2026-11-10 明确暂缓 iPhone 首次解锁前验收，R18 Mac 睡眠也继续暂缓。两项保留未验收，不降低保护要求、不把 RM3/RM4 改为 PASS。RM5 必测使用独立合成客户端与原生 Mac；实际 iPhone 前台 HTTPS 链路可在同轮窗口内补测，设备不可用时单列 NOT_RUN，不阻塞独立客户端结果，也不冒称手机端到端通过。无真实 HealthKit 授权或读取。
 
-当前源码**尚不是完整的 Railway 执行包**：现有 `relay_admin init` 不负责平台 root 卷的受控降权，现有端到端脚本会自建本地 relay，不能直接给它换成公网 URL 就当作远端工具。第 4 节工作完成、聚焦验证与 PR 审查通过后，才冻结最终部署 SHA；上述 main SHA 是准备基线，不是对未来改动的部署批准。
+最初准备基线**尚不是完整的 Railway 执行包**：原 `relay_admin init` 不负责平台 root 卷的受控降权，原端到端脚本会自建本地 relay，不能直接给它换成公网 URL 就当作远端工具。第 4 节工作完成、聚焦验证与 PR 审查通过后，才冻结最终部署 SHA；上述 main SHA 是准备基线，不是对未来改动的部署批准。
 
 ## 2. 账号与平台核对
 
@@ -26,6 +26,12 @@
 | 访问与费用控制 | 当前页面未显示可读回的 workspace hard limit；现有连接器不提供该值，当前 PATH 无 Railway CLI | 保留待核实；不得把 $1 操作预算称为已设平台 hard limit |
 
 官方依据：[套餐与计费](https://docs.railway.com/pricing/plans)、[数量配额](https://railway.com/pricing)、[Trial 网络限制](https://docs.railway.com/pricing/free-trial)、[卷限额](https://docs.railway.com/volumes/reference)。执行前另核实 Full/Limited Trial、域名和私网能力、私有仓库读取授权、构建并发/时长限制、卷保留/备份设置及实际资源限额。配额不足不以新建失败试探、不自动升级。
+
+### 本轮执行前复核（2026-11-10 15:21，Asia/Shanghai）
+
+CLI 5.71.0 的只读 GraphQL/usage 回读：`customer.isTrialing=true`，剩余额度约 **$4.863**、24 天；底层 `plan=HOBBY` 不代表已升级付费。实际 `subscriptionPlanLimit.projects=2`、每项目 5 服务、每项目 3 卷、卷最大 500 MB；现有 1 项目，当前仍容得下 1 个新项目。容器上限 2 vCPU / 1 GB、构建并发 3、软/硬时限 10/20 分钟、镜像 4 GB，域名配额 2、Edge Rules 0、卷备份数 0。执行仍采用本方案更低资源限额。
+
+`workspaceUsage.usageLimit=null`；Agent 的 $1.50 限额属于另一个产品，不能作为本轮容器费用保护，也不启用 Agent。当前总资源用量约 $0.137，包含旧 RW2，不能算成本轮增量。API 没有返回 Full/Limited Trial 标签，创建前仍须核实；本轮尚未创建资源。只读根文件系统和出站阻断没有找到受支持的容器配置开关，因此不宣称平台具备本地 Docker 的两项控制；端侧密钥不上传、应用鉴权和非 root 要求不变。
 
 ## 3. 拟执行资源与配置
 
@@ -64,9 +70,9 @@ P1–P5 共享最多 6 小时窗口，建议分配为预检/初始化 1 小时�
 
 Railway 卷在运行时挂载，pre-deploy 无卷，默认归 root；镜像内对 `/data` 的 chown 不能证明实际卷已可写。[平台卷说明](https://docs.railway.com/volumes#volume-availability)
 
-拟在同一个 relay 服务上运行受控的一次性初始化部署：无公网/探针、restart=NEVER、暂用 UID 0，只校验本轮 ID allowlist、真实 `/data` 挂载、空目录、无 symlink/嵌套挂载。仅调整已核对目录的归属，清空附属组并降到 10001 后调用现有 `relay_admin --synthetic init`，成功退出；不得以 root 启动业务。随后移除初始化命令/临时变量，恢复非 root runtime。未知文件、重复/半初始化、错误身份、缺挂载、只读卷或权限异常均拒绝，不递归删改来强行通过。
+拟在同一个 relay 服务上运行受控的一次性初始化部署：无公网/探针、restart=NEVER、暂用 UID 0，只校验本轮 ID allowlist、真实 `/data` 挂载、空目录、无 symlink/嵌套挂载。仅调整已核对目录的归属，清空附属组并降到 10001 后调用现有 `RelayQueue.initialize`，成功退出；不得以 root 启动业务。随后移除初始化命令/临时变量，恢复非 root runtime。未知文件、重复/半初始化、错误身份、缺挂载、只读卷或权限异常均拒绝，不递归删改来强行通过。
 
-现有工具未实现这套平台检查，P0 必须先补齐并验证正/负向用例。实际卷布局不同则停在初始化，不回退到普通容器路径。只读根文件系统、平台出站封锁不能由本地 Docker 结果外推：P0 核实平台控制能力与当前合同要求；不支持时单列差异并在执行前报告，不能默认为已启用。至少必须满足非 root、最小镜像、唯一数据卷、无端侧私钥及模型凭据。
+P0 已增加[初始化器](../../deployment/railway/relay/init_volume.py)，正/负向结果见[执行包记录](../evidence/rm5_execution_kit.md)。实际卷布局不同则停在初始化，不回退到普通容器路径。只读根文件系统、平台出站封锁不能由本地 Docker 结果外推：P0 核实平台控制能力与当前合同要求；不支持时单列差异并在执行前报告，不能默认为已启用。至少必须满足非 root、最小镜像、唯一数据卷、无端侧私钥及模型凭据。
 
 ## 5. 远端验收矩阵（待执行）
 
@@ -114,4 +120,34 @@ Mac 仅清理新合成仓库、Outbox、一次性 Keychain scope、进程和临�
 
 Railway 卷删除有最长 48 小时恢复窗口；报告删除请求时间及可观察状态，不承诺立即物理擦除，未观察的平台内部日志/缓存/历史变量保留标未知。[卷删除语义](https://docs.railway.com/volumes/reference#deletion-and-restoration)
 
-本轮需确认的是：按以上方案完成 P0 本地执行包后，允许新项目 **1 relay＋1 卷＋临时 probe**，最多 6 小时、$1 用量预算、结束回收；保留 Trial 私有固定审核源码构建例外、Edge Rules 暂缓、两项设备条件后置。确认不包含升级订阅、真实数据、模型调用、旧 RW2 变更或长期运行。若 P0 揭示无法满足的实际保护条件、预算或权限变化，先报告差异再部署。
+本轮已确认的是：按以上方案完成 P0 本地执行包后，允许新项目 **1 relay＋1 卷＋临时 probe**，最多 6 小时、$1 用量预算、结束回收；保留 Trial 私有固定审核源码构建例外、Edge Rules 暂缓、两项设备条件后置。确认不包含升级订阅、真实数据、模型调用、旧 RW2 变更或长期运行。若 P0 揭示无法满足的实际保护条件、预算或权限变化，先报告差异再部署。
+
+## 8. 执行包与复跑入口
+
+每次运行的实际范围见[本地证据](../evidence/rm5_execution_kit.md)。以下工具不调用 Railway 管理 API。Python 环境按现有 [Mac 原生说明](relay_mac_processor.md)安装，真实链路不得回退到文件密钥或明文 DB。
+
+```bash
+python3 -m pytest -q scripts/test_rm5_tools.py
+python3 scripts/rm5_local_check.py --report /tmp/rm5-local.json
+python3 scripts/rm2_local_check.py --report /tmp/rm5-rm2-regression.json
+swift build --package-path packages/relay-security --scratch-path /tmp/rm5-phone --product PhoneSyntheticProbe
+python3 scripts/rm5_remote_session.py --self-test --origin http://127.0.0.1:18385 \
+  --output /tmp/rm5-new-session --native-build /path/to/current-signed-build \
+  --phone-binary /tmp/rm5-phone/debug/PhoneSyntheticProbe
+```
+
+原生 `--self-test` 必须整体通过，不能将旧 RM4 记录当成本轮新脚本的结果。远端会话去掉 `--self-test`、改为预留的固定 HTTPS origin，保持 stdin 会话；每行一个 `{"action":"..."}`。按 `boundaries → queue → run → queue → recover` 验主链路；`lease → lease-recover` 观察真实 120 秒租约；在真实重启前后分开发送 `replay-start`/`replay-finish`，同时记录平台 deployment 证据，不能只凭重复请求称为重启验收。所有手机同步使用真实时间，A2 轮询等待最多 90 秒，404 后恢复预留最多 18 分钟以覆盖真实 15 分钟缺失窗口；不得快进同时参与 HMAC 签名的手机时钟。剩余会话窗口不足时拒绝启动该项。
+
+会话目录权限 0700，relay/probe 配置权限 0600。`relay-config.json` 只含 HMAC、公钥和随机归属；`probe-config.json` 使用独立 upload principal/key，不复用手机凭据。Mac DB/解密/回执 key 留在原生 Keychain，手机协议探针私钥留在进程内存。该客户端不代表实体 iPhone 文件/Keychain 保护。正常退出发送 `cleanup`，删除后读回 Keychain missing；失败保留公开 `cleanup.json`，不可把未执行主链路的会话记为 PASS。
+
+平台初始化使用已审核 runtime 镜像、`python /opt/rm5/init_volume.py` 和临时 `RAILWAY_RUN_UID=0`。`RM5_INIT_EXPECTED_PROJECT_ID/ENVIRONMENT_ID/SERVICE_ID/VOLUME_ID` 必须来自新资源 ID allowlist；另传 `RM5_INIT_EXPECTED_WAREHOUSE_ID/QUEUE_VOLUME_ID` 匹配合成队列配置。项目/环境/服务名严格匹配本计划，不能使用原 RW2 ID。无监听、无 healthcheck、restart NEVER；成功后撤销临时 root UID/初始化命令和 allowlist 变量，恢复默认 runtime、正常 healthcheck 与重启策略。
+
+临时 probe 使用 `deployment/railway/rm5-probe/Dockerfile`，默认从 sealed `RM5_PROBE_CONFIG` 读取私网 origin 与自己的 HMAC。无公网端口/卷，正常一次性退出。`python /app/rm5_execution_slots.py` 在该独立服务内以 loopback 跑生产 `RelayApp` 的真实 30 秒期限，受控阻塞 dispatch 后观察 4 个名额保留、第五个请求 429、healthz 200，任务结束后释放；它不改 relay 进程，也不证明真实业务写入曾耗时 30 秒或 Railway Edge 的超时行为。
+
+[离线夹具](../../scripts/rm5_offline_fixture.py)不进入 relay/probe 镜像、不开放 API。需先把新 relay 暂停为有时限、无监听的维护容器，再通过已授权管理通道传入审核脚本及公开 ID/信封 hash allowlist；必须取得 `.runtime.lock` 独占锁，否则拒绝。`expire` 只调整一条 queued 信封的到期时间；`age-receipt` 只调整一条 committed 记录的保留时间。恢复同 SHA runtime 后用 `renew` 验证 410/404 后同 batch 重加密；先 `store` 可保留手机 Outbox 以验回执遗失后的 Mac 幂等。注入时间与真实 72 小时/30 天经过分别记录。
+
+执行前进一步核实：`me.isVerified=true`，结合 Trial 状态及[官方分类](https://docs.railway.com/pricing/free-trial#full-vs-limited-trial)，符合 Full Trial 条件；公网/私网能力仍由实际验收确认。[官方环境 schema](https://backboard.railway.com/schema/environment.schema.json)支持 `services.<id>.variables.<name>.isSealed`，可用公开 `environmentStageChanges` 写入 sealed 配置，再单独提交；只读回密封状态，不打印值。原生预检恢复结果见[新证据](../evidence/rm5_native_preflight.md)。
+
+优先通过已有管理 API 下发审核脚本和公开 ID allowlist，以一次性、无监听、restart NEVER、非 root 的维护部署执行离线夹具；部署前停止原 runtime，独占锁仍必须成功。该路径不需要新增 SSH 凭据。若改用 SSH，按第 7 节在具体执行前确认临时 key 的 workspace 权限范围。
+
+为在初始化前生成固定 origin 的手机公钥绑定，可先给空服务预留本轮 HTTPS 域名；此时没有任何监听进程或可接收请求的后端。初始化仍无监听，只有恢复已审核的非 root runtime 后才接流量。初始化完成前不得上传合成批次，公网与私网都必须通过鉴权验收后再跑主链路。

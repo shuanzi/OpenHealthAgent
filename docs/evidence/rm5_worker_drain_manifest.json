@@ -1,0 +1,7 @@
+{
+  "scripts/rm5_remote_session.py": "4bdb5ac9872d69bc2fc99c464123a66cf15698fea7441db41d15735d09fbd906",
+  "scripts/test_rm5_tools.py": "db996bb57e6fd2d5ea6aa933ee4af9ff716f5990a544cd50a28392f9a6843a57",
+  "docs/STATUS.md": "08071c70474e7a93be6781386aeabd233c3e0b5f4ece3f6e7edd0758e22cc93d",
+  "docs/catalog.yaml": "516f97b958510968aa094a367f164f2d9ce60adcece6873217d366048acb2d82",
+  "docs/evidence/rm5_worker_drain_results.json": "4454e75ac00cb40f605815b4c889eec7c78b42ab54a50d5dc5d5bef702fb588a"
+}
