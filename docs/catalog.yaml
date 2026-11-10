@@ -9,6 +9,10 @@ entrypoints:
 - docs/STATUS.md
 - docs/maintenance.md
 documents:
+- path: docs/evidence/rm5_project_deletion.md
+  kind: evidence
+  scope: rm5-project-deletion
+  source: mvp_task_package/post_p6/relay_mac/README.md
 - path: docs/evidence/rm5_approval_block.md
   kind: evidence
   scope: rm5-approval-block
