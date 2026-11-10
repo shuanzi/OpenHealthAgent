@@ -1,0 +1,64 @@
+{
+  "status": "PASS",
+  "model_calls": 0,
+  "scope": "local-self-test",
+  "phone_keychain_proven": false,
+  "machine_sleep_proven": false,
+  "checks": {
+    "checkpoint_before_upload": true,
+    "a1_keeps_outbox_without_mac_fact": true,
+    "a2_verified_by_swift_before_release": true,
+    "native_sqlcipher_sentinel_absent": true,
+    "independent_worker_completed": true,
+    "exactly_one_fact_per_batch": true,
+    "reopened_queue_and_restarted_owner": true
+  },
+  "phone_probe_sha256": "13cd4b66306e68b4ab487f366bbb6add681218756569feec81594505d097a111",
+  "native_signed_products_verified": true,
+  "boundaries": {
+    "status": "PASS",
+    "private": false,
+    "checks": {
+      "anonymous_healthz": true,
+      "missing_hmac_rejected": true,
+      "valid_hmac_unknown_id": true,
+      "first_nonce_accepted": true,
+      "replay_rejected": true,
+      "bad_hmac_rejected": true,
+      "stale_timestamp_rejected": true,
+      "upload_cannot_claim": true,
+      "route_denied_/docs": true,
+      "route_denied_/openapi.json": true,
+      "route_denied_/api/v1/mobile/ingest-batch": true,
+      "route_denied_/internal/worker/jobs": true,
+      "route_denied_/healthz?x=1": true,
+      "probe_after_failures": true
+    },
+    "model_calls": 0
+  },
+  "online_commit_seconds": 1.275,
+  "before_worker_counts": {
+    "facts": 3,
+    "batches": 3,
+    "jobs_done": 2,
+    "receipts_posted": 3,
+    "worker_audit": 2,
+    "full_sync": true
+  },
+  "worker_execution": {
+    "exit_code": 0,
+    "stdout_empty": true,
+    "stderr_empty": true
+  },
+  "after_worker_counts": {
+    "facts": 3,
+    "batches": 3,
+    "jobs_done": 3,
+    "receipts_posted": 3,
+    "worker_audit": 3,
+    "full_sync": true
+  },
+  "cleanup": "PASS",
+  "cleanup_errors": [],
+  "acceptance_scope": "session checks only; not the full RM5 matrix"
+}

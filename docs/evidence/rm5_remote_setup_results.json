@@ -1,0 +1,42 @@
+{
+  "status": "PARTIAL",
+  "checked_at": "2026-11-10T10:08:18Z",
+  "resources": {
+    "project_id": "REDACTED-ID",
+    "environment_id": "REDACTED-ID",
+    "workspace_id": "REDACTED-ID",
+    "created_at": "2026-11-10 09:52:35 UTC",
+    "deploy_sha": "0899e6169fd151036fc5eba0727b15cd54227f0a",
+    "session": "<private-session>",
+    "relay_id": "REDACTED-ID",
+    "probe_id": "REDACTED-ID",
+    "volume_id": "REDACTED-ID",
+    "domain": "relay.example.invalid",
+    "domain_id": "REDACTED-ID",
+    "warehouse_id": "REDACTED-ID",
+    "queue_volume_id": "REDACTED-ID"
+  },
+  "window_deadline_utc": "2026-11-10T15:52:00Z",
+  "model_calls": 0,
+  "deployments_created": 0,
+  "plaintext_uploaded": false,
+  "source_access": "GitHub App installation authorization pending",
+  "sealing_canary": {
+    "name_present": true,
+    "ordinary_query_returns_value": false,
+    "build_access_not_proven": true
+  },
+  "local_remote_session": {
+    "failure": "KeyUnavailable",
+    "status": -25308,
+    "cleanup": "PASS",
+    "relay_config_removed": true
+  },
+  "cleanup": {
+    "status": "PENDING",
+    "reason": "Railway connector rejected delete_domain/delete_service/delete_volume: user did not approve; no changes made"
+  },
+  "usage_usd": null,
+  "usage_is_final": false,
+  "rw2_unchanged": true
+}
