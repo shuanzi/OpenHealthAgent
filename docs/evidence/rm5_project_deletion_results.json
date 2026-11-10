@@ -1,0 +1,65 @@
+{
+  "status": "PARTIAL",
+  "checked_at": "2026-11-10T14:55:01+00:00",
+  "scope": "RM5 cleanup readback only; remote functional acceptance NOT_RUN",
+  "project_delete_action": "CONFIRMED",
+  "dashboard": {
+    "active_projects": 1,
+    "deleted_projects": 1,
+    "active_project_name": null
+  },
+  "environment_connector_result": "Project not found",
+  "project_list_includes_deleted": true,
+  "raw_platform_state": {
+    "environment": {
+      "deletedAt": null,
+      "id": "REDACTED-ID",
+      "volumeInstances": {
+        "edges": [
+          {
+            "node": {
+              "deletedAt": null,
+              "id": "REDACTED-ID",
+              "isPendingDeletion": false,
+              "serviceId": null,
+              "volumeId": "REDACTED-ID"
+            }
+          }
+        ]
+      }
+    },
+    "project": {
+      "deletedAt": "2026-11-12T14:51:49.432Z",
+      "id": "REDACTED-ID",
+      "name": "relay-project",
+      "services": {
+        "edges": []
+      },
+      "volumes": {
+        "edges": [
+          {
+            "node": {
+              "id": "REDACTED-ID",
+              "name": "relay-queue"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "volume_final_reclamation": "NOT_VERIFIED",
+  "physical_erasure": "NOT_VERIFIED",
+  "usage_snapshot_usd": null,
+  "usage_is_final": false,
+  "rw2_baseline_unchanged": true,
+  "rw2_deployments": [
+    "REDACTED-ID",
+    "REDACTED-ID"
+  ],
+  "rw2_volume": "REDACTED-ID",
+  "new_deployments": 0,
+  "health_batches_uploaded": 0,
+  "business_model_calls": 0,
+  "prior_local_cleanup": "PASS per rm5_approval_block",
+  "prior_github_installation_removed": null
+}
