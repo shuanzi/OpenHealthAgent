@@ -1,0 +1,186 @@
+{
+  "status": "PARTIAL",
+  "checked_at": "2026-11-10T14:39:51Z",
+  "code_baseline": "d7c7092718f085e60f8026c7194bf338fac4eb76",
+  "deploy_sha": "0899e6169fd151036fc5eba0727b15cd54227f0a",
+  "user_authorization": {
+    "deployment": true,
+    "scoped_cleanup": true,
+    "temporary_github_app": true
+  },
+  "github_app": {
+    "installation_id": null,
+    "selected_repositories": [
+      "shuanzi/OpenHealthAgent"
+    ],
+    "installed_at": "2026-11-10T13:28:00Z",
+    "removed": true,
+    "removal_verified_via": "GitHub Installed Apps UI after refresh; Railway App absent; other three installations remain"
+  },
+  "deployment_attempts": [
+    {
+      "at": "2026-11-10T13:34:00Z",
+      "result": "approval_rejected"
+    },
+    {
+      "at": "2026-11-10T14:33:00Z",
+      "result": "approval_rejected_after_explicit_confirmation"
+    }
+  ],
+  "tool_response": "Cancelled — the user did not approve this action. No changes were made.",
+  "deployments_created": 0,
+  "remote_acceptance": "NOT_RUN",
+  "model_calls": 0,
+  "health_batches_uploaded": 0,
+  "staged_configuration_withdrawn": true,
+  "relay_config_variable_absent": true,
+  "cloud_historical_copy_erasure": "UNKNOWN",
+  "local_session": {
+    "status": "INCOMPLETE",
+    "cleanup": "PASS",
+    "cleanup_errors": [],
+    "batches": 0,
+    "native_signed_products_verified": true
+  },
+  "remote_cleanup": {
+    "status": "PENDING",
+    "domain_delete": "approval_rejected",
+    "manual_project_cleanup_requested": true,
+    "project_id": "REDACTED-ID",
+    "environment_id": "REDACTED-ID",
+    "deadline_utc": "2026-11-10T15:52:35Z"
+  },
+  "usage_usd": null,
+  "usage_is_final": false,
+  "rw2_observed_baseline_unchanged": true,
+  "service_snapshots": [
+    {
+      "id": "REDACTED-ID",
+      "name": "relay",
+      "state": "live",
+      "source": {
+        "rootDirectory": "/"
+      },
+      "latest_deployment": null,
+      "staged": null,
+      "volumes": [
+        {
+          "id": "REDACTED-ID",
+          "name": "relay-queue",
+          "mountPath": "/data",
+          "sizeMB": 500,
+          "region": null,
+          "state": "live"
+        }
+      ],
+      "domains": {
+        "serviceDomains": [
+          {
+            "id": "REDACTED-ID",
+            "domain": "relay.example.invalid",
+            "targetPort": 8080
+          }
+        ],
+        "customDomains": []
+      },
+      "variable_names": [
+        "PORT",
+        "RAILWAY_RUN_UID",
+        "RM5_INIT_EXPECTED_ENVIRONMENT_ID",
+        "RM5_INIT_EXPECTED_PROJECT_ID",
+        "RM5_INIT_EXPECTED_QUEUE_VOLUME_ID",
+        "RM5_INIT_EXPECTED_SERVICE_ID",
+        "RM5_INIT_EXPECTED_VOLUME_ID",
+        "RM5_INIT_EXPECTED_WAREHOUSE_ID"
+      ]
+    },
+    {
+      "id": "REDACTED-ID",
+      "name": "rm5-probe",
+      "state": "live",
+      "source": {
+        "rootDirectory": "/"
+      },
+      "latest_deployment": null,
+      "staged": null,
+      "volumes": [],
+      "domains": {
+        "serviceDomains": [],
+        "customDomains": []
+      },
+      "variable_names": [
+        "RM5_SEAL_CANARY"
+      ]
+    },
+    {
+      "id": "REDACTED-ID",
+      "name": "health-server",
+      "state": "live",
+      "source": null,
+      "latest_deployment": {
+        "id": "REDACTED-ID",
+        "status": "SUCCESS",
+        "createdAt": "2026-11-06T14:32:22.888Z",
+        "url": null
+      },
+      "staged": null,
+      "volumes": [
+        {
+          "id": "REDACTED-ID",
+          "name": "warehouse",
+          "mountPath": "/data",
+          "sizeMB": 500,
+          "region": null,
+          "state": "live"
+        }
+      ],
+      "domains": {
+        "serviceDomains": [
+          {
+            "id": "REDACTED-ID",
+            "domain": "relay.example.invalid",
+            "targetPort": 8080
+          }
+        ],
+        "customDomains": []
+      },
+      "variable_names": [
+        "HEALTH_SERVER_ALLOWED_DEVICES",
+        "HEALTH_SERVER_ALLOW_PLAINTEXT_STORAGE",
+        "HEALTH_SERVER_DB_PATH",
+        "HEALTH_SERVER_DEPLOYMENT_PROFILE",
+        "HEALTH_SERVER_ENCRYPTION_MODE",
+        "HEALTH_SERVER_ENV",
+        "HEALTH_SERVER_INBOX_DIR",
+        "HEALTH_SERVER_INTERNAL_PORT",
+        "HEALTH_SERVER_OPENCLAW_CONTEXT_TOKEN",
+        "PORT",
+        "RAILWAY_RUN_UID"
+      ]
+    },
+    {
+      "id": "REDACTED-ID",
+      "name": "health-worker",
+      "state": "live",
+      "source": null,
+      "latest_deployment": {
+        "id": "REDACTED-ID",
+        "status": "SUCCESS",
+        "createdAt": "2026-11-06T12:57:14.854Z",
+        "url": null
+      },
+      "staged": null,
+      "volumes": [],
+      "domains": {
+        "serviceDomains": [],
+        "customDomains": []
+      },
+      "variable_names": [
+        "HEALTH_SERVER_BASE_URL",
+        "HEALTH_SERVER_OPENCLAW_CONTEXT_TOKEN",
+        "HEALTH_SERVER_TRANSPORT_PROFILE",
+        "OPENCLAW_HEALTH_POLL_INTERVAL_MS"
+      ]
+    }
+  ]
+}
