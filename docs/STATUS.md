@@ -1,12 +1,12 @@
 # 当前项目状态
 
-更新于 2026-11-09。PR #19–#24 已合入 main；本轮从 `main@c962909` 新建 `codex/rm4-iphone-reboot-evidence`，补记实体 iPhone 重启验收。RM1、RM2 本地验收完成，RM3/RM4 主功能已审查合并。真机保护专项见[首轮验收](evidence/rm4_iphone.md)，真实队列前后台与重开见[修复后验收](evidence/rm4_iphone_lifecycle_review_fix.md)，重启恢复和测试清理见[本轮记录](evidence/rm4_iphone_reboot.md)。首次解锁前原生 API 行为未能观测，RM4 保留 PARTIAL；R18 Mac 睡眠按用户要求继续暂缓。Railway 远端已验证基线仍为 RW2，当前不配置或部署 Railway。
+更新于 2026-11-10。PR #19–#25 已合入 main；本轮从 `main@3c7c4e6` 新建 `codex/rm5-remote-plan`，只准备 [RM5 远端合成验收计划、资源与预算](deployment/relay_remote_synthetic_plan.md)，部署等待用户确认。用户明确暂缓 iPhone 首次解锁前验收，R18 Mac 睡眠也继续暂缓；RM3/RM4 保留 PARTIAL，不把后置项写为通过。真机保护专项见[首轮验收](evidence/rm4_iphone.md)，真实队列前后台与重开见[修复后验收](evidence/rm4_iphone_lifecycle_review_fix.md)，重启恢复和已完成清理见[记录](evidence/rm4_iphone_reboot.md)。Railway 远端已验证基线仍为 RW2，本轮不创建、配置或部署资源。
 
 用户已确认 RW4 的 sealed variable、健康正文仅存加密仓库、无在线换钥/恢复三个取舍，并授权本地合成实现。合同、加密合成 profile、持久撤销/防重放、派生文件保护、受控删除与 iOS 清理交互已实现，验证结果见[本地验收记录](evidence/rw4_local_security.md)。测试入口与撤销审计的后续修复已合并 [PR #16](https://github.com/shuanzi/OpenHealthAgent/pull/16)，见[修复验收](evidence/rw4_test_audit_fixes.md)。
 
 2026-11-08 已实时核实 PR #18 合并，本地 main 快进至 ec0355b；本任务在 codex/rm1-crypto-foundation 开始 RM1。用户已授权连续完成 RM1–RM4 的本地合成实现、按阶段提交 PR、修复审查问题并在审查通过后合并，再继续下一阶段。全程合成数据、零模型调用；不配置或部署 Railway，RM5 远端执行仍暂停。其他 worktree 的 iOS 工作保持独立。
 
-RM1 已交付 Swift/Python 密码基础库、固定向量、原生 Darwin SQLCipher 与 Keychain 适配器。用户完成本机签名授权后，当前源码的完整 gate 返回 0 / PASS：8 项 Swift、57 项 Python、七项签名原生 Keychain 检查及 SQLCipher 验证通过，R01–R04 完成。锁定/权限拒绝使用明确标注的 OSStatus 注入；不把图形锁屏当作 Keychain 不可用保证，也不以注入冒充实际 keybag 锁定。两位只读审查者的可执行发现已修复并复审关闭。[最终验收](evidence/rm1_acceptance.md)为本包完成证据；[签名与实验续报](evidence/rm1_native_keychain.md)、[最初 PARTIAL 记录](evidence/rm1_foundation.md)保留历史范围。[PR #19](https://github.com/shuanzi/OpenHealthAgent/pull/19)已合并；当前推进 RM4。实现和验收按 [RM 工作包](../mvp_task_package/post_p6/relay_mac/README.md)，已批准协议见[中转合同](../contracts/post_p6_ciphertext_relay.md)。
+RM1 已交付 Swift/Python 密码基础库、固定向量、原生 Darwin SQLCipher 与 Keychain 适配器。用户完成本机签名授权后，当前源码的完整 gate 返回 0 / PASS：8 项 Swift、57 项 Python、七项签名原生 Keychain 检查及 SQLCipher 验证通过，R01–R04 完成。锁定/权限拒绝使用明确标注的 OSStatus 注入；不把图形锁屏当作 Keychain 不可用保证，也不以注入冒充实际 keybag 锁定。两位只读审查者的可执行发现已修复并复审关闭。[最终验收](evidence/rm1_acceptance.md)为本包完成证据；[签名与实验续报](evidence/rm1_native_keychain.md)、[最初 PARTIAL 记录](evidence/rm1_foundation.md)保留历史范围。[PR #19](https://github.com/shuanzi/OpenHealthAgent/pull/19)已合并；当前准备 RM5。实现和验收按 [RM 工作包](../mvp_task_package/post_p6/relay_mac/README.md)，已批准协议见[中转合同](../contracts/post_p6_ciphertext_relay.md)。
 
 前轮 Trial 私有源码构建例外、默认 runtime、哨兵扫描和受控新卷初始化的本地结果见[原验收](evidence/rw4_trial_preparation.md)。[旧四服务两卷执行准备](deployment/rw4_remote_readiness.md)暂停执行，不能直接套用到新路线；其配额和预算是历史快照。正式私有固定 digest 与无密钥构建目标不变，旧 RW4 远端、真机及构建隔离未满足项不因改用中转而标为通过。
 
@@ -30,7 +30,7 @@ RW0 已完成平台核实。RW1 已通过本地合成验收。RW2 已跑通签�
 | RM2 | ACCEPTED | DONE | PASS | [本地密文队列验收](evidence/rm2_queue.md)；44 项专项、226 项普通回归、真实 runtime 重启/边界与清理通过，[PR #20](https://github.com/shuanzi/OpenHealthAgent/pull/20) 已通过审查并合并 |
 | RM3 | ACCEPTED | IN_PROGRESS | PARTIAL | [主要功能交付](evidence/rm3_delivery.md)、[原生验收](evidence/rm3_native_resume.md)；真实 Keychain、沙箱隔离、A2 和独立 worker 通过，R18 整机睡眠按 2026-11-09 用户指令放到主要功能之后，[PR #21](https://github.com/shuanzi/OpenHealthAgent/pull/21) 已审查合并，已推进 RM4；[旧 PARTIAL](evidence/rm3_processor.md)保留历史 |
 | RM4 | ACCEPTED | IN_PROGRESS | PARTIAL | [手机与本地合成交付](evidence/rm4_phone.md)；主要协议/分页/恢复、Swift→relay→原生 Mac/worker 通过；[当前真机验收](evidence/rm4_iphone.md)：原生 Keychain、Complete Protection 文件、A1/A2、实际 iPhone 锁定/解锁及真机回归/UI 通过；[真实队列前后台与重开](evidence/rm4_iphone_lifecycle_review_fix.md)、[重启后批次/身份保留与重试恢复](evidence/rm4_iphone_reboot.md)已通过，本轮合成数据已清理；首次解锁前原生 API 行为未观测，不把开发连接不可用、属性或内存协议 peer 当作保护/全链路证据 |
-| RM5 | PROPOSED | NOT_STARTED | NOT_RUN | [远端合成验收](../mvp_task_package/post_p6/relay_mac/README.md#rm5-railway-远端合成验收)；本地通过后单独确认部署与费用 |
+| RM5 | ACCEPTED | IN_PROGRESS | NOT_RUN | 仅准备获准：[远端验收计划、资源与预算](deployment/relay_remote_synthetic_plan.md)；已只读核对 Trial 和现有资源，初始化适配/远端工具及执行仍待后续；新资源、费用与部署须本轮确认，未运行远端验收 |
 | RW0 | ACCEPTED | DONE | PASS | [基线与合同验收](evidence/rw0_railway_baseline.md) |
 | RW1 | ACCEPTED | DONE | PASS | [本地验证记录](deployment/railway_core_validation.md) |
 | RW2 | ACCEPTED | DONE | PASS | [远端合成验收记录](deployment/railway_synthetic_acceptance.md)；T25 超时后的名额保留与释放已在远端核实 |
@@ -54,7 +54,7 @@ RW0 已完成平台核实。RW1 已通过本地合成验收。RW2 已跑通签�
 | P1–P3 历史证据不足 | 保留待核实；需要新的验收结论时运行适用检查并记录新证据，不伪造历史日期 |
 | 生产数据保护与删除 | RW4：本地实现与合成证据见[验收记录](evidence/rw4_local_security.md)；后续远端和真实设备条件独立核实 |
 | 原 RW4 远端准备 | 保留本地实现与历史验收，不继续四服务两卷执行；旧包未完成项仍待验收，新路线按 [RM 工作包](../mvp_task_package/post_p6/relay_mac/README.md)另行推进 |
-| 密文中转后续实现 | RM1、RM2 已通过验收并合并；RM3 保留原 Keychain 保护，原生门禁已恢复通过；RM3 主功能 PR #21 已审查合并，RM4 主功能 PR #22 已合并；实体 iPhone 已完成锁定/解锁、前后台、重开和重启恢复，合成数据已清理；首次解锁前原生 API 证据缺口见[记录](evidence/rm4_iphone_reboot.md)，Mac 睡眠继续暂缓，保留 PARTIAL。[运行验收入口](deployment/relay_mac_processor.md)。Railway 部署仍暂停 |
+| 密文中转后续实现 | RM1、RM2 已通过验收并合并；RM3/RM4 主功能与本轮真机记录已合并，合成数据已清理。用户于 2026-11-10 暂缓首次解锁前验收并要求准备 RM5，Mac 睡眠继续暂缓；两包保留 PARTIAL。按[新远端计划](deployment/relay_remote_synthetic_plan.md)汇报资源、费用及清理范围后等待部署确认 |
 | 当前签名 iPhone 与云端接入 | RW6：旧直连保持本地地址策略，新 relay 仅允许合成采集与钉住 HTTPS origin；真实数据、地域、同意和当前构建仍需独立验收 |
 | RW3 之后的范围 | RW4 已完成本地实现并记录验证范围。RW3 远端部署、其他接收端、RW5 模型和 RW6 真实数据尚未开始，不把本地验收当作远端部署结果 |
 | 模型与云版本发布 | RW5 及后续发布合同分别确认，沿用最小权限与风险输出拒绝 |

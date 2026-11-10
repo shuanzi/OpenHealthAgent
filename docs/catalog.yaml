@@ -9,6 +9,10 @@ entrypoints:
 - docs/STATUS.md
 - docs/maintenance.md
 documents:
+- path: docs/deployment/relay_remote_synthetic_plan.md
+  kind: runbook
+  scope: rm5-remote-preparation
+  source: mvp_task_package/post_p6/relay_mac/README.md
 - path: docs/evidence/rm4_phone.md
   kind: evidence
   scope: rm4-local-synthetic

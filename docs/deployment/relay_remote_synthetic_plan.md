@@ -1,0 +1,117 @@
+# RM5 远端合成验收计划
+
+2026-11-10。用户授权准备 RM5，**部署须等本轮确认**。本文件是执行提案，不是远端验收结果。本次只核对代码、官方文档及账号只读状态，不创建或修改 Railway 资源。当前状态见 [STATUS](../STATUS.md)，协议及期限只以[中转合同](../../contracts/post_p6_ciphertext_relay.md)为准，验收范围见 [RM5](../../mvp_task_package/post_p6/relay_mac/README.md#rm5-railway-远端合成验收)。
+
+建议保留 Trial 和私有源码构建：新建一个独立项目，一个常驻 relay、一个新卷；同环境直连验收时增加一个临时探针服务，无公网、无卷，结束即回收。Mac health-server、SQLCipher、解密/回执私钥和独立 worker 继续在本机。全部使用新合成归属、一次性凭据和确定性 worker，模型调用为零。
+
+## 1. 进入条件与明确后置项
+
+本地准备基线为 `main@3c7c4e6feb633c8a3ffd9deb4e5e0150f47af408`，PR #19–#25 已合并；本轮开始时工作区干净，与 origin/main 无差异。已有 RM1/RM2、本地 Mac 主链路、手机协议和真机前后台/重启恢复证据，入口为 [RM3](../evidence/rm3_delivery.md)、[RM4](../evidence/rm4_phone.md)及[真机重启记录](../evidence/rm4_iphone_reboot.md)。
+
+用户于 2026-11-10 明确暂缓 iPhone 首次解锁前验收，R18 Mac 睡眠也继续暂缓。两项保留未验收，不降低保护要求、不把 RM3/RM4 改为 PASS。RM5 必测使用独立合成客户端与原生 Mac；实际 iPhone 前台 HTTPS 链路可在同轮窗口内补测，设备不可用时单列 NOT_RUN，不阻塞独立客户端结果，也不冒称手机端到端通过。无真实 HealthKit 授权或读取。
+
+当前源码**尚不是完整的 Railway 执行包**：现有 `relay_admin init` 不负责平台 root 卷的受控降权，现有端到端脚本会自建本地 relay，不能直接给它换成公网 URL 就当作远端工具。第 4 节工作完成、聚焦验证与 PR 审查通过后，才冻结最终部署 SHA；上述 main SHA 是准备基线，不是对未来改动的部署批准。
+
+## 2. 账号与平台核对
+
+2026-11-10 约 09:33–09:37（Asia/Shanghai）只读核对；执行前必须刷新，不能把本表当作持续有效的额度保证。
+
+| 项目 | 实际读回 / 依据 | 对执行的影响 |
+| --- | --- | --- |
+| 套餐与余额 | Dashboard Plans：Trial，剩余 $4.87 / 25 天；当前用量约 $0.13，账单 $0 | 本轮不升级、不充值；创建前回读余额及是否过期 |
+| 账号已有资源 | 连接器列出 1 个项目 `openhealthagent`，`synthetic` 内 2 个服务、1 个 500 MB 卷，无 staged changes；两服务最新 deployment 为 SUCCESS | 这是配置/部署记录，不是新业务验收；原 RW2 不改动、不复用、不清理 |
+| 实际内存口径 | Plans：2 vCPU / 0.5 GB RAM 每服务；Usage 与官方套餐文档：1 GB RAM | 本方案按 0.5 GB 上限设计；执行时回读实际可配置限额 |
+| 公布数量配额 | Trial：5 项目、每项目 5 服务、3 卷；卷默认 0.5 GB，镜像上限 4 GB | 提案峰值 2 服务、1 卷；公开数量足够，账号实际剩余额度与创建权限仍须执行前核实 |
+| 区域 | 旧项目为新加坡 `asia-southeast1-eqsg3a` | 新项目首选新加坡；需回读当前可选区域，不自动跨区替代 |
+| 访问与费用控制 | 当前页面未显示可读回的 workspace hard limit；现有连接器不提供该值，当前 PATH 无 Railway CLI | 保留待核实；不得把 $1 操作预算称为已设平台 hard limit |
+
+官方依据：[套餐与计费](https://docs.railway.com/pricing/plans)、[数量配额](https://railway.com/pricing)、[Trial 网络限制](https://docs.railway.com/pricing/free-trial)、[卷限额](https://docs.railway.com/volumes/reference)。执行前另核实 Full/Limited Trial、域名和私网能力、私有仓库读取授权、构建并发/时长限制、卷保留/备份设置及实际资源限额。配额不足不以新建失败试探、不自动升级。
+
+## 3. 拟执行资源与配置
+
+| 资源 | 配置 | 存续时间与权限 |
+| --- | --- | --- |
+| 项目 / 环境 | 新 `openhealthagent-rm5-synthetic` / `synthetic`；若重名先核对，不覆盖 | 与 RW2 分离；先记录真实 project/environment/service/volume ID allowlist |
+| `relay` | 1 副本、1 进程，0.5 vCPU / 0.5 GB RAM 上限；新加坡；`python -m health_server.relay_runtime` | 整轮最多 6 小时；正常 UID/GID 10001；不运行模型或 worker |
+| `relay-queue` | 新 0.5 GB（平台可能显示 500 MB）卷，挂 `/data` | 只挂 relay；不复制旧卷，不启用备份；队列普通 SQLite 仅保存端到端密文/元数据 |
+| `rm5-probe` | 临时单实例，0.25 vCPU / 0.25 GB RAM 上限；无卷、无域名、无 TCP proxy | 累计最多 1 小时；只从私网向 relay:8080 发请求；只持自身一次性合成 HMAC，不能读取完整 relay 配置或端侧私钥 |
+| 公网入口 | 1 个 Railway 临时 HTTPS 域名 → relay:8080；`PORT=8080`，探针 `GET /healthz` | Edge Rules 暂缓；仅 healthz 匿名；所有 relay 请求应用侧 HMAC/作用域/防重放不可省略 |
+| Mac | 新合成 SQLCipher 仓库、原生 Keychain owner、独立签名 worker，loopback API | Mac 主动向固定 HTTPS origin 拉取；无公网监听，无后台常驻安装，运行后回收本轮进程/数据/密钥 |
+| 客户端 | 独立 Swift 合成客户端必测；隔离签名 iPhone App 可补测 | 新 owner 和 Outbox；不使用真实数据、不使用上一轮已删除的批次 |
+
+relay 禁用自动分支部署、PR 环境、serverless sleep、CDN、tracing/自动 instrumentation；正常 restart 建议 ON_FAILURE / 最多 3 次，healthcheck timeout 60 秒。持卷部署的短暂停机按失败重试验收，不许多副本共写。[卷部署限制](https://docs.railway.com/volumes/reference#caveats)
+
+源码保持私有。使用仓库根作为构建上下文、`deployment/railway/relay/Dockerfile`，最终目标必须为 `runtime`，不能部署 validation/pytest 阶段。私有 GitHub 源码构建与私有 registry 拉取分别核对；后者要求 Pro，本轮不采用。[来源区别](https://docs.railway.com/services#service-source)
+
+先建无源码空服务并暂存配置，确认关闭自动部署后，通过指定 `commitSha` 的部署入口提交最终审核 SHA；回读实际 deployment 的 repo/SHA，任何不一致即停止。不能使用 Deploy Latest Commit 代替固定版本，也不能默认“连上分支再关闭”期间没有自动部署。[固定提交 API](https://docs.railway.com/integrations/api/manage-services#deploy-a-service)、[关闭自动部署](https://docs.railway.com/deployments/github-autodeploys#disable-automatic-deployments)
+
+`OHA_RELAY_CONFIG` 含合成仓库/卷身份、公钥绑定及独立 upload/consumer HMAC，按 sealed 管理。它仍会提供给 **builds 和 deployments**；不宣称仅运行时可见。Dockerfile 不声明秘密 ARG/ENV、不复制凭据；手机签名私钥、Mac 解密/回执私钥和 DB key 均不进入平台。正式私有 digest 与无密钥构建目标继续单列待验收。[sealed 边界](https://docs.railway.com/variables#sealed-variables)
+
+## 4. 确认后的实施顺序
+
+| 步骤 | 工作内容与产物 | 继续条件 |
+| --- | --- | --- |
+| P0：本地执行包 | 补受控平台卷初始化器、固定 SHA/配置清单、远端 HTTPS/私网探针、脱敏结果和清理恢复 journal；复用现有库，不给 runtime 增加测试 API | 本地负向测试、默认 runtime/哨兵检查、相关回归及 PR 审查通过；冻结最终 SHA。此阶段不耗 Railway 资源 |
+| P1：预检与建资源 | 刷新第 2 节事实、余额和硬限制；记录初始用量、ID allowlist、批准的窗口/预算；创建空服务和新卷 | 余额至少 $1.50（本轮 $1＋旧资源余量 $0.50）；私有源码/固定 SHA 可用；限额已生效；没有未知 apply |
+| P2：初始化与平台边界 | 一次性初始化、恢复 UID 10001、正常启动；先私网鉴权，再生成 HTTPS 域名 | 新卷正确身份、非 root、healthz、路径白名单通过；不得自动创建/重置数据库 |
+| P3：功能链路 | 合成客户端 → HTTPS relay A1 → 原生 Mac SQLCipher → A2 → 客户端释放；独立 worker 另验 | 原始事实/幂等/任务/回执材料/审计可靠入库；A2 不代表分析完成 |
+| P4：恢复与负向 | 重放/越权、重部署、租约、网络中断、过期/容量、伪 A2、构建哨兵 | 按第 5 节分别记录；任何真实安全/业务缺陷先停止并修复，不以环境失败记 PASS |
+| P5：证据与回收 | 导出脱敏报告和用量；停止本轮进程，回收第 7 节资源并读回 | 回收失败单列 pending；保留必要恢复 journal，不把操作成功等同物理擦除 |
+
+P1–P5 共享最多 6 小时窗口，建议分配为预检/初始化 1 小时、边界 1 小时、主链路 1.5 小时、恢复/可选 iPhone 1.5 小时、报告和回收 1 小时。失败重试计入窗口；不能为了等待 72 小时 TTL 或 30 天保留期自动延长运行。
+
+### 一次性初始化与平台差异
+
+Railway 卷在运行时挂载，pre-deploy 无卷，默认归 root；镜像内对 `/data` 的 chown 不能证明实际卷已可写。[平台卷说明](https://docs.railway.com/volumes#volume-availability)
+
+拟在同一个 relay 服务上运行受控的一次性初始化部署：无公网/探针、restart=NEVER、暂用 UID 0，只校验本轮 ID allowlist、真实 `/data` 挂载、空目录、无 symlink/嵌套挂载。仅调整已核对目录的归属，清空附属组并降到 10001 后调用现有 `relay_admin --synthetic init`，成功退出；不得以 root 启动业务。随后移除初始化命令/临时变量，恢复非 root runtime。未知文件、重复/半初始化、错误身份、缺挂载、只读卷或权限异常均拒绝，不递归删改来强行通过。
+
+现有工具未实现这套平台检查，P0 必须先补齐并验证正/负向用例。实际卷布局不同则停在初始化，不回退到普通容器路径。只读根文件系统、平台出站封锁不能由本地 Docker 结果外推：P0 核实平台控制能力与当前合同要求；不支持时单列差异并在执行前报告，不能默认为已启用。至少必须满足非 root、最小镜像、唯一数据卷、无端侧私钥及模型凭据。
+
+## 5. 远端验收矩阵（待执行）
+
+下表细化 R22，引用原 R 编号；均非本轮已通过结果。平台返回与应用返回分别记录。
+
+| 检查 | 操作及证据 | 通过条件 |
+| --- | --- | --- |
+| M01 来源/镜像 | repo/SHA、实际命令、UID、依赖/文件清单；默认构建及可取得日志/层扫描 | 私有固定审核提交；无 validation、秘密 ARG/ENV 或意外凭据文件；未知层明确未覆盖 |
+| M02 公网/私网（R05/R21） | HTTPS 与独立 probe → 私网 8080；匿名 healthz、合法/缺失/错误 HMAC、错角色/归属/路径 | healthz 正常；合法签名通过；两条路径都执行鉴权；无旧健康/管理/docs 路由，Edge 不替代 HMAC |
+| M03 持久拒绝（R06） | 相同请求 nonce 重放，重启/重部署后在有效窗口内再放；错时间戳、撤销凭据 | 原 nonce 仍拒绝；新 nonce 的合法请求可用；撤销及审计持久，无 token 日志 |
+| M04 A1/卷（R07/R17） | 未初始化/错卷启动；有/无 A1 的停止恢复；重复信封/冲突；已知合成记录重部署后查询 | 无持久提交不声称 A1；同字节幂等，冲突拒绝；重部署不重建卷、不丢队列 |
+| M05 A1→A2（R10–R14） | 先暂停本轮 Mac owner 留 A1，再启动原生 owner，核对 SQLCipher 事务和回执，最后启动 worker | A1 时客户端保留；Mac 就绪后小规模目标 5 分钟内入库；签名 A2 才释放；同 batch 只产生一份事实/任务；分析独立 |
+| M06 恢复/租约（R08/R11/R18） | Mac 网络失败/进程重启、A2 回包丢失、两 consumer 抢同一条、120 秒租约真实到期、旧 lease | 不重复事实；回执可重发；仅一个活动租约；旧 lease 拒绝；不含 Mac 睡眠或手机首次解锁前测试 |
+| M07 数据保护（R01/R02/R04/R15） | 伪/错绑定 A2、坏设备签名、错 owner；本机签名/SQLCipher/沙箱复核，云端文件与日志哨兵 | 伪回执不清 Outbox；端侧秘密不传平台；relay 无合成明文，Mac 无明文仓库回退；worker 不读原始库 |
+| M08 容量/慢请求（R06/R16/R17） | 有界测试 1 MiB 上限、头/body 期限、并发和满额拒收；隔离离线夹具构造存储余量不足 | 429/507 等按合同且客户端保留；不实际耗尽平台卷；healthz 保持可达。超过 30 秒仍占执行名额需专用受控探针证据，不能用慢上传替代 |
+| M09 TTL/回执窗口（R09/R19） | 仅对本轮停止接收的队列，用隔离维护工具构造已到期/将到期时间，再恢复相同 runtime 查询、重投和竞争；记录注入清单 | 410/404 均不释放客户端；同 batch 新信封经 Mac 去重后获新 A2；重复请求不续 TTL；真实 72 小时/30 天经过仍标 NOT_RUN |
+| M10 可选实体 iPhone | 当前独立签名 App、合成源、人工核对配对指纹、实际 HTTPS A1/A2 与前台恢复 | 分别记录当前设备/签名及各级确认；只在手机确实验签 A2 后记录真机清理成功；设备不可用保留 NOT_RUN |
+| M11 回收/费用（R20/R21） | 平台资源状态、卷删除请求、密钥读回 missing、进程/目录读回与本轮增量用量 | 仅本轮 allowlist 范围，原 RW2 不变；剩余保留和费用延迟单列 |
+
+M08/M09 的测试控制工具不得作为公网 API 或混入常规 runtime。离线夹具写入须先停业务监听/取得唯一写入权，验证本轮身份与合成标识，再修改允许的测试记录；不能在线并发写库、改全局系统时间、改生产 TTL 常量。平台无法提供安全维护路径时保留该项待验收，不改用公开调试路由。6 小时验收无法证明自然经历 72 小时/30 天；短时注入、真实运行和本地已有证据分栏。
+
+验收报告分别给出：①功能链路；②端侧与云端数据保护行为；③构建/平台证据限制。可见日志、镜像配置与可取得文件层未检出哨兵，不能证明平台构建系统未取得 sealed 值、未保留历史变量或底层副本。拿不到远端镜像层时只能记录相同源码本地镜像检查，不能冒充远端层检查。
+
+## 6. 费用估算与停止阈值
+
+按 2026-11-10 [官方容器计费](https://docs.railway.com/pricing/plans#resource-usage-pricing)：CPU $0.000463/vCPU/分钟，内存 $0.000231/GB/分钟，卷 $0.000003472222/GB/分钟，服务出站 $0.05/GB；服务构建免费。这里估算普通服务，不创建 Railway Agent、sandbox 或 VM，不产生模型账单。
+
+| 情景 | 假设 | 本轮资源费用 |
+| --- | --- | --- |
+| 小规模预期 | relay 6 小时＋probe 1 小时，平均 0.01–0.05 vCPU / 0.128–0.25 GB；按整个 0.5 GB 卷保守计费，出站 0.1–1 GB | 计算约 $0.02–$0.085；预算估计取 **$0.03–$0.10**，不是实测 |
+| 配置满额估算 | relay 0.5 vCPU / 0.5 GB × 360 分钟；probe 0.25 vCPU / 0.25 GB × 60 分钟；卷 0.5 GB × 360 分钟；出站 1 GB | $0.12492＋$0.01041＋$0.000625＋$0.05＝**约 $0.19** |
+| 操作预算 | 含失败重试、部署切换、计费延迟与清理余量 | **本轮最多 $1**；接近 $0.80 提前停止新增测试并回收，不升级订阅 |
+
+实际按用量扣 Trial 余额；$0.19 只在上述时长/限额/流量假设下成立，不是账单硬上限。入站上传不等同出站；relay 向 Mac 发送密文、回执、下载日志等计入服务出站。容量压测采用受限合成集，累计出站最多 1 GB，不能无限重试刷流量。
+
+每个阶段及运行中最多间隔 30 分钟记录新项目增量用量、资源状态与流量。窗口到期、预算接近 $0.80、异常流量/重启、数据保护失败即停止新增测试；达到 $1 不继续执行收费任务，进入回收。无法及时读到账单时按运行时长与配置上限计算保守用量，不把空读数视为免费。旧 RW2 同期用量独立列示，保留至少 $0.50 余额余量。
+
+不设置可能停掉原 RW2 的 workspace 全局 hard limit；本方案的 $1 是操作预算。若现有 hard limit 会使两项目合计触线，停止执行并报告，不擅改限制。[费用控制作用域](https://docs.railway.com/pricing/cost-control#hard-limit)
+
+## 7. 清理范围与待确认清单
+
+默认本轮结束即回收，不保留新增常驻收费环境。先导出脱敏结果、记录用量，再移除本轮 HTTPS 域名/探针和部署、删除本轮服务/卷/独立项目；执行动作必须匹配实际 ID allowlist。新建的 HMAC 与登记材料失效；如果为管理/SSH 新增临时凭据，只撤销本轮新增项，不影响既有 workspace 授权。SSH 优先使用已授权路径；需要新 workspace key 时在具体执行前确认权限范围。
+
+Mac 仅清理新合成仓库、Outbox、一次性 Keychain scope、进程和临时配置，删除后读回 missing/目录状态；保留脱敏日志、构建产物及清理失败时的公开恢复 journal。iPhone 若参与，仅清理此次隔离 App 的合成归属，不卸载原 App、不清 Apple 健康、不删除签名证书/profile。
+
+Railway 卷删除有最长 48 小时恢复窗口；报告删除请求时间及可观察状态，不承诺立即物理擦除，未观察的平台内部日志/缓存/历史变量保留标未知。[卷删除语义](https://docs.railway.com/volumes/reference#deletion-and-restoration)
+
+本轮需确认的是：按以上方案完成 P0 本地执行包后，允许新项目 **1 relay＋1 卷＋临时 probe**，最多 6 小时、$1 用量预算、结束回收；保留 Trial 私有固定审核源码构建例外、Edge Rules 暂缓、两项设备条件后置。确认不包含升级订阅、真实数据、模型调用、旧 RW2 变更或长期运行。若 P0 揭示无法满足的实际保护条件、预算或权限变化，先报告差异再部署。
