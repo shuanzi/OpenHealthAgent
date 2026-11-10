@@ -1,0 +1,37 @@
+{
+  "attempts": [
+    {
+      "status": "FAIL",
+      "model_calls": 0,
+      "scope": "local-self-test",
+      "phone_keychain_proven": false,
+      "machine_sleep_proven": false,
+      "checks": {},
+      "phone_probe_sha256": "13cd4b66306e68b4ab487f366bbb6add681218756569feec81594505d097a111",
+      "failure": "KeyUnavailable",
+      "keychain_status": -25308,
+      "cleanup": "PASS",
+      "cleanup_errors": [],
+      "acceptance_scope": "session checks only; not the full RM5 matrix"
+    },
+    {
+      "status": "FAIL",
+      "model_calls": 0,
+      "scope": "local-self-test",
+      "phone_keychain_proven": false,
+      "machine_sleep_proven": false,
+      "checks": {},
+      "phone_probe_sha256": "13cd4b66306e68b4ab487f366bbb6add681218756569feec81594505d097a111",
+      "failure": "KeyUnavailable",
+      "keychain_status": -25308,
+      "cleanup": "PASS",
+      "cleanup_errors": [],
+      "acceptance_scope": "session checks only; not the full RM5 matrix"
+    }
+  ],
+  "tool_tests": {
+    "passed": 19
+  },
+  "remote_resources_created": 0,
+  "model_calls": 0
+}
