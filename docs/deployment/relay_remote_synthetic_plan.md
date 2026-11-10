@@ -148,6 +148,10 @@ python3 scripts/rm5_remote_session.py --self-test --origin http://127.0.0.1:1838
 
 执行前进一步核实：`me.isVerified=true`，结合 Trial 状态及[官方分类](https://docs.railway.com/pricing/free-trial#full-vs-limited-trial)，符合 Full Trial 条件；公网/私网能力仍由实际验收确认。[官方环境 schema](https://backboard.railway.com/schema/environment.schema.json)支持 `services.<id>.variables.<name>.isSealed`，可用公开 `environmentStageChanges` 写入 sealed 配置，再单独提交；只读回密封状态，不打印值。原生预检恢复结果见[新证据](../evidence/rm5_native_preflight.md)。
 
+实际执行补充：源码构建要求 Railway GitHub App 已取得目标私有仓库访问权，Railway 账号显示 GitHub 已连接不足以证明此权限。2026-11-10 的安装页要求 metadata 读取，以及 actions、administration、checks、code、commit statuses、deployments、pull requests、workflows 的读写权限，另有账号邮箱读取；不能称为只读源码授权。仅选 `shuanzi/OpenHealthAgent`，新增安装须在实际权限确认后进行；本轮新增授权纳入清理，不能扩到所有仓库。权限未定时不触发构建，也不自动换成源码包上传。
+
+`EnvironmentPatch.patch(decryptVariables:false)` 的回读未包含 `isSealed` 字段，不能仅凭暂存成功判定密封已生效。用公开 canary 值、`skipDeploys=true` 提交后，核对服务变量名称仍存在、普通 `variables` 查询不返回该变量；本轮此行为已观察到，且服务无 deployment。仍不能由此证明平台 builds 不会取得 sealed 值。真正 HMAC 仅在原生会话就绪且准备构建时设置；会话失效后移除旧配置，再生成新合成 scope。
+
 优先通过已有管理 API 下发审核脚本和公开 ID allowlist，以一次性、无监听、restart NEVER、非 root 的维护部署执行离线夹具；部署前停止原 runtime，独占锁仍必须成功。该路径不需要新增 SSH 凭据。若改用 SSH，按第 7 节在具体执行前确认临时 key 的 workspace 权限范围。
 
 为在初始化前生成固定 origin 的手机公钥绑定，可先给空服务预留本轮 HTTPS 域名；此时没有任何监听进程或可接收请求的后端。初始化仍无监听，只有恢复已审核的非 root runtime 后才接流量。初始化完成前不得上传合成批次，公网与私网都必须通过鉴权验收后再跑主链路。

@@ -1,0 +1,42 @@
+{
+  "status": "PARTIAL",
+  "checked_at": "2026-11-10T10:08:18Z",
+  "resources": {
+    "project_id": "d00bdc8d-1588-435f-89c0-5d592776e47e",
+    "environment_id": "80e1d30d-cc1c-46b2-9275-75aa24222cf2",
+    "workspace_id": "e7097f39-15df-4b5f-b3f2-b8dc66c6e2b6",
+    "created_at": "2026-11-10 09:52:35 UTC",
+    "deploy_sha": "7f92ccb774c8dbd633fe9301ae08a9ee0b15f294",
+    "session": "/tmp/oha-rm5-remote-session-20261110",
+    "relay_id": "90eaec44-97cc-49fe-b83d-fad279c58d53",
+    "probe_id": "393f2b9c-dea6-451d-b35e-593c18424e50",
+    "volume_id": "a9b48e22-94fb-45f8-858d-3adc985780b3",
+    "domain": "relay-synthetic-1121.up.railway.app",
+    "domain_id": "fc7c7a6e-223d-4969-b23a-eabc40a29715",
+    "warehouse_id": "1117f15b-c4e1-4deb-829d-46f60a82aad3",
+    "queue_volume_id": "3c18e4e6-8ee5-4cfe-ab6e-5b02cace55fd"
+  },
+  "window_deadline_utc": "2026-11-10T15:52:00Z",
+  "model_calls": 0,
+  "deployments_created": 0,
+  "plaintext_uploaded": false,
+  "source_access": "GitHub App installation authorization pending",
+  "sealing_canary": {
+    "name_present": true,
+    "ordinary_query_returns_value": false,
+    "build_access_not_proven": true
+  },
+  "local_remote_session": {
+    "failure": "KeyUnavailable",
+    "status": -25308,
+    "cleanup": "PASS",
+    "relay_config_removed": true
+  },
+  "cleanup": {
+    "status": "PENDING",
+    "reason": "Railway connector rejected delete_domain/delete_service/delete_volume: user did not approve; no changes made"
+  },
+  "usage_usd": 3.822933333333333e-8,
+  "usage_is_final": false,
+  "rw2_unchanged": true
+}
