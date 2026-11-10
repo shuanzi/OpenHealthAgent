@@ -6,6 +6,7 @@ Only the relay HMAC config is exported (0600), for sealed delivery.
 No Railway management API is called here. --self-test uses a loopback relay.
 """
 import argparse
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -143,9 +144,13 @@ class Session:
         self.stop_owner()
         self.phone.command('activate',upload_key=self.upload['secret'])
         batch_id=uid()
+        # The facts layer also deduplicates by source/metric/time range. Distinct
+        # acceptance batches need distinct windows, not just new external UUIDs.
+        start=datetime(2026,11,10,tzinfo=timezone.utc)+timedelta(minutes=len(self.batches))
+        end=start+timedelta(minutes=1)
         raw=dict(batch_id=batch_id,device_id=self.pairing['device_id'],source='healthkit',sent_at='2026-11-10T02:00:00Z',
             samples=[dict(external_uuid=uid(),metric_type='steps',original_type='HKQuantityTypeIdentifierStepCount',operation='upsert',
-                          value=1234,unit='count',start_time='2026-11-10T00:00:00Z',end_time='2026-11-10T01:00:00Z',
+                          value=1234,unit='count',start_time=start.isoformat(),end_time=end.isoformat(),
                           metadata={'synthetic_sentinel':self.sentinel})])
         initial=warehouse_counts(self.warehouse)['facts']
         self.phone.command('enqueue',batch=json.dumps(raw,separators=(',',':')),checkpoint='rm5-synthetic')
@@ -222,14 +227,18 @@ class Session:
         wait_for(complete,300)
         self.result['online_commit_seconds']=round(time.monotonic()-start,3)
         assert self.result['online_commit_seconds']<300
-        before=warehouse_counts(self.warehouse);assert before['facts']==len(self.batches)
+        before=warehouse_counts(self.warehouse)
+        self.result['before_worker_counts']=before
+        assert before['facts']==len(self.batches)
         # Worker completion is independently observed, after A2 and before phone release.
         config=dict(synthetic=True,warehouse_id=self.warehouse_id,key_id=self.ids['worker'],
                     origin='http://127.0.0.1:'+str(self.port),once=True)
         worker=subprocess.run([self.native['products']['MacSyntheticWorker'],'--synthetic-worker',json.dumps(config)],
             cwd=self.data,env={},capture_output=True,timeout=80)
+        self.result['worker_execution']={'exit_code':worker.returncode,'stdout_empty':not worker.stdout,'stderr_empty':not worker.stderr}
         assert worker.returncode==0 and not worker.stdout and not worker.stderr
         counts=warehouse_counts(self.warehouse)
+        self.result['after_worker_counts']=counts
         assert counts['jobs_done']==len(self.batches) and counts['worker_audit']==len(self.batches)
         if release_phone:
             self.poll_phone(lambda state:state['unconfirmed']==0 and state['has_a2'],90)

@@ -1,0 +1,7 @@
+{
+  "docs/STATUS.md": "9d6552fd165caea049299d511d86d3f62248a50bee039e5bcb187564e1e3b00e",
+  "docs/catalog.yaml": "df61539994e06937b9174c92940095186a4ba3d022967bfee8562bf70e8ad7e5",
+  "docs/deployment/relay_remote_synthetic_plan.md": "bc30caf3a84cfabd46fcdcff422bf360653acc56103cc3790583ca162baba3c6",
+  "docs/evidence/rm5_native_preflight_results.json": "ff213adb66fd29e1ce693cd386e5471f53b4ac8c6c714e4fdff401b87dd713f6",
+  "scripts/rm5_remote_session.py": "8147758503477af7d7e18cc5e722e1dd2fbcba8866e81a45ab4168ad64fc0532"
+}
