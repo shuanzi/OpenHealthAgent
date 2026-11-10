@@ -146,4 +146,8 @@ python3 scripts/rm5_remote_session.py --self-test --origin http://127.0.0.1:1838
 
 [离线夹具](../../scripts/rm5_offline_fixture.py)不进入 relay/probe 镜像、不开放 API。需先把新 relay 暂停为有时限、无监听的维护容器，再通过已授权管理通道传入审核脚本及公开 ID/信封 hash allowlist；必须取得 `.runtime.lock` 独占锁，否则拒绝。`expire` 只调整一条 queued 信封的到期时间；`age-receipt` 只调整一条 committed 记录的保留时间。恢复同 SHA runtime 后用 `renew` 验证 410/404 后同 batch 重加密；先 `store` 可保留手机 Outbox 以验回执遗失后的 Mac 幂等。注入时间与真实 72 小时/30 天经过分别记录。
 
-SSH 读回目前没有 workspace key；若采用该通道，按第 7 节在具体执行前确认临时 key 的 workspace 权限范围，验收后撤销。sealed 写入缺少连接器/CLI 公共接口，不以普通可读变量替代；使用控制台密封流程并读回 `isSealed`，未完成前不得构建。当前原生预检未通过，因此尚未开始这些远端操作。
+执行前进一步核实：`me.isVerified=true`，结合 Trial 状态及[官方分类](https://docs.railway.com/pricing/free-trial#full-vs-limited-trial)，符合 Full Trial 条件；公网/私网能力仍由实际验收确认。[官方环境 schema](https://backboard.railway.com/schema/environment.schema.json)支持 `services.<id>.variables.<name>.isSealed`，可用公开 `environmentStageChanges` 写入 sealed 配置，再单独提交；只读回密封状态，不打印值。原生预检恢复结果见[新证据](../evidence/rm5_native_preflight.md)。
+
+优先通过已有管理 API 下发审核脚本和公开 ID allowlist，以一次性、无监听、restart NEVER、非 root 的维护部署执行离线夹具；部署前停止原 runtime，独占锁仍必须成功。该路径不需要新增 SSH 凭据。若改用 SSH，按第 7 节在具体执行前确认临时 key 的 workspace 权限范围。
+
+为在初始化前生成固定 origin 的手机公钥绑定，可先给空服务预留本轮 HTTPS 域名；此时没有任何监听进程或可接收请求的后端。初始化仍无监听，只有恢复已审核的非 root runtime 后才接流量。初始化完成前不得上传合成批次，公网与私网都必须通过鉴权验收后再跑主链路。
