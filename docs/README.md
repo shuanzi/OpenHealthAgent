@@ -11,7 +11,7 @@
 | 验证 RM1 密码与本地密钥基础 | [原生运行说明](deployment/relay_mac_local.md)、[Swift 基础库](../packages/relay-security/README.md)；Keychain 正向验收按当前状态处理 |
 | 验证 RM3 Mac 入库与 worker | [运行与复跑](deployment/relay_mac_processor.md)、[原生验收进展](evidence/rm3_processor.md) |
 | 验证 RM4 手机中转与两级确认 | [手机配对与复跑](deployment/relay_phone.md)；合成采集、独立 owner、A1/A2 与恢复边界 |
-| 准备 RM5 远端合成验收 | [远端计划、资源与费用](deployment/relay_remote_synthetic_plan.md)；Trial 私有源码、relay/卷及临时探针，用户确认后才部署 |
+| 准备 RM5 远端合成验收 | [远端计划、资源与费用](deployment/relay_remote_synthetic_plan.md)；Trial 私有源码、relay/卷及临时探针；已授权窗口及当前停点见 STATUS，[执行包证据](evidence/rm5_execution_kit.md) |
 | 查询原 Railway 全云设计 | [目标与理由](railway_deployment_plan.md) → [详细设计](railway_technical_design.md) → [实现和 T01–T26](railway_implementation_plan.md) → [RW 工作包](../mvp_task_package/post_p6/railway/README.md) |
 | 开发与验证 Railway 合成环境 | [运行合同](../contracts/post_p6_railway_synthetic.md)、[平台核对](deployment/railway_baseline.md)、[RW1 本地验证](deployment/railway_core_validation.md) |
 | 验证通用私网接入 | [RW3 工作包](../mvp_task_package/post_p6/railway/RW3_generic_integration.md)、[私网协议](../contracts/post_p6_private_integration.md)、[普通接收器验收](evidence/rw3_private_protocol.md)、[常驻投递验收](evidence/rw3_persistent_delivery.md)、[通用 Skill](../packages/generic-health/skills/private-health-summary/SKILL.md) |

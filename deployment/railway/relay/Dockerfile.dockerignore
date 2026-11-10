@@ -7,6 +7,7 @@ deployment/railway/*
 deployment/railway/relay/*
 !deployment/railway/relay/requirements-runtime.lock
 !deployment/railway/relay/requirements-test.lock
+!deployment/railway/relay/init_volume.py
 !services/
 services/*
 !services/health-server/
