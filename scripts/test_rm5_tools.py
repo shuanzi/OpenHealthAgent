@@ -67,3 +67,26 @@ def test_cleanup_failure_preserves_recovery_journal(tmp_path, monkeypatch):
     assert journal.exists()
     assert session.result['status']=='FAIL'
     assert session.result['cleanup']=='PENDING'
+
+
+def test_phone_poll_uses_real_signing_clock(tmp_path):
+    from argparse import Namespace
+    session=Session(Namespace(output=tmp_path/'session',self_test=True))
+    calls=[]
+    class Phone:
+        def command(self,action,**kwargs):
+            calls.append((action,kwargs))
+            assert 'now' not in kwargs
+            return {'state':{'unconfirmed':0,'has_a2':True}}
+    session.phone=Phone()
+    assert session.poll_phone(lambda state:state['unconfirmed']==0 and state['has_a2'],90)
+    assert calls==[('sync',{})]
+
+
+def test_real_poll_respects_remaining_session_window(tmp_path):
+    from argparse import Namespace
+    import time
+    session=Session(Namespace(output=tmp_path/'session',self_test=True))
+    session.deadline=time.monotonic()+10
+    with pytest.raises(TimeoutError,match='insufficient session window'):
+        session.poll_phone(lambda state:True,1080)

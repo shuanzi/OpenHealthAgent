@@ -72,3 +72,9 @@ limitations:
 失败处理逐项删除本轮拟创建的 Keychain ID，并读回 -25300；临时配置及公开 journal 已删除，清理结果 PASS。用户已收到本机登录解锁的就绪请求，不涉及锁屏、睡眠或重启。需要本机就绪后从新随机 scope 重新跑整个会话及恢复项，再完成 PR 审查，才能冻结部署 SHA。
 
 Railway 只读复核发现实际项目上限为 2（不同于先前公开套餐表），现有 1 项目；余额约 $4.863，Edge Rules 配额 0，workspace 容器用量 hard limit 未设置。详细限额、平台控制差异与后续配置见[执行计划](../deployment/relay_remote_synthetic_plan.md)。当前没有新项目、新卷、域名或密钥登记，6 小时远端计费窗口尚未开始。
+
+## PR #27 审查修复续报
+
+审查发现新会话传给 Swift 的 `now` 同时用于轮询和 HMAC 签名；404 恢复快进超过 300 秒会被真实 relay 拒绝。已删除本脚本所有时钟快进，A2/410 等待真实轮询，404 等待真实 15 分钟缺失窗口（最多预留 18 分钟）；不改生产签名容差或手机业务逻辑。会话剩余时间不足则提前拒绝该项。
+
+修复后工具测试 **15 项通过**，新增覆盖真实签名时钟及剩余窗口门禁；文档/合同镜像和差异格式检查通过。原生 Keychain 尚未恢复，不能据工具测试宣称完整链路通过。原始 manifest 保留历史值，修复对应[新 manifest](rm5_execution_review_fix_manifest.json)和[结果](rm5_execution_review_fix_results.json)。

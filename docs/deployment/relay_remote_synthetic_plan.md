@@ -136,7 +136,7 @@ python3 scripts/rm5_remote_session.py --self-test --origin http://127.0.0.1:1838
   --phone-binary /tmp/rm5-phone/debug/PhoneSyntheticProbe
 ```
 
-原生 `--self-test` 必须整体通过，不能将旧 RM4 记录当成本轮新脚本的结果。远端会话去掉 `--self-test`、改为预留的固定 HTTPS origin，保持 stdin 会话；每行一个 `{"action":"..."}`。按 `boundaries → queue → run → queue → recover` 验主链路；`lease → lease-recover` 观察真实 120 秒租约；在真实重启前后分开发送 `replay-start`/`replay-finish`，同时记录平台 deployment 证据，不能只凭重复请求称为重启验收。
+原生 `--self-test` 必须整体通过，不能将旧 RM4 记录当成本轮新脚本的结果。远端会话去掉 `--self-test`、改为预留的固定 HTTPS origin，保持 stdin 会话；每行一个 `{"action":"..."}`。按 `boundaries → queue → run → queue → recover` 验主链路；`lease → lease-recover` 观察真实 120 秒租约；在真实重启前后分开发送 `replay-start`/`replay-finish`，同时记录平台 deployment 证据，不能只凭重复请求称为重启验收。所有手机同步使用真实时间，A2 轮询等待最多 90 秒，404 后恢复预留最多 18 分钟以覆盖真实 15 分钟缺失窗口；不得快进同时参与 HMAC 签名的手机时钟。剩余会话窗口不足时拒绝启动该项。
 
 会话目录权限 0700，relay/probe 配置权限 0600。`relay-config.json` 只含 HMAC、公钥和随机归属；`probe-config.json` 使用独立 upload principal/key，不复用手机凭据。Mac DB/解密/回执 key 留在原生 Keychain，手机协议探针私钥留在进程内存。该客户端不代表实体 iPhone 文件/Keychain 保护。正常退出发送 `cleanup`，删除后读回 Keychain missing；失败保留公开 `cleanup.json`，不可把未执行主链路的会话记为 PASS。
 
