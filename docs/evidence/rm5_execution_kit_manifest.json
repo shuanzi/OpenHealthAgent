@@ -1,0 +1,18 @@
+{
+  "deployment/railway/relay/Dockerfile": "cd419a15c248d39fc29b9d53a199357cd926ff4578bc0c0cefcfd8e76756bb87",
+  "deployment/railway/relay/Dockerfile.dockerignore": "516dacae28f6d18b438f5ab152d8f452969c2a9bfeca1a767d55e58b7e6553e7",
+  "deployment/railway/relay/init_volume.py": "7ef8cc3971a35872ab8c054980d91d741758ee89e3d07c12b536685768d9d755",
+  "deployment/railway/rm5-probe/Dockerfile": "76289e40bbd65a8c3f95455f19bbdb43062fbba016ad8faa1c1e5a05fec5b157",
+  "deployment/railway/rm5-probe/Dockerfile.dockerignore": "215767bd7b772611cec3cf5ff6e345f20bae10998644cf5bc916b22fa71a980a",
+  "docs/README.md": "9d3df4d8e15a73582e90119026c7cdb858a5ad807092e23c54f4db4ec2123aae",
+  "docs/STATUS.md": "bba004df4e740f0fd00fa65e93a207e44120e80febae6cbf0ecc1712cb5c5755",
+  "docs/catalog.yaml": "ebbce2d93f9a150c7ac5ccce51200fe304bba23470f34effb70dc03a58e4ca1b",
+  "docs/deployment/relay_remote_synthetic_plan.md": "7e0902760819fe1b91a1c7d5c82410b123ea8d9deea7c5dbf27fccaa7a5b1650",
+  "docs/evidence/rm5_execution_kit_results.json": "b6d8a0fca0b95309d0a8890ffb15c82417a831205b7b2886945a587e6cd336e0",
+  "scripts/rm5_boundary_probe.py": "25e05a36a29e164afee94844981421c0ed1a4fbcfa1e04e92a23eb80282e4da4",
+  "scripts/rm5_execution_slots.py": "b42dc43be5e130b73d514aa08e15759b9b0b6f6af16d9926a21d21bebb16e984",
+  "scripts/rm5_local_check.py": "1b155bec6dab36d46b62fd066ca0bd7c27ebd844f29d0767798334944e8d6b5e",
+  "scripts/rm5_offline_fixture.py": "1e0a423512b87e725346552f044555c9778752c57e9210bd2df54439b5d42077",
+  "scripts/rm5_remote_session.py": "41f94e30ef0d21f591ee70863ab68ce9ebfa53a748f0963e23695fe49b6c2327",
+  "scripts/test_rm5_tools.py": "04ce8592a45e6786dd0b426651f0788a1ce2bdfab1c3950b6d688d74116bec21"
+}
