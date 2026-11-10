@@ -231,12 +231,7 @@ class Session:
         self.result['before_worker_counts']=before
         assert before['facts']==len(self.batches)
         # Worker completion is independently observed, after A2 and before phone release.
-        config=dict(synthetic=True,warehouse_id=self.warehouse_id,key_id=self.ids['worker'],
-                    origin='http://127.0.0.1:'+str(self.port),once=True)
-        worker=subprocess.run([self.native['products']['MacSyntheticWorker'],'--synthetic-worker',json.dumps(config)],
-            cwd=self.data,env={},capture_output=True,timeout=80)
-        self.result['worker_execution']={'exit_code':worker.returncode,'stdout_empty':not worker.stdout,'stderr_empty':not worker.stderr}
-        assert worker.returncode==0 and not worker.stdout and not worker.stderr
+        self.drain_worker()
         counts=warehouse_counts(self.warehouse)
         self.result['after_worker_counts']=counts
         assert counts['jobs_done']==len(self.batches) and counts['worker_audit']==len(self.batches)
@@ -252,6 +247,19 @@ class Session:
         self.result['checks'].update(native_sqlcipher_sentinel_absent=True,
                                      independent_worker_completed=True,exactly_one_fact_per_batch=True)
         return dict(completed=True,counts=counts)
+
+    def drain_worker(self):
+        remaining=len(self.batches)-warehouse_counts(self.warehouse)['jobs_done']
+        assert remaining>=0
+        config=dict(synthetic=True,warehouse_id=self.warehouse_id,key_id=self.ids['worker'],
+                    origin='http://127.0.0.1:'+str(self.port),once=True)
+        for _ in range(remaining):
+            before=warehouse_counts(self.warehouse)['jobs_done']
+            worker=subprocess.run([self.native['products']['MacSyntheticWorker'],'--synthetic-worker',json.dumps(config)],
+                cwd=self.data,env={},capture_output=True,timeout=80)
+            self.result['worker_execution']={'exit_code':worker.returncode,'stdout_empty':not worker.stdout,'stderr_empty':not worker.stderr}
+            assert worker.returncode==0 and not worker.stdout and not worker.stderr
+            assert warehouse_counts(self.warehouse)['jobs_done']==before+1
 
     def command(self, action):
         if action=='boundaries':value=boundaries(dict(origin=self.args.origin,upload=self.upload,local=self.args.self_test));self.result['boundaries']=value
@@ -328,7 +336,7 @@ def main():
     try:
         session.setup();print('RM5_SESSION_READY',flush=True)
         if args.self_test:
-            for action in ('boundaries','queue','run','queue','recover'):
+            for action in ('boundaries','queue','queue','run','queue','recover'):
                 print(json.dumps({'action':action,'result':session.command(action)}),flush=True)
         else:
             deadline=session.deadline
