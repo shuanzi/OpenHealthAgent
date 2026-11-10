@@ -90,3 +90,32 @@ def test_real_poll_respects_remaining_session_window(tmp_path):
     session.deadline=time.monotonic()+10
     with pytest.raises(TimeoutError,match='insufficient session window'):
         session.poll_phone(lambda state:True,1080)
+
+
+@pytest.mark.parametrize('already_done,expected_cycles',[(0,2),(1,1),(2,0)])
+def test_worker_drains_each_unfinished_batch(tmp_path,monkeypatch,already_done,expected_cycles):
+    from argparse import Namespace
+    session=Session(Namespace(output=tmp_path/'session',self_test=True))
+    session.batches=[{},{}];session.warehouse=object();session.warehouse_id='synthetic'
+    session.ids={'worker':'test'};session.port=1;session.data=tmp_path
+    session.native={'products':{'MacSyntheticWorker':'synthetic-worker'}}
+    state={'jobs_done':already_done};calls=[]
+    monkeypatch.setattr('rm5_remote_session.warehouse_counts',lambda _:dict(state))
+    def run(*args,**kwargs):
+        calls.append(args);state['jobs_done']+=1
+        return Namespace(returncode=0,stdout=b'',stderr=b'')
+    monkeypatch.setattr('rm5_remote_session.subprocess.run',run)
+    session.drain_worker()
+    assert state['jobs_done']==2
+    assert len(calls)==expected_cycles
+
+
+def test_worker_stops_if_cycle_makes_no_progress(tmp_path,monkeypatch):
+    from argparse import Namespace
+    session=Session(Namespace(output=tmp_path/'session',self_test=True))
+    session.batches=[{}];session.warehouse=object();session.warehouse_id='synthetic'
+    session.ids={'worker':'test'};session.port=1;session.data=tmp_path
+    session.native={'products':{'MacSyntheticWorker':'synthetic-worker'}}
+    monkeypatch.setattr('rm5_remote_session.warehouse_counts',lambda _:{'jobs_done':0})
+    monkeypatch.setattr('rm5_remote_session.subprocess.run',lambda *a,**k:Namespace(returncode=0,stdout=b'',stderr=b''))
+    with pytest.raises(AssertionError):session.drain_worker()
