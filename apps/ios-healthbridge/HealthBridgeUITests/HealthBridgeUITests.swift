@@ -40,6 +40,22 @@ final class HealthBridgeUITests: XCTestCase {
         print("RM4_LIFECYCLE_RELAUNCH_DONE")
     }
 
+    func testRelayCoreStatesAndSyntheticOnboarding() {
+        for (fixture, title) in [("relay-queued", "待上传"), ("relay-awaiting", "云端已收件，等待 Mac"),
+                                 ("relay-committed", "Mac 已入库")] {
+            let app = launch(state: fixture)
+            XCTAssertEqual(app.staticTexts["sync-result-title"].label, title)
+            XCTAssertTrue(app.staticTexts["分析更新时间：暂不可用"].exists)
+            XCTAssertTrue(app.staticTexts["Mac 入库回执不代表分析已完成。未确认批次保留在本机。"].exists)
+            XCTAssertFalse(app.buttons["查看处理结果"].exists)
+            app.terminate()
+        }
+        let first = launch(state: "onboarding")
+        first.buttons["start-synthetic-relay"].tap()
+        XCTAssertTrue(first.textFields["relay-offer"].waitForExistence(timeout: 3))
+        XCTAssertFalse(first.buttons["request-health-authorization"].exists)
+    }
+
     func testRelayTwoLevelStatesAndSyntheticOnboarding() {
         for (fixture, title) in [("relay-queued", "待上传"), ("relay-awaiting", "云端已收件，等待 Mac"),
                                  ("relay-committed", "Mac 已入库"), ("relay-attention", "需处理")] {
