@@ -2,6 +2,9 @@
 
 此入口只适用于合成数据和一次性密钥，模型调用为零。当前完成范围以 [STATUS](../STATUS.md) 和[验收记录](../evidence/rm3_processor.md)为准；本说明不授权 Railway 部署，也不覆盖真实数据或当前签名 iPhone。
 
+
+2026-11-11 执行顺序调整：优先按[核心业务验收计划](relay_core_acceptance.md)运行正常流程；本文保留的前后台/重开、进程中断、断网、租约、过期/容量和睡眠等恢复复跑命令均为“用户要求后置”，本轮不执行。首次解锁前继续暂缓，历史证据不改写。正常核心结果与完整包 PARTIAL 分开，实体 iPhone HTTPS 为核心必测，当前仍不创建或部署 Railway。
+
 ## 运行组成
 
 `health_server.mac_runtime` 是唯一 SQLCipher 写入者，同时运行主动拉取循环和 `127.0.0.1` 的任务 API。它先验证设备签名和绑定，再解密；事实、批次幂等、commit_id、待处理任务、回执材料及审计一起提交。另一个事务才签 A2，后续 worker 成败不会改变入库事实。
@@ -79,6 +82,6 @@ python3 scripts/rm3_native_pipeline.py \
 
 每次创建 Keychain 项前先 fsync 本机恢复清单，内容只有 warehouse_id、用途、key_id 和 helper 路径。正常或失败退出均按该清单删除本轮项并核实 missing；若清理失败，保留清单并在结果中单列 `cleanup_pending`，不掩盖原始 OSStatus。强制终止后须先按该清单补清理，不删除其他 Keychain 项、用户仓库、证书或 profile。
 
-2026-11-09 用户明确将睡眠期间拉取与恢复放到主要功能之后，本轮不再要求该人工动作；在 RM4 主功能本地验收后补测，不能因此标记睡眠项通过。完整 RM3 验收另加 `--manual-sleep`：脚本先确认 A1 已入队并暂停本轮 owner，输出 `MANUAL_SLEEP_READY` 后，由操作者让 Mac 真实睡眠约 15 秒并唤醒解锁。只监听 `NSWorkspace.willSleepNotification` / `didWakeNotification`，同时核对 `mach_continuous_time` 与 `mach_absolute_time` 的经过时间差至少 5 秒；因此进程暂停或 GUI 锁屏本身不能满足这一项。脚本不发起睡眠、不改变电源设置、不自动解锁；唤醒后先确认四类 owner key 与 loopback relay 可用，再恢复同一个 owner PID并开始 300 秒入库计时；短暂网络错误继续轮询，永久鉴权失败直接拒绝。随后验证原信封 A2、单次事实和 worker 任务。观察器只存在于验收脚本，不随 owner/worker 运行。
+2026-11-09 用户明确将睡眠期间拉取与恢复放到主要功能之后，本轮不再要求该人工动作；2026-11-11 起统一为“用户要求后置”，只在用户恢复该专项后补测，不能因此标记睡眠项通过。完整 RM3 验收另加 `--manual-sleep`：脚本先确认 A1 已入队并暂停本轮 owner，输出 `MANUAL_SLEEP_READY` 后，由操作者让 Mac 真实睡眠约 15 秒并唤醒解锁。只监听 `NSWorkspace.willSleepNotification` / `didWakeNotification`，同时核对 `mach_continuous_time` 与 `mach_absolute_time` 的经过时间差至少 5 秒；因此进程暂停或 GUI 锁屏本身不能满足这一项。脚本不发起睡眠、不改变电源设置、不自动解锁；唤醒后先确认四类 owner key 与 loopback relay 可用，再恢复同一个 owner PID并开始 300 秒入库计时；短暂网络错误继续轮询，永久鉴权失败直接拒绝。随后验证原信封 A2、单次事实和 worker 任务。观察器只存在于验收脚本，不随 owner/worker 运行。
 
 结果先置 RUNNING，失败写 FAIL，不遗留旧 PASS。测试进程和临时数据库清理；本机签名构建、依赖 venv、结果和必要恢复清单保留供复跑。验收脚本不会部署 Railway、安装启动代理或解除电脑锁定。

@@ -1,0 +1,103 @@
+{
+  "data_class": "synthetic",
+  "model_calls": 0,
+  "railway_mutations": 0,
+  "core_tool_tests": {
+    "status": "PASS",
+    "tests": 16,
+    "scope": "acceptance runner behavior; not a real native pipeline"
+  },
+  "simulator": {
+    "status": "PASS",
+    "tests": 2,
+    "normal_states": [
+      "queued",
+      "awaiting_mac",
+      "committed"
+    ],
+    "scope": "synthetic source and fixture UI only; not physical iPhone HTTPS"
+  },
+  "native_attempts": [
+    {
+      "status": "FAIL",
+      "model_calls": 0,
+      "scope": "local-self-test",
+      "phone_keychain_proven": false,
+      "machine_sleep_proven": false,
+      "checks": {},
+      "phone_probe_sha256": "13cd4b66306e68b4ab487f366bbb6add681218756569feec81594505d097a111",
+      "failure": "KeyUnavailable",
+      "keychain_status": -25308,
+      "cleanup": "PASS",
+      "cleanup_errors": [],
+      "tracks": {
+        "core_business": {
+          "status": "INCOMPLETE",
+          "scope": "Swift protocol client / native Mac normal flow; physical iPhone UI and HTTPS are not covered"
+        },
+        "security_gate": {
+          "status": "INCOMPLETE",
+          "scope": "session HMAC, replay, role/routes, signed native artifacts and SQLCipher sentinel; not all remote gates"
+        },
+        "deferred_exceptions_recovery": {
+          "status": "NOT_RUN",
+          "reason": "用户要求后置"
+        },
+        "operations_cleanup": {
+          "status": "PASS"
+        }
+      },
+      "physical_iphone_https": "NOT_RUN",
+      "acceptance_scope": "session checks only; not the full RM5 matrix"
+    },
+    {
+      "status": "FAIL",
+      "model_calls": 0,
+      "scope": "local-self-test",
+      "phone_keychain_proven": false,
+      "machine_sleep_proven": false,
+      "checks": {},
+      "phone_probe_sha256": "13cd4b66306e68b4ab487f366bbb6add681218756569feec81594505d097a111",
+      "failure": "KeyUnavailable",
+      "keychain_status": -25308,
+      "cleanup": "PASS",
+      "cleanup_errors": [],
+      "tracks": {
+        "core_business": {
+          "status": "INCOMPLETE",
+          "scope": "Swift protocol client / native Mac normal flow; physical iPhone UI and HTTPS are not covered"
+        },
+        "security_gate": {
+          "status": "INCOMPLETE",
+          "scope": "session HMAC, replay, role/routes, signed native artifacts and SQLCipher sentinel; not all remote gates"
+        },
+        "deferred_exceptions_recovery": {
+          "status": "NOT_RUN",
+          "reason": "用户要求后置"
+        },
+        "operations_cleanup": {
+          "status": "PASS"
+        }
+      },
+      "physical_iphone_https": "NOT_RUN",
+      "acceptance_scope": "session checks only; not the full RM5 matrix"
+    }
+  ],
+  "physical_iphone_https": "NOT_RUN",
+  "deferred_exceptions_recovery": {
+    "status": "NOT_RUN",
+    "reason": "用户要求后置"
+  },
+  "product_gap": "No result reader or analysis completion feed in phone UI",
+  "historical_reports_rewritten": false,
+  "documentation": {
+    "status": "PASS",
+    "markdown": 146,
+    "local_links": 901,
+    "mirror_pairs": 18,
+    "work_packages": 21,
+    "checker_tests": 33,
+    "p0_p6_checks": "PASS",
+    "diff_check": "PASS"
+  }
+}

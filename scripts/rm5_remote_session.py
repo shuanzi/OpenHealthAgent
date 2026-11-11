@@ -4,6 +4,7 @@ Commands on stdin: boundaries, queue, store, renew, run, recover, lease,
 lease-recover, replay-start, replay-finish, snapshot, cleanup.
 Only the relay HMAC config is exported (0600), for sealed delivery.
 No Railway management API is called here. --self-test uses a loopback relay.
+--core-only limits commands to normal flow and bounded security checks; recovery is deferred.
 """
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -46,6 +47,7 @@ class Session:
     def __init__(self, args):
         if not __debug__: raise RuntimeError('optimized Python is not accepted')
         self.args=args
+        self.core_only=getattr(args, 'core_only', False)
         args.output=args.output.expanduser().resolve()
         args.output.mkdir(mode=0o700,parents=True,exist_ok=False)
         self.result={'status':'RUNNING','model_calls':0,'scope':'local-self-test' if args.self_test else 'remote-synthetic',
@@ -169,6 +171,9 @@ class Session:
         self.public_state()
         self.result['checks']['checkpoint_before_upload']=True
         self.result['checks']['a1_keeps_outbox_without_mac_fact']=True
+        if self.core_only:
+            self.result.setdefault('core_stages', {})['after_a1'] = {
+                'phone': state, 'mac': warehouse_counts(self.warehouse)}
         return {'queued':True,'unconfirmed':state['unconfirmed']}
 
     def lease_once(self):
@@ -228,18 +233,37 @@ class Session:
         wait_for(complete,300)
         self.result['online_commit_seconds']=round(time.monotonic()-start,3)
         assert self.result['online_commit_seconds']<300
+        if self.core_only:
+            wait_for(lambda:warehouse_counts(self.warehouse)['receipts_posted']==len(self.batches),10)
         before=warehouse_counts(self.warehouse)
         self.result['before_worker_counts']=before
         assert before['facts']==len(self.batches)
-        # Worker completion is independently observed, after A2 and before phone release.
+        if self.core_only:
+            assert release_phone
+            assert before['facts']==before['batches']==before['receipts_posted']==len(self.batches)
+            assert before['jobs_done']==before['worker_audit']==len(self.batches)-len(pending)
+            assert before['full_sync']
+            with self.warehouse.transaction() as db:
+                assert db.execute("SELECT count(*) FROM rm3_jobs WHERE state='queued'").fetchone()[0]==len(pending)
+            self.result['core_stages']['after_a2_before_worker'] = before
+            self.release_phone(pending)
+            self.result['core_stages']['phone_released_before_worker'] = self.phone.command('snapshot')['state']
+            self.result['checks']['a2_release_precedes_analysis'] = True
+        # The core path releases the phone before analysis; legacy recovery runs keep their original order.
         self.drain_worker()
         counts=warehouse_counts(self.warehouse)
         self.result['after_worker_counts']=counts
         assert counts['jobs_done']==len(self.batches) and counts['worker_audit']==len(self.batches)
-        if release_phone:
-            self.poll_phone(lambda state:state['unconfirmed']==0 and state['has_a2'],90)
-            assert all(not (self.phone_root/(b['batch_id']+'.plist')).exists() for b in pending)
-            self.result['checks']['a2_verified_by_swift_before_release']=True
+        if self.core_only:
+            from health_server.mac_jobs import deterministic_result
+            with self.warehouse.transaction() as db:
+                rows=db.execute("SELECT context,result FROM rm3_jobs WHERE state='done'").fetchall()
+                assert len(rows)==len(self.batches)
+                assert all(canonical(json.loads(row[1]))==canonical(deterministic_result(json.loads(row[0]))) for row in rows)
+            self.result['checks']['deterministic_results_verified']=True
+            self.result['core_stages']['after_worker'] = counts
+        elif release_phone:
+            self.release_phone(pending)
         else:
             assert self.phone.command('snapshot')['state']['unconfirmed']==len(pending)
         for file in self.config.root.iterdir():
@@ -248,6 +272,11 @@ class Session:
         self.result['checks'].update(native_sqlcipher_sentinel_absent=True,
                                      independent_worker_completed=True,exactly_one_fact_per_batch=True)
         return dict(completed=True,counts=counts)
+
+    def release_phone(self, pending):
+        self.poll_phone(lambda state:state['unconfirmed']==0 and state['has_a2'],90)
+        assert all(not (self.phone_root/(b['batch_id']+'.plist')).exists() for b in pending)
+        self.result['checks']['a2_verified_by_swift_before_release']=True
 
     def drain_worker(self):
         remaining=len(self.batches)-warehouse_counts(self.warehouse)['jobs_done']
@@ -263,6 +292,8 @@ class Session:
             assert warehouse_counts(self.warehouse)['jobs_done']==before+1
 
     def command(self, action):
+        if self.core_only and action not in ('boundaries', 'queue', 'run', 'snapshot'):
+            raise ValueError('business exception and recovery checks deferred by user')
         if action=='boundaries':value=boundaries(dict(origin=self.args.origin,upload=self.upload,local=self.args.self_test));self.result['boundaries']=value
         elif action=='queue':value=self.queue()
         elif action=='run':value=self.pipeline()
@@ -318,10 +349,26 @@ class Session:
         self.result['cleanup_errors']=errors
         required=('checkpoint_before_upload','a1_keeps_outbox_without_mac_fact',
                   'a2_verified_by_swift_before_release','native_sqlcipher_sentinel_absent',
-                  'independent_worker_completed','exactly_one_fact_per_batch',
-                  'reopened_queue_and_restarted_owner')
-        complete=all(self.result['checks'].get(k) is True for k in required)
-        complete=complete and self.result.get('boundaries',{}).get('status')=='PASS'
+                  'independent_worker_completed','exactly_one_fact_per_batch')
+        if self.core_only:
+            core_required=required+('a2_release_precedes_analysis','deterministic_results_verified')
+            core_complete=all(self.result['checks'].get(k) is True for k in core_required)
+            security_complete=(self.result.get('boundaries',{}).get('status')=='PASS'
+                               and self.result.get('native_signed_products_verified') is True
+                               and self.result['checks'].get('native_sqlcipher_sentinel_absent') is True)
+            self.result['tracks']={
+                'core_business': {'status':'PASS' if core_complete else 'INCOMPLETE',
+                    'scope':'Swift protocol client / native Mac normal flow; physical iPhone UI and HTTPS are not covered'},
+                'security_gate': {'status':'PASS' if security_complete else 'INCOMPLETE',
+                    'scope':'session HMAC, replay, role/routes, signed native artifacts and SQLCipher sentinel; not all remote gates'},
+                'deferred_exceptions_recovery': {'status':'NOT_RUN','reason':'用户要求后置'},
+                'operations_cleanup': {'status':self.result['cleanup']}}
+            self.result['physical_iphone_https']='NOT_RUN'
+            complete=core_complete and security_complete
+        else:
+            required+=('reopened_queue_and_restarted_owner',)
+            complete=all(self.result['checks'].get(k) is True for k in required)
+            complete=complete and self.result.get('boundaries',{}).get('status')=='PASS'
         self.result['status']='FAIL' if errors or self.result.get('failure') else 'PASS' if complete else 'INCOMPLETE'
         self.result['acceptance_scope']='session checks only; not the full RM5 matrix'
         self.save()
@@ -332,12 +379,15 @@ def main():
     p=argparse.ArgumentParser();p.add_argument('--origin',required=True);p.add_argument('--output',type=Path,required=True)
     p.add_argument('--native-build',type=Path,required=True);p.add_argument('--phone-binary',type=Path,required=True)
     p.add_argument('--data-parent',type=Path,default=Path.home()/'Library/Application Support/OpenHealthAgent/synthetic-warehouses')
-    p.add_argument('--self-test',action='store_true');args=p.parse_args()
+    p.add_argument('--self-test',action='store_true')
+    p.add_argument('--core-only',action='store_true',help='Normal flow and bounded security gate; no recovery scenarios')
+    args=p.parse_args()
     session=Session(args)
     try:
         session.setup();print('RM5_SESSION_READY',flush=True)
         if args.self_test:
-            for action in ('boundaries','queue','queue','run','queue','recover'):
+            actions=('boundaries','queue','run') if args.core_only else ('boundaries','queue','queue','run','queue','recover')
+            for action in actions:
                 print(json.dumps({'action':action,'result':session.command(action)}),flush=True)
         else:
             deadline=session.deadline
