@@ -1,0 +1,19 @@
+{
+  "code_baseline": "d67c413724f33c7b81b351265e12b695569be47e",
+  "checked_at": "2026-11-11T10:57:50+08:00",
+  "files": {
+    "AGENTS.md": "5fff43c1e005ceacf20a948549e83b9e57b23be9a3c8ea400550399388424663",
+    "apps/ios-healthbridge/HealthBridgeUITests/HealthBridgeUITests.swift": "d3a447cec1bca93d368c021a20fa1d94ec0712e12811db611bdb100cda6d2b1e",
+    "docs/README.md": "149dff5e63eef646844f4d998d338b3f724050e49f8ab590df169972d0b63d85",
+    "docs/STATUS.md": "29eb1dbcb4bab82096b4cfdd45d451ff6c3aaa98c8903cf1271f85ab5da26305",
+    "docs/catalog.yaml": "4170621166b2d8af54e5b86aba0edeb91f5b6f997a62714f631ce4e9edfc5ebb",
+    "docs/deployment/relay_core_acceptance.md": "fa068794f799c348cb0f40c13f17b29daa21c6a66c5c96b03ea83cc59dcf4052",
+    "docs/deployment/relay_mac_processor.md": "fd84e671c72ac69b1e1fdfae241108c2fc31649e94e09f0c3da0a0ae57b693ac",
+    "docs/deployment/relay_phone.md": "dbd50701fe1234c828232bd90e1da888dbd08e634b5899e900feb7e69ffa0d0d",
+    "docs/deployment/relay_remote_synthetic_plan.md": "ec9d419a9b84ab79a1d3f5c3b297002b1ec8ef938ad447e7e009547f2c45d1a1",
+    "docs/evidence/rm_core_priority_results.json": "1ffc832ee18e4d885dda245b841ea22f1620a58a35a47e070df8496cbc9b3757",
+    "mvp_task_package/post_p6/relay_mac/README.md": "353d4a315a3e56d09b6ee13437e886886d6e495940b713df618ffc4e988967a0",
+    "scripts/rm5_remote_session.py": "abeab4427eb9b9fe9ae14b74397e53ff0b28e4a3e4c00845f138f789d024cc0d",
+    "scripts/test_rm_core_session.py": "f0bf7a0821ab5ee104a1dc894592de9ab99e63df08f74a72379cec714cba814e"
+  }
+}
