@@ -59,6 +59,19 @@ final class HealthBridgeUITests: XCTestCase {
         XCTAssertFalse(first.buttons["request-health-authorization"].exists)
     }
 
+    func testRM5PairedCleanupReturnsToWelcome() {
+        let app = launch(state: "relay-committed")
+        XCTAssertTrue(app.buttons["tab-settings"].exists)
+        app.buttons["tab-settings"].tap()
+        confirmDeletion(in: app)
+        XCTAssertTrue(waitForRM5Removal(in: app, wasPaired: true))
+        XCTAssertFalse(app.buttons["tab-settings"].exists)
+        XCTAssertTrue(app.buttons["start-synthetic-relay"].isEnabled)
+        // An already-unpaired welcome page alone is not proof of draft deletion.
+        XCTAssertFalse(waitForRM5Removal(in: app, wasPaired: false, timeout: 1))
+        app.terminate()
+    }
+
     func testRelayTwoLevelStatesAndSyntheticOnboarding() {
         for (fixture, title) in [("relay-queued", "待上传"), ("relay-awaiting", "云端已收件，等待 Mac"),
                                  ("relay-committed", "Mac 已入库"), ("relay-attention", "需处理")] {
@@ -371,6 +384,17 @@ final class HealthBridgeUITests: XCTestCase {
         reveal(app.buttons["delete-local-data"], in: app)
         app.buttons["delete-local-data"].tap()
         app.buttons["confirm-local-removal"].firstMatch.tap()
+    }
+
+    func waitForRM5Removal(in app: XCUIApplication, wasPaired: Bool, timeout: TimeInterval = 8) -> Bool {
+        let removed = NSPredicate { _, _ in
+            let message = app.staticTexts["removal-message"]
+            if message.exists && message.label.hasPrefix("本机操作已完成") { return true }
+            let start = app.buttons["start-synthetic-relay"]
+            return wasPaired && !app.buttons["tab-settings"].exists
+                && start.exists && start.isEnabled && !app.staticTexts["onboarding-removal-error"].exists
+        }
+        return XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: removed, object: app)], timeout: timeout) == .completed
     }
 
     func reveal(_ element: XCUIElement, in app: XCUIApplication) {

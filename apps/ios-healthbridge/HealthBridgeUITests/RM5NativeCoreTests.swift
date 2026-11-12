@@ -40,7 +40,8 @@ extension HealthBridgeUITests {
         addTeardownBlock {
             defer { session.clearCommands() }
             guard session.ownsDraft else { return }
-            if app.buttons["tab-settings"].exists {
+            let wasPaired = app.buttons["tab-settings"].exists
+            if wasPaired {
                 app.buttons["tab-settings"].tap()
             } else {
                 app.terminate()
@@ -50,9 +51,7 @@ extension HealthBridgeUITests {
                 management.tap()
             }
             self.confirmDeletion(in: app)
-            let message = app.staticTexts["removal-message"]
-            let removed = NSPredicate(format: "label BEGINSWITH %@", "本机操作已完成")
-            let clean = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: removed, object: message)], timeout: 8) == .completed
+            let clean = self.waitForRM5Removal(in: app, wasPaired: wasPaired)
             if clean && app.buttons["完成"].exists { app.buttons["完成"].tap() }
             try session.record("cleanup", fields: ["status": clean ? "PASS" : "FAIL"])
             XCTAssertTrue(clean, "Synthetic scope removal did not finish")
@@ -80,7 +79,10 @@ extension HealthBridgeUITests {
         if physical { _ = try session.command("activate") } // Public registration-ready signal only.
         let registered = app.switches["已完成 Mac 与中转服务的身份登记"]
         reveal(registered, in: app)
-        registered.tap()
+        if registered.value as? String != "1" {
+            registered.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        }
+        XCTAssertEqual(registered.value as? String, "1", "Registration acknowledgement must be on")
         let field = app.secureTextFields.firstMatch
         reveal(field, in: app)
         field.tap()
@@ -94,7 +96,29 @@ extension HealthBridgeUITests {
         } else {
             field.typeText("RM5_PUBLIC_INPUT_SENTINEL_01234567890123456789")
         }
-        XCTAssertTrue(save.isEnabled)
+        // Manual interaction can renew the public upload IDs. Never submit a key
+        // against a registration different from the one the host verified.
+        func verifyRegistration() throws {
+            let current = enrollment.exists ? (try? JSONSerialization.jsonObject(with: Data(enrollment.label.utf8)) as? [String: Any]) : nil
+            let unchanged = current.map { NSDictionary(dictionary: $0).isEqual(to: object) } ?? false
+            let acknowledged = registered.exists && registered.value as? String == "1"
+            guard unchanged && acknowledged else {
+                try session.record("submission_blocked", fields: ["registration_unchanged": unchanged,
+                    "registration_acknowledged": acknowledged, "secure_field_enabled": field.exists && field.isEnabled,
+                    "save_enabled": save.exists && save.isEnabled])
+                throw NSError(domain: "RM5", code: 4, userInfo: [NSLocalizedDescriptionKey: "Public registration changed or acknowledgement is off"])
+            }
+        }
+        try verifyRegistration()
+        let ready = NSPredicate(format: "exists == true AND enabled == true AND hittable == true")
+        let saveReady = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: save)], timeout: 10) == .completed
+        try verifyRegistration() // Recheck even when the bounded wait times out.
+        guard saveReady else {
+            try session.record("submission_blocked", fields: ["registration_unchanged": true,
+                "registration_acknowledged": true, "secure_field_enabled": field.exists && field.isEnabled,
+                "save_enabled": save.exists && save.isEnabled, "save_hittable": save.exists && save.isHittable])
+            throw NSError(domain: "RM5", code: 5, userInfo: [NSLocalizedDescriptionKey: "Native save control is not ready"])
+        }
         try session.record("credential_input", fields: ["status": "PASS"])
         if !physical {
             try session.record("preparation_complete", fields: ["network_activation": false])
