@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新于 2026-11-12。[PR #31](https://github.com/shuanzi/OpenHealthAgent/pull/31) 已合入 `main@540f06b`。按[核心业务优先计划](deployment/relay_core_acceptance.md)先验正常业务，实体 iPhone HTTPS 为必测核心项。业务异常与恢复统一“用户要求后置”，首次解锁前继续暂缓。上一轮 Railway 窗口因卷门禁阻断已结束。本轮继续本地修复与验证，**暂不重新创建资源或部署 Railway**。
+更新于 2026-11-12。[PR #32](https://github.com/shuanzi/OpenHealthAgent/pull/32) 已审查合入 `main@766a297`。按[核心业务优先计划](deployment/relay_core_acceptance.md)先验正常业务，实体 iPhone HTTPS 为必测核心项。业务异常与恢复统一“用户要求后置”，首次解锁前继续暂缓。上一轮 Railway 窗口因卷门禁阻断已结束。本轮继续本地修复与验证，**暂不重新创建资源或部署 Railway**。
 
 本地原生正常闭环已通过，包括 A1 保留、SQLCipher 入库、有效 A2 释放及独立 worker 处理，见[本地验收](evidence/rm_core_native_pass.md)。独立合成 App 已在实体 iPhone 上运行，Xcode 原生测试完成配对指纹核对和公开身份生成；上传未激活，实体 HTTPS 闭环仍未运行。完整核心验收保持 PARTIAL，手机“查看处理结果”仍是功能缺口。
 
