@@ -93,13 +93,13 @@ struct SyncStatusView: View {
                 if model.syncState.isRelay {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("密文中转 · 仅合成数据").font(.headline)
-                        Text("待上传：\(model.syncState.relayPendingUpload)")
-                        Text("云端已收件，等待 Mac：\(model.syncState.relayAwaitingMac)")
-                        Text("需处理：\(model.syncState.relayNeedsAttention)")
+                        Text("待上传：\(model.syncState.relayPendingUpload)").accessibilityIdentifier("relay-pending-count")
+                        Text("云端已收件，等待 Mac：\(model.syncState.relayAwaitingMac)").accessibilityIdentifier("relay-awaiting-count")
+                        Text("需处理：\(model.syncState.relayNeedsAttention)").accessibilityIdentifier("relay-attention-count")
                         Text("分析更新时间：暂不可用").foregroundStyle(BridgeStyle.secondary)
                         Text("Mac 入库回执不代表分析已完成。未确认批次保留在本机。")
                             .font(.caption).foregroundStyle(BridgeStyle.secondary)
-                    }.accessibilityIdentifier("relay-queue-state")
+                    }.accessibilityElement(children: .contain).accessibilityIdentifier("relay-queue-state")
                 } else { queueSummary }
                 if let issue = model.syncState.relayLocalIssue {
                     BridgeError(message: issue, identifier: "relay-local-issue")
