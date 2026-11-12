@@ -81,6 +81,15 @@ class NativeEntryTests(unittest.TestCase):
         self.status['events'][5:-1] = []
         self.assertEqual(self.report(65)['phone_https'], 'PARTIAL')
 
+    def test_changed_registration_blocks_before_https_even_with_cleanup(self):
+        self.physical()
+        self.status['events'][3:-1] = [{'stage': 'submission_blocked',
+            'registration_unchanged': False, 'registration_acknowledged': False}]
+        report = self.report(65)
+        self.assertEqual(report['entry_status'], 'FAIL')
+        self.assertEqual(report['phone_https'], 'NOT_RUN')
+        self.assertEqual(report['cleanup'], 'PASS')
+
     def test_nonzero_exit_overrides_apparently_good_status(self):
         self.physical()
         self.assertEqual(self.report(65)['phone_https'], 'PARTIAL')
@@ -125,6 +134,8 @@ class NativeEntryTests(unittest.TestCase):
         self.assertEqual(target['OnlyTestIdentifiers'], ['HealthBridgeUITests/testRM5NativePreparation'])
         self.assertNotIn('must-not-survive', repr(config))
         self.assertNotIn('RM4_DEVICE_LIFECYCLE_UI', repr(config))
+        self.assertEqual(target['SystemAttachmentLifetime'], 'keepNever')
+        self.assertEqual(target['UserAttachmentLifetime'], 'keepAlways')
 
     def test_device_scope_allows_only_known_empty_real_directories(self):
         entries = [{'relativePath': name, 'resources': {'isDirectory': True, 'isSymbolicLink': False}}
