@@ -1,0 +1,72 @@
+{
+  "status": "PASS",
+  "model_calls": 0,
+  "railway_operations": 0,
+  "normal_runtime": {
+    "core_a1": {
+      "status": "PASS",
+      "phase": "core_a1",
+      "a1_queued": true,
+      "hmac_and_replay": true,
+      "storage_checks": {
+        "non_root": true,
+        "private_queue": true,
+        "integrity": true,
+        "wal": true,
+        "durable_state": true
+      }
+    },
+    "core_a2": {
+      "status": "PASS",
+      "phase": "core_a2",
+      "claim_and_valid_a2": true,
+      "storage_checks": {
+        "non_root": true,
+        "private_queue": true,
+        "integrity": true,
+        "wal": true,
+        "durable_state": true
+      }
+    },
+    "durable_states": true,
+    "non_root": true,
+    "queue_root": "/data/queue",
+    "physical_iphone": "NOT_RUN",
+    "mac_sqlcipher_worker": "NOT_RUN",
+    "transport": "local HTTP"
+  },
+  "init_checks": {
+    "repeat_rejected": true,
+    "non_root_queue_reopened": true,
+    "ext4_layout": true,
+    "success": true,
+    "wrong_project": true,
+    "wrong_resource_id": true,
+    "wrong_warehouse": true,
+    "wrong_volume_identity": true,
+    "unknown_file": true,
+    "symlink": true,
+    "half_initialized": true,
+    "missing_mount": true,
+    "read_only": true,
+    "non_root": true,
+    "lost_found_symlink": true,
+    "lost_found_nonempty": true,
+    "lost_found_file": true,
+    "lost_found_wrong_owner": true,
+    "lost_found_writable": true,
+    "queue_exists": true,
+    "queue_symlink": true,
+    "root_writable": true,
+    "nested_mount": true
+  },
+  "execution_slots": {
+    "status": "NOT_RUN",
+    "reason": "user_deferred"
+  },
+  "runtime_default": true,
+  "local_layers_sentinel_absent": true,
+  "build_isolation_proven": false,
+  "runtime_image_id": "sha256:3f93b6eb9417cc102149cd083dc55d59e2929d559a3ec626c0a83c0a939dcd6d",
+  "cleanup": "PASS"
+}
