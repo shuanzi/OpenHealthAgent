@@ -8,6 +8,7 @@ import uuid
 from pathlib import Path
 from unittest.mock import patch
 import argparse
+import subprocess
 
 import rm5_iphone_core as native
 
@@ -37,6 +38,7 @@ class NativeEntryTests(unittest.TestCase):
         self.status['events'][3:4] = [
             {'stage': 'https_started'}, {'stage': 'a1_retained', 'pending': 2, 'title': '云端已收件，等待 Mac'},
             {'stage': 'a2_released', 'pending': 0, 'title': 'Mac 已入库'}, {'stage': 'phone_complete'}]
+        self.status['events'].insert(2, {'stage': 'awaiting_credential'})
 
     def report(self, code=0):
         return native.result(self.status, self.session, self.raw, code)
@@ -57,7 +59,7 @@ class NativeEntryTests(unittest.TestCase):
 
     def test_abort_cleanup_and_exit_zero_cannot_be_business_pass(self):
         self.physical()
-        self.status['events'][3:-1] = [{'stage': 'aborted', 'waiting_for': 'activate'}]
+        self.status['events'][2:-1] = [{'stage': 'aborted', 'waiting_for': 'activate'}]
         report = self.report()
         self.assertEqual(report['phone_https'], 'NOT_RUN')
         self.assertEqual(report['cleanup'], 'PASS')
@@ -76,7 +78,7 @@ class NativeEntryTests(unittest.TestCase):
 
     def test_started_https_without_a1_is_partial_not_not_run(self):
         self.physical()
-        self.status['events'][4:-1] = []
+        self.status['events'][5:-1] = []
         self.assertEqual(self.report(65)['phone_https'], 'PARTIAL')
 
     def test_nonzero_exit_overrides_apparently_good_status(self):
@@ -98,10 +100,10 @@ class NativeEntryTests(unittest.TestCase):
 
     def test_a1_release_and_a2_pending_are_not_success(self):
         self.physical()
-        self.status['events'][4]['pending'] = 0
+        self.status['events'][5]['pending'] = 0
         self.assertNotEqual(self.report()['phone_https'], 'PASS')
-        self.status['events'][4]['pending'] = 1
         self.status['events'][5]['pending'] = 1
+        self.status['events'][6]['pending'] = 1
         self.assertNotEqual(self.report()['phone_https'], 'PASS')
 
     def test_preparation_cannot_use_live_domain(self):
@@ -179,6 +181,62 @@ class NativeEntryTests(unittest.TestCase):
                 native.configure(args)
             contact.assert_not_called()
             self.assertFalse(args.output.exists())
+
+    def test_transfer_error_requires_scoped_consumption_ack(self):
+        for acknowledged in ([], ['finish'], ['activate']):
+            with self.subTest(acknowledged=acknowledged), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / 'session.json').write_text(json.dumps({'mode': 'physical', 'device': 'test', 'session': self.session}))
+                args = argparse.Namespace(session=root, action='finish', key_file=None)
+                states = [{'events': [{'stage': 'a2_released'}]}, {'consumed_commands': acknowledged}]
+                with patch.object(native, 'read_status', side_effect=states), \
+                     patch.object(native, 'device_json', side_effect=subprocess.CalledProcessError(1, ['devicectl'])):
+                    if acknowledged == ['finish']:
+                        native.command(args)
+                    else:
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            native.command(args)
+
+    def test_consumed_command_is_not_sent_again(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'session.json').write_text(json.dumps({'mode': 'physical', 'device': 'test', 'session': self.session}))
+            args = argparse.Namespace(session=root, action='activate', key_file=None)
+            with patch.object(native, 'read_status', return_value={'events': [{'stage': 'prepared'}],
+                                                                  'consumed_commands': ['activate']}), \
+                 patch.object(native, 'device_json') as contact, self.assertRaises(ValueError):
+                native.command(args)
+            contact.assert_not_called()
+
+    def test_submit_requires_manual_entry_stage_and_contains_no_secret(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'session.json').write_text(json.dumps({'mode': 'physical', 'device': 'test', 'session': self.session}))
+            args = argparse.Namespace(session=root, action='submit')
+            def inspect_copy(*values):
+                payload = json.loads(Path(values[values.index('--source') + 1]).read_text())
+                self.assertEqual(payload, {'session': self.session, 'command': 'submit'})
+            with patch.object(native, 'read_status', return_value={'events': [{'stage': 'awaiting_credential'}]}), \
+                 patch.object(native, 'device_json', side_effect=inspect_copy) as contact:
+                native.command(args)
+                contact.assert_called_once()
+            with patch.object(native, 'read_status', return_value={'events': [{'stage': 'prepared'}]}), \
+                 patch.object(native, 'device_json') as contact, self.assertRaises(ValueError):
+                native.command(args)
+            contact.assert_not_called()
+
+    def test_physical_preparation_requires_device_profile_gate(self):
+        import plistlib
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            run = root / 'input.xctestrun'
+            run.write_bytes(plistlib.dumps({'HealthBridgeUITests': {}}))
+            args = argparse.Namespace(offer=None, xctestrun=run, mode='prepare', physical_prepare=True,
+                                      device='test', output=root / 'output')
+            with patch.object(native, 'validate_products', side_effect=ValueError('bad signature')), \
+                 patch.object(native, 'empty_scope') as contact, self.assertRaises(ValueError):
+                native.configure(args)
+            contact.assert_not_called()
 
 
 if __name__ == '__main__':

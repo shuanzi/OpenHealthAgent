@@ -94,7 +94,10 @@ def result(status: dict, session: str, raw: str, exit_code: int) -> dict:
     offer = validate_offer(raw, mode)
     events = status.get('events', [])
     stages = [item['stage'] for item in events]
-    expected = ['started', 'prepared', 'credential_input']
+    expected = ['started', 'prepared']
+    if mode == 'physical':
+        expected += ['awaiting_credential']
+    expected += ['credential_input']
     expected += (['preparation_complete'] if mode == 'prepare' else
                  ['https_started', 'a1_retained', 'a2_released', 'phone_complete'])
     expected += ['cleanup']
@@ -195,10 +198,13 @@ def empty_scope(device: str, mode: str) -> None:
 
 
 def configure(args: argparse.Namespace) -> None:
+    physical_prepare = getattr(args, 'physical_prepare', False)
+    if physical_prepare and args.mode != 'prepare':
+        raise ValueError('Physical preparation requires offline prepare mode')
     raw = args.offer.read_text().strip() if args.offer else rehearsal_offer()
     session = str(uuid.uuid4())
     original = plistlib.loads(args.xctestrun.read_bytes())
-    if args.mode == 'physical':
+    if args.mode == 'physical' or physical_prepare:
         # Gate before any device contact. These checks include both host and runner profiles/entitlements.
         profiles = validate_products(args.xctestrun.parent, original)
         if not args.device or any(args.device not in p.get('ProvisionedDevices', []) for p in profiles):
@@ -206,7 +212,7 @@ def configure(args: argparse.Namespace) -> None:
     else:
         validate_sim_products(args.xctestrun.parent, original)
     config = prepare_config(original, raw, args.mode, session)
-    empty_scope(args.device, args.mode)
+    empty_scope(args.device, 'physical' if physical_prepare else args.mode)
     args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
     # __TESTROOT__ must still point at the original products, not the report directory.
     def resolve(value):
@@ -221,6 +227,7 @@ def configure(args: argparse.Namespace) -> None:
     configured.write_bytes(plistlib.dumps(resolve(config)))
     os.chmod(configured, 0o600)
     private_json(args.output / 'session.json', {'session': session, 'mode': args.mode, 'offer': raw,
+                 'physical_device': args.mode == 'physical' or physical_prepare,
                  'test': TEST + ('testRM5NativePreparation' if args.mode == 'prepare' else 'testRM5PhysicalHTTPSCore'),
                  'device': args.device, 'source_xctestrun_sha256': hashlib.sha256(args.xctestrun.read_bytes()).hexdigest()})
     print(configured)
@@ -228,7 +235,7 @@ def configure(args: argparse.Namespace) -> None:
 
 def read_status(context: dict, output: Path) -> dict:
     filename = f"rm5-{context['session']}-status.json"
-    if context['mode'] == 'prepare':
+    if context['mode'] == 'prepare' and not context.get('physical_device', False):
         container = Path(subprocess.check_output(['xcrun', 'simctl', 'get_app_container', context['device'], RUNNER, 'data'], text=True).strip())
         value = json.loads((container / 'Documents' / filename).read_text())
     else:
@@ -253,25 +260,27 @@ def command(args: argparse.Namespace) -> None:
     with tempfile.TemporaryDirectory(prefix='oha-rm5-stage-') as folder:
         status = read_status(context, Path(folder) / 'status.json')
     stages = [event['stage'] for event in status.get('events', [])]
-    expected = {'activate': 'prepared', 'observe_a2': 'a1_retained', 'finish': 'a2_released'}
+    if args.action in status.get('consumed_commands', []):
+        raise ValueError('Command already consumed; do not resend')
+    expected = {'activate': 'prepared', 'submit': 'awaiting_credential',
+                'observe_a2': 'a1_retained', 'finish': 'a2_released'}
     if args.action != 'abort' and (not stages or stages[-1] != expected[args.action]):
         raise ValueError('Command does not match the observed native stage')
     value = {'session': context['session'], 'command': args.action}
-    if args.action == 'activate':
-        if not args.key_file or args.key_file.stat().st_mode & 0o077:
-            raise ValueError('Upload key must be supplied through a private local file')
-        key = args.key_file.read_text().strip()
-        key32(key)
-        value['upload_key'] = key
-    elif args.key_file:
-        raise ValueError('Only activation accepts a credential')
-    # One protected file to the UI runner, never into the production app's container or argv/env.
+    # Public control only; credentials are entered directly in the app by the user.
     with tempfile.TemporaryDirectory(prefix='oha-rm5-command-') as folder:
         source = Path(folder) / 'command.json'
         private_json(source, value)
-        device_json(context['device'], Path(folder) / 'copy.json', 'copy', 'to', '--source', str(source),
-                    '--destination', f"Documents/rm5-{context['session']}-{args.action}.json",
-                    '--domain-type', 'appDataContainer', '--domain-identifier', RUNNER)
+        try:
+            device_json(context['device'], Path(folder) / 'copy.json', 'copy', 'to', '--source', str(source),
+                        '--destination', f"Documents/rm5-{context['session']}-{args.action}.json",
+                        '--domain-type', 'appDataContainer', '--domain-identifier', RUNNER)
+        except subprocess.CalledProcessError:
+            # The runner promptly removes consumed commands. A transfer can
+            # report failure after that unlink; only its scoped ack resolves it.
+            acknowledged = read_status(context, Path(folder) / 'ack.json')
+            if args.action not in acknowledged.get('consumed_commands', []):
+                raise
     print('Command delivered; this does not establish business success')
 
 
@@ -282,13 +291,14 @@ def main() -> None:
     prepare.add_argument('--xctestrun', type=Path, required=True)
     prepare.add_argument('--output', type=Path, required=True)
     prepare.add_argument('--mode', choices=['prepare', 'physical'], required=True)
+    prepare.add_argument('--physical-prepare', action='store_true',
+                         help='Run the offline public-sentinel preparation on a signed physical device')
     prepare.add_argument('--offer', type=Path)
     prepare.add_argument('--device', required=True)
     prepare.set_defaults(func=configure)
     send = sub.add_parser('command')
     send.add_argument('--session', type=Path, required=True)
-    send.add_argument('--action', choices=['activate', 'observe_a2', 'finish', 'abort'], required=True)
-    send.add_argument('--key-file', type=Path)
+    send.add_argument('--action', choices=['activate', 'submit', 'observe_a2', 'finish', 'abort'], required=True)
     send.set_defaults(func=command)
     fetch = sub.add_parser('fetch')
     fetch.add_argument('--session', type=Path, required=True)
