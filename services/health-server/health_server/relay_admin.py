@@ -5,14 +5,14 @@ import os
 from pathlib import Path
 import sys
 
-from .relay_config import RelayConfig
+from .relay_config import RelayConfig, RAILWAY_QUEUE_ROOT
 from .relay_queue import RelayQueue
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--synthetic',action='store_true',required=True)
-    parser.add_argument('--root',type=Path,default=Path('/data'))
+    parser.add_argument('--root',type=Path,default=RAILWAY_QUEUE_ROOT)
     sub=parser.add_subparsers(dest='action',required=True)
     sub.add_parser('init')
     token=sub.add_parser('revoke-credential');token.add_argument('principal_id');token.add_argument('key_id')

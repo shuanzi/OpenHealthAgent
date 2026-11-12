@@ -7,6 +7,8 @@ from pathlib import Path
 
 from .relay_crypto import Pairing, canonical, unb64, b64, valid_uuid
 
+RAILWAY_QUEUE_ROOT = Path('/data/queue')
+
 
 class RelayConfigError(ValueError):
     pass
@@ -86,6 +88,6 @@ class RelayConfig:
     @classmethod
     def from_env(cls):
         try:
-            return cls.from_mapping(json.loads(os.environ['OHA_RELAY_CONFIG']),Path('/data'))
+            return cls.from_mapping(json.loads(os.environ['OHA_RELAY_CONFIG']),RAILWAY_QUEUE_ROOT)
         except (ValueError,KeyError):
             raise RelayConfigError('explicit synthetic relay configuration required') from None

@@ -35,7 +35,23 @@ def main():
             assert call('GET','/healthz')==(200,{'status':'ok'});break
         except (OSError,AssertionError):time.sleep(.1)
     else:raise AssertionError('runtime not ready')
-    if plan['phase']=='before_restart':
+    if plan['phase']=='core_a1':
+        assert call('POST','/relay/v1/envelopes',raw)[0]==401
+        assert call('POST','/relay/v1/envelopes',raw,c)[0]==401
+        code,a1=call('POST','/relay/v1/envelopes',raw,u,plan['nonce'])
+        assert code==202 and a1['status']=='queued'
+        assert call('POST','/relay/v1/envelopes',raw,u,plan['nonce'])[0]==409
+        assert call('GET','/relay/v1/envelopes/'+eid,b'',u)[1]==a1
+        result={'status':'PASS','phase':plan['phase'],'a1_queued':True,'hmac_and_replay':True}
+    elif plan['phase']=='core_a2':
+        code,claim=call('POST','/relay/v1/claims',b'{"limit":1}',c)
+        assert code==200 and canonical(claim['envelope'])==raw
+        body=canonical({'lease_id':claim['lease_id'],'receipt':plan['receipt']})
+        code,status=call('POST','/relay/v1/envelopes/'+eid+'/receipt',body,c)
+        assert code==200 and status['status']=='committed' and status['receipt']==plan['receipt']
+        assert call('GET','/relay/v1/envelopes/'+eid,b'',u)[1]==status
+        result={'status':'PASS','phase':plan['phase'],'claim_and_valid_a2':True}
+    elif plan['phase']=='before_restart':
         assert call('POST','/relay/v1/envelopes',raw)[0]==401
         assert call('POST','/relay/v1/envelopes',raw,c)[0]==401
         for path in ['/docs','/api/v1/mobile/ingest-batch','/internal/worker/jobs','/admin','/relay%2Fv1/envelopes']:

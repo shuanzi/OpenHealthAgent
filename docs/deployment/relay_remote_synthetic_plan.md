@@ -39,7 +39,7 @@ CLI 5.71.0 的只读 GraphQL/usage 回读：`customer.isTrialing=true`，剩余�
 | --- | --- | --- |
 | 项目 / 环境 | 新 `openhealthagent-rm5-synthetic` / `synthetic`；若重名先核对，不覆盖 | 与 RW2 分离；先记录真实 project/environment/service/volume ID allowlist |
 | `relay` | 1 副本、1 进程，0.5 vCPU / 0.5 GB RAM 上限；新加坡；`python -m health_server.relay_runtime` | 整轮最多 6 小时；正常 UID/GID 10001；不运行模型或 worker |
-| `relay-queue` | 新 0.5 GB（平台可能显示 500 MB）卷，挂 `/data` | 只挂 relay；不复制旧卷，不启用备份；队列普通 SQLite 仅保存端到端密文/元数据 |
+| `relay-queue` | 新 0.5 GB（平台可能显示 500 MB）卷挂 `/data`，应用队列独占 `/data/queue` | 只挂 relay；不复制旧卷，不启用备份；队列普通 SQLite 仅保存端到端密文/元数据 |
 | `rm5-probe` | 临时单实例，0.25 vCPU / 0.25 GB RAM 上限；无卷、无域名、无 TCP proxy | 累计最多 1 小时；只从私网向 relay:8080 发请求；只持自身一次性合成 HMAC，不能读取完整 relay 配置或端侧私钥 |
 | 公网入口 | 1 个 Railway 临时 HTTPS 域名 → relay:8080；`PORT=8080`，探针 `GET /healthz` | Edge Rules 暂缓；仅 healthz 匿名；所有 relay 请求应用侧 HMAC/作用域/防重放不可省略 |
 | Mac | 新合成 SQLCipher 仓库、原生 Keychain owner、独立签名 worker，loopback API | Mac 主动向固定 HTTPS origin 拉取；无公网监听，无后台常驻安装，运行后回收本轮进程/数据/密钥 |
@@ -49,7 +49,7 @@ relay 禁用自动分支部署、PR 环境、serverless sleep、CDN、tracing/�
 
 源码保持私有。使用仓库根作为构建上下文、`deployment/railway/relay/Dockerfile`，最终目标必须为 `runtime`，不能部署 validation/pytest 阶段。私有 GitHub 源码构建与私有 registry 拉取分别核对；后者要求 Pro，本轮不采用。[来源区别](https://docs.railway.com/services#service-source)
 
-先建无源码空服务并暂存配置，确认关闭自动部署后，通过指定 `commitSha` 的部署入口提交最终审核 SHA；回读实际 deployment 的 repo/SHA，任何不一致即停止。不能使用 Deploy Latest Commit 代替固定版本，也不能默认“连上分支再关闭”期间没有自动部署。[固定提交 API](https://docs.railway.com/integrations/api/manage-services#deploy-a-service)、[关闭自动部署](https://docs.railway.com/deployments/github-autodeploys#disable-automatic-deployments)
+先建无源码空服务并暂存配置，确认关闭自动部署后，通过 `serviceInstanceDeployV2(commitSha: ...)` 提交最终审核 SHA；回读实际 deployment 的 repo/SHA 和运行产物的 `RAILWAY_GIT_COMMIT_SHA`，任何不一致即停止。暂存或服务配置中的 `source.commitSha` 不证明实际构建使用该 SHA，控制台 Apply 曾部署了不同提交，见[历史记录](../evidence/rm5_railway_volume_gate.md)。不能使用 Deploy Latest Commit 代替固定版本，也不能默认“连上分支再关闭”期间没有自动部署。[固定提交 API](https://docs.railway.com/integrations/api/manage-services#deploy-a-service)、[关闭自动部署](https://docs.railway.com/deployments/github-autodeploys#disable-automatic-deployments)
 
 `OHA_RELAY_CONFIG` 含合成仓库/卷身份、公钥绑定及独立 upload/consumer HMAC，按 sealed 管理。它仍会提供给 **builds 和 deployments**；不宣称仅运行时可见。Dockerfile 不声明秘密 ARG/ENV、不复制凭据；手机签名私钥、Mac 解密/回执私钥和 DB key 均不进入平台。正式私有 digest 与无密钥构建目标继续单列待验收。[sealed 边界](https://docs.railway.com/variables#sealed-variables)
 
@@ -70,9 +70,13 @@ relay 禁用自动分支部署、PR 环境、serverless sleep、CDN、tracing/�
 
 Railway 卷在运行时挂载，pre-deploy 无卷，默认归 root；镜像内对 `/data` 的 chown 不能证明实际卷已可写。[平台卷说明](https://docs.railway.com/volumes#volume-availability)
 
-拟在同一个 relay 服务上运行受控的一次性初始化部署：无公网/探针、restart=NEVER、暂用 UID 0，只校验本轮 ID allowlist、真实 `/data` 挂载、空目录、无 symlink/嵌套挂载。仅调整已核对目录的归属，清空附属组并降到 10001 后调用现有 `RelayQueue.initialize`，成功退出；不得以 root 启动业务。随后移除初始化命令/临时变量，恢复非 root runtime。未知文件、重复/半初始化、错误身份、缺挂载、只读卷或权限异常均拒绝，不递归删改来强行通过。
+在同一个 relay 服务上运行受控的一次性初始化部署：无公网/探针、restart=NEVER、暂用 UID 0，校验本轮 ID allowlist、真实 `/data` 挂载、无 symlink/嵌套挂载。挂载根须为 root:root、0700 或 0755，仅允许完全空，或只包含 root:root 所有、不可由组/其他用户写入且为空的真实 `lost+found` 目录。保留该平台目录，不删除、不递归 chown。
+
+独占新建 `/data/queue`，设为 10001:10001、0700；挂载根保持 root 所有，仅为 0700 根目录补充执行权限供 runtime 穿越。清空附属组并降到 10001 后调用现有 `RelayQueue.initialize`，成功退出；不得以 root 启动业务。随后移除初始化命令/临时变量，恢复非 root runtime。未知文件、既存 `queue`（包括空目录）、重复/半初始化、错误身份、缺挂载、只读卷或权限异常均拒绝，不递归删改或自动修复。runtime、admin 默认目录和离线工具统一读取 `/data/queue`；原来直接放在 `/data` 的队列不自动迁移，也不以新建队列掩盖旧数据。
 
 P0 已增加[初始化器](../../deployment/railway/relay/init_volume.py)，正/负向结果见[执行包记录](../evidence/rm5_execution_kit.md)。实际卷布局不同则停在初始化，不回退到普通容器路径。只读根文件系统、平台出站封锁不能由本地 Docker 结果外推：P0 核实平台控制能力与当前合同要求；不支持时单列差异并在执行前报告，不能默认为已启用。至少必须满足非 root、最小镜像、唯一数据卷、无端侧私钥及模型凭据。
+
+本地初始化修复使用 `python3 scripts/rm5_local_check.py --bootstrap-only --report /tmp/rm5-bootstrap.json`，只运行初始化门禁、真实容器正常 A1/A2 及镜像检查；过期、租约恢复和压力验证不在此入口执行。容器夹具重现远端观察到的目录布局，不证明 Railway 已重新部署。合成协议客户端也不替代实体 iPhone、Mac SQLCipher 或 worker 的验收。
 
 ## 5. 远端验收矩阵（待执行）
 
