@@ -1,0 +1,15 @@
+{
+  "apps/ios-healthbridge/HealthBridge.xcodeproj/project.pbxproj": "4bde22c938a580cbcf1c245bc005658c5e08a39402566af12dd3e0c3a1c973c7",
+  "apps/ios-healthbridge/HealthBridge/UI/SyncStatusView.swift": "ba2713798d87d7b6ebd443e052282f5310d576aef240234d79b87d2e4c29e3b4",
+  "apps/ios-healthbridge/HealthBridgeUITests/HealthBridgeUITests.swift": "7ca7ec8e8d509727d88fce8ff422661b3d6d27c98fafd2002f481d4aea4e345d",
+  "apps/ios-healthbridge/HealthBridgeUITests/RM5NativeCoreTests.swift": "f05d44f63c9dd0dde228fdc23423f09220b42d2c7e68a5fa7ed74fcab89097bd",
+  "docs/STATUS.md": "89e51917837f457a13b9cabbb0bef0bd565943705856118544c0140b8a1d50b6",
+  "docs/catalog.yaml": "b7adf33193be22c9e779274f9b060af48a1965783f04c10969c11d76177df5fd",
+  "docs/deployment/relay_core_acceptance.md": "f9f00f10f982cb5fa64610069878a53feb427fbd45bc76e12924870a1146797f",
+  "docs/deployment/relay_iphone_native.md": "02fffa5b43bac787891d7a0a42edf49890fc078dd31330205f8c823583c3fdfc",
+  "docs/evidence/rm5_iphone_native_entry.md": "b28116ae24992bced2833ba104a13bd25d30d105e46c39a88de1c0811484e253",
+  "docs/evidence/rm5_iphone_native_entry_manifest.json": "c222f693b0a033cfa40c2072a78e7010cf6836c6372f69d079fe374b44cdae5f",
+  "docs/evidence/rm5_iphone_native_entry_results.json": "95493ecfe283ee57f8cc12a3276f8abb7cd701de7136cc4a2e5a4c6cfe0b2993",
+  "scripts/rm5_iphone_core.py": "ee891464835e4861d026ce2a1cd0b2437d757929ec0dc95dfdbe2404f2b08ad0",
+  "scripts/test_rm5_iphone_core.py": "ed00edb1eba5f8a65c45558ac3f5837a8ae90e5adc3614f590330696c89abf32"
+}

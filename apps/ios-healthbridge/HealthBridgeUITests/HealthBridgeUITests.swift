@@ -45,6 +45,9 @@ final class HealthBridgeUITests: XCTestCase {
                                  ("relay-committed", "Mac 已入库")] {
             let app = launch(state: fixture)
             XCTAssertEqual(app.staticTexts["sync-result-title"].label, title)
+            XCTAssertEqual(relayCount("relay-pending-count", in: app), fixture == "relay-queued" ? 1 : 0)
+            XCTAssertEqual(relayCount("relay-awaiting-count", in: app), fixture == "relay-awaiting" ? 1 : 0)
+            XCTAssertEqual(relayCount("relay-attention-count", in: app), 0)
             XCTAssertTrue(app.staticTexts["分析更新时间：暂不可用"].exists)
             XCTAssertTrue(app.staticTexts["Mac 入库回执不代表分析已完成。未确认批次保留在本机。"].exists)
             XCTAssertFalse(app.buttons["查看处理结果"].exists)
@@ -364,15 +367,15 @@ final class HealthBridgeUITests: XCTestCase {
         secret.typeText("synthetic-only-secret")
     }
 
-    private func confirmDeletion(in app: XCUIApplication) {
+    func confirmDeletion(in app: XCUIApplication) {
         reveal(app.buttons["delete-local-data"], in: app)
         app.buttons["delete-local-data"].tap()
         app.buttons["confirm-local-removal"].firstMatch.tap()
     }
 
-    private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
+    func reveal(_ element: XCUIElement, in app: XCUIApplication) {
         let form = app.scrollViews.containing(.textField, identifier: "pairing-server-url").firstMatch
-        let scroll = form.exists ? form : app.scrollViews.firstMatch
+        let scroll = form.exists ? form : (app.scrollViews.allElementsBoundByIndex.max { $0.frame.height < $1.frame.height } ?? app.scrollViews.firstMatch)
         for _ in 0..<12 {
             let top = max(scroll.frame.minY, app.navigationBars.firstMatch.exists ? app.navigationBars.firstMatch.frame.maxY : 0)
             let footerIDs = ["save-pairing-button", "request-health-authorization", "manual-sync-button",
@@ -381,7 +384,8 @@ final class HealthBridgeUITests: XCTestCase {
                 let button = app.buttons[id]
                 return button.exists && button.isHittable ? button.frame.minY : nil
             }.min() ?? scroll.frame.maxY
-            let bottom = min(scroll.frame.maxY, footerTop)
+            let keyboardTop = app.keyboards.firstMatch.exists ? app.keyboards.firstMatch.frame.minY : scroll.frame.maxY
+            let bottom = min(scroll.frame.maxY, footerTop, keyboardTop)
             let center = CGPoint(x: element.frame.midX, y: element.frame.midY)
             if element.isHittable && center.y > top + 12 && center.y < bottom - 12 { return }
             let distance = min(100, (bottom - top) * 0.35)
@@ -419,7 +423,7 @@ final class HealthBridgeUITests: XCTestCase {
         waitForExpectations(timeout: 8)
     }
 
-    private func capture(_ name: String, _ app: XCUIApplication) {
+    func capture(_ name: String, _ app: XCUIApplication) {
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways
