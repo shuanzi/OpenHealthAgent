@@ -1,0 +1,161 @@
+{
+  "code_baseline": "540f06b5e95ed23c4dd5ab5f6537bd59a6517a2f",
+  "native_run_completed_at": "2026-11-11T20:50:17+08:00",
+  "keychain_diagnosis": {
+    "osstatus": -25308,
+    "prior_failure_times": [
+      "2026-11-11T10:33:05+08:00",
+      "2026-11-11T10:38:52+08:00"
+    ],
+    "macos_security_log_message": "keychain is locked",
+    "cause_supported_by_logs": "protected Keychain was locked when the earlier native requests ran",
+    "screen_lock_state": "not established by these records",
+    "successful_session_type": "Aqua",
+    "signed_native_products_reused": true
+  },
+  "native_core_run": {
+    "status": "PASS",
+    "model_calls": 0,
+    "scope": "local-self-test",
+    "phone_keychain_proven": false,
+    "machine_sleep_proven": false,
+    "checks": {
+      "checkpoint_before_upload": true,
+      "a1_keeps_outbox_without_mac_fact": true,
+      "a2_verified_by_swift_before_release": true,
+      "a2_release_precedes_analysis": true,
+      "deterministic_results_verified": true,
+      "native_sqlcipher_sentinel_absent": true,
+      "independent_worker_completed": true,
+      "exactly_one_fact_per_batch": true
+    },
+    "phone_probe_sha256": "13cd4b66306e68b4ab487f366bbb6add681218756569feec81594505d097a111",
+    "native_signed_products_verified": true,
+    "boundaries": {
+      "status": "PASS",
+      "private": false,
+      "checks": {
+        "anonymous_healthz": true,
+        "missing_hmac_rejected": true,
+        "valid_hmac_unknown_id": true,
+        "first_nonce_accepted": true,
+        "replay_rejected": true,
+        "bad_hmac_rejected": true,
+        "stale_timestamp_rejected": true,
+        "upload_cannot_claim": true,
+        "route_denied_/docs": true,
+        "route_denied_/openapi.json": true,
+        "route_denied_/api/v1/mobile/ingest-batch": true,
+        "route_denied_/internal/worker/jobs": true,
+        "route_denied_/healthz?x=1": true,
+        "probe_after_failures": true
+      },
+      "model_calls": 0
+    },
+    "core_stages": {
+      "after_a1": {
+        "phone": {
+          "attention": 0,
+          "awaiting_mac": 1,
+          "has_a2": false,
+          "pending": 0,
+          "unconfirmed": 1
+        },
+        "mac": {
+          "facts": 0,
+          "batches": 0,
+          "jobs_done": 0,
+          "receipts_posted": 0,
+          "worker_audit": 0,
+          "full_sync": true
+        }
+      },
+      "after_a2_before_worker": {
+        "facts": 1,
+        "batches": 1,
+        "jobs_done": 0,
+        "receipts_posted": 1,
+        "worker_audit": 0,
+        "full_sync": true
+      },
+      "phone_released_before_worker": {
+        "attention": 0,
+        "awaiting_mac": 0,
+        "has_a2": true,
+        "pending": 0,
+        "unconfirmed": 0
+      },
+      "after_worker": {
+        "facts": 1,
+        "batches": 1,
+        "jobs_done": 1,
+        "receipts_posted": 1,
+        "worker_audit": 1,
+        "full_sync": true
+      }
+    },
+    "online_commit_seconds": 1.264,
+    "before_worker_counts": {
+      "facts": 1,
+      "batches": 1,
+      "jobs_done": 0,
+      "receipts_posted": 1,
+      "worker_audit": 0,
+      "full_sync": true
+    },
+    "worker_execution": {
+      "exit_code": 0,
+      "stdout_empty": true,
+      "stderr_empty": true
+    },
+    "after_worker_counts": {
+      "facts": 1,
+      "batches": 1,
+      "jobs_done": 1,
+      "receipts_posted": 1,
+      "worker_audit": 1,
+      "full_sync": true
+    },
+    "cleanup": "PASS",
+    "cleanup_errors": [],
+    "tracks": {
+      "core_business": {
+        "status": "PASS",
+        "scope": "Swift protocol client / native Mac normal flow; physical iPhone UI and HTTPS are not covered"
+      },
+      "security_gate": {
+        "status": "PASS",
+        "scope": "session HMAC, replay, role/routes, signed native artifacts and SQLCipher sentinel; not all remote gates"
+      },
+      "deferred_exceptions_recovery": {
+        "status": "NOT_RUN",
+        "reason": "用户要求后置"
+      },
+      "operations_cleanup": {
+        "status": "PASS"
+      }
+    },
+    "physical_iphone_https": "NOT_RUN",
+    "acceptance_scope": "session checks only; not the full RM5 matrix"
+  },
+  "cleanup_readback": {
+    "warehouse_directory_absent": true,
+    "loopback_listener_closed": true,
+    "temporary_configs_removed": true
+  },
+  "iphone_preflight": {
+    "build_status": "PASS",
+    "codesign_and_isolated_identity": "PASS",
+    "bundle_id": "local.openhealthagent.rm4synthetic.HealthBridge",
+    "profile_expires_utc": "2026-11-16T14:13:22Z",
+    "target_device_listed_in_profile": true,
+    "target_os": "18.7.7",
+    "pairing": "paired",
+    "tunnel": "disconnected",
+    "developer_mode": "enabled",
+    "ddi_services_available": false,
+    "device_install_or_launch": "NOT_RUN",
+    "physical_https": "NOT_RUN"
+  },
+  "railway_mutations": 0
+}
