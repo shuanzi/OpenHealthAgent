@@ -129,7 +129,7 @@ print('dual_stack_and_egress_pass')
 """
             assert b'dual_stack_and_egress_pass' in run(['docker','exec',container,'python','-c',code])
             db_code="""import sqlite3,json
-db=sqlite3.connect('/data/queue.db')
+db=sqlite3.connect('/data/queue/queue.db')
 assert db.execute('PRAGMA integrity_check').fetchone()[0]=='ok'
 assert db.execute('SELECT state,envelope FROM envelopes').fetchone()==('committed',None)
 assert db.execute('PRAGMA journal_mode').fetchone()[0]=='wal'

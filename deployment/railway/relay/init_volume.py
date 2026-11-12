@@ -1,4 +1,4 @@
-"""One-off RM5 bootstrap for an explicitly allowlisted empty Railway volume."""
+"""One-off RM5 bootstrap of a new queue on an allowlisted Railway volume."""
 import fcntl
 import os
 from pathlib import Path
@@ -35,10 +35,32 @@ def initialize():
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         info = os.fstat(fd)
         require((info.st_uid, info.st_gid) == (0, 0))
-        require(stat.S_IMODE(info.st_mode) in (0o700, 0o755) and not os.listdir(fd))
-        # No recursive chown, cleanup, or automatic repair of an existing queue.
-        os.fchmod(fd, 0o700)
-        os.fchown(fd, 10001, 10001)
+        require(stat.S_IMODE(info.st_mode) in (0o700, 0o755))
+        entries = set(os.listdir(fd))
+        require(entries <= {'lost+found'})
+        if 'lost+found' in entries:
+            recovery = os.open('lost+found', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            try:
+                recovery_info = os.fstat(recovery)
+                require((recovery_info.st_uid, recovery_info.st_gid) == (0, 0))
+                require(not recovery_info.st_mode & 0o022 and not os.listdir(recovery))
+            finally:
+                os.close(recovery)
+        # Preserve the platform root and lost+found. Never adopt, migrate, or
+        # repair an existing queue; mkdir must create this child exclusively.
+        require(config.root == Path('/data/queue'))
+        os.mkdir('queue', mode=0o700, dir_fd=fd)
+        queue_fd = os.open('queue', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        try:
+            os.fchown(queue_fd, 10001, 10001)
+            os.fchmod(queue_fd, 0o700)
+            os.fsync(queue_fd)
+        finally:
+            os.close(queue_fd)
+        # A root-owned 0700 mount needs traversal for the non-root runtime.
+        # Queue contents remain private; the runtime cannot replace its parent.
+        os.fchmod(fd, stat.S_IMODE(info.st_mode) | 0o111)
+        os.fsync(fd)
         os.umask(0o077)
         os.setgroups([])
         os.setgid(10001)
