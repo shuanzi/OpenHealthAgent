@@ -1,0 +1,15 @@
+{
+  "deployment/railway/relay/init_volume.py": "8c70f24db14c4605e89e09c09a7075c14104a278afa8137291aab1738c881d12",
+  "docs/STATUS.md": "fff7a9118e128294ea675810c046f2b6ce164849cb3a2956068882e29b76ca85",
+  "docs/catalog.yaml": "8bc0876a70145d1ddff1aec8f14dca07ddad9d0cc8b4524922879146f5e914a9",
+  "docs/deployment/relay_core_acceptance.md": "03df67239ff8de089c3f953cca708ee5a2a36d39fab1939c5a70ba7a1a7219eb",
+  "docs/deployment/relay_remote_synthetic_plan.md": "51504ebc381efa1f815cc02b5d4a526cabe41594078e3dbae162b9608efe88e0",
+  "docs/evidence/rm5_bootstrap_local_results.json": "8196523812ac26337103d93c22981962609891e590937f681663f836aa41471b",
+  "docs/evidence/rm5_railway_volume_gate.md": "ffadf94d004f57ce32c861ad3f6e9f677b490af68f23f123c340ba1c54845a0c",
+  "docs/evidence/rm5_railway_volume_gate_manifest.json": "ee707beada5726922667a72fd07cf850e1bb86808bd560d4b0c7e6ec2d5e2a53",
+  "scripts/relay_runtime_probe.py": "1839ae3d7e370db2e1ef9f65d2635b2f33e647ac12c99fd05de6ce6ad23a444a",
+  "scripts/rm2_local_check.py": "5eb696050ef1de7161c0e7060ea42b2b619c74bb1781a587365d9b05b49a8363",
+  "scripts/rm5_local_check.py": "b1c77641a666a63fc7e33056211595a384d96ee3979ae1234cb5d8919100f179",
+  "services/health-server/health_server/relay_admin.py": "4a1733472b15d930873a8b92be24c85c29d7747c4a1674184e6230c44b8d3c84",
+  "services/health-server/health_server/relay_config.py": "27fef8ecb4010b11e6838c9655405aebfa5efae1412deefee3eaf328f49a9b6c"
+}
