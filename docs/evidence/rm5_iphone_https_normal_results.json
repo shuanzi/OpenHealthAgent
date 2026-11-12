@@ -1,0 +1,190 @@
+{
+  "checked_at": "2026-11-12",
+  "data_class": "synthetic",
+  "model_calls": 0,
+  "runtime_sha": "3ddd6e7f90dc65066540cc62b3cbd7a298cda01c",
+  "harness_baseline": "7ef7c601b6c0886a1dbb75590d7245936b37ee0f",
+  "physical_build_manifest": {
+    "apps/ios-healthbridge/HealthBridgeUITests/RM5NativeCoreTests.swift": "72fd8a76bb22d5627cb5b9689c20a0b060cf623039b41767907b4f529fad043e",
+    "scripts/rm5_iphone_core.py": "2f5a9fe877d27bc2282fbaa307909de993b0d657a661642f66762adfeef60c3a",
+    "scripts/test_rm5_iphone_core.py": "9188ac931e93411fe354613878a4a20164962d88309b2957b7aefc45452e97e8"
+  },
+  "business": {
+    "C01": "PASS",
+    "C02": "PASS",
+    "C03": "PASS",
+    "C04": "PASS",
+    "C05": "PASS",
+    "C06": "PARTIAL",
+    "C07": "FEATURE_GAP",
+    "core_complete": "PARTIAL",
+    "phone_a1_retained": 2,
+    "batch_sample_counts": [
+      1,
+      0
+    ],
+    "remote_a1_queued": 2,
+    "matching_phone_and_remote_envelope_hashes": true,
+    "mac_before_pull": {
+      "facts": 0,
+      "batches": 0,
+      "jobs_done": 0,
+      "receipts_posted": 0,
+      "worker_audit": 0,
+      "full_sync": true
+    },
+    "mac_after_commit_before_worker": {
+      "facts": 1,
+      "batches": 2,
+      "jobs_done": 0,
+      "receipts_posted": 2,
+      "worker_audit": 0,
+      "full_sync": true
+    },
+    "a2_bindings": {
+      "a2_signature_binding": "PASS",
+      "same_phone_batch_and_commit": true,
+      "receipt_count": 2,
+      "remote_ciphertext_logically_removed": true,
+      "fact_count": 1,
+      "jobs_queued": 2,
+      "worker_not_started": true
+    },
+    "phone_after_a2": 0,
+    "remote_after_a2_ciphertext_logically_removed": true,
+    "mac_after_worker": {
+      "facts": 1,
+      "batches": 2,
+      "jobs_done": 2,
+      "receipts_posted": 2,
+      "worker_audit": 2,
+      "full_sync": true
+    },
+    "worker_exit_codes": [
+      0,
+      0
+    ],
+    "worker_separate_processes": true,
+    "deterministic_results_verified": true,
+    "owner_start_to_observed_commits_seconds": 12.451244,
+    "ui_a1_a2": "PASS",
+    "ui_nonzero_queued": "NOT_CAPTURED",
+    "commit_audit_individual_rows": "NOT_EXPORTED; same-transaction implementation and prior tests only",
+    "pass_scope": "functional_behavior",
+    "C03_full_evidence": "PARTIAL"
+  },
+  "physical_entry": {
+    "mode": "physical",
+    "phone_steps": {
+      "prepared": "OBSERVED",
+      "https_started": "OBSERVED",
+      "a1_retained": "OBSERVED",
+      "a2_released": "OBSERVED",
+      "phone_complete": "OBSERVED"
+    },
+    "entry_status": "FAIL",
+    "phone_https": "PARTIAL",
+    "mac_sqlcipher_and_worker": "NOT_RUN",
+    "core_business": "PARTIAL",
+    "rm5": "PARTIAL",
+    "cleanup": "FAIL",
+    "model_calls": 0,
+    "data_class": "synthetic",
+    "deferred": "用户要求后置：业务异常与恢复、睡眠、首次解锁前",
+    "scope": "Native UI evidence only; backend records and safety gates must be checked separately",
+    "xcode_exit_code": 65,
+    "scope_file_readback": "EMPTY"
+  },
+  "local_followup": {
+    "python_tests_passed": 40,
+    "subtests_passed": 20,
+    "cleanup_ui_fixture_passed": 1,
+    "cleanup_ui_fixture_failed": 0,
+    "physical_rerun_after_cleanup_assertion_fix": false
+  },
+  "safety": {
+    "public_hmac_and_routes": {
+      "anonymous_healthz": true,
+      "missing_hmac_rejected": true,
+      "valid_hmac_unknown_id": true,
+      "first_nonce_accepted": true,
+      "replay_rejected": true,
+      "bad_hmac_rejected": true,
+      "stale_timestamp_rejected": true,
+      "upload_cannot_claim": true,
+      "route_denied_/docs": true,
+      "route_denied_/openapi.json": true,
+      "route_denied_/api/v1/mobile/ingest-batch": true,
+      "route_denied_/internal/worker/jobs": true,
+      "route_denied_/healthz?x=1": true,
+      "probe_after_failures": true
+    },
+    "private_hmac_and_routes": "PASS",
+    "private_probe_before_public_listener": false,
+    "private_probe_and_public_checks_before_phone_business": true,
+    "runtime_uid": 10001,
+    "runtime_gid": 10001,
+    "queue_mode": "0o700",
+    "database_mode": "0o600",
+    "validation_stage_present": false,
+    "mac_code_present_in_relay": false,
+    "data_protection": {
+      "credential_log_scan": "PASS",
+      "owner_runtime_log_bytes": 0,
+      "encrypted_file_scan": {
+        "warehouse.db": true
+      },
+      "model_calls": 0,
+      "remote_image_layers_inspected": false
+    },
+    "build_secret_isolation": "NOT_PROVEN; sealed variables available to builds and deployments"
+  },
+  "cleanup": {
+    "phone_container_empty": true,
+    "mac_keys_deleted_and_missing": 5,
+    "mac_key_missing_osstatus": -25300,
+    "local_warehouse_removed": true,
+    "github_installation_absent_after_reload": true,
+    "ssh_key_revoked_and_local_files_removed": true,
+    "runtime_removed": true,
+    "project_soft_deleted": true,
+    "physical_volume_purge": "PENDING_PLATFORM_RETENTION",
+    "final_bill": "PENDING",
+    "original_rw2": "UNCHANGED; 2/2 online"
+  },
+  "budget": {
+    "limit_usd": 1,
+    "limit_hours": 6,
+    "resource_window_minutes_approx": 70,
+    "recorded_usage_usd_approx": 0.0005,
+    "usage_is_final_bill": false,
+    "platform_hard_limit_configured": false
+  },
+  "deferred": "用户要求后置：D01–D10、压力与长期证据；首次解锁前暂缓",
+  "rm3_rm4_rm5": "PARTIAL",
+  "private_evidence_sha256": {
+    "phone-a1.json": "8c728215f351f5e43be6b037d4ff1bb2b0a0014ae4d44e0bd37d05ccccbc2f17",
+    "remote-a1.json": "484eac01686322595de099f2fcb5bf8e155983d2d15f3ff9a39ed4bc05426222",
+    "mac-at-a1.json": "06ff2c9ee424fc4efdc19f42c5ea752703172335b458091904db105e41dc8fa2",
+    "mac-a2-before-worker.json": "b1055c91e5ad5a714639ae3454205714bd22839ff6e52c240f788240e069ce34",
+    "a2-bindings.json": "6f52b267f89a1e6c5f34c92245b58d4c8ac0e0381ccbd1cce3048247ca547177",
+    "remote-a2.json": "ef22b6a460be2ddd37c181b3669037161656b8b9a324adb8293c965f86abd40f",
+    "phone-a2.json": "1e7a3aabd5f3455396fa62cd8ca041766f8b0d9558dbfce97bc2e0b09cc25824",
+    "worker-execution.json": "6bd0a3e6f28c570e762ae436decd071a6a43a6d07dfab5ab80fd577c84f5ca68",
+    "mac-after-worker.json": "d772e1f73bfa98188a61bb221217164cd3a075bd8435c7ef55f1e2a23b8653ab",
+    "phone-files-cleaned.json": "3cf5705518bdd45eef345af9ca602bc423cd8760679d9c431a98e363ebde502a",
+    "final-data-protection.json": "7235b0c7ae37ae264571bcc73a4a3161005dea69d0220ea610b0f97733f22f03",
+    "public-boundaries.json": "869dc7af75177a6a04fe71ac57863887fe8b43a22a24d9ab4a1de00f3f36d07d",
+    "private-boundaries.json": "1d8e940d488ef68644c36e176884d808873c0b4eb2e1c30cee3e57bb0b44903b",
+    "initialization-result.json": "a1193040289241014c83ce7b661625e7bfab1d1b86263dfdbfd22db5d97279a1",
+    "guarded-before-upload.json": "474989edbe5399420e2a08d11b1927747fa876af85ac60b5d1a45307197acb1a",
+    "cleanup-final.json": "ed39f7fd201143f95274d79cd368a5d2b1dca99d6d3270b858bf4d4e932879de",
+    "project-after-delete.json": "7fec36ac1429483f577426c88eb67761c631d6a76764098d2e2cd560f2b99f7c",
+    "ssh-after-delete.json": "f0740b33c83caef2d0ad4392ad107b9433dedafea04e86719b60037f08536227",
+    "github-cleanup-ui.txt": "f73d504b1f9753956193a95ec47c30085e960563b7f6c0fcf4e503fbacc8d5f1",
+    "usage-final-ui.txt": "740b542a16ec059406be15007c810b9bec67d38a2a337c5f90826fb7c6b27dda",
+    "phone-guarded/final-status.json": "36830368a81998bff3eaf31d8f5f04c0a28ffbb8fe023c452f8913525f10c940",
+    "phone-guarded/result-exit65.json": "a20d7500e262eb96ff51c53c9a155dc25583faf9386aec2775823185c2d169bb",
+    "phone-guarded/source-manifest.json": "468c7a6f11a9957924ff0d8aa58feb78cda553bcfcccf16905e8d132859000f8"
+  }
+}

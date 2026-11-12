@@ -73,6 +73,10 @@ def prepare_config(original: dict, raw: str, mode: str, session: str) -> dict:
     config = copy.deepcopy(original)
     config.pop('HealthBridgeTests', None)
     target = config['HealthBridgeUITests']
+    # Do not retain automatic screenshots/video of manual credential entry.
+    # Explicit A1/A2 evidence attachments are captured after the secret is saved.
+    target['SystemAttachmentLifetime'] = 'keepNever'
+    target['UserAttachmentLifetime'] = 'keepAlways'
     target.pop('SkipTestIdentifiers', None)
     env = target.setdefault('EnvironmentVariables', {})
     for name in list(env):
