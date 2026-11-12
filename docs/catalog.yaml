@@ -9,6 +9,18 @@ entrypoints:
 - docs/STATUS.md
 - docs/maintenance.md
 documents:
+- path: docs/evidence/rm5_iphone_native_review.md
+  kind: evidence
+  scope: rm5-native-entry-review
+  source: docs/deployment/relay_iphone_native.md
+- path: docs/deployment/relay_iphone_native.md
+  kind: runbook
+  scope: rm5-iphone-native-entry
+  source: docs/deployment/relay_core_acceptance.md
+- path: docs/evidence/rm5_iphone_native_entry.md
+  kind: evidence
+  scope: rm5-iphone-native-entry-local
+  source: docs/deployment/relay_iphone_native.md
 - path: docs/evidence/rm5_bootstrap_local.md
   kind: evidence
   scope: rm5-bootstrap-local-fix
