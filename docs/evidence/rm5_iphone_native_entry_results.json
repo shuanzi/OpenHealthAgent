@@ -1,0 +1,52 @@
+{
+  "mode": "prepare",
+  "phone_steps": {
+    "prepared": "OBSERVED",
+    "a1_retained": "NOT_RUN",
+    "a2_released": "NOT_RUN",
+    "phone_complete": "NOT_RUN"
+  },
+  "entry_status": "PASS",
+  "phone_https": "NOT_RUN",
+  "mac_sqlcipher_and_worker": "NOT_RUN",
+  "core_business": "PARTIAL",
+  "rm5": "PARTIAL",
+  "cleanup": "PASS",
+  "model_calls": 0,
+  "data_class": "synthetic",
+  "deferred": "用户要求后置：业务异常与恢复、睡眠、首次解锁前",
+  "scope": "Native UI evidence only; backend records and safety gates must be checked separately",
+  "checked_at": "2026-11-12",
+  "code_baseline": "d7de2e79e8ec20c36b3611bf1dae5442186410e5",
+  "unit_tests": {
+    "entry": 13,
+    "existing_signature_and_reporting": 20,
+    "status": "PASS"
+  },
+  "simulator": {
+    "version": "iOS 26.4",
+    "native_preparation": {
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    },
+    "configured_runner": "PASS",
+    "final_source_run_seconds": 59.5,
+    "configured_runner_seconds": 56.8
+  },
+  "iphoneos_build": {
+    "status": "PASS",
+    "profiles": 2,
+    "isolation_checks": "PASS",
+    "profile_expires_utc": [
+      "2026-11-16T14:13:22Z",
+      "2026-11-16T14:13:26Z"
+    ]
+  },
+  "railway_operations": 0,
+  "remote_safety_gates": "NOT_RUN",
+  "remote_cleanup_and_billing": "NOT_RECHECKED",
+  "public_sentinel_text_activity_log_scan": "NOT_FOUND",
+  "scope_file_readback": "EMPTY",
+  "runner_command_cleanup": "EMPTY"
+}

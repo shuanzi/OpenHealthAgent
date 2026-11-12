@@ -55,6 +55,7 @@
 		C10000000000000000000005 /* RelaySecurity in Frameworks */ = {isa = PBXBuildFile; productRef = C10000000000000000000006 /* RelaySecurity */; };
 		C10000000000000000000008 /* RelayAppTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C10000000000000000000009 /* RelayAppTests.swift */; };
 		D20000000000000000000001 /* RelayDeviceAcceptanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000002 /* RelayDeviceAcceptanceTests.swift */; };
+		D50000000000000000000001 /* RM5NativeCoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D50000000000000000000002 /* RM5NativeCoreTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -126,6 +127,7 @@
 		C10000000000000000000002 /* RelayPhoneController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayPhoneController.swift; sourceTree = "<group>"; };
 		C10000000000000000000009 /* RelayAppTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayAppTests.swift; sourceTree = "<group>"; };
 		D20000000000000000000002 /* RelayDeviceAcceptanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayDeviceAcceptanceTests.swift; sourceTree = "<group>"; };
+		D50000000000000000000002 /* RM5NativeCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RM5NativeCoreTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -279,6 +281,7 @@
 			isa = PBXGroup;
 			children = (
 				A10000000000000000000006 /* HealthBridgeUITests.swift */,
+				D50000000000000000000002 /* RM5NativeCoreTests.swift */,
 			);
 			path = HealthBridgeUITests;
 			sourceTree = "<group>";
@@ -498,6 +501,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000000000000000000005 /* HealthBridgeUITests.swift in Sources */,
+				D50000000000000000000001 /* RM5NativeCoreTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -1,0 +1,204 @@
+import XCTest
+import CryptoKit
+import UIKit
+
+// Only the isolated acceptance app is used. No fixture launch arguments or app-container injection.
+extension HealthBridgeUITests {
+    func testRM5NativePreparation() throws { try runRM5Native(physical: false) }
+
+    func testRM5PhysicalHTTPSCore() throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Physical iPhone HTTPS evidence only")
+        #else
+        try runRM5Native(physical: true)
+        #endif
+    }
+
+    func relayCount(_ identifier: String, in app: XCUIApplication) -> Int {
+        let element = app.staticTexts[identifier]
+        XCTAssertTrue(element.waitForExistence(timeout: 5))
+        let count = Int(element.label.split(separator: "：").last.map(String.init) ?? "")
+        XCTAssertNotNil(count, "Missing relay queue count")
+        return count ?? -1
+    }
+
+    private func runRM5Native(physical: Bool) throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["RM5_NATIVE_MODE"] == (physical ? "physical" : "prepare") else {
+            throw XCTSkip("Use scripts/rm5_iphone_core.py with an isolated synthetic build")
+        }
+        let session = try RM5NativeSession(environment: env, physical: physical)
+        let app = XCUIApplication(bundleIdentifier: "local.openhealthagent.rm4synthetic.HealthBridge")
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        // Refuse an occupied scope; never delete another run's pairing or queue to make a test pass.
+        let start = app.buttons["start-synthetic-relay"]
+        XCTAssertTrue(start.waitForExistence(timeout: 10), "Expected a clean isolated acceptance app")
+        start.tap()
+        let offer = app.textFields["relay-offer"]
+        XCTAssertTrue(offer.waitForExistence(timeout: 5))
+        XCTAssertEqual(offer.value as? String, "粘贴规范 JSON", "Existing draft must be reviewed before running")
+        addTeardownBlock {
+            defer { session.clearCommands() }
+            guard session.ownsDraft else { return }
+            if app.buttons["tab-settings"].exists {
+                app.buttons["tab-settings"].tap()
+            } else {
+                app.terminate()
+                app.launch()
+                let management = app.buttons["onboarding-data-management"]
+                XCTAssertTrue(management.waitForExistence(timeout: 8))
+                management.tap()
+            }
+            self.confirmDeletion(in: app)
+            let message = app.staticTexts["removal-message"]
+            let removed = NSPredicate(format: "label BEGINSWITH %@", "本机操作已完成")
+            let clean = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: removed, object: message)], timeout: 8) == .completed
+            if clean && app.buttons["完成"].exists { app.buttons["完成"].tap() }
+            try session.record("cleanup", fields: ["status": clean ? "PASS" : "FAIL"])
+            XCTAssertTrue(clean, "Synthetic scope removal did not finish")
+            app.terminate()
+        }
+        offer.tap()
+        offer.typeText(session.offer)
+        let preview = app.buttons["查看配对指纹"]
+        reveal(preview, in: app)
+        preview.tap()
+        let fingerprint = app.staticTexts["Mac 配对指纹：\(session.fingerprint)"]
+        XCTAssertTrue(fingerprint.waitForExistence(timeout: 5))
+        let verified = app.switches["已在 Mac 核对以上指纹"]
+        reveal(verified, in: app)
+        verified.tap()
+        let prepare = app.buttons["准备本机身份"]
+        reveal(prepare, in: app)
+        session.ownsDraft = true // Native preparation may create a key before its UI response arrives.
+        prepare.tap()
+        let enrollment = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "oha-relay-device-enrollment-v1")).firstMatch
+        XCTAssertTrue(enrollment.waitForExistence(timeout: 8))
+        let object = try JSONSerialization.jsonObject(with: Data(enrollment.label.utf8)) as! [String: Any]
+        try session.record("prepared", fields: ["enrollment": object, "fingerprint": session.fingerprint])
+
+        let secret: String
+        if physical {
+            secret = try session.command("activate")["upload_key"] as? String ?? ""
+            XCTAssertEqual(secret.count, 43, "Expected one-time 32-byte base64url upload credential")
+        } else {
+            // Public sentinel only. Never activate a network request in the local preparation test.
+            secret = "RM5_PUBLIC_PASTE_SENTINEL_01234567890123456789"
+        }
+        let registered = app.switches["已完成 Mac 与中转服务的身份登记"]
+        reveal(registered, in: app)
+        registered.tap()
+        let field = app.secureTextFields.firstMatch
+        reveal(field, in: app)
+        field.tap()
+        // typeText(secret) can enter XCTest activity logs. Use a local, expiring pasteboard instead.
+        let clipboard = UIPasteboard.general
+        XCTAssertEqual(clipboard.numberOfItems, 0,
+                       "Acceptance runner needs an empty clipboard; do not overwrite user data")
+        clipboard.setItems([["public.utf8-plain-text": secret]],
+                           options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(60)])
+        let clipboardVersion = clipboard.changeCount
+        defer { if clipboard.changeCount == clipboardVersion { clipboard.items = [] } }
+        field.press(forDuration: 1.2)
+        let paste = app.menuItems.matching(NSPredicate(format: "label IN %@", ["粘贴", "Paste"])).firstMatch
+        XCTAssertTrue(paste.waitForExistence(timeout: 5))
+        paste.tap()
+        let save = app.buttons["save-pairing-button"]
+        XCTAssertTrue(save.isEnabled)
+        try session.record("credential_input", fields: ["status": "PASS"])
+        if !physical {
+            try session.record("preparation_complete", fields: ["network_activation": false])
+            return
+        }
+        try session.record("https_started")
+        save.tap()
+        XCTAssertTrue(app.buttons["tab-sync"].waitForExistence(timeout: 20), "Pairing activation did not succeed")
+        app.buttons["tab-sync"].tap()
+        let resume = app.buttons["resume-sync-button"]
+        if resume.exists { resume.tap() } // Explicit normal user action; deletion may preserve pause.
+        let sync = app.buttons["manual-sync-button"]
+        XCTAssertTrue(sync.waitForExistence(timeout: 5))
+        XCTAssertTrue(sync.isEnabled)
+        sync.tap()
+        let title = app.staticTexts["sync-result-title"]
+        let a1 = NSPredicate(format: "label == %@", "云端已收件，等待 Mac")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: a1, object: title)], timeout: 60), .completed)
+        let pending = relayCount("relay-pending-count", in: app) + relayCount("relay-awaiting-count", in: app) + relayCount("relay-attention-count", in: app)
+        XCTAssertGreaterThan(relayCount("relay-awaiting-count", in: app), 0)
+        XCTAssertGreaterThan(pending, 0, "A1 must retain the phone's unconfirmed batches")
+        capture("RM5-A1-保留批次", app)
+        try session.record("a1_retained", fields: ["pending": pending, "title": title.label])
+        // Host starts normal Mac ingest/worker only after observing A1. This command is not evidence of either.
+        _ = try session.command("observe_a2")
+        let a2 = NSPredicate(format: "label == %@", "Mac 已入库")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: a2, object: title)], timeout: 90), .completed)
+        for identifier in ["relay-pending-count", "relay-awaiting-count", "relay-attention-count"] {
+            XCTAssertEqual(relayCount(identifier, in: app), 0)
+        }
+        XCTAssertTrue(app.staticTexts["分析更新时间：暂不可用"].exists)
+        XCTAssertFalse(app.buttons["查看处理结果"].exists)
+        capture("RM5-A2-批次释放", app)
+        try session.record("a2_released", fields: ["pending": 0, "title": title.label])
+        _ = try session.command("finish") // Let the host collect matching backend evidence before deletion.
+        try session.record("phone_complete")
+    }
+}
+
+private final class RM5NativeSession {
+    var ownsDraft = false
+    let offer: String
+    let fingerprint: String
+    private let session: String
+    private let directory: URL
+    private var report: [String: Any]
+
+    init(environment: [String: String], physical: Bool) throws {
+        guard let id = environment["RM5_NATIVE_SESSION"], UUID(uuidString: id) != nil,
+              let offer = environment["RM5_NATIVE_OFFER"],
+              let fingerprint = environment["RM5_NATIVE_FINGERPRINT"],
+              SHA256.hash(data: Data(offer.utf8)).map({ String(format: "%02x", $0) }).joined() == fingerprint else {
+            throw NSError(domain: "RM5", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid public session input"])
+        }
+        self.session = id
+        self.offer = offer
+        self.fingerprint = fingerprint
+        directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        report = ["session": id, "mode": physical ? "physical" : "prepare", "events": [[String: Any]]()]
+        try record("started")
+    }
+
+    func record(_ stage: String, fields: [String: Any] = [:]) throws {
+        var events = report["events"] as! [[String: Any]]
+        events.append(fields.merging(["stage": stage]) { _, new in new })
+        report["events"] = events
+        let data = try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys])
+        try data.write(to: directory.appendingPathComponent("rm5-\(session)-status.json"), options: [.atomic, .completeFileProtection])
+        print("RM5_NATIVE_STAGE \(stage)") // Never print credentials, enrollment JSON or health payloads.
+    }
+
+    func clearCommands() {
+        for command in ["activate", "observe_a2", "finish", "abort"] {
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent("rm5-\(session)-\(command).json"))
+        }
+    }
+
+    func command(_ expected: String) throws -> [String: Any] {
+        let file = directory.appendingPathComponent("rm5-\(session)-\(expected).json")
+        let abort = directory.appendingPathComponent("rm5-\(session)-abort.json")
+        let deadline = Date().addingTimeInterval(600)
+        while Date() < deadline {
+            if FileManager.default.fileExists(atPath: abort.path) { break }
+            if let data = try? Data(contentsOf: file) {
+                if let value = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                    guard value["session"] as? String == session, value["command"] as? String == expected else { break }
+                    try FileManager.default.removeItem(at: file)
+                    return value
+                }
+            }
+            Thread.sleep(forTimeInterval: 1)
+        }
+        try record("aborted", fields: ["waiting_for": expected])
+        throw NSError(domain: "RM5", code: 2, userInfo: [NSLocalizedDescriptionKey: "Native acceptance aborted or command timed out"])
+    }
+}
