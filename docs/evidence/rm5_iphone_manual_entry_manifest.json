@@ -1,0 +1,10 @@
+{
+  "baseline": "3ddd6e7f90dc65066540cc62b3cbd7a298cda01c",
+  "files": {
+    "apps/ios-healthbridge/HealthBridgeUITests/RM5NativeCoreTests.swift": "3fa432a18524fbcc18b4f79b0f19c306515313a348eb4316fc078d5778fa44e2",
+    "scripts/rm5_iphone_core.py": "998088d00541d7b40a1b299cc01708848c21203bc0063f879a63cbf0266022ef",
+    "scripts/test_rm5_iphone_core.py": "22a9d15acd350f23b606dfe5047a50dad8a73337dd72703a72ec4400a94f2f12",
+    "docs/deployment/relay_iphone_native.md": "f0391974af6493946498626c388b84ce7050b847490dae4c180bc8f2dea37714",
+    "docs/STATUS.md": "ccc789ab9ebf13f2ee3f1a5718307c27abc3c528499f76541760e63a446a6be2"
+  }
+}

@@ -1,6 +1,5 @@
 import XCTest
 import CryptoKit
-import UIKit
 
 // Only the isolated acceptance app is used. No fixture launch arguments or app-container injection.
 extension HealthBridgeUITests {
@@ -78,33 +77,23 @@ extension HealthBridgeUITests {
         let object = try JSONSerialization.jsonObject(with: Data(enrollment.label.utf8)) as! [String: Any]
         try session.record("prepared", fields: ["enrollment": object, "fingerprint": session.fingerprint])
 
-        let secret: String
-        if physical {
-            secret = try session.command("activate")["upload_key"] as? String ?? ""
-            XCTAssertEqual(secret.count, 43, "Expected one-time 32-byte base64url upload credential")
-        } else {
-            // Public sentinel only. Never activate a network request in the local preparation test.
-            secret = "RM5_PUBLIC_PASTE_SENTINEL_01234567890123456789"
-        }
+        if physical { _ = try session.command("activate") } // Public registration-ready signal only.
         let registered = app.switches["已完成 Mac 与中转服务的身份登记"]
         reveal(registered, in: app)
         registered.tap()
         let field = app.secureTextFields.firstMatch
         reveal(field, in: app)
         field.tap()
-        // typeText(secret) can enter XCTest activity logs. Use a local, expiring pasteboard instead.
-        let clipboard = UIPasteboard.general
-        XCTAssertEqual(clipboard.numberOfItems, 0,
-                       "Acceptance runner needs an empty clipboard; do not overwrite user data")
-        clipboard.setItems([["public.utf8-plain-text": secret]],
-                           options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(60)])
-        let clipboardVersion = clipboard.changeCount
-        defer { if clipboard.changeCount == clipboardVersion { clipboard.items = [] } }
-        field.press(forDuration: 1.2)
-        let paste = app.menuItems.matching(NSPredicate(format: "label IN %@", ["粘贴", "Paste"])).firstMatch
-        XCTAssertTrue(paste.waitForExistence(timeout: 5))
-        paste.tap()
         let save = app.buttons["save-pairing-button"]
+        guard !save.isEnabled else { throw NSError(domain: "RM5", code: 3) }
+        if physical {
+            try session.record("awaiting_credential")
+            // The user enters the one-time key directly in the native SecureField.
+            // XCTest never reads, types, transports or copies the credential.
+            _ = try session.command("submit") // Sent only after the user confirms entry is complete.
+        } else {
+            field.typeText("RM5_PUBLIC_INPUT_SENTINEL_01234567890123456789")
+        }
         XCTAssertTrue(save.isEnabled)
         try session.record("credential_input", fields: ["status": "PASS"])
         if !physical {
@@ -164,7 +153,8 @@ private final class RM5NativeSession {
         self.offer = offer
         self.fingerprint = fingerprint
         directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        report = ["session": id, "mode": physical ? "physical" : "prepare", "events": [[String: Any]]()]
+        report = ["session": id, "mode": physical ? "physical" : "prepare", "events": [[String: Any]](),
+                  "consumed_commands": [String]()]
         try record("started")
     }
 
@@ -178,7 +168,7 @@ private final class RM5NativeSession {
     }
 
     func clearCommands() {
-        for command in ["activate", "observe_a2", "finish", "abort"] {
+        for command in ["activate", "submit", "observe_a2", "finish", "abort"] {
             try? FileManager.default.removeItem(at: directory.appendingPathComponent("rm5-\(session)-\(command).json"))
         }
     }
@@ -192,6 +182,15 @@ private final class RM5NativeSession {
             if let data = try? Data(contentsOf: file) {
                 if let value = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
                     guard value["session"] as? String == session, value["command"] as? String == expected else { break }
+                    var consumed = report["consumed_commands"] as! [String]
+                    guard !consumed.contains(expected) else { break }
+                    consumed.append(expected)
+                    report["consumed_commands"] = consumed
+                    // Acknowledge before unlink: devicectl may still be closing
+                    // its transfer when the runner consumes the complete JSON.
+                    let status = try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys])
+                    try status.write(to: directory.appendingPathComponent("rm5-\(session)-status.json"),
+                                     options: [.atomic, .completeFileProtection])
                     try FileManager.default.removeItem(at: file)
                     return value
                 }
