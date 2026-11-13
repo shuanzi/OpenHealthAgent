@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_store import store
 from health_server.relay_crypto import seal_batch
 from rm5_mac_evidence import snapshot, readonly, match_queued
-from rm5_iphone_core import queued_record, snapshot_queued
+from rm5_iphone_core import private_json, queued_record, snapshot_queued
 
 
 def test_each_normal_commit_has_one_redacted_audit_and_consistent_read_only_snapshot(store):
@@ -61,9 +61,12 @@ def test_queue_snapshot_links_phone_bytes_to_each_mac_commit(store, tmp_path, mo
                  recipient_key_id=p.recipient_key_id, recipient_public=b64(p.recipient_public),
                  receipt_key_id=p.receipt_key_id, receipt_public=b64(p.receipt_public))
     session = str(uuid.uuid4())
+    build_id = str(uuid.uuid4())
     root = tmp_path/'session'; root.mkdir()
-    (root/'session.json').write_text(json.dumps(dict(session=session, mode='physical', device='fake', offer=json.dumps(offer))))
-    state = dict(events=[dict(stage='prepared', enrollment=enrollment), dict(stage='queued_observed', pending=1)])
+    private_json(root/'session.json', dict(session=session, mode='physical', device='fake', offer=json.dumps(offer),
+                                         provenance=dict(build_id=build_id)))
+    state = dict(build_id=build_id, events=[dict(stage='build_observed'), dict(stage='prepared', enrollment=enrollment),
+                                          dict(stage='queued_observed', pending=1)])
     monkeypatch.setattr('rm5_iphone_core.read_status', lambda *a:state)
     contacts = []
     def read_device(*args):

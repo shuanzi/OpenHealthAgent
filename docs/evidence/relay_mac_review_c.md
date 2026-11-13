@@ -75,3 +75,9 @@ limitations:
 | 重写测试配置 SHA-256 | `70e0bd9347ff119f99e456835f942c297328ecc08e091a887cc4a789d038a4af` |
 
 远端恢复前须确认新的窗口，冻结实际运行源码 SHA，刷新平台配额、签名、设备与 Mac 原生 Keychain。按[三组归属门禁](../deployment/relay_remote_synthetic_plan.md#g03-三组归属取证)先完成私网，再开放 HTTPS。核对同实例、配置和信封摘要后，撤销并回读全部探针配对及凭据。之后使用[原生入口](../deployment/relay_iphone_native.md)补可归因真机的非零待上传状态、同批次逐条审计与 XCTest 正常退出。历史验收与原始失败结果保留。
+
+## 自动审查续报
+
+[PR #40 的自动审查](https://github.com/shuanzi/OpenHealthAgent/pull/40#discussion_r4562129269)指出原有手机待上传到 Mac 提交审计的关联测试使用普通权限的 session 文件，也缺少本轮构建 ID。单独运行该测试复现了文件权限拒绝，退出码 `1`。测试夹具改用正式入口的私有 JSON 写入方法，并提供与 runner 回读一致的构建 ID，保留实际门禁和原关联断言。
+
+修订后运行 `PYTHONPATH=services/health-server:scripts python -B -m pytest -q -c /dev/null --noconftest -p no:cacheprovider scripts/mac_processor_tests/test_evidence.py`，9 项通过，退出码 `0`。此修订仅改测试夹具及本续报，既有构建、Swift 与模拟器证据对应的运行源码没有变化。
