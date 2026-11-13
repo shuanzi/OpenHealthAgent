@@ -15,6 +15,8 @@ python3 scripts/rm2_local_check.py --report /tmp/rm2-results.json
 
 脚本构建两个本地镜像，并创建随机命名的内部网络、一个新卷及一个 relay 容器。它运行真实 30 秒业务预算、进程退出、容量、TTL 竞争和角色边界测试，再从隔离的客户端容器访问实际 runtime，验证请求头/body 期限、重启、A1/A2 和直连。测试结束回收本轮容器、卷、网络及临时配置文件；保留本地镜像以供后续包复用。清理失败会返回非零，不把失败隐藏为通过。
 
+完整入口拒绝 Python 优化模式，以 JUnit 报告核对必需测试模块均执行且无失败、错误或跳过。脚本门禁可单独使用 `python -m pytest -q scripts/test_rm2_tools.py` 验证，模拟 Docker 命令和报告即可。完整入口含已后置的恢复项，当前按[核心验收计划](relay_core_acceptance.md)的优先级安排复跑。
+
 Mac 与手机的测试私钥只在主机验证进程内使用；发给 relay 的配置只含公钥、随机身份与一次性 upload/consumer HMAC。运行记录不输出这些配置。构建不接收秘密 ARG/ENV，不复制凭据文件，默认最终阶段为 runtime；validation 目录和 pytest 不在 runtime 中。
 
 ## 配置、初始化与运行

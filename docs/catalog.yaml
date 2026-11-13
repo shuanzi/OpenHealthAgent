@@ -9,6 +9,14 @@ entrypoints:
 - docs/STATUS.md
 - docs/maintenance.md
 documents:
+- path: docs/relay_mac_review_plan.md
+  kind: plan
+  scope: relay-mac-review-remediation
+  source: mvp_task_package/post_p6/relay_mac/README.md
+- path: docs/evidence/relay_mac_review_a.md
+  kind: evidence
+  scope: relay-mac-review-a
+  source: docs/relay_mac_review_plan.md
 - path: docs/evidence/rm5_iphone_native_review.md
   kind: evidence
   scope: rm5-native-entry-review
