@@ -10,6 +10,7 @@ import sys
 import tarfile
 import tempfile
 import uuid
+import xml.etree.ElementTree as ET
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'services/health-server'))
@@ -73,7 +74,42 @@ def image_scan(directory,patterns):
                 else:scan(file)
 
 
+def run_unit_tests():
+    # Keep pytest diagnostics off stdout so only the XML is parsed. The shell
+    # returns failure before reading the report if pytest exits nonzero.
+    report = run([
+        'docker', 'run', '--rm', '--platform', 'linux/amd64', '--network', 'none', '--read-only',
+        '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--tmpfs', '/tmp:rw,mode=1777',
+        VALIDATION, 'sh', '-c',
+        'env -i PATH=/usr/local/bin:/usr/bin:/bin PYTHONPATH=/app PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 '
+        'python -B -m pytest -q -c /dev/null --noconftest -p no:cacheprovider '
+        '--junitxml=/tmp/rm2-pytest.xml /validation/tests >&2 '
+        '&& test -s /tmp/rm2-pytest.xml && cat /tmp/rm2-pytest.xml',
+    ], timeout=120)
+    try:
+        root = ET.fromstring(report)
+    except ET.ParseError:
+        raise RuntimeError('RM2 pytest report is missing or invalid') from None
+    suites = root.findall('testsuite')
+    if root.tag != 'testsuites' or len(suites) != 1:
+        raise RuntimeError('RM2 pytest report must contain one test suite')
+    suite = suites[0]
+    cases = suite.findall('testcase')
+    required = {'test_api', 'test_budget', 'test_failures', 'test_queue'}
+    executed = {case.get('classname', '').split('.')[-1] for case in cases}
+    if (
+        suite.get('tests') != str(len(cases))
+        or any(suite.get(key) != '0' for key in ('failures', 'errors', 'skipped'))
+        or not required.issubset(executed)
+        or any(case.find(tag) is not None for case in cases for tag in ('failure', 'error', 'skipped'))
+    ):
+        raise RuntimeError('RM2 required tests did not all execute successfully')
+    return len(cases)
+
+
 def main():
+    if not __debug__:
+        raise SystemExit('RM2 local check requires non-optimized Python')
     parser=argparse.ArgumentParser();parser.add_argument('--report',type=Path)
     args=parser.parse_args()
     for image,target in [(RUNTIME,'runtime'),(VALIDATION,'validation')]:
@@ -82,15 +118,12 @@ def main():
         if target=='validation':command+=['--target',target]
         run(command+['.'],timeout=300)
         print(f'{target} image built',flush=True)
-    test_output=run(['docker','run','--rm','--platform','linux/amd64','--network','none','--read-only',
-        '--cap-drop','ALL','--security-opt','no-new-privileges','--tmpfs','/tmp:rw,mode=1777',VALIDATION],timeout=120).decode()
-    if 'skipped' in test_output or 'failed' in test_output or '44 passed' not in test_output:
-        raise RuntimeError('all 44 RM2 tests must execute successfully')
-    print(test_output.strip(),flush=True)
+    unit_tests=run_unit_tests()
+    print(f'{unit_tests} RM2 tests passed',flush=True)
     prefix='oha-rm2-'+uuid.uuid4().hex[:12]
     network=prefix+'-net';volume=prefix+'-data';container=prefix+'-relay'
     created=[];config,plan,private_patterns=synthetic_inputs()
-    result=dict(synthetic_only=True,model_calls=0,railway_actions=0,unit_tests=44)
+    result=dict(synthetic_only=True,model_calls=0,railway_actions=0,unit_tests=unit_tests)
     with tempfile.TemporaryDirectory(prefix='oha-rm2-') as temp:
         directory=Path(temp);envfile=directory/'relay.env'
         envfile.write_text('OHA_RELAY_CONFIG='+json.dumps(config,separators=(',',':'))+'\n');envfile.chmod(0o600)
@@ -108,8 +141,8 @@ def main():
             created.append(('container',container))
             network_state=json.loads(run(['docker','network','inspect',network]))[0]
             container_state=json.loads(run(['docker','inspect',container]))[0]
-            assert network_state['Internal'] is True
-            assert set(container_state['NetworkSettings']['Networks'])=={network}
+            if network_state['Internal'] is not True or set(container_state['NetworkSettings']['Networks'])!={network}:
+                raise RuntimeError('RM2 runtime must use only the internal network')
             def client(phase):
                 return json.loads(run(['docker','run','--rm','-i','--platform','linux/amd64','--network',network,
                     '--read-only','--cap-drop','ALL','--security-opt','no-new-privileges',VALIDATION,
@@ -119,23 +152,32 @@ def main():
             result['after_restart']=client('after_restart')
             # A second process sharing the same data volume refuses to start.
             run(['docker','run','--rm','--network','none',*common,RUNTIME],expected=1)
-            code="""import socket,urllib.request,errno
-with urllib.request.urlopen('http://127.0.0.1:8080/healthz') as r: assert r.status==200
-s=socket.socket(socket.AF_INET6);s.settimeout(3);s.connect(('::1',8080));s.sendall(b'GET /healthz HTTP/1.1\\r\\nHost: relay\\r\\n\\r\\n');assert b' 200 ' in s.recv(4096);s.close()
-try: socket.create_connection(('198.51.100.1',443),timeout=1)
-except OSError as error: assert error.errno==errno.ENETUNREACH
-else: raise AssertionError('unexpected egress')
+            code="""import errno,socket,urllib.request
+with urllib.request.urlopen('http://127.0.0.1:8080/healthz',timeout=3) as response:
+    if response.status!=200: raise RuntimeError('IPv4 health check failed')
+with socket.socket(socket.AF_INET6) as sock:
+    sock.settimeout(3)
+    sock.connect(('::1',8080))
+    sock.sendall(b'GET /healthz HTTP/1.1\\r\\nHost: relay\\r\\n\\r\\n')
+    if b' 200 ' not in sock.recv(4096): raise RuntimeError('IPv6 health check failed')
+try:
+    with socket.create_connection(('198.51.100.1',443),timeout=1):
+        raise RuntimeError('unexpected egress')
+except OSError as error:
+    if error.errno!=errno.ENETUNREACH: raise RuntimeError('unknown egress was not rejected') from None
 print('dual_stack_and_egress_pass')
 """
-            assert b'dual_stack_and_egress_pass' in run(['docker','exec',container,'python','-c',code])
-            db_code="""import sqlite3,json
-db=sqlite3.connect('/data/queue/queue.db')
-assert db.execute('PRAGMA integrity_check').fetchone()[0]=='ok'
-assert db.execute('SELECT state,envelope FROM envelopes').fetchone()==('committed',None)
-assert db.execute('PRAGMA journal_mode').fetchone()[0]=='wal'
+            if run(['docker','exec',container,'python','-c',code]).strip()!=b'dual_stack_and_egress_pass':
+                raise RuntimeError('RM2 runtime network checks did not complete')
+            db_code="""import sqlite3
+with sqlite3.connect('/data/queue/queue.db') as db:
+    if db.execute('PRAGMA integrity_check').fetchone()!=('ok',): raise RuntimeError('queue integrity check failed')
+    if db.execute('SELECT state,envelope FROM envelopes').fetchone()!=('committed',None): raise RuntimeError('expected a committed queue entry')
+    if db.execute('PRAGMA journal_mode').fetchone()!=('wal',): raise RuntimeError('WAL is required')
 print('queue_integrity_pass')
 """
-            run(['docker','exec',container,'python','-c',db_code])
+            if run(['docker','exec',container,'python','-c',db_code]).strip()!=b'queue_integrity_pass':
+                raise RuntimeError('RM2 queue integrity check did not complete')
             logs=run(['docker','logs',container],include_stderr=True)
             if logs.strip():raise RuntimeError('runtime unexpectedly emitted logs')
             # Inspection uses a stopped runtime and read-only local volume mount.
@@ -145,11 +187,17 @@ print('queue_integrity_pass')
             all_patterns=private_patterns+[pattern for c in config['credentials'] for pattern in (c['secret'].encode(),unb64(c['secret'],32))]
             if any(p in archive for p in all_patterns):raise RuntimeError('private sentinel in relay data files')
             image=json.loads(run(['docker','image','inspect',RUNTIME]))[0]
-            assert image['Config']['Cmd']==['python','-m','health_server.relay_runtime']
-            assert image['Config']['User']=='10001:10001'
+            if image['Config']['Cmd']!=['python','-m','health_server.relay_runtime'] or image['Config']['User']!='10001:10001':
+                raise RuntimeError('RM2 default image is not the non-root runtime')
             image_scan(directory,all_patterns)
-            assert b'clean_runtime' in run(['docker','run','--rm','--network','none',RUNTIME,'python','-c',
-                "from pathlib import Path;import importlib.util;assert not Path('/validation').exists();assert importlib.util.find_spec('pytest') is None;print('clean_runtime')"])
+            code="""from pathlib import Path
+import importlib.util
+if Path('/validation').exists() or importlib.util.find_spec('pytest') is not None:
+    raise RuntimeError('validation files in runtime image')
+print('clean_runtime')
+"""
+            if run(['docker','run','--rm','--network','none',RUNTIME,'python','-c',code]).strip()!=b'clean_runtime':
+                raise RuntimeError('RM2 runtime image inspection did not complete')
             result.update(runtime_image_id=image['Id'],runtime_default=True,volume_initialization=True,single_runtime=True,
                 dual_stack=True,internal_network_only=True,egress_errno='ENETUNREACH',unknown_egress_blocked=True,queue_integrity=True,private_sentinel_absent=True,
                 runtime_logs_empty=True,build_isolation_proven=False)
