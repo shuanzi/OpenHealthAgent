@@ -74,6 +74,9 @@ struct OnboardingView: View {
                 Button("配置密文中转（仅合成数据）") { syntheticRelay = true; step = .pairing }
                     .buttonStyle(BridgeButtonStyle()).disabled(model.isBusy || model.requiresRemovalRetry)
                     .accessibilityIdentifier("start-synthetic-relay")
+                    #if DEBUG
+                    .accessibilityValue(AppModel.rm5BuildObservation ?? "")
+                    #endif
                 if model.requiresRemovalRetry, let message = model.removalMessage {
                     BridgeError(message: message, identifier: "onboarding-removal-error")
                 }

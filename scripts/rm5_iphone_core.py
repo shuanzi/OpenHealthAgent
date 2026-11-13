@@ -16,9 +16,10 @@ import tempfile
 import uuid
 from urllib.parse import urlsplit
 
-from rm4_iphone_lifecycle import BUNDLE, APP_IDS, validate_products, device_json
+from rm4_iphone_lifecycle import BUNDLE, validate_products, device_json
+from rm5_iphone_build import (RUNNER, build, private_write, private_read, public_manifest, require_build_id,
+                             sha256, verify_build, xcode_environment)
 
-RUNNER = 'local.openhealthagent.rm4synthetic.HealthBridgeUITests.xctrunner'
 TEST = 'HealthBridgeUITests/HealthBridgeUITests/'
 PUBLIC_FIELDS = {'protocol', 'origin', 'warehouse_id', 'pairing_epoch', 'recipient_key_id',
                  'receipt_key_id', 'recipient_public', 'receipt_public'}
@@ -67,7 +68,7 @@ def rehearsal_offer() -> str:
     return canonical(value)
 
 
-def prepare_config(original: dict, raw: str, mode: str, session: str) -> dict:
+def prepare_config(original: dict, raw: str, mode: str, session: str, build_id: str) -> dict:
     validate_offer(raw, mode)
     if str(uuid.UUID(session)) != session:
         raise ValueError('Non-canonical session UUID')
@@ -84,14 +85,15 @@ def prepare_config(original: dict, raw: str, mode: str, session: str) -> dict:
         if name.startswith(('RM4_', 'RM5_')):
             del env[name]
     env.update(RM5_NATIVE_MODE=mode, RM5_NATIVE_SESSION=session, RM5_NATIVE_OFFER=raw,
-               RM5_NATIVE_FINGERPRINT=hashlib.sha256(raw.encode()).hexdigest())
+               RM5_NATIVE_FINGERPRINT=hashlib.sha256(raw.encode()).hexdigest(),
+               RM5_EXPECTED_BUILD_ID=require_build_id(build_id))
     target['CommandLineArguments'] = []
     method = 'testRM5NativePreparation' if mode == 'prepare' else 'testRM5PhysicalHTTPSCore'
     target['OnlyTestIdentifiers'] = ['HealthBridgeUITests/' + method]
     return config
 
 
-def result(status: dict, session: str, raw: str, exit_code: int) -> dict:
+def result(status: dict, session: str, raw: str, exit_code: int, build_id: str) -> dict:
     """Cleanup, a zero exit code or a skipped test alone never proves a normal business loop."""
     if status.get('session') != session:
         raise ValueError('Status belongs to another acceptance session')
@@ -99,14 +101,14 @@ def result(status: dict, session: str, raw: str, exit_code: int) -> dict:
     offer = validate_offer(raw, mode)
     events = status.get('events', [])
     stages = [item['stage'] for item in events]
-    expected = ['started', 'prepared']
+    expected = ['started', 'build_observed', 'prepared']
     if mode == 'physical':
         expected += ['awaiting_credential']
     expected += ['credential_input']
     expected += (['preparation_complete'] if mode == 'prepare' else
                  ['https_started', 'queued_observed', 'a1_retained', 'a2_released', 'phone_complete'])
     expected += ['cleanup']
-    valid = stages == expected and exit_code == 0
+    valid = stages == expected and exit_code == 0 and status.get('build_id') == require_build_id(build_id)
     by_stage = {item['stage']: item for item in events}
     prepared = by_stage.get('prepared', {})
     enrollment = prepared.get('enrollment', {})
@@ -148,25 +150,7 @@ def result(status: dict, session: str, raw: str, exit_code: int) -> dict:
 
 
 def private_json(path: Path, value: dict) -> None:
-    with path.open('x') as stream:
-        os.chmod(path, 0o600)
-        json.dump(value, stream, ensure_ascii=False, indent=2)
-        stream.write('\n')
-
-
-def validate_sim_products(products: Path, config: dict) -> None:
-    products = products.resolve()
-    target = config['HealthBridgeUITests']
-    observed = set()
-    for name in ('TestHostPath', 'UITargetAppPath'):
-        path = Path(target[name].replace('__TESTROOT__', str(products))).resolve()
-        if not path.is_relative_to(products):
-            raise ValueError('Product outside selected build')
-        bundle = plistlib.loads((path / 'Info.plist').read_bytes())['CFBundleIdentifier']
-        observed.add(bundle)
-        subprocess.run(['codesign', '--verify', '--deep', '--strict', str(path)], capture_output=True, check=True)
-    if observed != APP_IDS:
-        raise ValueError('Refusing a non-isolated simulator product')
+    private_write(path, (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode())
 
 
 def clean_device_scope(listing: dict) -> bool:
@@ -183,6 +167,13 @@ def empty_scope(device: str, mode: str) -> None:
     if not device:
         raise ValueError('Select a device or simulator explicitly')
     if mode == 'prepare':
+        apps = subprocess.check_output(['xcrun', 'simctl', 'listapps', device])
+        listing = json.loads(subprocess.run(['plutil', '-convert', 'json', '-o', '-', '-'],
+                                            input=apps, check=True, capture_output=True).stdout)
+        if not isinstance(listing, dict):
+            raise ValueError('Cannot establish isolated simulator installation state')
+        if BUNDLE not in listing:
+            return  # The validated test run will install the isolated product.
         container = Path(subprocess.check_output(['xcrun', 'simctl', 'get_app_container', device, BUNDLE, 'data'], text=True).strip())
         if any(p.is_file() for p in (container / 'Library/Application Support/HealthBridge').rglob('*')):
             raise ValueError('Isolated app contains existing scope; do not overwrite or automatically delete it')
@@ -223,42 +214,99 @@ def validate_observation_product(products: Path, config: dict) -> None:
         raise ValueError('Physical mode requires the current Debug upload observation point')
 
 
+def configured_run(original: dict, products: Path, raw: str, mode: str, session: str, build_id: str) -> bytes:
+    # __TESTROOT__ must point at the original products, not the session directory.
+    def resolve(value):
+        if isinstance(value, str):
+            return value.replace('__TESTROOT__', str(products))
+        if isinstance(value, list):
+            return [resolve(item) for item in value]
+        if isinstance(value, dict):
+            return {key: resolve(item) for key, item in value.items()}
+        return value
+
+    return plistlib.dumps(resolve(prepare_config(original, raw, mode, session, build_id)))
+
+
 def configure(args: argparse.Namespace) -> None:
     physical_prepare = getattr(args, 'physical_prepare', False)
     if physical_prepare and args.mode != 'prepare':
         raise ValueError('Physical preparation requires offline prepare mode')
     raw = args.offer.read_text().strip() if args.offer else rehearsal_offer()
+    validate_offer(raw, args.mode)
     session = str(uuid.uuid4())
-    original = plistlib.loads(args.xctestrun.read_bytes())
-    if args.mode == 'physical' or physical_prepare:
+    build_directory = args.build.resolve()
+    manifest, manifest_hash, xctestrun, original = verify_build(build_directory)
+    physical = args.mode == 'physical' or physical_prepare
+    if manifest['platform'] != ('iphoneos' if physical else 'simulator'):
+        raise ValueError('Build platform does not match acceptance mode')
+    if physical:
         # Gate before any device contact. These checks include both host and runner profiles/entitlements.
-        profiles = validate_products(args.xctestrun.parent, original)
+        profiles = validate_products(xctestrun.parent, original)
         if not args.device or any(args.device not in p.get('ProvisionedDevices', []) for p in profiles):
             raise ValueError('Selected physical device is not covered by both profiles')
-        if args.mode == 'physical':
-            validate_observation_product(args.xctestrun.parent, original)
-    else:
-        validate_sim_products(args.xctestrun.parent, original)
-    config = prepare_config(original, raw, args.mode, session)
-    empty_scope(args.device, 'physical' if physical_prepare else args.mode)
-    args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    # __TESTROOT__ must still point at the original products, not the report directory.
-    def resolve(value):
-        if isinstance(value, str):
-            return value.replace('__TESTROOT__', str(args.xctestrun.parent.resolve()))
-        if isinstance(value, list):
-            return [resolve(v) for v in value]
-        if isinstance(value, dict):
-            return {k: resolve(v) for k, v in value.items()}
-        return value
-    configured = args.output / 'native.xctestrun'
-    configured.write_bytes(plistlib.dumps(resolve(config)))
-    os.chmod(configured, 0o600)
-    private_json(args.output / 'session.json', {'session': session, 'mode': args.mode, 'offer': raw,
-                 'physical_device': args.mode == 'physical' or physical_prepare,
+    validate_observation_product(xctestrun.parent, original)
+    configured_bytes = configured_run(original, xctestrun.parent, raw, args.mode, session, manifest['build_id'])
+    output = args.output.resolve()
+    if output.is_relative_to(Path(__file__).resolve().parents[1]):
+        raise ValueError('Keep acceptance session files outside the repository')
+    empty_scope(args.device, 'physical' if physical else 'prepare')
+    output.mkdir(mode=0o700, parents=True, exist_ok=False)
+    configured = output / 'native.xctestrun'
+    private_write(configured, configured_bytes)
+    private_json(output / 'session.json', {'session': session, 'mode': args.mode, 'offer': raw,
+                 'physical_device': physical, 'build': str(build_directory),
                  'test': TEST + ('testRM5NativePreparation' if args.mode == 'prepare' else 'testRM5PhysicalHTTPSCore'),
-                 'device': args.device, 'source_xctestrun_sha256': hashlib.sha256(args.xctestrun.read_bytes()).hexdigest()})
+                 'device': args.device, 'provenance': public_manifest(manifest, manifest_hash, sha256(configured_bytes))})
     print(configured)
+
+
+def load_session(directory: Path) -> dict:
+    return json.loads(private_read(directory / 'session.json'))
+
+
+def verify_session_products(directory: Path, context: dict, *, check_device=False) -> None:
+    manifest, manifest_hash, xctestrun, original = verify_build(Path(context['build']))
+    configured = private_read(directory / 'native.xctestrun')
+    configured_hash = sha256(configured)
+    if public_manifest(manifest, manifest_hash, configured_hash) != context['provenance']:
+        raise ValueError('Configured run or signed products no longer match the session')
+    method = 'testRM5PhysicalHTTPSCore' if context['mode'] == 'physical' else 'testRM5NativePreparation'
+    physical = context['physical_device']
+    if (manifest['platform'] != ('iphoneos' if physical else 'simulator')
+            or (context['mode'] == 'physical' and not physical) or context['test'] != TEST + method
+            or configured != configured_run(original, xctestrun.parent, context['offer'], context['mode'],
+                                            context['session'], manifest['build_id'])):
+        raise ValueError('Configured XCTest identity does not match the session')
+    if check_device and physical:
+        profiles = validate_products(xctestrun.parent, original)
+        if not context['device'] or any(context['device'] not in p.get('ProvisionedDevices', []) for p in profiles):
+            raise ValueError('Selected physical device is not covered by both profiles')
+
+
+def verify_launch(directory: Path, context: dict) -> None:
+    launched = json.loads(private_read(directory / 'launch.json'))
+    if launched != {'session_sha256': sha256(private_read(directory / 'session.json'))}:
+        raise ValueError('The verified Xcode launch does not match this session')
+    verify_session_products(directory, context)
+
+
+def run(args: argparse.Namespace) -> None:
+    directory = args.session.resolve()
+    context = load_session(directory)
+    verify_session_products(directory, context, check_device=True)
+    physical = context['physical_device']
+    device = context['device']
+    empty_scope(device, 'physical' if physical else 'prepare')
+    platform = 'iOS' if physical else 'iOS Simulator'
+    command = ['xcodebuild', 'test-without-building', '-xctestrun', str(directory / 'native.xctestrun'),
+               '-destination', f'platform={platform},id={device}', '-parallel-testing-enabled', 'NO',
+               '-only-testing:' + context['test'], '-resultBundlePath', str(directory / 'tests.xcresult')]
+    with os.fdopen(os.open(directory / 'xcode.log', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as log:
+        private_json(directory / 'launch.json', {'session_sha256': sha256(private_read(directory / 'session.json'))})
+        completed = subprocess.run(command, env=xcode_environment(), stdout=log, stderr=subprocess.STDOUT)
+    private_json(directory / 'xcode-exit.json', {'exit_code': completed.returncode})
+    raise SystemExit(completed.returncode)
 
 
 def read_status(context: dict, output: Path) -> dict:
@@ -275,6 +323,8 @@ def read_status(context: dict, output: Path) -> dict:
             value = json.loads(destination.read_text())
     if value.get('session') != context['session'] or value.get('mode') != context['mode']:
         raise ValueError('Wrong device status scope')
+    if value.get('build_id') is not None and value['build_id'] != context['provenance']['build_id']:
+        raise ValueError('Running App build does not match this session')
     if output.exists():
         raise ValueError('Choose a new status output; previous evidence is immutable')
     private_json(output, value)
@@ -282,12 +332,17 @@ def read_status(context: dict, output: Path) -> dict:
 
 
 def command(args: argparse.Namespace) -> None:
-    context = json.loads((args.session / 'session.json').read_text())
+    context = load_session(args.session)
     if context['mode'] != 'physical' or not context.get('device'):
         raise ValueError('Device commands require a validated physical session')
+    if args.action in ('activate', 'submit', 'upload'):
+        verify_launch(args.session, context)
     with tempfile.TemporaryDirectory(prefix='oha-rm5-stage-') as folder:
         status = read_status(context, Path(folder) / 'status.json')
     stages = [event['stage'] for event in status.get('events', [])]
+    if args.action != 'abort' and (status.get('build_id') != context['provenance']['build_id']
+                                  or 'build_observed' not in stages):
+        raise ValueError('A matching running App build must be observed before advancing')
     if args.action in status.get('consumed_commands', []):
         raise ValueError('Command already consumed; do not resend')
     expected = {'activate': 'prepared', 'submit': 'awaiting_credential',
@@ -372,14 +427,15 @@ def queued_record(entry: dict, pairing) -> dict:
 def snapshot_queued(args: argparse.Namespace) -> None:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'services/health-server'))
     from health_server.relay_config import parse_pairing
-    context = json.loads((args.session / 'session.json').read_text())
+    context = load_session(args.session)
     if context['mode'] != 'physical':
         raise ValueError('Requires a physical session')
     root = 'Library/Application Support/HealthBridge/relay-outbox'
     with tempfile.TemporaryDirectory(prefix='oha-rm5-queued-read-') as folder:
         temp = Path(folder)
         status = read_status(context, temp / 'status.json')
-        if status['events'][-1]['stage'] != 'queued_observed':
+        if (status.get('build_id') != context['provenance']['build_id']
+                or status['events'][-1]['stage'] != 'queued_observed'):
             raise ValueError('Native queued observation not ready')
         enrollment = next(e['enrollment'] for e in status['events'] if e['stage'] == 'prepared')
         offer = validate_offer(context['offer'], 'physical')
@@ -414,8 +470,14 @@ def snapshot_queued(args: argparse.Namespace) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
+    builder = sub.add_parser('build')
+    builder.add_argument('--output', type=Path, required=True)
+    platform = builder.add_mutually_exclusive_group(required=True)
+    platform.add_argument('--simulator')
+    platform.add_argument('--signing-xcconfig', type=Path)
+    builder.set_defaults(func=build)
     prepare = sub.add_parser('configure')
-    prepare.add_argument('--xctestrun', type=Path, required=True)
+    prepare.add_argument('--build', type=Path, required=True)
     prepare.add_argument('--output', type=Path, required=True)
     prepare.add_argument('--mode', choices=['prepare', 'physical'], required=True)
     prepare.add_argument('--physical-prepare', action='store_true',
@@ -423,6 +485,9 @@ def main() -> None:
     prepare.add_argument('--offer', type=Path)
     prepare.add_argument('--device', required=True)
     prepare.set_defaults(func=configure)
+    runner = sub.add_parser('run')
+    runner.add_argument('--session', type=Path, required=True)
+    runner.set_defaults(func=run)
     send = sub.add_parser('command')
     send.add_argument('--session', type=Path, required=True)
     send.add_argument('--action', choices=['activate', 'submit', 'upload', 'observe_a2', 'finish', 'abort'], required=True)
@@ -435,14 +500,19 @@ def main() -> None:
     fetch = sub.add_parser('fetch')
     fetch.add_argument('--session', type=Path, required=True)
     fetch.add_argument('--output', type=Path, required=True)
-    fetch.set_defaults(func=lambda args: read_status(json.loads((args.session / 'session.json').read_text()), args.output))
+    fetch.set_defaults(func=lambda args: read_status(load_session(args.session), args.output))
     collect = sub.add_parser('report')
     collect.add_argument('--session', type=Path, required=True)
     collect.add_argument('--status', type=Path, required=True)
-    collect.add_argument('--exit-code', type=int, required=True)
     def report(args):
-        context = json.loads((args.session / 'session.json').read_text())
-        value = result(json.loads(args.status.read_text()), context['session'], context['offer'], args.exit_code)
+        context = load_session(args.session)
+        verify_launch(args.session, context)
+        exit_code = json.loads(private_read(args.session / 'xcode-exit.json'))['exit_code']
+        if type(exit_code) is not int:
+            raise ValueError('Missing Xcode exit status from the verified run')
+        value = result(json.loads(private_read(args.status)), context['session'], context['offer'], exit_code,
+                       context['provenance']['build_id'])
+        value['build_provenance'] = context['provenance']
         private_json(args.session / 'result.json', value)
         print(canonical(value))
         if value['entry_status'] != 'PASS':
