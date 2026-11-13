@@ -10,6 +10,8 @@
 
 本次已增加真实 Outbox 采集后刷新、仅 Debug 独立合成 App 的有界上传观察点、只读手机快照，以及 `commit_id` 关联的同事务审计和 SQLCipher 只读快照。48 项 Python/21 子用例、6 项模拟器测试及 Release 编译检查通过。10:22 首次原生复跑返回 `-25308`，原失败记录保留；用户确认登录后，11:13 的[原生正常闭环与逐条审计续报](evidence/rm5_queued_audit_native.md)已 PASS：1 批/1 fact/1 条关联审计，有效 A2 后释放，再由独立 worker 完成，清理通过。入口自动检查见[前次记录](evidence/rm5_queued_audit_local.md)。这些结果不回填上轮缺失的真机截图/审计，不修改原 exit65。
 
+PR #37 独立审查发现并修复了取证测试的导入路径，使既有 RM3 专项入口可独立运行。修复后 71 项可收集、新取证文件 9 项及原聚焦 48 项/21 子项通过，见[专项入口修复记录](evidence/rm5_queued_audit_review.md)。该补丁不改变业务源码或真机验收结论。
+
 历史[本地原生正常闭环](evidence/rm_core_native_pass.md)、[原生入口本地预演](evidence/rm5_iphone_native_entry.md)及[手动输入修复](evidence/rm5_iphone_manual_entry.md)保留原范围。更早的[卷门禁阻断](evidence/rm5_railway_volume_gate.md)、[本地初始化修复](evidence/rm5_bootstrap_local.md)和[旧项目删除续报](evidence/rm5_project_deletion.md)不改写；本轮远端结果另记，不回填历史通过。
 
 用户已确认 RW4 的 sealed variable、健康正文仅存加密仓库、无在线换钥/恢复三个取舍，并授权本地合成实现。合同、加密合成 profile、持久撤销/防重放、派生文件保护、受控删除与 iOS 清理交互已实现，验证结果见[本地验收记录](evidence/rw4_local_security.md)。测试入口与撤销审计的后续修复已合并 [PR #16](https://github.com/shuanzi/OpenHealthAgent/pull/16)，见[修复验收](evidence/rw4_test_audit_fixes.md)。
