@@ -1,11 +1,15 @@
 """Focused evidence correctness; native SQLCipher, explicit in-memory test keys."""
 import json
 import plistlib
+import sys
 import uuid
 from argparse import Namespace
 from pathlib import Path
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from test_store import store
 from health_server.relay_crypto import seal_batch
 from rm5_mac_evidence import snapshot, readonly, match_queued
