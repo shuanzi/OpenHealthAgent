@@ -806,6 +806,22 @@ def test_ingest_rejects_offsetless_batch_sent_at(tmp_path):
     assert fetch_all(config.db_path, "SELECT COUNT(*) FROM event_outbox") == [(0,)]
 
 
+def test_ingest_invalid_datetime_response_and_logs_omit_raw_input(tmp_path, caplog):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    sentinel = "RM2_SYNTHETIC_INVALID_DATETIME"
+    payload["sent_at"] = sentinel
+
+    with caplog.at_level("DEBUG"):
+        response = post_ingest(client, payload, timestamp=NOW)
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "invalid datetime"}
+    assert sentinel not in caplog.text
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM ingest_batches") == [(0,)]
+
+
 @pytest.mark.parametrize(
     ("field", "invalid_value"),
     [

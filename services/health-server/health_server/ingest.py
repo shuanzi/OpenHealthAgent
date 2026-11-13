@@ -936,8 +936,8 @@ def _parse_datetime(value: str) -> datetime:
     normalized = value.replace("Z", "+00:00")
     try:
         parsed = datetime.fromisoformat(normalized)
-    except ValueError as exc:
-        raise IngestValidationError("invalid datetime") from exc
+    except ValueError:
+        raise IngestValidationError("invalid datetime") from None
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise IngestValidationError("datetime fields must include an explicit offset")
     return parsed
@@ -1100,8 +1100,8 @@ def _parse_timezone_label(value: Optional[str]) -> timezone:
     try:
         hours = int(value[1:3])
         minutes = int(value[4:6])
-    except ValueError as exc:
-        raise IngestValidationError("stored timezone label is invalid") from exc
+    except ValueError:
+        raise IngestValidationError("stored timezone label is invalid") from None
     if hours > 23 or minutes > 59:
         raise IngestValidationError("stored timezone label is invalid")
     delta = timedelta(hours=hours, minutes=minutes)

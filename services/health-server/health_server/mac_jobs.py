@@ -23,7 +23,6 @@ class MacJobs:
             w.authorize_worker(db,token)
             now=int(w.clock())
             db.execute("UPDATE rm3_jobs SET state='queued',lease_id=NULL,lease_until=NULL WHERE state='leased' AND lease_until<=?",(now,))
-            audit(db,'worker.task.claim',now)
             if db.execute("SELECT 1 FROM rm3_jobs WHERE state='leased'").fetchone():return None
             row=db.execute("SELECT id,dates FROM rm3_jobs WHERE state='queued' AND available_at<=? ORDER BY available_at,id LIMIT 1",(now,)).fetchone()
             if not row:return None
@@ -41,6 +40,7 @@ class MacJobs:
             context={'protocol':'oha-local-context-v1','allowed_scope':'summary','daily_metrics':daily[-7:]}
             lease=str(uuid.uuid4())
             db.execute("UPDATE rm3_jobs SET state='leased',attempts=attempts+1,lease_id=?,lease_until=?,context=? WHERE id=?",(lease,now+120,canonical(context),row[0]))
+            audit(db,'worker.task.claim',now)
             return {'job_id':row[0],'lease_id':lease,'lease_until':now+120,'context':context}
 
     def complete(self,job_id,lease_id,result,token):
