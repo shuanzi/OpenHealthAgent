@@ -152,7 +152,9 @@ def check(plan):
         expect('other_device_cannot_read', call('GET', existing, cred=other_device) == (404, REJECTED))
         expect('other_epoch_cannot_read', call('GET', existing, cred=other_epoch) == (404, REJECTED))
     expect('probe_after_failures', call('GET', '/healthz')[0] == 200)
-    return {'status': 'PASS', 'scope': mode, 'private': private, 'checks': result, 'model_calls': 0}
+    transport = 'private_http' if private else 'loopback_http' if parsed.scheme == 'http' else 'public_https'
+    return {'status': 'PASS', 'scope': mode, 'transport': transport, 'private': private,
+            'checks': result, 'model_calls': 0}
 
 
 if __name__ == '__main__':
