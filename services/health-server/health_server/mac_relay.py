@@ -1,4 +1,5 @@
 """Pinned outbound relay client and the trusted owner's sequential pull loop."""
+import errno
 import hashlib
 import hmac
 import json
@@ -7,9 +8,9 @@ from email.utils import parsedate_to_datetime
 import uuid
 
 from .ingest import IngestValidationError,IngestConflictError
-from .mac_config import relay_origin
+from .mac_config import MacConfigError,relay_origin
 from .mac_keys import KeyUnavailable
-from .mac_store import MacConflict,driver,LeaseExpired
+from .mac_store import IntakeAttempt,MacConflict,driver,LeaseExpired
 from .mac_http import exchange,HTTPUnavailable
 from .relay_crypto import b64,canonical,valid_uuid,ProtocolError
 
@@ -17,6 +18,15 @@ from .relay_crypto import b64,canonical,valid_uuid,ProtocolError
 class RelayUnavailable(Exception):
     def __init__(self,status=None):
         super().__init__('relay operation unavailable');self.status=status
+
+
+def is_transient_storage_error(error):
+    if isinstance(error,OSError):
+        return error.errno in (errno.EAGAIN,errno.EBUSY,errno.EDQUOT,errno.EINTR,errno.EIO,errno.ENOSPC)
+    module=driver()
+    code=getattr(error,'sqlite_errorcode',None)
+    return type(code) is int and (code & 0xff) in (
+        module.SQLITE_BUSY,module.SQLITE_LOCKED,module.SQLITE_FULL,module.SQLITE_IOERR)
 
 
 class RelayClient:
@@ -39,7 +49,8 @@ class RelayClient:
             self.elapsed=time.monotonic()-start
             self.server_time=parsedate_to_datetime(date).timestamp() if date else None
             if status==204 and not raw:return None
-            if status not in (200,202):raise RelayUnavailable(status)
+            if status != 200 and (status != 202 or path.endswith('/release')):
+                raise RelayUnavailable(status)
             def pairs(items):
                 result={}
                 for key,value in items:
@@ -70,8 +81,28 @@ class MacPuller:
         elapsed=max(time.monotonic()-self.received_mono,time.time()-self.received_wall)
         return elapsed<self.remaining
 
+    def release_after_failure(self,attempt,reason,state):
+        self.state=state
+        if not self.pending or self.committed:
+            return
+        claim,_=self.pending
+        self.pending=None
+        if reason is None or not attempt.can_release or not self.lease_valid():
+            return
+        try:
+            result=self.client.request('POST','/relay/v1/claims/'+claim['lease_id']+'/release',
+                                       canonical({'reason':reason}))
+        except (RelayUnavailable,KeyUnavailable,MacConflict,MacConfigError,OSError,driver().Error):
+            return  # Auth/storage/transport failures leave lease expiry as the fallback.
+        fields=('protocol','envelope_id','envelope_sha256','first_accepted_at','expires_at')
+        if (isinstance(result,dict) and set(result)==set(fields)|{'status'}
+                and all(type(result[k]) is type(claim[k]) and result[k]==claim[k] for k in fields)
+                and result['status']=='quarantined'):
+            self.state='quarantined'
+
     def cycle(self):
         w=self.warehouse
+        attempt=IntakeAttempt()
         try:
             self.ready()
             if self.pending is None:
@@ -95,7 +126,7 @@ class MacPuller:
                 self.pending=(claim,raw);self.committed=False
             claim,raw=self.pending
             if not self.committed:
-                w.accept(raw,lease_valid=self.lease_valid)
+                w.accept(raw,lease_valid=self.lease_valid,attempt=attempt)
                 self.committed=True
             receipt=w.receipt_for(claim['envelope_id'])
             result=self.client.request('POST','/relay/v1/envelopes/'+claim['envelope_id']+'/receipt',
@@ -107,22 +138,20 @@ class MacPuller:
             self.pending=None;self.state='stored';self.failures=0
             return 0
         except KeyUnavailable:
-            if not self.committed:self.pending=None
-            self.state='paused_key'
+            self.release_after_failure(attempt,'key_unavailable','paused_key')
         except LeaseExpired:
             self.pending=None;self.state='lease_retry'
         except (ProtocolError,IngestValidationError,IngestConflictError,MacConflict):
-            if self.pending:
-                try:self.client.request('POST','/relay/v1/claims/'+self.pending[0]['lease_id']+'/release',canonical({'reason':'invalid_envelope'}))
-                except (RelayUnavailable,KeyUnavailable,MacConflict):pass
-                self.pending=None
-            self.state='quarantined'
+            self.release_after_failure(attempt,'invalid_envelope','local_rejected')
+            # A committed batch remains recoverable from its durable receipt
+            # material. Local rejection must not monopolize the pull loop.
+            self.pending=None
         except RelayUnavailable as error:
             if error.status in (401,404,409,410):self.pending=None
             self.state='network_backoff'
-        except (OSError,driver().Error):
-            if not self.committed:self.pending=None
-            self.state='storage_backoff'
+        except (OSError,driver().Error) as error:
+            reason='transient_storage' if is_transient_storage_error(error) else None
+            self.release_after_failure(attempt,reason,'storage_backoff')
         except (KeyError,TypeError,RecursionError):
             self.pending=None;self.state='network_backoff'
         self.failures+=1

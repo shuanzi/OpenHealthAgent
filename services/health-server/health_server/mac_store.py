@@ -1,5 +1,6 @@
 """Single Mac owner: encrypted facts, deduplication, tasks and A2 recovery material."""
 from contextlib import contextmanager
+from dataclasses import dataclass
 import hashlib
 import hmac
 import json
@@ -17,7 +18,7 @@ from .ingest import IngestRepository
 from .mac_config import MacConfigError
 from .mac_keys import KeyUnavailable
 from .relay_config import pairing_mapping,parse_pairing
-from .relay_crypto import (canonical,decode_canonical,open_envelope,verify_envelope,
+from .relay_crypto import (canonical,decode_canonical,open_envelope,verify_envelope,ProtocolError,
                            b64,RECEIPT_DOMAIN,valid_uuid)
 
 
@@ -29,6 +30,18 @@ class MacUnauthorized(MacConflict):pass
 
 
 class LeaseExpired(Exception):pass
+
+
+@dataclass
+class IntakeAttempt:
+    """Proof needed before releasing a lease on a failed intake."""
+
+    no_existing_receipt: bool = False
+    rolled_back: bool = False
+
+    @property
+    def can_release(self):
+        return self.no_existing_receipt and self.rolled_back
 
 
 def driver():
@@ -125,11 +138,13 @@ class MacWarehouse:
             raise MacConfigError('private warehouse permissions required')
 
     @contextmanager
-    def transaction(self,*,before_commit=None):
+    def transaction(self,*,before_commit=None,attempt=None):
         with self.lock:
             self._check_files()
             key=self.keys.load('warehouse',self.config.key_ids['warehouse'])
             db=connect_cipher(self.db_path,key);self.open_connections+=1
+            commit_started=False
+            rolled_back=False
             try:
                 identity=db.execute('SELECT version,warehouse_id,db_key_id FROM rm3_identity WHERE singleton=1').fetchone()
                 if identity!=(1,self.config.warehouse_id,self.config.key_ids['warehouse']):raise MacConflict()
@@ -139,10 +154,17 @@ class MacWarehouse:
                 # the connection and rolls back; it never returns an old cached key.
                 if not hmac.compare_digest(key,self.keys.load('warehouse',self.config.key_ids['warehouse'])):raise KeyUnavailable()
                 if before_commit:before_commit()
+                commit_started=True
                 db.commit()
-            except BaseException:db.rollback();raise
+            except BaseException:
+                db.rollback()
+                # A successful rollback after a failed COMMIT does not establish
+                # whether that COMMIT was durable.
+                rolled_back=not commit_started
+                raise
             finally:
                 db.close();self.open_connections-=1
+                if attempt is not None:attempt.rolled_back=rolled_back
 
     def pairing(self,db,device,epoch):
         row=db.execute('SELECT body,revoked FROM rm3_pairings WHERE device_id=? AND epoch=?',(device,epoch)).fetchone()
@@ -168,13 +190,17 @@ class MacWarehouse:
             db.execute("INSERT INTO rm3_credentials(purpose,key_id,digest) VALUES ('worker',?,?)",(key_id,digest))
         elif row[1] or not hmac.compare_digest(row[0],digest):raise MacUnauthorized()
 
-    def accept(self,raw,*,lease_valid=lambda:True):
+    def accept(self,raw,*,lease_valid=lambda:True,attempt=None):
         def check_lease():
             if not lease_valid():raise LeaseExpired()
         check_lease()
         obj=decode_canonical(raw)
         header=obj.get('header',{})
-        with self.transaction(before_commit=check_lease) as db:
+        if not isinstance(header,dict):raise ProtocolError()
+        envelope_id=valid_uuid(header.get('envelope_id'))
+        with self.transaction(before_commit=check_lease,attempt=attempt) as db:
+            old=db.execute('SELECT envelope_hash,commit_id FROM rm3_receipts WHERE envelope_id=?',(envelope_id,)).fetchone()
+            if attempt is not None:attempt.no_existing_receipt=old is None
             p=self.pairing(db,header.get('device_id'),header.get('pairing_epoch'))
             verify_envelope(raw,p)
             private=x25519.X25519PrivateKey.from_private_bytes(self.keys.load('recipient',p.recipient_key_id))
@@ -182,7 +208,6 @@ class MacWarehouse:
             batch=plain['batch']
             digest=hashlib.sha256(canonical(batch)).hexdigest()
             envelope_hash=hashlib.sha256(raw).hexdigest()
-            old=db.execute('SELECT envelope_hash,commit_id FROM rm3_receipts WHERE envelope_id=?',(header['envelope_id'],)).fetchone()
             if old:
                 if old[0]!=envelope_hash:raise MacConflict()
                 return old[1]
