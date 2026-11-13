@@ -1,12 +1,16 @@
 # 当前项目状态
 
-更新于 2026-11-12。[PR #35](https://github.com/shuanzi/OpenHealthAgent/pull/35) 已审查合入 `main@7ef7c60`。本轮独立 **6 小时／$1** RM5 合成窗口已结束，relay 固定审核 `3ddd6e7`。实体 iPhone 正常 HTTPS 采集、A1 留存、Mac SQLCipher 入库、有效 A2 释放与独立确定性 worker **C01–C05 功能行为已通过**，全程零模型调用。详见[真机 HTTPS 结果与清理](evidence/rm5_iphone_https_normal.md)。原 RW2 未修改。
+更新于 2026-11-13。[PR #36](https://github.com/shuanzi/OpenHealthAgent/pull/36) 已合入 `main@dd3874e`。当前在 `codex/rm5-queued-audit-evidence` 补齐待上传和逐条审计取证入口；仅本地验证，不部署。2026-11-12 的独立 **6 小时／$1** RM5 合成窗口已结束，relay 固定审核 `3ddd6e7`。实体 iPhone 正常 HTTPS 采集、A1 留存、Mac SQLCipher 入库、有效 A2 释放与独立确定性 worker **C01–C05 功能行为已通过**，全程零模型调用。详见[真机 HTTPS 结果与清理](evidence/rm5_iphone_https_normal.md)。原 RW2 未修改。
 
-本轮是 2 个批次、1 条合成事实；手机 A1 后保留 2 批，A2 后归零，之后独立 worker 完成 2 个任务。完整核心仍 PARTIAL：C06 的真实非零“待上传”瞬态未捕获，A1/A2 界面与后台一致性已通过；逐条入库审计行没有单独导出。手机尚无“查看处理结果”，后台完成不等于用户可查看分析。原始 XCTest 因清理后页面跳转的断言退出 65，容器后验为空；测试断言已修复并通过本地 UI 回归，未冒称真机整条入口 PASS。
+11 月 12 日远端窗口是 2 个批次、1 条合成事实；手机 A1 后保留 2 批，A2 后归零，之后独立 worker 完成 2 个任务。完整核心仍 PARTIAL：C06 的真实非零“待上传”瞬态未捕获，A1/A2 界面与后台一致性已通过；逐条入库审计行没有单独导出。手机尚无“查看处理结果”，后台完成不等于用户可查看分析。原始 XCTest 因清理后页面跳转的断言退出 65，容器后验为空；测试断言已修复并通过本地 UI 回归，未冒称真机整条入口 PASS。
 
-本轮受控新卷初始化、固定 SHA、非 root、两侧 HMAC/即时防重放及路由门禁检查通过。G03 时序有偏差：私网探针前公网预检监听已存在，但两侧门禁均先于真实手机上传；不能声明完全遵循“私网后公开”的流程。sealed 同时可用于 builds/deployments，完整镜像层及正式构建隔离目标仍待验收。
+11 月 12 日远端窗口受控新卷初始化、固定 SHA、非 root、两侧 HMAC/即时防重放及路由门禁检查通过。G03 时序有偏差：私网探针前公网预检监听已存在，但两侧门禁均先于真实手机上传；不能声明完全遵循“私网后公开”的流程。sealed 同时可用于 builds/deployments，完整镜像层及正式构建隔离目标仍待验收。
 
-仅本轮手机 scope、Mac 仓库和五项 Keychain 已清除，临时 SSH/GitHub 访问已撤销并回读。Railway 业务部署 REMOVED、项目软删除，物理卷回收与最终账单待平台完成；约 70 分钟的窗口已记录用量约 $0.0005，非最终费用。暂不新建资源或恢复部署。D01–D10 异常与恢复继续“用户要求后置”，首次解锁前继续暂缓；RM3/RM4/RM5 整包保持 PARTIAL。
+11 月 12 日远端窗口的手机 scope、Mac 仓库和五项 Keychain 已清除，临时 SSH/GitHub 访问已撤销并回读。Railway 业务部署 REMOVED、项目软删除，物理卷回收与最终账单待平台完成；约 70 分钟的窗口已记录用量约 $0.0005，非最终费用。暂不新建资源或恢复部署。D01–D10 异常与恢复继续“用户要求后置”，首次解锁前继续暂缓；RM3/RM4/RM5 整包保持 PARTIAL。
+
+本次已增加真实 Outbox 采集后刷新、仅 Debug 独立合成 App 的有界上传观察点、只读手机快照，以及 `commit_id` 关联的同事务审计和 SQLCipher 只读快照。48 项 Python/21 子用例、6 项模拟器测试及 Release 编译检查通过。10:22 首次原生复跑返回 `-25308`，原失败记录保留；用户确认登录后，11:13 的[原生正常闭环与逐条审计续报](evidence/rm5_queued_audit_native.md)已 PASS：1 批/1 fact/1 条关联审计，有效 A2 后释放，再由独立 worker 完成，清理通过。入口自动检查见[前次记录](evidence/rm5_queued_audit_local.md)。这些结果不回填上轮缺失的真机截图/审计，不修改原 exit65。
+
+PR #37 独立审查发现并修复了取证测试的导入路径，使既有 RM3 专项入口可独立运行。修复后 71 项可收集、新取证文件 9 项及原聚焦 48 项/21 子项通过，见[专项入口修复记录](evidence/rm5_queued_audit_review.md)。该补丁不改变业务源码或真机验收结论。
 
 历史[本地原生正常闭环](evidence/rm_core_native_pass.md)、[原生入口本地预演](evidence/rm5_iphone_native_entry.md)及[手动输入修复](evidence/rm5_iphone_manual_entry.md)保留原范围。更早的[卷门禁阻断](evidence/rm5_railway_volume_gate.md)、[本地初始化修复](evidence/rm5_bootstrap_local.md)和[旧项目删除续报](evidence/rm5_project_deletion.md)不改写；本轮远端结果另记，不回填历史通过。
 
@@ -36,8 +40,8 @@ RW0 已完成平台核实。RW1 已通过本地合成验收。RW2 已跑通签�
 | DOC-RM | ACCEPTED | DONE | PASS | [中转方案文档检查](evidence/relay_mac_design.md)；只覆盖文档，静态校验通过；当时 RM 实现和远端运行未开始，后续状态见 RM 行 |
 | RM1 | ACCEPTED | DONE | PASS | [最终原生验收](evidence/rm1_acceptance.md)；8 Swift/57 Python、实际签名 Keychain 七项、Darwin SQLCipher 通过；运行恢复属于 RM3 |
 | RM2 | ACCEPTED | DONE | PASS | [本地密文队列验收](evidence/rm2_queue.md)；44 项专项、226 项普通回归、真实 runtime 重启/边界与清理通过，[PR #20](https://github.com/shuanzi/OpenHealthAgent/pull/20) 已通过审查并合并 |
-| RM3 | ACCEPTED | IN_PROGRESS | PARTIAL | [本地原生闭环](evidence/rm_core_native_pass.md)与[本轮真机远端关联](evidence/rm5_iphone_https_normal.md)的取件、SQLCipher、A2 和独立 worker 功能通过；逐条入库审计取证未补齐。异常与恢复含 R18 睡眠按用户要求后置，完整包条件未全部满足 |
-| RM4 | ACCEPTED | IN_PROGRESS | PARTIAL | [本地协议](evidence/rm4_phone.md)、[真机保护](evidence/rm4_iphone.md)、[生命周期](evidence/rm4_iphone_lifecycle_review_fix.md)与[重启](evidence/rm4_iphone_reboot.md)历史保留。[实体 HTTPS](evidence/rm5_iphone_https_normal.md)的 C01–C05 功能通过，A1/A2 UI 通过，C06 待上传瞬态缺证据；首次解锁前与业务恢复后置，手机无结果查看入口 |
+| RM3 | ACCEPTED | IN_PROGRESS | PARTIAL | [本地原生闭环](evidence/rm_core_native_pass.md)与[本轮真机远端关联](evidence/rm5_iphone_https_normal.md)的取件、SQLCipher、A2 和独立 worker 功能通过；逐条审计及独立只读 CLI 已在[本轮原生正常闭环](evidence/rm5_queued_audit_native.md)通过，远端逐条关联仍待补证。异常与恢复含 R18 睡眠按用户要求后置，完整包条件未全部满足 |
+| RM4 | ACCEPTED | IN_PROGRESS | PARTIAL | [本地协议](evidence/rm4_phone.md)、[真机保护](evidence/rm4_iphone.md)、[生命周期](evidence/rm4_iphone_lifecycle_review_fix.md)与[重启](evidence/rm4_iphone_reboot.md)历史保留。[实体 HTTPS](evidence/rm5_iphone_https_normal.md)的 C01–C05 功能通过，A1/A2 UI 通过，C06 真机待上传瞬态仍缺证据，观察入口已[本地验证](evidence/rm5_queued_audit_local.md)；首次解锁前与业务恢复后置，手机无结果查看入口 |
 | RM5 | ACCEPTED | IN_PROGRESS | PARTIAL | [实体 iPhone 正常 HTTPS 与清理](evidence/rm5_iphone_https_normal.md)：2 批/1 fact、有效 A2 后释放、独立 worker 完成 2 任务；C06 部分待验，XCTest 原始 exit65 保留，清理断言本地修复通过。窗口已结束、临时授权撤销，项目软删除；最终回收/账单、构建隔离及后置恢复未完成 |
 | RW0 | ACCEPTED | DONE | PASS | [基线与合同验收](evidence/rw0_railway_baseline.md) |
 | RW1 | ACCEPTED | DONE | PASS | [本地验证记录](deployment/railway_core_validation.md) |
@@ -52,10 +56,10 @@ RW0 已完成平台核实。RW1 已通过本地合成验收。RW2 已跑通签�
 
 | 类别 | 当前结论与下一步 |
 | --- | --- |
-| 核心业务功能 | 实体 iPhone C01–C05 功能通过，A1/A2 UI 与后台一致；非零待上传真机瞬态和逐条入库审计取证未补齐，完整核心 PARTIAL。手机尚不能查看处理结果 |
-| 安全门禁 | 本轮签名、Keychain、SQLCipher、固定 SHA/UID、HMAC/即时重放/路由检查通过；私网探针前已公开预检监听，记录 G03 时序偏差。构建隔离与完整镜像层证据未满足，不外推到真实数据 |
+| 核心业务功能 | 实体 iPhone C01–C05 功能通过，A1/A2 UI 与后台一致；非零待上传真机瞬态和逐条入库审计取证未补齐；[本地入口检查](evidence/rm5_queued_audit_local.md)和[原生闭环/审计 CLI](evidence/rm5_queued_audit_native.md)通过，实体完整核心 PARTIAL。手机尚不能查看处理结果 |
+| 安全门禁 | 11 月 12 日远端窗口的签名、Keychain、SQLCipher、固定 SHA/UID、HMAC/即时重放/路由检查通过；私网探针前已公开预检监听，记录 G03 时序偏差。构建隔离与完整镜像层证据未满足，不外推到真实数据 |
 | 后置的异常与恢复 | D01–D10 统一用户要求后置；已通过历史不重跑，未执行仍 NOT_RUN，不阻塞正常功能独立结论；iPhone 首次解锁前继续暂缓 |
-| 运维与清理 | 本轮端侧合成 scope/五项 Mac key、临时 SSH 与 GitHub 授权已清理；云部署 REMOVED、项目软删除，物理卷回收/最终账单待平台。约 $0.0005 为已记录用量，原 RW2 2/2 在线；不恢复新窗口 |
+| 运维与清理 | 11 月 12 日历史回读：端侧合成 scope/五项 Mac key、临时 SSH 与 GitHub 授权已清理；云部署 REMOVED、项目软删除，物理卷回收/最终账单待平台。约 $0.0005 为已记录用量，原 RW2 2/2 在线；不恢复新窗口 |
 
 ## 已有基线与证据限制
 
@@ -72,7 +76,7 @@ RW0 已完成平台核实。RW1 已通过本地合成验收。RW2 已跑通签�
 | 生产数据保护与删除 | RW4：本地实现与合成证据见[验收记录](evidence/rw4_local_security.md)；后续远端和真实设备条件独立核实 |
 | 原 RW4 远端准备 | 保留本地实现与历史验收，不继续四服务两卷执行；旧包未完成项仍待验收，新路线按 [RM 工作包](../mvp_task_package/post_p6/relay_mac/README.md)另行推进 |
 | 密文中转后续实现 | 先推进[核心清单 C01–C07](deployment/relay_core_acceptance.md)，仅在核心/安全/运维类别继续工作；D01–D10 全部用户要求后置，首次解锁前暂缓；RM3/RM4/RM5 完整包保持 PARTIAL |
-| 实体 iPhone 正常 HTTPS 核心验收 | 本轮正常数据链已通过；下一次仅补 C06 待上传瞬态、逐条入库审计取证与修复后入口整体验证。先在本地准备，新远端窗口另行确认；不扩大为异常恢复或结果查看功能 |
+| 实体 iPhone 正常 HTTPS 核心验收 | 本轮正常数据链已通过；下一次仅补 C06 待上传瞬态、逐条入库审计取证与修复后入口整体验证。取证入口自动检查与 Mac Keychain 原生复跑已通过，下一步审查固定 SHA、刷新设备及配额预检；补真实 HTTPS 证据需新窗口确认，不扩大为异常恢复或结果查看功能 |
 | RW3 之后的范围 | RW4 已完成本地实现并记录验证范围。RW3 远端部署、其他接收端、RW5 模型和 RW6 真实数据尚未开始，不把本地验收当作远端部署结果 |
 | 模型与云版本发布 | RW5 及后续发布合同分别确认，沿用最小权限与风险输出拒绝 |
 

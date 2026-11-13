@@ -17,6 +17,9 @@ final class AppModel: ObservableObject {
     private var relayController: RelayPhoneController?
     private var relayCollector: ((Set<HealthDataGroup>, Date) async throws -> Void)?
     private var legacyCanSwitch: (() async -> Bool)?
+    #if DEBUG
+    private let queueObservation = RM5QueueObservation.fromEnvironment()
+    #endif
     let isAvailable: Bool
     let unavailableMessage: String?
 
@@ -262,6 +265,9 @@ final class AppModel: ObservableObject {
         removalActive = true
         defer { removalActive = false }
         do {
+            #if DEBUG
+            if action == .deleteLocal { try queueObservation?.cleanup() }
+            #endif
             try await removeBridgeData(action)
             await coordinator.resetAfterRemoval(deleteLocal: action == .deleteLocal)
             syncState = await coordinator.currentState()
@@ -279,6 +285,9 @@ final class AppModel: ObservableObject {
     }
 
     private func sync(trigger: SyncTrigger) async {
+        #if DEBUG
+        if queueObservation?.blocksAutomaticUpload == true && trigger != .manual { return }
+        #endif
         guard isAvailable,
               !pendingRemoval(), !removalActive,
               !pairingOperationActive,
@@ -371,6 +380,9 @@ final class AppModel: ObservableObject {
     }
 
     func pollRelayReceipts() async {
+        #if DEBUG
+        if queueObservation?.blocksAutomaticUpload == true { return }
+        #endif
         guard isAvailable, isRelayMode, !isBusy, !pendingRemoval(), !syncState.isPaused else { return }
         syncOperationActive = true
         defer { syncOperationActive = false }
@@ -384,7 +396,13 @@ final class AppModel: ObservableObject {
         guard !syncState.isPaused, syncState.isPaired else { return }
         if collect {
             syncState.relayLocalIssue = nil
-            do { try await relayCollector?(selectedGroups, Date()) }
+            do {
+                try await relayCollector?(selectedGroups, Date())
+                await refreshRelayState() // Publish durable queued batches before beginning HTTP.
+                #if DEBUG
+                if syncState.relayPendingUpload > 0 { try await queueObservation?.waitForUpload() }
+                #endif
+            }
             catch is CancellationError { return }
             catch {
                 switch error as? PhoneOutboxError {
@@ -394,7 +412,10 @@ final class AppModel: ObservableObject {
                 }
             }
         }
-        guard !syncState.isPaused else { await refreshRelayState(); return }
+        #if DEBUG
+        if queueObservation?.blocksAutomaticUpload == true { return }
+        #endif
+        guard !syncState.isPaused, UIApplication.shared.isProtectedDataAvailable else { await refreshRelayState(); return }
         // The UI prevents removal/pairing during a pass. Pausing stops the next request.
         do {
             _ = try await relayController.outbox.synchronize(shouldContinue: { [coordinator] in
@@ -920,3 +941,62 @@ struct PersistedAuthorizationRequester: Sendable {
         return selectionStore.authorizationStates()
     }
 }
+
+#if DEBUG
+// Timing control for the isolated acceptance app only. No payload, key or fixture state is injected.
+@MainActor
+final class RM5QueueObservation {
+    static let bundle = "local.openhealthagent.rm4synthetic.HealthBridge"
+    let session: String
+    let commandURL: URL
+    private(set) var blocksAutomaticUpload = true
+    private var failed = false
+    private let timeout: Duration
+
+    static func fromEnvironment(bundle: String? = Bundle.main.bundleIdentifier,
+                                environment: [String: String] = ProcessInfo.processInfo.environment) -> RM5QueueObservation? {
+        guard bundle == Self.bundle, let session = environment["RM5_QUEUE_OBSERVATION"],
+              UUID(uuidString: session)?.uuidString.lowercased() == session else { return nil }
+        let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return RM5QueueObservation(session: session, directory: directory)
+    }
+
+    init(session: String, directory: URL, timeout: Duration = .seconds(300)) {
+        self.session = session
+        commandURL = directory.appendingPathComponent("rm5-\(session)-upload.json")
+        self.timeout = timeout
+    }
+
+    func waitForUpload() async throws {
+        guard blocksAutomaticUpload else { return }
+        guard !failed else { throw CancellationError() }
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        do {
+            while clock.now < deadline {
+                try Task.checkCancellation()
+                if let data = try? Data(contentsOf: commandURL) {
+                    guard data.count <= 1024 else { throw CancellationError() }
+                    // devicectl can expose the destination before copying finishes.
+                    // An incomplete JSON/read never releases the gate; wait within the same deadline.
+                    if let object = try? JSONSerialization.jsonObject(with: data) {
+                        guard let command = object as? [String: String],
+                              command == ["session": session, "command": "upload"] else { throw CancellationError() }
+                        // Keep the public signal until cleanup so copy cannot race its unlink.
+                        blocksAutomaticUpload = false
+                        return
+                    }
+                }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            throw CancellationError()
+        } catch { failed = true; throw error }
+    }
+
+    func cleanup() throws {
+        if FileManager.default.fileExists(atPath: commandURL.path) {
+            try FileManager.default.removeItem(at: commandURL)
+        }
+    }
+}
+#endif

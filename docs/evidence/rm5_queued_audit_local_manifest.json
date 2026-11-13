@@ -1,0 +1,20 @@
+{
+  "apps/ios-healthbridge/HealthBridge/App/AppModel.swift": "47f27c8f6fe772022d907db1c1811467c696a07aafaead22aef104970315c6bd",
+  "apps/ios-healthbridge/HealthBridgeTests/RelayAppTests.swift": "2d6641e5684815e0e87c6b6b5decf9f81e6e10dc94f4c2dc95552cf3b18e9d90",
+  "apps/ios-healthbridge/HealthBridgeUITests/RM5NativeCoreTests.swift": "cad701b58ddde2fae566cbf0ec472104831d42f3a45e9c4ce7727de5917b42d9",
+  "contracts/post_p6_ciphertext_relay.md": "5cefec03ea978a2cd6a078bbe5dc36379b39764497f65adf78918abd03c27fae",
+  "docs/README.md": "f78fda913b3099af91b299dcfd4c6978011d741abf68400ffde4a75c269c4470",
+  "docs/STATUS.md": "3938858294ee38f939eddb632b82c4d1cb3706efd89c3be5cb285bcf61a8d911",
+  "docs/deployment/relay_core_acceptance.md": "26e5df596df63d1c0d51fdcaba1dc4ad7b7ad9ea7c487d9f263f69dd9ff06127",
+  "docs/deployment/relay_iphone_native.md": "a06ff6395fa1ef8406b93b5a2bacca9f74becd9451b1af70ad8af23aa1b19074",
+  "docs/evidence/rm5_queued_audit_local_results.json": "b22e159fb876952175033e5a8177d0c82cfd56dc0a47c9a91e62402cb08d0822",
+  "mvp_task_package/contracts/post_p6_ciphertext_relay.md": "5cefec03ea978a2cd6a078bbe5dc36379b39764497f65adf78918abd03c27fae",
+  "mvp_task_package/post_p6/relay_mac/README.md": "00b1091d2e5f05e7d190b7a95d736268766f420f1a3731470ca5c9f017216d06",
+  "scripts/mac_processor_tests/test_evidence.py": "35d5768eb351b9a91dcd471080c17e4c6ed10401f36cd06c68b7f6cbda8ea880",
+  "scripts/rm5_iphone_core.py": "8d0d41139665c3b5499ce8da87f2389eae27f4cb4f1a812d939680b888bddacd",
+  "scripts/rm5_mac_evidence.py": "42f0d16668b38f52cca0ad198baac3f1cd2eef8abe83b76ffdf434e7d28e6f83",
+  "scripts/rm5_remote_session.py": "7c2082e2a8ff74ffdefa2d908e87e63950bd259948e55ef6416b0a05a4ae2986",
+  "scripts/test_rm5_iphone_core.py": "57c33d94f36fa84664c304fc62977fc45f67ed937a048f6123a1c9d7e06ec041",
+  "scripts/test_rm_core_session.py": "d0cc667d94ab3768c560df6fd5a58a6be623bb260d8380f450488b0a6e34f97e",
+  "services/health-server/health_server/mac_store.py": "b4cd616123f00937a49e41be87ed3ac60aea9e415ae3247aeabf7cd807854bf5"
+}
