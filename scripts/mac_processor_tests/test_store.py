@@ -149,3 +149,37 @@ def test_lease_expiring_during_final_key_read_rolls_back(store):
     with w.transaction() as db:
         for table in ('health_samples','rm3_batches','rm3_jobs','rm3_receipts'):
             assert db.execute('SELECT count(*) FROM '+table).fetchone()[0]==0
+
+
+@pytest.mark.parametrize('outcome',['denied','changed'])
+def test_final_key_check_rolls_back_batch_and_commit_audit(store,monkeypatch,outcome):
+    import health_server.mac_store as module
+
+    _,w,keys,_,device,p,batch=store
+    original_load=keys.load
+    original_audit=module.audit
+    audited=[]
+
+    def audit(db,action,now,**fields):
+        original_audit(db,action,now,**fields)
+        if action=='relay.batch.commit':
+            audited.append(fields['commit_id'])
+
+    def load(purpose,key_id):
+        key=original_load(purpose,key_id)
+        if purpose=='warehouse' and audited:
+            if outcome=='denied':
+                raise KeyUnavailable()
+            return bytes([key[0]^1])+key[1:]
+        return key
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module,'audit',audit)
+        patch.setattr(keys,'load',load)
+        with pytest.raises(KeyUnavailable):
+            w.accept(seal_batch(batch,p,device))
+    assert len(audited)==1 and w.open_connections==0
+    with w.transaction() as db:
+        for table in ('health_samples','ingest_batches','rm3_batches','rm3_jobs','rm3_receipts'):
+            assert db.execute('SELECT count(*) FROM '+table).fetchone()[0]==0
+        assert db.execute("SELECT count(*) FROM audit_log WHERE action='relay.batch.commit'").fetchone()[0]==0
