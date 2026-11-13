@@ -14,7 +14,12 @@ from health_server.relay_crypto import canonical, b64, unb64
 
 
 def main():
+    if not __debug__:
+        raise SystemExit('Relay runtime probe requires non-optimized Python')
     plan=json.load(sys.stdin)
+    phase=plan.get('phase') if isinstance(plan,dict) else None
+    if phase not in ('core_a1','core_a2','before_restart','after_restart'):
+        raise SystemExit('unknown relay probe phase')
     origin='http://relay:8080'
     def call(method,path,body=b'',credential=None,nonce=None):
         headers={}
@@ -35,7 +40,7 @@ def main():
             assert call('GET','/healthz')==(200,{'status':'ok'});break
         except (OSError,AssertionError):time.sleep(.1)
     else:raise AssertionError('runtime not ready')
-    if plan['phase']=='core_a1':
+    if phase=='core_a1':
         assert call('POST','/relay/v1/envelopes',raw)[0]==401
         assert call('POST','/relay/v1/envelopes',raw,c)[0]==401
         code,a1=call('POST','/relay/v1/envelopes',raw,u,plan['nonce'])
@@ -43,7 +48,7 @@ def main():
         assert call('POST','/relay/v1/envelopes',raw,u,plan['nonce'])[0]==409
         assert call('GET','/relay/v1/envelopes/'+eid,b'',u)[1]==a1
         result={'status':'PASS','phase':plan['phase'],'a1_queued':True,'hmac_and_replay':True}
-    elif plan['phase']=='core_a2':
+    elif phase=='core_a2':
         code,claim=call('POST','/relay/v1/claims',b'{"limit":1}',c)
         assert code==200 and canonical(claim['envelope'])==raw
         body=canonical({'lease_id':claim['lease_id'],'receipt':plan['receipt']})
@@ -51,7 +56,7 @@ def main():
         assert code==200 and status['status']=='committed' and status['receipt']==plan['receipt']
         assert call('GET','/relay/v1/envelopes/'+eid,b'',u)[1]==status
         result={'status':'PASS','phase':plan['phase'],'claim_and_valid_a2':True}
-    elif plan['phase']=='before_restart':
+    elif phase=='before_restart':
         assert call('POST','/relay/v1/envelopes',raw)[0]==401
         assert call('POST','/relay/v1/envelopes',raw,c)[0]==401
         for path in ['/docs','/api/v1/mobile/ingest-batch','/internal/worker/jobs','/admin','/relay%2Fv1/envelopes']:

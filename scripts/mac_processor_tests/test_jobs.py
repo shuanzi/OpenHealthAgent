@@ -13,6 +13,25 @@ from health_server.relay_crypto import b64,canonical,seal_batch
 from test_store import store
 
 
+def test_worker_audits_only_successful_claims(store):
+    cfg, warehouse, keys, _, device, pairing, batch = store
+    jobs = MacJobs(warehouse)
+    token = keys.load('worker', cfg.key_ids['worker'])
+
+    def claim_count():
+        with warehouse.transaction() as db:
+            return db.execute("SELECT count(*) FROM audit_log WHERE action='worker.task.claim'").fetchone()[0]
+
+    assert jobs.claim(token) is None
+    assert claim_count() == 0
+
+    warehouse.accept(seal_batch(batch, pairing, device))
+    assert jobs.claim(token) is not None
+    assert claim_count() == 1
+    assert jobs.claim(token) is None
+    assert claim_count() == 1
+
+
 def test_worker_lease_recovery_and_no_raw_context(store):
     cfg,w,keys,clock,device,p,batch=store
     raw=seal_batch(batch,p,device);w.accept(raw)
