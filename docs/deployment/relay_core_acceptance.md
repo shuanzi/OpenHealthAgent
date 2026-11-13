@@ -57,16 +57,16 @@ G01/G02 本地适用项在公开监听前完成；G03 私网通过后才启用�
 
 后续任务按顺序组织，当前授权、状态及证据见 [STATUS](../STATUS.md)：
 
-本地 `--core-only` 已通过，历史范围见[原生验收与真机预检](../evidence/rm_core_native_pass.md)。原生 UI 入口现已固化，操作步骤见[真机入口](relay_iphone_native.md)，本轮本地预演及签名产物结果见[新记录](../evidence/rm5_iphone_native_entry.md)。新增逐条审计入口的[本地原生闭环与独立 CLI](../evidence/rm5_queued_audit_native.md)已通过。设备连接、profile 和 Mac 会话仍须在新窗口开始前刷新，不沿用旧就绪结论。
+2026-11-13 [RM5 实体 iPhone HTTPS 正常闭环](../evidence/rm5_final_remote_window.md) C01–C06 已通过，包含真机待上传、逐条入库审计和完整 XCTest 退出 0。本地 `--core-only` 历史范围见[原生验收与真机预检](../evidence/rm_core_native_pass.md)，取证操作见[真机入口](relay_iphone_native.md)。若后续需要新窗口，开窗前刷新设备连接、profile 和 Mac 会话，并用既有实体离线入口实际启动 XCTest。
 
 | 部署前最小剩余条件 | 核对方式 |
 | --- | --- |
-| iPhone 与 Mac 就绪 | 目标 iPhone 解锁并连通开发连接，按本轮审核 SHA 构建和启动独立合成 App，核对运行 build ID／session、profile 和配对准备页。在 Mac 的 Aqua 登录会话复核原生 Keychain 可用 |
+| iPhone 与 Mac 就绪 | 目标 iPhone 解锁并连通开发连接，按审核 SHA 构建独立合成 App，核对 profile。创建 Railway 资源前使用[实体离线 `prepare` 入口](relay_iphone_native.md)运行 XCTest，读回 build ID、配对准备、公开登记和本轮 scope 清理。使用 `.invalid` origin 并保持未激活。在 Mac 的 Aqua 登录会话复核原生 Keychain 可用 |
 | 部署输入与平台余量 | PR #33 初始化修复已合并；本轮原生入口变更审查后冻结新的私有源码 SHA 与 runtime 构建目标，核实临时单仓库源码授权，回读旧 RM5 的卷回收和实际套餐、余额、配额。具体参数以[远端执行计划](relay_remote_synthetic_plan.md)为准 |
 | 卷布局与部署通道 | 本地初始化须覆盖远端出现的 `lost+found` 布局和 `/data/queue`，通过后冻结新审核 SHA；只读确认卡成功不代表写操作可用，配置 SHA 不代表实际部署 SHA。按[初始化说明](relay_remote_synthetic_plan.md#一次性初始化与平台差异)核对 |
 | 新窗口与写操作确认 | 用户确认独立合成窗口、6 小时/$1 上限及本轮清理范围。核对部署和删除的确认入口，或由用户完成最终页面提交 |
 
-上一轮受限窗口已结束；当前仅补齐本地取证入口，暂不创建资源或部署。新窗口须再次确认；确认后先完成 PR 审查合并和平台/设备预检，再创建资源。通过门禁后，先确定本轮固定 HTTPS origin，再在真机生成公开 enrollment，核对 Mac 和 relay 的绑定后配置一次性 upload HMAC。签名私钥、Mac 仓库和解密密钥均留在端侧。按受控初始化 → G01–G03 → C01–C06 → 证据与清理执行，G04/G05 随正常链路核对。D01–D10 继续后置。
+本轮受限窗口已结束。后续若获新窗口授权，先完成审核 SHA、平台、实体离线 XCTest 和 Mac 预检，再创建资源。通过门禁后，先确定该轮固定 HTTPS origin，再在真机生成公开 enrollment，核对 Mac 和 relay 的绑定后配置一次性 upload HMAC。签名私钥、Mac 仓库和解密密钥均留在端侧。按受控初始化 → G01–G03 → C01–C06 → 证据与清理执行，G04/G05 随正常链路核对。D01–D10 继续后置。
 
 远端先完成实际 SHA、卷初始化、非 root 启动和私网 G03。私网通过后再开启 HTTPS，并使用同一运行实例、配置和三组控制信封完成公网 G03。两侧通过后，撤销并回读三个探针凭据和配对，停止 probe 并移除其输入。relay 保留已撤销的预检绑定及有效的 consumer 配置，等手机公开 enrollment 就绪后，再按[三组归属取证](relay_remote_synthetic_plan.md#g03-三组归属取证)替换配置并回读。同一仓库和卷身份继续用于手机，预检信封由领取查询排除并单独计数。手机激活以替换和隔离确认通过为前置；Mac owner 仍在手机 A1 后启动。准备失败时先完成平台排障。
 
