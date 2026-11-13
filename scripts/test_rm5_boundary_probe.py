@@ -24,7 +24,7 @@ def uid():
 
 
 @pytest.fixture
-def ownership_scope(tmp_path):
+def ownership_scope(tmp_path, request):
     warehouse, device, epoch = uid(), uid(), uid()
     pairings, credentials, signing_keys = [], [], []
     for owner, generation in ((device, epoch), (uid(), epoch), (device, uid())):
@@ -43,12 +43,17 @@ def ownership_scope(tmp_path):
         ))
     credentials.append(dict(role='consumer', warehouse_id=warehouse, principal_id=uid(), key_id=uid(),
                             secret=b64(os.urandom(32))))
-    raw = seal_batch({'batch_id': uid(), 'device_id': device}, parse_pairing(pairings[0]), signing_keys[0])
-    envelope = json.loads(raw)
-    plan = dict(mode='g03', local=True, upload=credentials[0], ownership=dict(
-        envelope_id=envelope['header']['envelope_id'], envelope_sha256=hashlib.sha256(raw).hexdigest(),
-        seed=envelope, other_device=credentials[1], other_epoch=credentials[2],
-    ))
+    controls = {}
+    for name, pairing, credential, signing in zip(probe.CONTROL_NAMES, pairings, credentials, signing_keys):
+        raw = seal_batch({'batch_id': uid(), 'device_id': pairing['device_id']}, parse_pairing(pairing), signing)
+        envelope = json.loads(raw)
+        controls[name] = dict(upload=credential.copy(), envelope_id=envelope['header']['envelope_id'],
+                              envelope_sha256=hashlib.sha256(raw).hexdigest(), seed=envelope)
+    plan = dict(mode='g03', local=True, ownership=controls)
+    if getattr(request, 'param', None) == 'misbound_epoch':
+        # Keep the epoch credential's ID/key valid but register it to the
+        # different-device pairing. GET on a missing ID can still authenticate.
+        credentials[2].update(device_id=credentials[1]['device_id'], pairing_epoch=epoch)
     config = RelayConfig.from_mapping(dict(profile='relay-synthetic', synthetic_only=True,
         warehouse_id=warehouse, volume_id=uid(), pairings=pairings, credentials=credentials), tmp_path/'relay')
     RelayQueue.initialize(config)
@@ -75,41 +80,49 @@ def test_full_g03_seed_and_readback_on_loopback(ownership_scope):
     report = probe.check(plan)
     assert report['status'] == 'PASS' and report['scope'] == 'g03'
     assert report['transport'] == 'loopback_http'
-    for check in ('seed_accepted', 'owner_can_read_existing_envelope', 'other_device_authenticated',
-                  'other_epoch_authenticated', 'other_device_cannot_read', 'other_epoch_cannot_read'):
-        assert report['checks'][check] is True
-    plan['ownership'].pop('seed')
-    report = probe.check(plan)
-    assert report['status'] == 'PASS' and report['scope'] == 'g03'
-    assert 'seed_accepted' not in report['checks']
+    for name, control in plan['ownership'].items():
+        assert report['checks'][name + '_seed_accepted'] is True
+        assert report['checks'][name + '_control_readable'] is True
+        assert report['control_envelopes'][name] == {
+            key: control[key] for key in ('envelope_id', 'envelope_sha256')}
+        control.pop('seed')
+    for name in ('other_device_cannot_read', 'other_epoch_cannot_read', 'owner_still_readable'):
+        assert report['checks'][name] is True
+    readback = probe.check(plan)
+    assert readback['status'] == 'PASS' and readback['scope'] == 'g03'
+    assert readback['control_envelopes'] == report['control_envelopes']
+    assert not any(name.endswith('_seed_accepted') for name in readback['checks'])
     with queue.transaction() as db:
-        assert tuple(db.execute('SELECT id,hash,state FROM envelopes').fetchone()) == (
-            plan['ownership']['envelope_id'], plan['ownership']['envelope_sha256'], 'queued')
-    assert plan['upload']['secret'] not in json.dumps(report)
-    assert plan['ownership']['envelope_id'] not in json.dumps(report)
+        assert {tuple(row) for row in db.execute('SELECT id,hash,state FROM envelopes')} == {
+            (control['envelope_id'], control['envelope_sha256'], 'queued')
+            for control in plan['ownership'].values()}
+    for control in plan['ownership'].values():
+        for key in ('secret', 'principal_id', 'key_id', 'device_id', 'pairing_epoch'):
+            assert control['upload'][key] not in json.dumps(report)
 
 
 def test_g03_cannot_pass_for_absent_owner_envelope(ownership_scope):
     plan, _ = ownership_scope
-    plan['ownership'].pop('seed')
-    with pytest.raises(RuntimeError, match='owner_can_read_existing_envelope'):
+    for control in plan['ownership'].values():
+        control.pop('seed')
+    with pytest.raises(RuntimeError, match='owner_control_readable'):
         probe.check(plan)
 
 
 def test_g03_cannot_pass_with_unregistered_other_epoch(ownership_scope):
     plan, _ = ownership_scope
-    plan['ownership']['other_epoch']['key_id'] = uid()
-    with pytest.raises(RuntimeError, match='other_epoch_unknown_id_hidden'):
+    plan['ownership']['other_epoch']['upload']['key_id'] = uid()
+    with pytest.raises(RuntimeError, match='other_epoch_seed_accepted'):
         probe.check(plan)
 
 
 def test_smoke_has_no_ownership_claim(ownership_scope):
     plan, _ = ownership_scope
-    plan.pop('ownership')
+    plan['upload'] = plan.pop('ownership')['owner']['upload']
     plan.pop('mode')
     report = probe.check(plan)
     assert report['status'] == 'PASS' and report['scope'] == 'smoke'
-    assert 'owner_can_read_existing_envelope' not in report['checks']
+    assert 'control_envelopes' not in report
 
 
 def test_g03_refuses_public_seed_before_any_request(ownership_scope, monkeypatch):
@@ -117,4 +130,35 @@ def test_g03_refuses_public_seed_before_any_request(ownership_scope, monkeypatch
     plan['origin'] = 'https://synthetic.invalid'
     monkeypatch.setattr(probe, 'request', lambda *args, **kwargs: pytest.fail('public seed opened a request'))
     with pytest.raises(ValueError, match='seed requires'):
+        probe.check(plan)
+
+
+@pytest.mark.parametrize('ownership_scope', ['misbound_epoch'], indirect=True)
+def test_g03_rejects_actual_server_binding_mismatch(ownership_scope):
+    plan, _ = ownership_scope
+    upload = plan['ownership']['other_epoch']['upload']
+    path = probe.ENVELOPES + '/' + uid()
+    fields = probe.signed_headers('GET', path, b'', upload)
+    assert probe.request(plan['origin'], 'GET', path, headers=fields, local=True) == (404, probe.REJECTED)
+    assert probe.request(plan['origin'], 'GET', path, headers=fields, local=True) == (409, probe.REJECTED)
+    with pytest.raises(RuntimeError, match='other_epoch_seed_accepted'):
+        probe.check(plan)
+
+
+def test_g03_rejects_target_disappearing_during_cross_owner_checks(ownership_scope, monkeypatch):
+    plan, queue = ownership_scope
+    owner_id = plan['ownership']['owner']['envelope_id']
+    other_device = plan['ownership']['other_device']['upload']
+    request = probe.request
+
+    def expire_before_cross_owner_request(origin, method, path, body, credential, **kwargs):
+        if path == probe.ENVELOPES + '/' + owner_id and credential == other_device:
+            # Expiry is hidden from other owners. Exercise a real transition
+            # between the initial owner read and both cross-owner requests.
+            with queue.transaction() as db:
+                db.execute('UPDATE envelopes SET expires_at=0 WHERE id=?', (owner_id,))
+        return request(origin, method, path, body, credential, **kwargs)
+
+    monkeypatch.setattr(probe, 'request', expire_before_cross_owner_request)
+    with pytest.raises(RuntimeError, match='owner_still_readable'):
         probe.check(plan)
