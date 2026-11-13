@@ -125,3 +125,46 @@ private final class RelayAppKeys: PhoneKeyAccess, @unchecked Sendable {
         values.removeValue(forKey: warehouseID + purpose.rawValue + keyID)
     }
 }
+
+#if DEBUG
+@MainActor
+final class RM5QueueObservationTests: XCTestCase {
+    func testObservationRequiresIsolatedAppAndCanonicalSession() {
+        let id = UUID().uuidString.lowercased()
+        XCTAssertNil(RM5QueueObservation.fromEnvironment(bundle: "local.openhealthagent.HealthBridge", environment: ["RM5_QUEUE_OBSERVATION": id]))
+        XCTAssertNil(RM5QueueObservation.fromEnvironment(bundle: RM5QueueObservation.bundle, environment: ["RM5_QUEUE_OBSERVATION": "invalid"]))
+        XCTAssertNotNil(RM5QueueObservation.fromEnvironment(bundle: RM5QueueObservation.bundle, environment: ["RM5_QUEUE_OBSERVATION": id]))
+    }
+
+    func testObservationWaitsForMatchingPublicSignalThenCleansIt() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID().uuidString.lowercased()
+        let gate = RM5QueueObservation(session: id, directory: root, timeout: .seconds(3))
+        let waiting = Task { try await gate.waitForUpload() }
+        try Data("{\"session\":".utf8).write(to: gate.commandURL)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(gate.blocksAutomaticUpload)
+        try JSONSerialization.data(withJSONObject: ["session": id, "command": "upload"]).write(to: gate.commandURL, options: .atomic)
+        try await waiting.value
+        XCTAssertFalse(gate.blocksAutomaticUpload)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: gate.commandURL.path))
+        try gate.cleanup()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: gate.commandURL.path))
+    }
+
+    func testObservationTimeoutOrWrongSessionNeverReleasesUpload() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for wrong in [false, true] {
+            let gate = RM5QueueObservation(session: UUID().uuidString.lowercased(), directory: root, timeout: .milliseconds(100))
+            if wrong { try Data("{\"session\":\"other\",\"command\":\"upload\"}".utf8).write(to: gate.commandURL) }
+            do { try await gate.waitForUpload(); XCTFail("must remain held") } catch {}
+            XCTAssertTrue(gate.blocksAutomaticUpload)
+            try gate.cleanup()
+        }
+    }
+}
+#endif

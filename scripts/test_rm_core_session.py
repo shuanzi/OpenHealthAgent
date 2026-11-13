@@ -15,7 +15,7 @@ def finished_session(tmp_path, core_only=True):
         'checkpoint_before_upload','a1_keeps_outbox_without_mac_fact',
         'a2_verified_by_swift_before_release','native_sqlcipher_sentinel_absent',
         'independent_worker_completed','exactly_one_fact_per_batch',
-        'a2_release_precedes_analysis','deterministic_results_verified')}
+        'a2_release_precedes_analysis','deterministic_results_verified','per_commit_audit_matched')}
     session.result['boundaries']={'status':'PASS'}
     session.result['native_signed_products_verified']=True
     return session
@@ -38,7 +38,8 @@ def test_legacy_mode_does_not_lose_its_original_recovery_requirement(tmp_path):
 
 
 @pytest.mark.parametrize('missing', ['a2_verified_by_swift_before_release',
-                                   'a2_release_precedes_analysis','deterministic_results_verified'])
+                                   'a2_release_precedes_analysis','deterministic_results_verified',
+                                   'per_commit_audit_matched'])
 def test_missing_core_step_cannot_pass(tmp_path,missing):
     session=finished_session(tmp_path)
     del session.result['checks'][missing]
@@ -111,6 +112,7 @@ def test_normal_pipeline_checks_a2_release_before_analysis_and_persisted_result(
     monkeypatch.setattr('rm5_remote_session.parse_pairing',lambda _:None)
     monkeypatch.setattr('rm5_remote_session.verify_receipt',lambda *a:events.append('a2_verified'))
     monkeypatch.setattr('rm5_remote_session.warehouse_counts',lambda _:dict(state))
+    monkeypatch.setattr('rm5_remote_session.commit_evidence',lambda *a:{'status':'PASS','batch_count':1})
     monkeypatch.setattr(session,'start_owner',lambda:None)
     monkeypatch.setattr(session,'stop_owner',lambda:None)
     def work():
