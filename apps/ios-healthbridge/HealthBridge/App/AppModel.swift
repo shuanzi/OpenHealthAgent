@@ -19,6 +19,8 @@ final class AppModel: ObservableObject {
     private var legacyCanSwitch: (() async -> Bool)?
     #if DEBUG
     private let queueObservation = RM5QueueObservation.fromEnvironment()
+
+    static let rm5BuildObservation = RM5QueueObservation.buildObservation()
     #endif
     let isAvailable: Bool
     let unavailableMessage: String?
@@ -952,6 +954,16 @@ final class RM5QueueObservation {
     private(set) var blocksAutomaticUpload = true
     private var failed = false
     private let timeout: Duration
+
+    static func buildObservation(bundle: Bundle = .main,
+                                 environment: [String: String] = ProcessInfo.processInfo.environment) -> String? {
+        guard bundle.bundleIdentifier == Self.bundle,
+              let build = bundle.object(forInfoDictionaryKey: "RM5AcceptanceBuildID") as? String,
+              UUID(uuidString: build)?.uuidString.lowercased() == build,
+              let session = environment["RM5_BUILD_OBSERVATION"],
+              UUID(uuidString: session)?.uuidString.lowercased() == session else { return nil }
+        return "\(build):\(session)"
+    }
 
     static func fromEnvironment(bundle: String? = Bundle.main.bundleIdentifier,
                                 environment: [String: String] = ProcessInfo.processInfo.environment) -> RM5QueueObservation? {

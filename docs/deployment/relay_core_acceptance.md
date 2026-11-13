@@ -24,7 +24,7 @@
 | --- | --- | --- |
 | G01 身份与密钥 | 本地运行前；配置/签名变化后复核 | 原生 Keychain 无文件/env 回退；签名/profile/访问组有效；SQLCipher 不明文回退；手机签名、Mac 解密/DB/A2 key 不上传；upload/consumer/worker 凭据隔离；可引用同源码、同签名和同布局的既有隔离证据 |
 | G02 运行产物与空卷 | 远端监听业务前 | 固定审核私有 SHA、runtime 而非 validation；受控一次性空卷初始化、卷身份、非 root；Dockerfile 不声明秘密 ARG/ENV、不复制凭据；无模型 key；sealed 仍可能给 builds/deployments，构建隔离限制如实披露 |
-| G03 入口与请求 | 先在独立服务私网直连，再在 HTTPS 业务上传前 | 匿名 healthz、合法 HMAC、缺失/错误签名、错角色/归属、同 nonce 重放、时间窗口及路由白名单；同环境直连 8080 不能绕过应用鉴权；Mac API 仍仅 loopback；不开放调试入口 |
+| G03 入口与请求 | 先在独立服务私网直连，再在 HTTPS 业务上传前 | 匿名 healthz、合法 HMAC、缺失/错误签名、错角色/归属、同 nonce 重放、时间窗口及路由白名单。按[三组归属取证](relay_remote_synthetic_plan.md#g03-三组归属取证)核对同一已存在信封的原归属 `200`、不同设备及同设备异代 `404`。Mac API 仍仅 loopback |
 | G04 验签才释放 | 正常 A2 前的受控协议检查 | 坏设备签名不入库；伪造或错绑定 A2 不释放手机副本；A1 永不释放。已有同源码负向结果可作为本地门禁，不重复执行已通过历史异常；若安全代码改变则聚焦复验 |
 | G05 最小数据外发检查 | 配置前/正常链路后 | 仅合成 scope、一次性密钥、预期 HTTPS/loopback；正文和密钥不进日志；本地加密文件哨兵检查；确定性 worker，模型调用 0 |
 
@@ -61,20 +61,20 @@ G01/G02 本地适用项在公开监听前完成；G03 私网通过后才启用�
 
 | 部署前最小剩余条件 | 核对方式 |
 | --- | --- |
-| iPhone 与 Mac 就绪 | 目标 iPhone 解锁并连通开发连接，安装并启动当前独立合成 App，确认进入正常合成配对页。窗口开始前核对 profile 仍有效，并在 Mac 的 Aqua 登录会话复核原生 Keychain 可用 |
+| iPhone 与 Mac 就绪 | 目标 iPhone 解锁并连通开发连接，按本轮审核 SHA 构建和启动独立合成 App，核对运行 build ID／session、profile 和配对准备页。在 Mac 的 Aqua 登录会话复核原生 Keychain 可用 |
 | 部署输入与平台余量 | PR #33 初始化修复已合并；本轮原生入口变更审查后冻结新的私有源码 SHA 与 runtime 构建目标，核实临时单仓库源码授权，回读旧 RM5 的卷回收和实际套餐、余额、配额。具体参数以[远端执行计划](relay_remote_synthetic_plan.md)为准 |
 | 卷布局与部署通道 | 本地初始化须覆盖远端出现的 `lost+found` 布局和 `/data/queue`，通过后冻结新审核 SHA；只读确认卡成功不代表写操作可用，配置 SHA 不代表实际部署 SHA。按[初始化说明](relay_remote_synthetic_plan.md#一次性初始化与平台差异)核对 |
 | 新窗口与写操作确认 | 用户确认独立合成窗口、6 小时/$1 上限及本轮清理范围。核对部署和删除的确认入口，或由用户完成最终页面提交 |
 
 上一轮受限窗口已结束；当前仅补齐本地取证入口，暂不创建资源或部署。新窗口须再次确认；确认后先完成 PR 审查合并和平台/设备预检，再创建资源。通过门禁后，先确定本轮固定 HTTPS origin，再在真机生成公开 enrollment，核对 Mac 和 relay 的绑定后配置一次性 upload HMAC。签名私钥、Mac 仓库和解密密钥均留在端侧。按受控初始化 → G01–G03 → C01–C06 → 证据与清理执行，G04/G05 随正常链路核对。D01–D10 继续后置。
 
-远端先用一次性合成预检身份完成实际 SHA、卷初始化和非 root 启动检查，再请求用户进入手机操作窗口。实际手机登记仍必须使用手机自己生成的公钥；加入正式本轮绑定时沿用相同仓库/卷身份，通过现有 admin 撤销预检凭据及设备，并从运行配置移除预检身份，不把预检客户端或其回执算作手机证据。若这一准备阶段失败，停在平台排障，不要求手机持续亮屏等待。
+远端先完成实际 SHA、卷初始化、非 root 启动和私网 G03。私网通过后再开启 HTTPS，并使用同一运行实例、配置和三组控制信封完成公网 G03。两侧通过后，撤销并回读三个探针凭据和配对，停止 probe 并移除其输入。relay 保留已撤销的预检绑定及有效的 consumer 配置，等手机公开 enrollment 就绪后，再按[三组归属取证](relay_remote_synthetic_plan.md#g03-三组归属取证)替换配置并回读。同一仓库和卷身份继续用于手机，预检信封由领取查询排除并单独计数。手机激活以替换和隔离确认通过为前置；Mac owner 仍在手机 A1 后启动。准备失败时先完成平台排障。
 
 ### 实体 iPhone 正常链路执行清单（恢复部署后）
 
 1. 使用独立 `local.openhealthagent.rm4synthetic.HealthBridge` App，核对当前源码/签名/profile。启动真实 App，不带 `relay-queued` 等 fixture 参数；选择“配置密文中转（仅合成数据）”，不进入真实健康授权流程。
 2. 为新 scope 生成 Mac 原生 Keychain 身份与公开 `oha-relay-pairing-v1` offer。固定 origin、仓库/代次和 Mac 公钥；通过可信本机通道传给手机，人工核对指纹。手机生成自己的签名身份并输出 `oha-relay-device-enrollment-v1`；不得把 CLI 的 PhoneSyntheticProbe 公钥登记给手机，或复制其私钥到手机。
-3. 受控本机配置步骤使用该 enrollment 的 device/signing/upload ID 和公钥，分别生成 Mac `owner.json` 与 relay sealed 配置，另生成一次性 upload HMAC。调用现有 `MacConfig`/`RelayConfig` 验证配置；通过现有 `mac_admin init` 初始化新 SQLCipher，准备 `mac_runtime --config <owner.json>` 启动命令，留到第 5 步才执行。正式传值前核对两端同一绑定，Mac private key 不写入配置；手机输入 upload key，并通过合法未知信封查询完成激活。配对格式与现有入口见[手机 runbook](relay_phone.md#配对与恢复)。这是验收配置步骤，不新增产品登记接口。
+3. 受控本机配置步骤使用该 enrollment 的 device/signing/upload ID 和公钥，分别生成 Mac `owner.json` 与 relay sealed 配置，另生成一次性 upload HMAC。调用现有 `MacConfig`/`RelayConfig` 验证配置；通过现有 `mac_admin init` 初始化新 SQLCipher，准备 `mac_runtime --config <owner.json>` 启动命令，留到第 5 步才执行。以手机配对、upload 凭据和 consumer 配置替换 relay 预检配置，回读同一仓库、卷身份和两端手机绑定；确认已撤销的探针归属仍被隔离后，手机输入 upload key，并通过合法未知信封查询完成激活。Mac private key 留在本机 Keychain。配对格式与现有入口见[手机 runbook](relay_phone.md#配对与恢复)。
 4. 暂不启动 owner/worker。在手机点正常同步生成合成批次，使用[原生入口](relay_iphone_native.md#待上传与逐条审计取证)暂停首次上传、截图非零待上传并只读核对真实 Outbox；放行后观察 A1。用只读、脱敏的队列元数据检查持久记录已为 queued，Mac 事实仍为 0；截图和计数关联同一个批次。不能用手工构造 A1 或内存协议 peer 替代。
 5. 启动 owner，观察 SQLCipher 的事实、任务及回执材料；用只读审计快照逐条关联 commit/job/ingest/receipt 与上传前散列，再由手机正常轮询验证 A2。快照只证明关联，不代替事实、FULL 同步或 A2 验签。手机 Outbox 对应批次清空，UI 为“Mac 已入库”；此时独立 worker 尚未启动，job 为 queued。设备容器检查只读本轮独立 App 的合成目录，结果仅保存计数/散列，不导出密钥。
 6. 按 [Mac worker 运行说明](relay_mac_processor.md)启动独立签名 worker。核对 job=done、持久确定性结果、context hash 与完成审计；不把手机上“分析更新时间：暂不可用”改成未经实现的状态。手机当前不能查看该结果，C07 缺口如实报告。

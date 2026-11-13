@@ -1,15 +1,20 @@
-"""Bounded synthetic HTTP checks. Input is stdin; output contains booleans only."""
+"""Bounded synthetic HTTP checks. Read stdin and emit only redacted results."""
 import hashlib
 import hmac
 import http.client
 import json
+import re
 import ssl
 import sys
 import time
 import uuid
 from urllib.parse import urlsplit
 
-from health_server.relay_crypto import b64, unb64
+from health_server.relay_crypto import b64, canonical, unb64, valid_uuid
+
+REJECTED = {'error': 'relay_request_rejected'}
+ENVELOPES = '/relay/v1/envelopes'
+CONTROL_NAMES = ('owner', 'other_device', 'other_epoch')
 
 
 def origin_parts(origin, private=False, local=False):
@@ -60,12 +65,66 @@ def request(origin, method, path, body=b'', credential=None, *, headers=None, pr
         conn.close()
 
 
+def ownership_inputs(ownership, origin):
+    if not isinstance(ownership, dict) or set(ownership) != set(CONTROL_NAMES):
+        raise ValueError('expected exactly three ownership controls')
+    owner, other_device, other_epoch = credentials = tuple(ownership[name]['upload'] for name in CONTROL_NAMES)
+    for credential in credentials:
+        if credential['role'] != 'upload' or credential['warehouse_id'] != owner['warehouse_id']:
+            raise ValueError('ownership probe requires one warehouse and upload credentials')
+        for name in ('warehouse_id', 'device_id', 'pairing_epoch', 'principal_id', 'key_id'):
+            valid_uuid(credential[name])
+    if (len({(c['principal_id'], c['key_id']) for c in credentials}) != 3
+            or len({unb64(c['secret'], 32) for c in credentials}) != 3
+            or other_device['device_id'] == owner['device_id']
+            or other_device['pairing_epoch'] != owner['pairing_epoch']
+            or other_epoch['device_id'] != owner['device_id']
+            or other_epoch['pairing_epoch'] == owner['pairing_epoch']):
+        raise ValueError('expected distinct device and epoch ownership controls')
+
+    seed_count = sum('seed' in control for control in ownership.values())
+    if seed_count not in (0, 3):
+        raise ValueError('seed all three controls together')
+    if seed_count and origin.scheme != 'http':
+        raise ValueError('seed requires the private or explicit loopback HTTP origin')
+
+    seeds = {}
+    for name in CONTROL_NAMES:
+        control = ownership[name]
+        if set(control) - {'upload', 'envelope_id', 'envelope_sha256', 'seed'}:
+            raise ValueError('unexpected ownership control fields')
+        envelope_id = valid_uuid(control['envelope_id'])
+        digest = control['envelope_sha256']
+        if not isinstance(digest, str) or not re.fullmatch('[0-9a-f]{64}', digest):
+            raise ValueError('invalid envelope digest')
+        if seed_count:
+            obj = control['seed']
+            raw = canonical(obj)
+            header = obj['header']
+            if (len(raw) > 1024 * 1024 or hashlib.sha256(raw).hexdigest() != digest
+                    or header['envelope_id'] != envelope_id
+                    or any(header[k] != control['upload'][k] for k in ('warehouse_id', 'device_id', 'pairing_epoch'))):
+                raise ValueError('seed does not match the expected envelope and owner')
+            seeds[name] = raw
+    if len({control['envelope_id'] for control in ownership.values()}) != 3:
+        raise ValueError('control envelope IDs must be distinct')
+    return seeds
+
+
 def check(plan):
     origin = plan['origin']
     private = plan.get('private', False)
     local = plan.get('local', False)
-    origin_parts(origin, private, local)
-    credential = plan['upload']
+    parsed = origin_parts(origin, private, local)
+    mode = plan.get('mode', 'smoke')
+    if mode not in ('smoke', 'g03') or ('ownership' in plan) != (mode == 'g03'):
+        raise ValueError('select the complete ownership check explicitly')
+    ownership = plan['ownership'] if mode == 'g03' else None
+    if mode == 'g03':
+        seeds = ownership_inputs(ownership, parsed)
+        credential = ownership['owner']['upload']
+    else:
+        credential = plan['upload']
     call = lambda method, path, body=b'', cred=None, headers=None: request(
         origin, method, path, body, cred, headers=headers, private=private, local=local)
     result = {}
@@ -74,12 +133,11 @@ def check(plan):
             raise RuntimeError(name)
         result[name] = True
     expect('anonymous_healthz', call('GET', '/healthz') == (200, {'status': 'ok'}))
-    path = '/relay/v1/envelopes/' + str(uuid.uuid4())
+    path = ENVELOPES + '/' + str(uuid.uuid4())
     expect('missing_hmac_rejected', call('GET', path)[0] == 401)
-    expect('valid_hmac_unknown_id', call('GET', path, cred=credential)[0] == 404)
     fields = signed_headers('GET', path, b'', credential)
-    expect('first_nonce_accepted', call('GET', path, headers=fields)[0] == 404)
-    expect('replay_rejected', call('GET', path, headers=fields)[0] == 409)
+    expect('first_nonce_accepted', call('GET', path, headers=fields) == (404, REJECTED))
+    expect('replay_rejected', call('GET', path, headers=fields) == (409, REJECTED))
     bad = signed_headers('GET', path, b'', credential)
     bad['X-Relay-Signature'] = b64(bytes(32))
     expect('bad_hmac_rejected', call('GET', path, headers=bad)[0] == 401)
@@ -88,8 +146,41 @@ def check(plan):
     expect('upload_cannot_claim', call('POST', '/relay/v1/claims', b'{"limit":1}', credential)[0] == 401)
     for candidate in ('/docs', '/openapi.json', '/api/v1/mobile/ingest-batch', '/internal/worker/jobs', '/healthz?x=1'):
         expect('route_denied_' + candidate, call('GET', candidate)[0] == 404)
+    control_envelopes = {}
+    if ownership is not None:
+        def matches_envelope(reply, code, control):
+            status, value = reply
+            return (status == code and isinstance(value, dict) and value.get('protocol') == 'oha-relay-status-v1'
+                    and value.get('status') == 'queued' and value.get('envelope_id') == control['envelope_id']
+                    and value.get('envelope_sha256') == control['envelope_sha256'])
+
+        def read_control(control):
+            return call('GET', ENVELOPES + '/' + control['envelope_id'], cred=control['upload'])
+
+        # A successful upload binds each server credential to the signed header,
+        # and the public check reuses the resulting durable control envelopes.
+        for name in CONTROL_NAMES:
+            control = ownership[name]
+            if seeds:
+                expect(name + '_seed_accepted', matches_envelope(
+                    call('POST', ENVELOPES, seeds[name], control['upload']), 202, control))
+            control_envelopes[name] = {key: control[key] for key in ('envelope_id', 'envelope_sha256')}
+        for name in CONTROL_NAMES:
+            control = ownership[name]
+            expect(name + '_control_readable', matches_envelope(read_control(control), 200, control))
+
+        owner = ownership['owner']
+        existing = ENVELOPES + '/' + owner['envelope_id']
+        for name in ('other_device', 'other_epoch'):
+            expect(name + '_cannot_read', call('GET', existing, cred=ownership[name]['upload']) == (404, REJECTED))
+        expect('owner_still_readable', matches_envelope(read_control(owner), 200, owner))
     expect('probe_after_failures', call('GET', '/healthz')[0] == 200)
-    return {'status': 'PASS', 'private': private, 'checks': result, 'model_calls': 0}
+    transport = 'private_http' if private else 'loopback_http' if parsed.scheme == 'http' else 'public_https'
+    report = {'status': 'PASS', 'scope': mode, 'transport': transport, 'private': private,
+              'checks': result, 'model_calls': 0}
+    if control_envelopes:
+        report['control_envelopes'] = control_envelopes
+    return report
 
 
 if __name__ == '__main__':
