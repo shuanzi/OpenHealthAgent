@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新于 2026-11-13。[PR #37](https://github.com/shuanzi/OpenHealthAgent/pull/37) 已合入 `main@df9b661`，本地待上传和逐条审计取证入口已交付。当前按[审查处置计划](relay_mac_review_plan.md)推进本地修复，包 A 聚焦验证通过。2026-11-12 的独立 **6 小时／$1** RM5 合成窗口已结束，relay 固定审核 `3ddd6e7`。实体 iPhone 正常 HTTPS 采集、A1 留存、Mac SQLCipher 入库、有效 A2 释放与独立确定性 worker **C01–C05 功能行为已通过**，全程零模型调用。详见[真机 HTTPS 结果与清理](evidence/rm5_iphone_https_normal.md)。原 RW2 未修改。
+更新于 2026-11-13。[PR #37](https://github.com/shuanzi/OpenHealthAgent/pull/37) 已交付本地待上传和逐条审计取证入口。[PR #38](https://github.com/shuanzi/OpenHealthAgent/pull/38) 已合入 `main@8583614`，包 A 通过聚焦验证。[审查处置计划](relay_mac_review_plan.md)中的包 B 已通过本地租约释放和提交前回滚测试。2026-11-12 的独立 **6 小时／$1** RM5 合成窗口已结束，relay 固定审核 `3ddd6e7`。实体 iPhone 正常 HTTPS 采集、A1 留存、Mac SQLCipher 入库、有效 A2 释放与独立确定性 worker **C01–C05 功能行为已通过**，全程零模型调用。详见[真机 HTTPS 结果与清理](evidence/rm5_iphone_https_normal.md)。原 RW2 未修改。
 
 11 月 12 日远端窗口是 2 个批次、1 条合成事实；手机 A1 后保留 2 批，A2 后归零，之后独立 worker 完成 2 个任务。完整核心仍 PARTIAL：C06 的真实非零“待上传”瞬态未捕获，A1/A2 界面与后台一致性已通过；逐条入库审计行没有单独导出。手机尚无“查看处理结果”，后台完成不等于用户可查看分析。原始 XCTest 因清理后页面跳转的断言退出 65，容器后验为空；测试断言已修复并通过本地 UI 回归，未冒称真机整条入口 PASS。
 
@@ -44,7 +44,7 @@ RW0 已完成平台核实。RW1 已通过本地合成验收。RW2 已跑通签�
 | RM4 | ACCEPTED | IN_PROGRESS | PARTIAL | [本地协议](evidence/rm4_phone.md)、[真机保护](evidence/rm4_iphone.md)、[生命周期](evidence/rm4_iphone_lifecycle_review_fix.md)与[重启](evidence/rm4_iphone_reboot.md)历史保留。[实体 HTTPS](evidence/rm5_iphone_https_normal.md)的 C01–C05 功能通过，A1/A2 UI 通过，C06 真机待上传瞬态仍缺证据，观察入口已[本地验证](evidence/rm5_queued_audit_local.md)；首次解锁前与业务恢复后置，手机无结果查看入口 |
 | RM5 | ACCEPTED | IN_PROGRESS | PARTIAL | [实体 iPhone 正常 HTTPS 与清理](evidence/rm5_iphone_https_normal.md)：2 批/1 fact、有效 A2 后释放、独立 worker 完成 2 任务；C06 部分待验，XCTest 原始 exit65 保留，清理断言本地修复通过。窗口已结束、临时授权撤销，项目软删除；最终回收/账单、构建隔离及后置恢复未完成 |
 | RM-REVIEW-A | ACCEPTED | DONE | PASS | [领取审计、RM2 验收门禁与脱敏聚焦验证](evidence/relay_mac_review_a.md)，完整容器和恢复验收未重跑 |
-| RM-REVIEW-B | ACCEPTED | NOT_STARTED | NOT_RUN | [审查处置计划](relay_mac_review_plan.md)，租约释放及回滚聚焦测试 |
+| RM-REVIEW-B | ACCEPTED | DONE | PASS | [租约释放及回滚聚焦验证](evidence/relay_mac_review_b.md)，D01–D10 整体恢复验收继续后置 |
 | RM-REVIEW-C | ACCEPTED | NOT_STARTED | NOT_RUN | [审查处置计划](relay_mac_review_plan.md)，归属门禁与真机构建归因 |
 | RW0 | ACCEPTED | DONE | PASS | [基线与合同验收](evidence/rw0_railway_baseline.md) |
 | RW1 | ACCEPTED | DONE | PASS | [本地验证记录](deployment/railway_core_validation.md) |
