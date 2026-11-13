@@ -134,11 +134,21 @@ Railway 卷删除有最长 48 小时恢复窗口；报告删除请求时间及�
 
 原不带 `--core-only` 的 self-test 仍包含恢复验证，当前不执行；`recover`、`lease/lease-recover`、`renew`、`store`、跨重启 `replay-start/replay-finish` 等恢复编排均为“用户要求后置”。核心模式拒绝这些命令，避免误跑。既有初始化/镜像/边界及恢复报告保留，不因重排再次全量运行。所有手机轮询使用真实时间，不快进参与 HMAC 签名的时钟。
 
-会话目录权限 0700，relay/probe 配置权限 0600。`relay-config.json` 只含 HMAC、公钥和随机归属；`probe-config.json` 使用独立 upload principal/key，不复用手机凭据。Mac DB/解密/回执 key 留在原生 Keychain，手机协议探针私钥留在进程内存。该客户端不代表实体 iPhone 文件/Keychain 保护。正常退出发送 `cleanup`，删除后读回 Keychain missing；失败保留公开 `cleanup.json`，不可把未执行主链路的会话记为 PASS。
+会话目录权限 0700，relay/probe 配置权限 0600。`relay-config.json` 只含 HMAC、公钥和随机归属；旧 `probe-config.json` 及 `boundaries` 为单凭据 smoke。完整 G03 使用下节独立计划。Mac DB/解密/回执 key 留在原生 Keychain，手机协议探针私钥留在进程内存。该客户端不代表实体 iPhone 文件/Keychain 保护。正常退出发送 `cleanup`，删除后读回 Keychain missing；失败保留公开 `cleanup.json`，不可把未执行主链路的会话记为 PASS。
 
 平台初始化使用已审核 runtime 镜像、`python /opt/rm5/init_volume.py` 和临时 `RAILWAY_RUN_UID=0`。`RM5_INIT_EXPECTED_PROJECT_ID/ENVIRONMENT_ID/SERVICE_ID/VOLUME_ID` 必须来自新资源 ID allowlist；另传 `RM5_INIT_EXPECTED_WAREHOUSE_ID/QUEUE_VOLUME_ID` 匹配合成队列配置。项目/环境/服务名严格匹配本计划，不能使用原 RW2 ID。无监听、无 healthcheck、restart NEVER；成功后撤销临时 root UID/初始化命令和 allowlist 变量，恢复默认 runtime、正常 healthcheck 与重启策略。
 
 临时 probe 使用 `deployment/railway/rm5-probe/Dockerfile`，默认从 sealed `RM5_PROBE_CONFIG` 读取私网 origin 与自己的 HMAC。无公网端口/卷，正常一次性退出。`python /app/rm5_execution_slots.py` 在该独立服务内以 loopback 跑生产 `RelayApp` 的真实 30 秒期限，受控阻塞 dispatch 后观察 4 个名额保留、第五个请求 429、healthz 200，任务结束后释放；它不改 relay 进程，也不证明真实业务写入曾耗时 30 秒或 Railway Edge 的超时行为。
+
+### G03 三组归属取证
+
+获准新窗口后，本地生成同一合成仓库的三组探针配对与独立 upload 凭据。以原归属为参照，第二组改变设备、保留代次，第三组保留设备、改变代次。每组用自己的设备签名 key 生成一个全新的合成密文控制信封，三组均与实际手机归属分开登记。Mac owner 保持停止。配置保存在 `0600` 文件中，私钥留在本机，探针只接收密文与所需的一次性 HMAC。
+
+1. 在已核对的独立 probe 中使用 `mode=g03`、`private=true` 和本轮 `http://<relay>.railway.internal:8080`。`ownership` 的 `owner`、`other_device`、`other_epoch` 分别提供 `upload`、`envelope_id`、`envelope_sha256`、`seed`（合成密文 JSON 对象）。入口从 stdin 读取，probe 容器沿用 sealed 配置转 stdin。三组各自写入 `202`、读回 `200` 并核对 queued、ID 与散列。再以两组不同归属读取原信封，均须固定 `404`，最后再次核对原归属仍读到同一信封。
+2. 私网结果为 `status=PASS`、`scope=g03`、`transport=private_http` 后才开放本轮 HTTPS。对已核对的本轮公开域名，通过本机 `PYTHONPATH=services/health-server python3 scripts/rm5_boundary_probe.py < "$RM5_G03_PUBLIC_PLAN"` 执行同样读取检查。公网计划从同一私有计划派生，删除三个 `seed`，改为 HTTPS origin、`private=false`。核对 `status=PASS`、`scope=g03`、`transport=public_https` 及三组 `control_envelopes` ID／散列完全一致。`transport` 只说明请求传输方式，实际公开域名、运行实例、配置与卷同一性另行回读。`scope=smoke` 或 `transport=loopback_http` 不替代任一侧远端结果。
+3. 两侧完成后，按本轮独立探针清单使用现有 `relay_admin --synthetic revoke-credential <principal_id> <key_id>` 及 `revoke-device <device_id> <pairing_epoch>`，分别撤销三组凭据和三个配对并回读。清单二元组必须与实际手机配对不重叠。停止 probe 并移除预检配置；只撤销 HMAC 不足以阻止已入队信封被领取。核对配对撤销后，预检信封由领取查询排除并随本轮卷回收，单独记录，不纳入手机业务或逐条审计计数。无法确认全部隔离时不得启动 owner 或放行手机业务。
+
+上述 sealed 使用仅覆盖本轮合成临时配置。工具不将密钥写入命令行或报告，平台构建环境是否曾取得 sealed 值仍无法由这些结果证明。
 
 [离线夹具](../../scripts/rm5_offline_fixture.py)不进入 relay/probe 镜像、不开放 API。需先把新 relay 暂停为有时限、无监听的维护容器，再通过已授权管理通道传入审核脚本及公开 ID/信封 hash allowlist；必须取得 `.runtime.lock` 独占锁，否则拒绝。`expire` 只调整一条 queued 信封的到期时间；`age-receipt` 只调整一条 committed 记录的保留时间。恢复同 SHA runtime 后用 `renew` 验证 410/404 后同 batch 重加密；先 `store` 可保留手机 Outbox 以验回执遗失后的 Mac 幂等。注入时间与真实 72 小时/30 天经过分别记录。
 
