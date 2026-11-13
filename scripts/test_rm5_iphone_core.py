@@ -237,7 +237,8 @@ class NativeEntryTests(unittest.TestCase):
             offer = root / 'offer.json'
             self.offer['origin'] = 'https://synthetic-test.up.railway.app'
             offer.write_text(native.canonical(self.offer))
-            args = argparse.Namespace(offer=offer, build=root, mode='physical', device='test', output=root / 'output')
+            args = argparse.Namespace(offer=offer, build=root, reviewed_sha='a' * 40,
+                                      mode='physical', device='test', output=root / 'output')
             with patch.object(native, 'verify_build', side_effect=ValueError('bad signature')), \
                  patch.object(native, 'device_json') as contact, self.assertRaises(ValueError):
                 native.configure(args)
@@ -252,7 +253,8 @@ class NativeEntryTests(unittest.TestCase):
             (app/'HealthBridge').write_bytes(b'compiled app without observation')
             config = {'HealthBridgeUITests': {'UITargetAppPath': '__TESTROOT__/HealthBridge.app'}}
             run = root/'input.xctestrun'; run.write_bytes(plistlib.dumps(config))
-            args = argparse.Namespace(offer=None, build=root, mode='physical', device='test', output=root/'output')
+            args = argparse.Namespace(offer=None, build=root, reviewed_sha='a' * 40,
+                                      mode='physical', device='test', output=root/'output')
             with patch.object(native, 'rehearsal_offer', return_value=native.canonical(self.offer | {
                      'origin': 'https://synthetic-test.up.railway.app'})), \
                  patch.object(native, 'verify_build', return_value=({'platform': 'iphoneos'}, 'hash', run, config)), \
@@ -315,7 +317,7 @@ class NativeEntryTests(unittest.TestCase):
             root = Path(folder)
             run = root / 'input.xctestrun'
             run.write_bytes(plistlib.dumps({'HealthBridgeUITests': {}}))
-            args = argparse.Namespace(offer=None, build=root, mode='prepare', physical_prepare=True,
+            args = argparse.Namespace(offer=None, build=root, reviewed_sha='a' * 40, mode='prepare', physical_prepare=True,
                                       device='test', output=root / 'output')
             with patch.object(native, 'verify_build', return_value=({'platform': 'iphoneos'}, 'hash', run, {})), \
                  patch.object(native, 'validate_products', side_effect=ValueError('bad signature')), \

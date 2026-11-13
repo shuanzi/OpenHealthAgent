@@ -236,7 +236,7 @@ def configure(args: argparse.Namespace) -> None:
     validate_offer(raw, args.mode)
     session = str(uuid.uuid4())
     build_directory = args.build.resolve()
-    manifest, manifest_hash, xctestrun, original = verify_build(build_directory)
+    manifest, manifest_hash, xctestrun, original = verify_build(build_directory, args.reviewed_sha)
     physical = args.mode == 'physical' or physical_prepare
     if manifest['platform'] != ('iphoneos' if physical else 'simulator'):
         raise ValueError('Build platform does not match acceptance mode')
@@ -255,7 +255,7 @@ def configure(args: argparse.Namespace) -> None:
     configured = output / 'native.xctestrun'
     private_write(configured, configured_bytes)
     private_json(output / 'session.json', {'session': session, 'mode': args.mode, 'offer': raw,
-                 'physical_device': physical, 'build': str(build_directory),
+                 'physical_device': physical, 'build': str(build_directory), 'reviewed_sha': args.reviewed_sha,
                  'test': TEST + ('testRM5NativePreparation' if args.mode == 'prepare' else 'testRM5PhysicalHTTPSCore'),
                  'device': args.device, 'provenance': public_manifest(manifest, manifest_hash, sha256(configured_bytes))})
     print(configured)
@@ -266,7 +266,7 @@ def load_session(directory: Path) -> dict:
 
 
 def verify_session_products(directory: Path, context: dict, *, check_device=False) -> None:
-    manifest, manifest_hash, xctestrun, original = verify_build(Path(context['build']))
+    manifest, manifest_hash, xctestrun, original = verify_build(Path(context['build']), context['reviewed_sha'])
     configured = private_read(directory / 'native.xctestrun')
     configured_hash = sha256(configured)
     if public_manifest(manifest, manifest_hash, configured_hash) != context['provenance']:
@@ -472,12 +472,14 @@ def main() -> None:
     sub = parser.add_subparsers(dest='command', required=True)
     builder = sub.add_parser('build')
     builder.add_argument('--output', type=Path, required=True)
+    builder.add_argument('--reviewed-sha', required=True)
     platform = builder.add_mutually_exclusive_group(required=True)
     platform.add_argument('--simulator')
     platform.add_argument('--signing-xcconfig', type=Path)
     builder.set_defaults(func=build)
     prepare = sub.add_parser('configure')
     prepare.add_argument('--build', type=Path, required=True)
+    prepare.add_argument('--reviewed-sha', required=True)
     prepare.add_argument('--output', type=Path, required=True)
     prepare.add_argument('--mode', choices=['prepare', 'physical'], required=True)
     prepare.add_argument('--physical-prepare', action='store_true',

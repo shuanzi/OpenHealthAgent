@@ -59,6 +59,12 @@ def require_build_id(value: str) -> str:
     return value
 
 
+def require_reviewed_sha(value: str) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r'[0-9a-f]{40}', value):
+        raise ValueError('Expected the full reviewed source SHA')
+    return value
+
+
 def xcode_environment() -> dict[str, str]:
     return {key: value for key, value in os.environ.items()
             if key != 'XCODE_XCCONFIG_FILE' and not key.startswith(('RM4_', 'RM5_', 'TEST_RUNNER_'))}
@@ -154,11 +160,14 @@ def verify_product_signatures(root: Path, config: dict) -> None:
 
 
 def build(args) -> None:
+    reviewed_sha = require_reviewed_sha(args.reviewed_sha)
     simulator = args.simulator
     if simulator:
         uuid.UUID(simulator)
     config = signing_config(args.signing_xcconfig) if args.signing_xcconfig else None
     inputs = source_inputs()
+    if inputs['sha'] != reviewed_sha:
+        raise ValueError('Clean source HEAD does not match the reviewed SHA')
     directory = args.output.resolve()
     if directory.is_relative_to(ROOT):
         raise ValueError('Keep acceptance build files outside the repository')
@@ -213,12 +222,14 @@ def build(args) -> None:
     print('Isolated build manifest written')
 
 
-def verify_build(directory: Path) -> tuple[dict, str, Path, dict]:
+def verify_build(directory: Path, reviewed_sha: str) -> tuple[dict, str, Path, dict]:
     directory = directory.resolve()
     raw = private_read(directory / 'build-manifest.json')
     manifest = json.loads(raw)
     if manifest.get('format') != 1 or manifest.get('configuration') != 'Debug':
         raise ValueError('Current isolated Debug build manifest required')
+    if manifest['source']['sha'] != require_reviewed_sha(reviewed_sha):
+        raise ValueError('Build source does not match the reviewed SHA')
     path = directory / manifest['xctestrun']
     if path != path.resolve() or path.parent != directory / 'DerivedData/Build/Products' or path.suffix != '.xctestrun':
         raise ValueError('Manifest xctestrun is outside the isolated build')
