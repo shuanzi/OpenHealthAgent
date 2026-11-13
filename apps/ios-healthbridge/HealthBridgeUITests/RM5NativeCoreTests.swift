@@ -29,11 +29,15 @@ extension HealthBridgeUITests {
         let session = try RM5NativeSession(environment: env, physical: physical)
         let app = XCUIApplication(bundleIdentifier: "local.openhealthagent.rm4synthetic.HealthBridge")
         if physical { app.launchEnvironment["RM5_QUEUE_OBSERVATION"] = env["RM5_NATIVE_SESSION"] }
+        app.launchEnvironment["RM5_BUILD_OBSERVATION"] = env["RM5_NATIVE_SESSION"]
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
         // Refuse an occupied scope; never delete another run's pairing or queue to make a test pass.
         let start = app.buttons["start-synthetic-relay"]
-        XCTAssertTrue(start.waitForExistence(timeout: 10), "Expected a clean isolated acceptance app")
+        guard start.waitForExistence(timeout: 10) else {
+            throw NSError(domain: "RM5", code: 5, userInfo: [NSLocalizedDescriptionKey: "Expected a clean isolated acceptance app"])
+        }
+        try session.recordBuildObservation(start.value as? String)
         start.tap()
         let offer = app.textFields["relay-offer"]
         XCTAssertTrue(offer.waitForExistence(timeout: 5))
@@ -178,23 +182,35 @@ private final class RM5NativeSession {
     let offer: String
     let fingerprint: String
     private let session: String
+    private let expectedBuildID: String
     private let directory: URL
     private var report: [String: Any]
 
     init(environment: [String: String], physical: Bool) throws {
         guard let id = environment["RM5_NATIVE_SESSION"], UUID(uuidString: id) != nil,
+              let build = environment["RM5_EXPECTED_BUILD_ID"], UUID(uuidString: build)?.uuidString.lowercased() == build,
               let offer = environment["RM5_NATIVE_OFFER"],
               let fingerprint = environment["RM5_NATIVE_FINGERPRINT"],
               SHA256.hash(data: Data(offer.utf8)).map({ String(format: "%02x", $0) }).joined() == fingerprint else {
             throw NSError(domain: "RM5", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid public session input"])
         }
         self.session = id
+        self.expectedBuildID = build
         self.offer = offer
         self.fingerprint = fingerprint
         directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         report = ["session": id, "mode": physical ? "physical" : "prepare", "events": [[String: Any]](),
                   "consumed_commands": [String]()]
         try record("started")
+    }
+
+    func recordBuildObservation(_ value: String?) throws {
+        let fields = value?.split(separator: ":", omittingEmptySubsequences: false)
+        guard let fields, fields.count == 2, String(fields[0]) == expectedBuildID, String(fields[1]) == session else {
+            throw NSError(domain: "RM5", code: 6, userInfo: [NSLocalizedDescriptionKey: "Running App does not match the build and session"])
+        }
+        report["build_id"] = String(fields[0])
+        try record("build_observed")
     }
 
     func record(_ stage: String, fields: [String: Any] = [:]) throws {

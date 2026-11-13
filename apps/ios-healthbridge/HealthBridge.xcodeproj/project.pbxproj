@@ -576,7 +576,8 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = HealthBridge/Info.plist;
+				INFOPLIST_FILE = "$(RM5_APP_INFO_PLIST)";
+				RM5_APP_INFO_PLIST = HealthBridge/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",

@@ -120,6 +120,39 @@ final class PhoneOutboxTests: XCTestCase {
         XCTAssertEqual(Set(requests.compactMap { $0.value(forHTTPHeaderField: "X-Relay-Nonce") }).count, 4)
     }
 
+    func testCorrectlySignedWrongEpochReceiptDoesNotReleaseBatch() async throws {
+        let fixture = try makeFixture()
+        let box = fixture.outbox()
+        try await box.activate(fixture.pairing, uploadKey: fixture.upload)
+        let batchID = uuid()
+        try await box.enqueue(batch: fixture.batch(batchID), checkpoint: nil, now: now)
+        let a1 = try await box.synchronize(now: now)
+        XCTAssertEqual(a1.awaitingMac, 1)
+
+        let envelope = try await fixture.firstEnvelope()
+        let valid = try fixture.receipt(for: envelope)
+        var wrong = try CanonicalJSON.object(valid)
+        wrong.removeValue(forKey: "signature")
+        wrong["pairing_epoch"] = uuid()
+        let message = Data("OHA-RELAY-RECEIPT-v1\n".utf8) + (try CanonicalJSON.encode(wrong))
+        let signature = try fixture.receiptKey.signature(for: message)
+        XCTAssertTrue(fixture.receiptKey.publicKey.isValidSignature(signature, for: message))
+        wrong["signature"] = RelayEnvelope.base64(signature)
+        await fixture.relay.set(.committed(try CanonicalJSON.encode(wrong)))
+        await expect(.invalidRelayResponse) { try await box.synchronize(now: self.now + 61) }
+        let retained = try await box.snapshot()
+        XCTAssertEqual(retained.unconfirmedCount, 1)
+        XCTAssertNil(retained.lastCommittedAt)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.entry(batchID).path))
+
+        try await box.retryAttention()
+        await fixture.relay.set(.committed(valid))
+        let committed = try await box.synchronize(now: now + 62)
+        XCTAssertEqual(committed.unconfirmedCount, 0)
+        XCTAssertNotNil(committed.lastCommittedAt)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.entry(batchID).path))
+    }
+
     func testPersistedVerifiedReceiptFinishesCleanupAfterRestart() async throws {
         let fixture = try makeFixture()
         let id = uuid()
