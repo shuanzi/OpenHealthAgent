@@ -21,6 +21,10 @@ documents:
   kind: evidence
   scope: relay-mac-review-b
   source: docs/relay_mac_review_plan.md
+- path: docs/evidence/relay_mac_review_c.md
+  kind: evidence
+  scope: relay-mac-review-c
+  source: docs/relay_mac_review_plan.md
 - path: docs/evidence/rm5_iphone_native_review.md
   kind: evidence
   scope: rm5-native-entry-review

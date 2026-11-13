@@ -19,13 +19,14 @@ class NativeEntryTests(unittest.TestCase):
         self.raw = native.rehearsal_offer()
         self.offer = json.loads(self.raw)
         self.session = str(uuid.uuid4())
+        self.build_id = str(uuid.uuid4())
         enrollment = {'protocol': 'oha-relay-device-enrollment-v1',
                       'warehouse_id': self.offer['warehouse_id'], 'pairing_epoch': self.offer['pairing_epoch'],
                       'device_public': self.offer['recipient_public']}
         for name in ('device_id', 'device_signing_key_id', 'upload_principal_id', 'upload_key_id'):
             enrollment[name] = str(uuid.uuid4())
-        self.status = {'session': self.session, 'mode': 'prepare', 'events': [
-            {'stage': 'started'}, {'stage': 'prepared', 'enrollment': enrollment,
+        self.status = {'session': self.session, 'build_id': self.build_id, 'mode': 'prepare', 'events': [
+            {'stage': 'started'}, {'stage': 'build_observed'}, {'stage': 'prepared', 'enrollment': enrollment,
                                    'fingerprint': hashlib.sha256(self.raw.encode()).hexdigest()},
             {'stage': 'credential_input', 'status': 'PASS'},
             {'stage': 'preparation_complete', 'network_activation': False},
@@ -35,16 +36,30 @@ class NativeEntryTests(unittest.TestCase):
         self.offer['origin'] = 'https://synthetic-test.up.railway.app'
         self.raw = native.canonical(self.offer)
         self.status['mode'] = 'physical'
-        self.status['events'][1]['fingerprint'] = hashlib.sha256(self.raw.encode()).hexdigest()
-        self.status['events'][3:4] = [
+        self.status['events'][2]['fingerprint'] = hashlib.sha256(self.raw.encode()).hexdigest()
+        self.status['events'][4:5] = [
             {'stage': 'https_started'},
             {'stage': 'queued_observed', 'pending': 2, 'awaiting': 0, 'attention': 0, 'title': '正在同步'},
             {'stage': 'a1_retained', 'pending': 2, 'title': '云端已收件，等待 Mac'},
             {'stage': 'a2_released', 'pending': 0, 'title': 'Mac 已入库'}, {'stage': 'phone_complete'}]
-        self.status['events'].insert(2, {'stage': 'awaiting_credential'})
+        self.status['events'].insert(3, {'stage': 'awaiting_credential'})
 
     def report(self, code=0):
-        return native.result(self.status, self.session, self.raw, code)
+        return native.result(self.status, self.session, self.raw, code, self.build_id)
+
+    def command_session(self, root):
+        native.private_json(root / 'session.json', {'mode': 'physical', 'device': 'test', 'session': self.session,
+                                                  'provenance': {'build_id': self.build_id}})
+
+    def stage(self, name, **fields):
+        return {'build_id': self.build_id, 'events': [{'stage': 'build_observed'}, {'stage': name, **fields}]}
+
+    def test_mismatched_or_absent_runtime_build_never_passes(self):
+        self.physical()
+        for value in (str(uuid.uuid4()), None):
+            with self.subTest(value=value):
+                self.status['build_id'] = value
+                self.assertEqual(self.report()['entry_status'], 'FAIL')
 
     def test_offline_preparation_never_passes_https_or_backend(self):
         report = self.report()
@@ -62,7 +77,7 @@ class NativeEntryTests(unittest.TestCase):
 
     def test_abort_cleanup_and_exit_zero_cannot_be_business_pass(self):
         self.physical()
-        self.status['events'][2:-1] = [{'stage': 'aborted', 'waiting_for': 'activate'}]
+        self.status['events'][3:-1] = [{'stage': 'aborted', 'waiting_for': 'activate'}]
         report = self.report()
         self.assertEqual(report['phone_https'], 'NOT_RUN')
         self.assertEqual(report['cleanup'], 'PASS')
@@ -81,12 +96,12 @@ class NativeEntryTests(unittest.TestCase):
 
     def test_started_https_without_a1_is_partial_not_not_run(self):
         self.physical()
-        self.status['events'][5:-1] = []
+        self.status['events'][6:-1] = []
         self.assertEqual(self.report(65)['phone_https'], 'PARTIAL')
 
     def test_changed_registration_blocks_before_https_even_with_cleanup(self):
         self.physical()
-        self.status['events'][3:-1] = [{'stage': 'submission_blocked',
+        self.status['events'][4:-1] = [{'stage': 'submission_blocked',
             'registration_unchanged': False, 'registration_acknowledged': False}]
         report = self.report(65)
         self.assertEqual(report['entry_status'], 'FAIL')
@@ -101,10 +116,10 @@ class NativeEntryTests(unittest.TestCase):
         original = copy.deepcopy(self.status)
         for field, value in [('warehouse_id', str(uuid.uuid4())), ('device_public', 'not-a-key')]:
             self.status = copy.deepcopy(original)
-            self.status['events'][1]['enrollment'][field] = value
+            self.status['events'][2]['enrollment'][field] = value
             self.assertEqual(self.report()['entry_status'], 'FAIL')
         self.status = copy.deepcopy(original)
-        self.status['events'][1]['fingerprint'] = '0' * 64
+        self.status['events'][2]['fingerprint'] = '0' * 64
         self.assertEqual(self.report()['entry_status'], 'FAIL')
         self.status['session'] = str(uuid.uuid4())
         with self.assertRaises(ValueError):
@@ -112,10 +127,10 @@ class NativeEntryTests(unittest.TestCase):
 
     def test_a1_release_and_a2_pending_are_not_success(self):
         self.physical()
-        self.status['events'][6]['pending'] = 0
+        self.status['events'][7]['pending'] = 0
         self.assertNotEqual(self.report()['phone_https'], 'PASS')
-        self.status['events'][6]['pending'] = 1
-        self.status['events'][7]['pending'] = 1
+        self.status['events'][7]['pending'] = 2
+        self.status['events'][8]['pending'] = 1
         self.assertNotEqual(self.report()['phone_https'], 'PASS')
 
     def test_preparation_cannot_use_live_domain(self):
@@ -131,7 +146,7 @@ class NativeEntryTests(unittest.TestCase):
     def test_runner_contains_no_credentials_or_old_fixture_flags(self):
         original = {'HealthBridgeUITests': {'EnvironmentVariables': {'RM4_DEVICE_LIFECYCLE_UI': '1',
                     'RM5_UPLOAD_KEY': 'must-not-survive'}, 'CommandLineArguments': ['--ui-test-state', 'relay-committed']}}
-        config = native.prepare_config(original, self.raw, 'prepare', self.session)
+        config = native.prepare_config(original, self.raw, 'prepare', self.session, self.build_id)
         target = config['HealthBridgeUITests']
         self.assertEqual(target['CommandLineArguments'], [])
         self.assertEqual(target['OnlyTestIdentifiers'], ['HealthBridgeUITests/testRM5NativePreparation'])
@@ -159,23 +174,25 @@ class NativeEntryTests(unittest.TestCase):
             occupied = container / 'Library/Application Support/HealthBridge/relay-setup.json'
             occupied.parent.mkdir(parents=True)
             occupied.write_text('existing scope')
-            with patch.object(native.subprocess, 'check_output', return_value=str(container)), self.assertRaises(ValueError):
+            with patch.object(native.subprocess, 'check_output', side_effect=[b'apps', str(container)]), \
+                 patch.object(native.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0,
+                     stdout=json.dumps({native.BUNDLE: {}}).encode())), self.assertRaises(ValueError):
                 native.empty_scope('simulator', 'prepare')
             self.assertEqual(occupied.read_text(), 'existing scope')
 
     def test_preparation_requires_no_network_activation_and_input_success(self):
-        self.status['events'][3]['network_activation'] = True
+        self.status['events'][4]['network_activation'] = True
         self.assertEqual(self.report()['entry_status'], 'FAIL')
-        self.status['events'][3]['network_activation'] = False
-        self.status['events'][2]['status'] = 'FAIL'
+        self.status['events'][4]['network_activation'] = False
+        self.status['events'][3]['status'] = 'FAIL'
         self.assertEqual(self.report()['entry_status'], 'FAIL')
 
     def test_command_must_follow_observed_native_stage(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            (root / 'session.json').write_text(json.dumps({'mode': 'physical', 'device': 'test', 'session': self.session}))
+            self.command_session(root)
             args = argparse.Namespace(session=root, action='finish', key_file=None)
-            with patch.object(native, 'read_status', return_value={'events': [{'stage': 'prepared'}]}), \
+            with patch.object(native, 'read_status', return_value=self.stage('prepared')), \
                  patch.object(native, 'device_json') as contact, self.assertRaises(ValueError):
                 native.command(args)
             contact.assert_not_called()
@@ -183,10 +200,10 @@ class NativeEntryTests(unittest.TestCase):
     def test_upload_requires_same_session_snapshot_and_sends_only_public_controls(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            (root / 'session.json').write_text(json.dumps({'mode': 'physical', 'device': 'test', 'session': self.session}))
+            self.command_session(root)
             proof = root / 'queued.json'
             args = argparse.Namespace(session=root, action='upload', queued_evidence=proof)
-            state = {'events': [{'stage': 'queued_observed', 'pending': 2}]}
+            state = self.stage('queued_observed', pending=2)
             records = [{k: hashlib.sha256((k+str(i)).encode()).hexdigest() for k in
                         ('batch_sha256', 'device_sha256', 'body_sha256', 'envelope_id_sha256', 'envelope_sha256')}
                        | dict(accepted=False, checkpoint_committed=True) for i in range(2)]
@@ -196,7 +213,7 @@ class NativeEntryTests(unittest.TestCase):
                            {'records': []}, {'records': [records[0],records[0]]}, {'model_calls': 1},
                            {'records': [records[0] | {'accepted': True}, records[1]]}):
                 proof.write_text(json.dumps(valid | change))
-                with patch.object(native, 'read_status', return_value=state), \
+                with patch.object(native, 'verify_launch'), patch.object(native, 'read_status', return_value=state), \
                      patch.object(native, 'device_json') as contact, self.assertRaises(ValueError):
                     native.command(args)
                 contact.assert_not_called()
@@ -206,7 +223,7 @@ class NativeEntryTests(unittest.TestCase):
                 payload = json.loads(Path(values[values.index('--source') + 1]).read_text())
                 self.assertEqual(payload, {'session': self.session, 'command': 'upload'})
                 targets.append(values[values.index('--domain-identifier') + 1])
-            with patch.object(native, 'read_status', return_value=state), \
+            with patch.object(native, 'verify_launch'), patch.object(native, 'read_status', return_value=state), \
                  patch.object(native, 'device_json', side_effect=inspect_copy):
                 native.command(args)
             self.assertEqual(targets, [native.RUNNER, native.BUNDLE])
@@ -220,8 +237,9 @@ class NativeEntryTests(unittest.TestCase):
             offer = root / 'offer.json'
             self.offer['origin'] = 'https://synthetic-test.up.railway.app'
             offer.write_text(native.canonical(self.offer))
-            args = argparse.Namespace(offer=offer, xctestrun=run, mode='physical', device='test', output=root / 'output')
-            with patch.object(native, 'validate_products', side_effect=ValueError('bad signature')), \
+            args = argparse.Namespace(offer=offer, build=root, reviewed_sha='a' * 40,
+                                      mode='physical', device='test', output=root / 'output')
+            with patch.object(native, 'verify_build', side_effect=ValueError('bad signature')), \
                  patch.object(native, 'device_json') as contact, self.assertRaises(ValueError):
                 native.configure(args)
             contact.assert_not_called()
@@ -235,8 +253,12 @@ class NativeEntryTests(unittest.TestCase):
             (app/'HealthBridge').write_bytes(b'compiled app without observation')
             config = {'HealthBridgeUITests': {'UITargetAppPath': '__TESTROOT__/HealthBridge.app'}}
             run = root/'input.xctestrun'; run.write_bytes(plistlib.dumps(config))
-            args = argparse.Namespace(offer=None, xctestrun=run, mode='physical', device='test', output=root/'output')
-            with patch.object(native, 'validate_products', return_value=[{'ProvisionedDevices':['test']}]), \
+            args = argparse.Namespace(offer=None, build=root, reviewed_sha='a' * 40,
+                                      mode='physical', device='test', output=root/'output')
+            with patch.object(native, 'rehearsal_offer', return_value=native.canonical(self.offer | {
+                     'origin': 'https://synthetic-test.up.railway.app'})), \
+                 patch.object(native, 'verify_build', return_value=({'platform': 'iphoneos'}, 'hash', run, config)), \
+                 patch.object(native, 'validate_products', return_value=[{'ProvisionedDevices':['test']}]), \
                  patch.object(native, 'empty_scope') as contact, self.assertRaisesRegex(ValueError, 'Debug'):
                 native.configure(args)
             contact.assert_not_called()
@@ -248,9 +270,9 @@ class NativeEntryTests(unittest.TestCase):
         for acknowledged in ([], ['finish'], ['activate']):
             with self.subTest(acknowledged=acknowledged), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
-                (root / 'session.json').write_text(json.dumps({'mode': 'physical', 'device': 'test', 'session': self.session}))
+                self.command_session(root)
                 args = argparse.Namespace(session=root, action='finish', key_file=None)
-                states = [{'events': [{'stage': 'a2_released'}]}, {'consumed_commands': acknowledged}]
+                states = [self.stage('a2_released'), {'consumed_commands': acknowledged}]
                 with patch.object(native, 'read_status', side_effect=states), \
                      patch.object(native, 'device_json', side_effect=subprocess.CalledProcessError(1, ['devicectl'])):
                     if acknowledged == ['finish']:
@@ -262,10 +284,10 @@ class NativeEntryTests(unittest.TestCase):
     def test_consumed_command_is_not_sent_again(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            (root / 'session.json').write_text(json.dumps({'mode': 'physical', 'device': 'test', 'session': self.session}))
+            self.command_session(root)
             args = argparse.Namespace(session=root, action='activate', key_file=None)
-            with patch.object(native, 'read_status', return_value={'events': [{'stage': 'prepared'}],
-                                                                  'consumed_commands': ['activate']}), \
+            with patch.object(native, 'verify_launch'), patch.object(native, 'read_status',
+                    return_value=self.stage('prepared') | {'consumed_commands': ['activate']}), \
                  patch.object(native, 'device_json') as contact, self.assertRaises(ValueError):
                 native.command(args)
             contact.assert_not_called()
@@ -273,16 +295,18 @@ class NativeEntryTests(unittest.TestCase):
     def test_submit_requires_manual_entry_stage_and_contains_no_secret(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            (root / 'session.json').write_text(json.dumps({'mode': 'physical', 'device': 'test', 'session': self.session}))
+            self.command_session(root)
             args = argparse.Namespace(session=root, action='submit')
             def inspect_copy(*values):
                 payload = json.loads(Path(values[values.index('--source') + 1]).read_text())
                 self.assertEqual(payload, {'session': self.session, 'command': 'submit'})
-            with patch.object(native, 'read_status', return_value={'events': [{'stage': 'awaiting_credential'}]}), \
+            with patch.object(native, 'verify_launch'), patch.object(native, 'read_status',
+                    return_value=self.stage('awaiting_credential')), \
                  patch.object(native, 'device_json', side_effect=inspect_copy) as contact:
                 native.command(args)
                 contact.assert_called_once()
-            with patch.object(native, 'read_status', return_value={'events': [{'stage': 'prepared'}]}), \
+            with patch.object(native, 'verify_launch'), patch.object(native, 'read_status',
+                    return_value=self.stage('prepared')), \
                  patch.object(native, 'device_json') as contact, self.assertRaises(ValueError):
                 native.command(args)
             contact.assert_not_called()
@@ -293,9 +317,10 @@ class NativeEntryTests(unittest.TestCase):
             root = Path(folder)
             run = root / 'input.xctestrun'
             run.write_bytes(plistlib.dumps({'HealthBridgeUITests': {}}))
-            args = argparse.Namespace(offer=None, xctestrun=run, mode='prepare', physical_prepare=True,
+            args = argparse.Namespace(offer=None, build=root, reviewed_sha='a' * 40, mode='prepare', physical_prepare=True,
                                       device='test', output=root / 'output')
-            with patch.object(native, 'validate_products', side_effect=ValueError('bad signature')), \
+            with patch.object(native, 'verify_build', return_value=({'platform': 'iphoneos'}, 'hash', run, {})), \
+                 patch.object(native, 'validate_products', side_effect=ValueError('bad signature')), \
                  patch.object(native, 'empty_scope') as contact, self.assertRaises(ValueError):
                 native.configure(args)
             contact.assert_not_called()

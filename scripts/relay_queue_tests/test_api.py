@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import hmac
+import json
 import uuid
 
 import httpx
@@ -99,3 +100,23 @@ def test_control_body_limits_and_bad_signature_are_redacted(setup):
     assert call(app,'POST','/relay/v1/envelopes',body=b'x'*(1024*1024+1),credential=u).status_code==413
     for body in [b'{"limit":true}',b'{"limit":2}',b'{"limit":1,"extra":1}']:
         assert call(app,'POST','/relay/v1/claims',body=body,credential=c).status_code==400
+
+
+@pytest.mark.parametrize('changes', [
+    {'signature': b64(bytes(64))},
+    {'unexpected': 'RM5_SYNTHETIC_INVALID_ENVELOPE'},
+], ids=['device_signature', 'envelope_schema'])
+def test_authenticated_invalid_envelope_is_not_enqueued(setup, changes):
+    _, q, clock, upload, _, raw, *_ = setup
+    app = RelayApp(q)
+    path = '/relay/v1/envelopes'
+    invalid = canonical(json.loads(raw) | changes)
+    signed = headers(upload, 'POST', path, invalid, clock[0])
+    rejected = call(app, 'POST', path, body=invalid, extra=signed)
+    assert rejected.status_code == 401
+    assert rejected.json() == {'error': 'relay_request_rejected'}
+    # The recorded nonce proves that HMAC and pairing passed before rejection.
+    assert call(app, 'POST', path, body=invalid, extra=signed).status_code == 409
+    with q.transaction() as db:
+        assert db.execute('SELECT count(*) FROM envelopes').fetchone()[0] == 0
+    assert call(app, 'POST', path, body=raw, credential=upload).status_code == 202
