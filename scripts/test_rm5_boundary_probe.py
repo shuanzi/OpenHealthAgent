@@ -74,6 +74,7 @@ def test_full_g03_seed_and_readback_on_loopback(ownership_scope):
     plan, queue = ownership_scope
     report = probe.check(plan)
     assert report['status'] == 'PASS' and report['scope'] == 'g03'
+    assert report['transport'] == 'loopback_http'
     for check in ('seed_accepted', 'owner_can_read_existing_envelope', 'other_device_authenticated',
                   'other_epoch_authenticated', 'other_device_cannot_read', 'other_epoch_cannot_read'):
         assert report['checks'][check] is True
