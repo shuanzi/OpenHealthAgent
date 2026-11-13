@@ -12,6 +12,7 @@
 | 验证 RM3 Mac 入库与 worker | [运行与复跑](deployment/relay_mac_processor.md)、[原生验收进展](evidence/rm3_processor.md) |
 | 验证 RM4 手机中转与两级确认 | [手机配对与复跑](deployment/relay_phone.md)；合成采集、独立 owner、A1/A2 与恢复边界 |
 | 判断核心业务能否使用 | [核心流程、安全门禁与后置清单](deployment/relay_core_acceptance.md)；实体 iPhone HTTPS 必测，四类结果分开，部署停点保留 |
+| 补齐真机待上传与逐条入库审计证据 | [取证步骤](deployment/relay_iphone_native.md#待上传与逐条审计取证)、[入口自动检查](evidence/rm5_queued_audit_local.md)、[原生复跑及剩余项](evidence/rm5_queued_audit_native.md)；真实 HTTPS 补验需新窗口确认 |
 | 准备 RM5 远端合成验收 | [远端计划、资源与费用](deployment/relay_remote_synthetic_plan.md)；Trial 私有源码、relay/卷及临时探针；已授权窗口及当前停点见 STATUS，[执行包证据](evidence/rm5_execution_kit.md) |
 | 查询原 Railway 全云设计 | [目标与理由](railway_deployment_plan.md) → [详细设计](railway_technical_design.md) → [实现和 T01–T26](railway_implementation_plan.md) → [RW 工作包](../mvp_task_package/post_p6/railway/README.md) |
 | 开发与验证 Railway 合成环境 | [运行合同](../contracts/post_p6_railway_synthetic.md)、[平台核对](deployment/railway_baseline.md)、[RW1 本地验证](deployment/railway_core_validation.md) |

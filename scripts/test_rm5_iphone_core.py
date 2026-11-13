@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import plistlib
 import tempfile
 import unittest
 import uuid
@@ -36,7 +37,9 @@ class NativeEntryTests(unittest.TestCase):
         self.status['mode'] = 'physical'
         self.status['events'][1]['fingerprint'] = hashlib.sha256(self.raw.encode()).hexdigest()
         self.status['events'][3:4] = [
-            {'stage': 'https_started'}, {'stage': 'a1_retained', 'pending': 2, 'title': '云端已收件，等待 Mac'},
+            {'stage': 'https_started'},
+            {'stage': 'queued_observed', 'pending': 2, 'awaiting': 0, 'attention': 0, 'title': '正在同步'},
+            {'stage': 'a1_retained', 'pending': 2, 'title': '云端已收件，等待 Mac'},
             {'stage': 'a2_released', 'pending': 0, 'title': 'Mac 已入库'}, {'stage': 'phone_complete'}]
         self.status['events'].insert(2, {'stage': 'awaiting_credential'})
 
@@ -109,10 +112,10 @@ class NativeEntryTests(unittest.TestCase):
 
     def test_a1_release_and_a2_pending_are_not_success(self):
         self.physical()
-        self.status['events'][5]['pending'] = 0
+        self.status['events'][6]['pending'] = 0
         self.assertNotEqual(self.report()['phone_https'], 'PASS')
-        self.status['events'][5]['pending'] = 1
         self.status['events'][6]['pending'] = 1
+        self.status['events'][7]['pending'] = 1
         self.assertNotEqual(self.report()['phone_https'], 'PASS')
 
     def test_preparation_cannot_use_live_domain(self):
@@ -177,6 +180,37 @@ class NativeEntryTests(unittest.TestCase):
                 native.command(args)
             contact.assert_not_called()
 
+    def test_upload_requires_same_session_snapshot_and_sends_only_public_controls(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'session.json').write_text(json.dumps({'mode': 'physical', 'device': 'test', 'session': self.session}))
+            proof = root / 'queued.json'
+            args = argparse.Namespace(session=root, action='upload', queued_evidence=proof)
+            state = {'events': [{'stage': 'queued_observed', 'pending': 2}]}
+            records = [{k: hashlib.sha256((k+str(i)).encode()).hexdigest() for k in
+                        ('batch_sha256', 'device_sha256', 'body_sha256', 'envelope_id_sha256', 'envelope_sha256')}
+                       | dict(accepted=False, checkpoint_committed=True) for i in range(2)]
+            valid = {'session': self.session, 'status': 'PASS', 'batch_count': 2, 'records': records,
+                     'data_class': 'synthetic', 'model_calls': 0}
+            for change in ({'session': str(uuid.uuid4())}, {'status': 'PARTIAL'}, {'batch_count': 1},
+                           {'records': []}, {'records': [records[0],records[0]]}, {'model_calls': 1},
+                           {'records': [records[0] | {'accepted': True}, records[1]]}):
+                proof.write_text(json.dumps(valid | change))
+                with patch.object(native, 'read_status', return_value=state), \
+                     patch.object(native, 'device_json') as contact, self.assertRaises(ValueError):
+                    native.command(args)
+                contact.assert_not_called()
+            proof.write_text(json.dumps(valid))
+            targets = []
+            def inspect_copy(*values):
+                payload = json.loads(Path(values[values.index('--source') + 1]).read_text())
+                self.assertEqual(payload, {'session': self.session, 'command': 'upload'})
+                targets.append(values[values.index('--domain-identifier') + 1])
+            with patch.object(native, 'read_status', return_value=state), \
+                 patch.object(native, 'device_json', side_effect=inspect_copy):
+                native.command(args)
+            self.assertEqual(targets, [native.RUNNER, native.BUNDLE])
+
     def test_wrong_signature_fails_before_any_device_contact(self):
         import plistlib
         with tempfile.TemporaryDirectory() as folder:
@@ -192,6 +226,23 @@ class NativeEntryTests(unittest.TestCase):
                 native.configure(args)
             contact.assert_not_called()
             self.assertFalse(args.output.exists())
+
+    def test_physical_mode_refuses_release_or_old_app_before_device_contact(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            app = root/'HealthBridge.app'; app.mkdir()
+            (app/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier=native.BUNDLE, CFBundleExecutable='HealthBridge')))
+            (app/'HealthBridge').write_bytes(b'compiled app without observation')
+            config = {'HealthBridgeUITests': {'UITargetAppPath': '__TESTROOT__/HealthBridge.app'}}
+            run = root/'input.xctestrun'; run.write_bytes(plistlib.dumps(config))
+            args = argparse.Namespace(offer=None, xctestrun=run, mode='physical', device='test', output=root/'output')
+            with patch.object(native, 'validate_products', return_value=[{'ProvisionedDevices':['test']}]), \
+                 patch.object(native, 'empty_scope') as contact, self.assertRaisesRegex(ValueError, 'Debug'):
+                native.configure(args)
+            contact.assert_not_called()
+            self.assertFalse(args.output.exists())
+            (app/'HealthBridge.debug.dylib').write_bytes(b'signed debug code RM5_QUEUE_OBSERVATION')
+            native.validate_observation_product(root, config)
 
     def test_transfer_error_requires_scoped_consumption_ack(self):
         for acknowledged in ([], ['finish'], ['activate']):

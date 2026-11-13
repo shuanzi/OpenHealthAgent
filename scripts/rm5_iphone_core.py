@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import plistlib
 import subprocess
+import sys
 import tempfile
 import uuid
 from urllib.parse import urlsplit
@@ -103,7 +104,7 @@ def result(status: dict, session: str, raw: str, exit_code: int) -> dict:
         expected += ['awaiting_credential']
     expected += ['credential_input']
     expected += (['preparation_complete'] if mode == 'prepare' else
-                 ['https_started', 'a1_retained', 'a2_released', 'phone_complete'])
+                 ['https_started', 'queued_observed', 'a1_retained', 'a2_released', 'phone_complete'])
     expected += ['cleanup']
     valid = stages == expected and exit_code == 0
     by_stage = {item['stage']: item for item in events}
@@ -123,8 +124,13 @@ def result(status: dict, session: str, raw: str, exit_code: int) -> dict:
     except (ValueError, KeyError, TypeError):
         valid = False
     if mode == 'physical':
+        queued = by_stage.get('queued_observed', {})
+        valid &= (type(queued.get('pending')) is int and queued['pending'] > 0
+                  and queued.get('awaiting') == 0 and queued.get('attention') == 0
+                  and queued.get('title') in ('正在同步', '待上传'))
         a1, a2 = by_stage.get('a1_retained', {}), by_stage.get('a2_released', {})
         valid &= (type(a1.get('pending')) is int and a1['pending'] > 0
+                  and a1['pending'] == queued.get('pending')
                   and a1.get('title') == '云端已收件，等待 Mac'
                   and a2.get('pending') == 0 and a2.get('title') == 'Mac 已入库')
     cleanup = by_stage.get('cleanup', {}).get('status', 'NOT_RUN')
@@ -132,7 +138,7 @@ def result(status: dict, session: str, raw: str, exit_code: int) -> dict:
     if mode == 'prepare':
         valid &= by_stage.get('preparation_complete', {}).get('network_activation') is False
     phone_steps = {name: ('OBSERVED' if name in by_stage else 'NOT_RUN')
-                   for name in ('prepared', 'https_started', 'a1_retained', 'a2_released', 'phone_complete')}
+                   for name in ('prepared', 'https_started', 'queued_observed', 'a1_retained', 'a2_released', 'phone_complete')}
     return {'mode': mode, 'phone_steps': phone_steps, 'entry_status': 'PASS' if valid else 'FAIL',
             'phone_https': ('PASS' if valid else ('PARTIAL' if 'https_started' in stages else 'NOT_RUN')) if mode == 'physical' else 'NOT_RUN',
             'mac_sqlcipher_and_worker': 'NOT_RUN', 'core_business': 'PARTIAL', 'rm5': 'PARTIAL',
@@ -201,6 +207,22 @@ def empty_scope(device: str, mode: str) -> None:
                 raise ValueError('Isolated device scope is not confirmed empty')
 
 
+def validate_observation_product(products: Path, config: dict) -> None:
+    """Called after codesign/profile checks; Release or an old App cannot enter physical mode."""
+    products = products.resolve()
+    app = Path(config['HealthBridgeUITests']['UITargetAppPath'].replace('__TESTROOT__', str(products))).resolve()
+    if not app.is_relative_to(products):
+        raise ValueError('Observation app is outside the validated build')
+    info = plistlib.loads((app/'Info.plist').read_bytes())
+    executable = info['CFBundleExecutable']
+    if info['CFBundleIdentifier'] != BUNDLE or Path(executable).name != executable:
+        raise ValueError('Unexpected observation app')
+    # Xcode can place Debug Swift code in a signed debug dylib beside the launch stub.
+    paths = [app/executable, app/(executable+'.debug.dylib')]
+    if not any(p.is_file() and not p.is_symlink() and b'RM5_QUEUE_OBSERVATION' in p.read_bytes() for p in paths):
+        raise ValueError('Physical mode requires the current Debug upload observation point')
+
+
 def configure(args: argparse.Namespace) -> None:
     physical_prepare = getattr(args, 'physical_prepare', False)
     if physical_prepare and args.mode != 'prepare':
@@ -213,6 +235,8 @@ def configure(args: argparse.Namespace) -> None:
         profiles = validate_products(args.xctestrun.parent, original)
         if not args.device or any(args.device not in p.get('ProvisionedDevices', []) for p in profiles):
             raise ValueError('Selected physical device is not covered by both profiles')
+        if args.mode == 'physical':
+            validate_observation_product(args.xctestrun.parent, original)
     else:
         validate_sim_products(args.xctestrun.parent, original)
     config = prepare_config(original, raw, args.mode, session)
@@ -267,10 +291,26 @@ def command(args: argparse.Namespace) -> None:
     if args.action in status.get('consumed_commands', []):
         raise ValueError('Command already consumed; do not resend')
     expected = {'activate': 'prepared', 'submit': 'awaiting_credential',
-                'observe_a2': 'a1_retained', 'finish': 'a2_released'}
+                'upload': 'queued_observed', 'observe_a2': 'a1_retained', 'finish': 'a2_released'}
     if args.action != 'abort' and (not stages or stages[-1] != expected[args.action]):
         raise ValueError('Command does not match the observed native stage')
     value = {'session': context['session'], 'command': args.action}
+    if args.action == 'upload':
+        proof = json.loads(args.queued_evidence.read_text()) if args.queued_evidence else {}
+        validate_queued_proof(proof)
+        queued = status['events'][-1]
+        if (proof.get('session') != context['session'] or proof.get('status') != 'PASS'
+                or proof.get('batch_count') != queued.get('pending')):
+            raise ValueError('A matching read-only queued snapshot is required before upload')
+    def signal_app():
+        with tempfile.TemporaryDirectory(prefix='oha-rm5-app-signal-') as folder:
+            source = Path(folder) / 'signal.json'
+            private_json(source, value)
+            device_json(context['device'], Path(folder) / 'copy.json', 'copy', 'to', '--source', str(source),
+                        '--destination', f"Documents/rm5-{context['session']}-upload.json",
+                        '--domain-type', 'appDataContainer', '--domain-identifier', BUNDLE)
+    if args.action == 'abort' and stages[-1:] == ['queued_observed']:
+        signal_app()
     # Public control only; credentials are entered directly in the app by the user.
     with tempfile.TemporaryDirectory(prefix='oha-rm5-command-') as folder:
         source = Path(folder) / 'command.json'
@@ -285,7 +325,90 @@ def command(args: argparse.Namespace) -> None:
             acknowledged = read_status(context, Path(folder) / 'ack.json')
             if args.action not in acknowledged.get('consumed_commands', []):
                 raise
+    if args.action == 'upload':
+        # The runner must enter its A1 wait before the App can begin uploading.
+        signal_app()
     print('Command delivered; this does not establish business success')
+
+
+def validate_queued_proof(proof: dict) -> None:
+    records = proof.get('records')
+    count = proof.get('batch_count')
+    session = proof.get('session', '')
+    if (str(uuid.UUID(session)) != session or proof.get('status') != 'PASS'
+            or proof.get('data_class') != 'synthetic' or type(proof.get('model_calls')) is not int
+            or proof['model_calls'] != 0 or type(count) is not int or count <= 0
+            or not isinstance(records, list) or len(records) != count):
+        raise ValueError('Expected complete synthetic queued evidence')
+    hashes = ('device_sha256', 'batch_sha256', 'body_sha256', 'envelope_id_sha256', 'envelope_sha256')
+    for row in records:
+        if (not isinstance(row, dict) or row.get('accepted') is not False
+                or row.get('checkpoint_committed') is not True
+                or any(not isinstance(row.get(k), str) or len(row[k]) != 64
+                       or any(c not in '0123456789abcdef' for c in row[k]) for k in hashes)):
+            raise ValueError('Expected durable queued records with canonical SHA-256 digests')
+    for key in ('batch_sha256', 'envelope_id_sha256'):
+        if len({r[key] for r in records}) != count:
+            raise ValueError('Duplicate queued identity')
+
+
+def queued_record(entry: dict, pairing) -> dict:
+    from health_server.relay_crypto import canonical as wire, verify_envelope
+    verify_envelope(entry['envelope'], pairing)
+    header = json.loads(entry['envelope'])['header']
+    batch = json.loads(entry['batch'])
+    if (header['batch_id'] != entry['id'] or batch['batch_id'] != entry['id']
+            or header['envelope_id'] != entry['envelopeID'] or batch['device_id'] != pairing.device_id
+            or entry.get('accepted') is not False or entry.get('checkpoint') is not None
+            or entry.get('verifiedReceipt') is not None or entry.get('attention') is not None):
+        raise ValueError('Expected durable, checkpointed, not-yet-accepted batch')
+    return dict(batch_sha256=hashlib.sha256(entry['id'].encode()).hexdigest(),
+                device_sha256=hashlib.sha256(pairing.device_id.encode()).hexdigest(),
+                envelope_id_sha256=hashlib.sha256(entry['envelopeID'].encode()).hexdigest(),
+                envelope_sha256=hashlib.sha256(entry['envelope']).hexdigest(),
+                body_sha256=hashlib.sha256(wire(batch)).hexdigest(), accepted=False, checkpoint_committed=True)
+
+
+def snapshot_queued(args: argparse.Namespace) -> None:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'services/health-server'))
+    from health_server.relay_config import parse_pairing
+    context = json.loads((args.session / 'session.json').read_text())
+    if context['mode'] != 'physical':
+        raise ValueError('Requires a physical session')
+    root = 'Library/Application Support/HealthBridge/relay-outbox'
+    with tempfile.TemporaryDirectory(prefix='oha-rm5-queued-read-') as folder:
+        temp = Path(folder)
+        status = read_status(context, temp / 'status.json')
+        if status['events'][-1]['stage'] != 'queued_observed':
+            raise ValueError('Native queued observation not ready')
+        enrollment = next(e['enrollment'] for e in status['events'] if e['stage'] == 'prepared')
+        offer = validate_offer(context['offer'], 'physical')
+        pairing = parse_pairing({k:(enrollment if k in enrollment else offer)[k] for k in (
+            'warehouse_id','device_id','pairing_epoch','recipient_key_id','recipient_public',
+            'device_signing_key_id','device_public','receipt_key_id','receipt_public')})
+        listing = device_json(context['device'], temp/'list.json', 'info', 'files', '--domain-type',
+            'appDataContainer', '--domain-identifier', BUNDLE, '--subdirectory', root, '--recurse')
+        records = []
+        for item in listing['files']:
+            name = item['relativePath']
+            if name == 'owner.plist':
+                continue
+            if (Path(name).name != name or not name.endswith('.plist')
+                    or str(uuid.UUID(Path(name).stem)) != Path(name).stem):
+                raise ValueError('Unexpected Outbox file')
+            device_json(context['device'], temp/'copy.json', 'copy', 'from', '--source', root+'/'+name,
+                '--destination', str(temp/name), '--domain-type', 'appDataContainer', '--domain-identifier', BUNDLE)
+            entry = plistlib.loads((temp/name).read_bytes())
+            if entry['id'] != Path(name).stem:
+                raise ValueError('Outbox filename and batch identity differ')
+            records.append(queued_record(entry, pairing))
+        if not records or len(records) != status['events'][-1]['pending']:
+            raise ValueError('Native UI and actual Outbox count differ')
+        if len({r['batch_sha256'] for r in records}) != len(records):
+            raise ValueError('Duplicate Outbox identity')
+        private_json(args.output, dict(session=context['session'], status='PASS', batch_count=len(records),
+                     records=records, data_class='synthetic', model_calls=0))
+        print(f'Queued readback verified: {len(records)} batches; upload remains held')
 
 
 def main() -> None:
@@ -302,8 +425,13 @@ def main() -> None:
     prepare.set_defaults(func=configure)
     send = sub.add_parser('command')
     send.add_argument('--session', type=Path, required=True)
-    send.add_argument('--action', choices=['activate', 'submit', 'observe_a2', 'finish', 'abort'], required=True)
+    send.add_argument('--action', choices=['activate', 'submit', 'upload', 'observe_a2', 'finish', 'abort'], required=True)
+    send.add_argument('--queued-evidence', type=Path)
     send.set_defaults(func=command)
+    queued = sub.add_parser('snapshot-queued')
+    queued.add_argument('--session', type=Path, required=True)
+    queued.add_argument('--output', type=Path, required=True)
+    queued.set_defaults(func=snapshot_queued)
     fetch = sub.add_parser('fetch')
     fetch.add_argument('--session', type=Path, required=True)
     fetch.add_argument('--output', type=Path, required=True)
