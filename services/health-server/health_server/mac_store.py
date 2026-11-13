@@ -52,9 +52,9 @@ def connect_cipher(path,key,*,create=False):
     except BaseException:db.close();raise
 
 
-def audit(db,action,now):
-    db.execute("INSERT INTO audit_log(id,actor,action,resource_type,scope_json,metadata_json,created_at) VALUES (?,'mac-owner',?,'synthetic-warehouse','{}','{}',?)",
-        (str(uuid.uuid4()),action,str(now)))
+def audit(db,action,now,*,commit_id=None):
+    db.execute("INSERT INTO audit_log(id,actor,action,resource_type,resource_id,scope_json,metadata_json,created_at) VALUES (?,'mac-owner',?,?,?,'{}','{}',?)",
+        (str(uuid.uuid4()),action,'relay-commit' if commit_id else 'synthetic-warehouse',commit_id,str(now)))
 
 
 class MacWarehouse:
@@ -201,7 +201,7 @@ class MacWarehouse:
                 db.execute('INSERT INTO rm3_batches VALUES (?,?,?,?,?,?)',(p.device_id,header['batch_id'],digest,commit_id,ingest_id,now))
                 db.execute('INSERT INTO rm3_jobs(id,commit_id,dates,available_at) VALUES (?,?,?,?)',
                     (str(uuid.uuid4()),commit_id,canonical(result.affected_dates),now))
-                audit(db,'relay.batch.commit',now)
+                audit(db,'relay.batch.commit',now,commit_id=commit_id)
                 if not lease_valid():raise LeaseExpired()
             db.execute('INSERT INTO rm3_receipts(envelope_id,device_id,epoch,header,envelope_hash,commit_id) VALUES (?,?,?,?,?,?)',
                 (header['envelope_id'],p.device_id,p.pairing_epoch,canonical(header),envelope_hash,commit_id))

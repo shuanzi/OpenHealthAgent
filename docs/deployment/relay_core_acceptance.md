@@ -57,7 +57,7 @@ G01/G02 本地适用项在公开监听前完成；G03 私网通过后才启用�
 
 后续任务按顺序组织，当前授权、状态及证据见 [STATUS](../STATUS.md)：
 
-本地 `--core-only` 已通过，历史范围见[原生验收与真机预检](../evidence/rm_core_native_pass.md)。原生 UI 入口现已固化，操作步骤见[真机入口](relay_iphone_native.md)，本轮本地预演及签名产物结果见[新记录](../evidence/rm5_iphone_native_entry.md)。设备连接、profile 和 Mac 会话仍须在新窗口开始前刷新，不沿用旧就绪结论。
+本地 `--core-only` 已通过，历史范围见[原生验收与真机预检](../evidence/rm_core_native_pass.md)。原生 UI 入口现已固化，操作步骤见[真机入口](relay_iphone_native.md)，本轮本地预演及签名产物结果见[新记录](../evidence/rm5_iphone_native_entry.md)。新增逐条审计入口的[本地原生闭环与独立 CLI](../evidence/rm5_queued_audit_native.md)已通过。设备连接、profile 和 Mac 会话仍须在新窗口开始前刷新，不沿用旧就绪结论。
 
 | 部署前最小剩余条件 | 核对方式 |
 | --- | --- |
@@ -66,7 +66,7 @@ G01/G02 本地适用项在公开监听前完成；G03 私网通过后才启用�
 | 卷布局与部署通道 | 本地初始化须覆盖远端出现的 `lost+found` 布局和 `/data/queue`，通过后冻结新审核 SHA；只读确认卡成功不代表写操作可用，配置 SHA 不代表实际部署 SHA。按[初始化说明](relay_remote_synthetic_plan.md#一次性初始化与平台差异)核对 |
 | 新窗口与写操作确认 | 用户确认独立合成窗口、6 小时/$1 上限及本轮清理范围。核对部署和删除的确认入口，或由用户完成最终页面提交 |
 
-用户已确认受限新窗口；先完成 PR 审查合并和平台/设备预检，再创建资源。通过门禁后，先确定本轮固定 HTTPS origin，再在真机生成公开 enrollment，核对 Mac 和 relay 的绑定后配置一次性 upload HMAC。签名私钥、Mac 仓库和解密密钥均留在端侧。按受控初始化 → G01–G03 → C01–C06 → 证据与清理执行，G04/G05 随正常链路核对。D01–D10 继续后置。
+上一轮受限窗口已结束；当前仅补齐本地取证入口，暂不创建资源或部署。新窗口须再次确认；确认后先完成 PR 审查合并和平台/设备预检，再创建资源。通过门禁后，先确定本轮固定 HTTPS origin，再在真机生成公开 enrollment，核对 Mac 和 relay 的绑定后配置一次性 upload HMAC。签名私钥、Mac 仓库和解密密钥均留在端侧。按受控初始化 → G01–G03 → C01–C06 → 证据与清理执行，G04/G05 随正常链路核对。D01–D10 继续后置。
 
 远端先用一次性合成预检身份完成实际 SHA、卷初始化和非 root 启动检查，再请求用户进入手机操作窗口。实际手机登记仍必须使用手机自己生成的公钥；加入正式本轮绑定时沿用相同仓库/卷身份，通过现有 admin 撤销预检凭据及设备，并从运行配置移除预检身份，不把预检客户端或其回执算作手机证据。若这一准备阶段失败，停在平台排障，不要求手机持续亮屏等待。
 
@@ -75,8 +75,8 @@ G01/G02 本地适用项在公开监听前完成；G03 私网通过后才启用�
 1. 使用独立 `local.openhealthagent.rm4synthetic.HealthBridge` App，核对当前源码/签名/profile。启动真实 App，不带 `relay-queued` 等 fixture 参数；选择“配置密文中转（仅合成数据）”，不进入真实健康授权流程。
 2. 为新 scope 生成 Mac 原生 Keychain 身份与公开 `oha-relay-pairing-v1` offer。固定 origin、仓库/代次和 Mac 公钥；通过可信本机通道传给手机，人工核对指纹。手机生成自己的签名身份并输出 `oha-relay-device-enrollment-v1`；不得把 CLI 的 PhoneSyntheticProbe 公钥登记给手机，或复制其私钥到手机。
 3. 受控本机配置步骤使用该 enrollment 的 device/signing/upload ID 和公钥，分别生成 Mac `owner.json` 与 relay sealed 配置，另生成一次性 upload HMAC。调用现有 `MacConfig`/`RelayConfig` 验证配置；通过现有 `mac_admin init` 初始化新 SQLCipher，准备 `mac_runtime --config <owner.json>` 启动命令，留到第 5 步才执行。正式传值前核对两端同一绑定，Mac private key 不写入配置；手机输入 upload key，并通过合法未知信封查询完成激活。配对格式与现有入口见[手机 runbook](relay_phone.md#配对与恢复)。这是验收配置步骤，不新增产品登记接口。
-4. 暂不启动 owner/worker。在手机点正常同步生成合成批次，观察实际 Outbox 文件/状态和 A1。用只读、脱敏的队列元数据检查持久记录已为 queued，Mac 事实仍为 0；截图和计数关联同一个批次。不能用手工构造 A1 或内存协议 peer 替代。
-5. 启动 owner，观察 SQLCipher 的事实、任务及回执材料，再由手机正常轮询验证 A2。手机 Outbox 对应批次清空，UI 为“Mac 已入库”；此时独立 worker 尚未启动，job 为 queued。设备容器检查只读本轮独立 App 的合成目录，结果仅保存计数/散列，不导出密钥。
+4. 暂不启动 owner/worker。在手机点正常同步生成合成批次，使用[原生入口](relay_iphone_native.md#待上传与逐条审计取证)暂停首次上传、截图非零待上传并只读核对真实 Outbox；放行后观察 A1。用只读、脱敏的队列元数据检查持久记录已为 queued，Mac 事实仍为 0；截图和计数关联同一个批次。不能用手工构造 A1 或内存协议 peer 替代。
+5. 启动 owner，观察 SQLCipher 的事实、任务及回执材料；用只读审计快照逐条关联 commit/job/ingest/receipt 与上传前散列，再由手机正常轮询验证 A2。快照只证明关联，不代替事实、FULL 同步或 A2 验签。手机 Outbox 对应批次清空，UI 为“Mac 已入库”；此时独立 worker 尚未启动，job 为 queued。设备容器检查只读本轮独立 App 的合成目录，结果仅保存计数/散列，不导出密钥。
 6. 按 [Mac worker 运行说明](relay_mac_processor.md)启动独立签名 worker。核对 job=done、持久确定性结果、context hash 与完成审计；不把手机上“分析更新时间：暂不可用”改成未经实现的状态。手机当前不能查看该结果，C07 缺口如实报告。
 7. 记录 C01–C06、G01–G05 的实际证据，结束时清理本轮手机/本机/云端合成归属；不运行断网、重开、重启、重部署、过期、竞争或睡眠注入。
 

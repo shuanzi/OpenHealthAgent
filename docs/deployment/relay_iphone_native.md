@@ -17,7 +17,7 @@
 
 交接前核实登记开关开启；收到 `submit` 后，再核对当前公开 enrollment 与原 `prepared` 完全一致。等待期间不要点击“更新上传凭据登记”或修改配对文件；这些正常产品动作会使此前登记失效。若公开身份变化或开关关闭，入口记录无密的 `submission_blocked` 布尔诊断，停止提交并清理本轮 scope；这不算 HTTPS 已运行。身份一致时，有界等待原生保存按钮可用，再走正常激活。
 
-生成的 `.xctestrun` 将 `SystemAttachmentLifetime` 设为 `keepNever`，不保留自动 UI 截图/录像；主动保留 A1/A2 业务截图，控件文字活动仍可能保留。手动输入前先用公开哨兵核对实际结果包的附件清单。该设置描述附件保留策略，不宣称 Xcode 从未在运行中采集画面；含密钥输入过程的旧失败附件留在本机受控目录，撤销对应一次性凭据后清除，不提交仓库。
+生成的 `.xctestrun` 将 `SystemAttachmentLifetime` 设为 `keepNever`，不保留自动 UI 截图/录像；主动保留待上传、A1/A2 业务截图，控件文字活动仍可能保留。手动输入前先用公开哨兵核对实际结果包的附件清单。该设置描述附件保留策略，不宣称 Xcode 从未在运行中采集画面；含密钥输入过程的旧失败附件留在本机受控目录，撤销对应一次性凭据后清除，不提交仓库。
 
 清理判定区分启动状态：已配对 App 删除成功会退出标签页并返回可用的合成欢迎页；原先未配对的草稿清理仍须看到明确完成提示。欢迎页本身不能证明草稿已删除。UI 结果与主机递归 `empty_scope` 回读分别保存，后验清理成功不能覆盖原始 XCTest 失败或未运行的业务阶段。
 
@@ -66,13 +66,42 @@ python3 -m unittest discover -s scripts -p test_rm5_iphone_core.py -v
 1. 使用本机私有 xcconfig 构建 iPhoneOS：同一项目和 scheme，`-destination 'generic/platform=iOS'`，`-xcconfig /path/to/private-signing.xcconfig`。xcconfig 仅含个人签名配置及独立 bundle ID，不含业务密钥。用 `configure --mode physical --offer <public-offer.json> --device <UDID> ...` 核对 profile 和当前手机空 scope，再运行仅 `testRM5PhysicalHTTPSCore` 的 `test-without-building`。不要使用模拟器结果代替真机运行。
 2. XCTest 核对可信 Mac offer 的指纹后，在手机生成签名身份并停在 `prepared`。`fetch` 从 runner 取回公开 enrollment。按[核心清单第 2–3 步](relay_core_acceptance.md#实体-iphone-正常链路执行清单恢复部署后)校验仓库/代次、公钥和各 ID，并配置 Mac 与 relay；不得使用 `PhoneSyntheticProbe` 的身份。该配置仍使用现有 config/admin 接口，不新增产品登记 API。
 3. 完成双端登记后传递无秘密的 `command --session "$RM5_SESSION" --action activate`，只有 `prepared` 接受。回读到 `awaiting_credential` 后，请用户在 SecureField 完整输入本机一次性文件的值，先不点保存；用户确认输入完成后再发送 `command --action submit`。手机通过正常鉴权请求完成配对；如果正常 UI 保留此前删除后的暂停状态，先点“恢复同步”，再点正常同步。保持 owner/worker 尚未运行，以观察 A1 后 Outbox 保留。
-4. `fetch` 到 `a1_retained` 后，独立检查同批次密文已持久、Mac 尚未入库。启动正常 Mac owner；发 `command --action observe_a2`。命令只是允许观察，不伪造 A2 或 Mac 成功。手机正常轮询并验签，等 UI 显示“Mac 已入库”和未确认计数 0。
-5. 回读 `a2_released`，核对 SQLCipher 同批次事实/回执和任务状态；再启动独立签名 worker，检查确定性结果、任务完成与审计。手机目前没有“查看处理结果”功能，不把入库状态称为分析完成。
+4. 手机完成真实采集和 checkpoint 提交后，入口记录 `queued_observed`，截图非零“待上传”计数。按下节只读取回实际 Outbox，核对后发送 `upload`；此时 owner/worker 仍未运行。`fetch` 到 `a1_retained` 后，独立检查同批次密文已持久、Mac 尚未入库。启动正常 Mac owner；发 `command --action observe_a2`。命令只是允许观察，不伪造 A2 或 Mac 成功。手机正常轮询并验签，等 UI 显示“Mac 已入库”和未确认计数 0。
+5. 回读 `a2_released`，运行下节 Mac 只读审计快照，与上传前的同批次散列逐项对应；另行核对 SQLCipher 事实/FULL 同步、A2 签名和 job=queued。再启动独立签名 worker，检查确定性结果、任务完成与审计。手机目前没有“查看处理结果”功能，不把入库状态称为分析完成。
 6. 证据齐备后发 `command --action finish`，让原生 UI 清理本轮 scope。结束后 `fetch`、`report` 并再次只读确认手机目录为空、一次性命令文件不存在；端侧密钥、Mac scope、云资源与临时 GitHub 授权按本轮 allowlist 分别清理。
 
-每条等待有 600 秒上限。需要结束时发 `command --action abort`；中止/超时会让 XCTest 失败，清理另记。点击激活前记录 `https_started`；已经开始 HTTPS 但未观察到 A1 时记为 PARTIAL，而非 NOT_RUN。预演、跳过测试、仅清理成功或退出 0 但缺少业务阶段均不得产出业务 PASS；`phone_steps` 中 `OBSERVED` 仅表示收到阶段记录，未观察步骤保持 `NOT_RUN`。原生手机入口不证明 Mac/worker，因此报告保留整体验收 `PARTIAL`，由实际后端证据补齐 C03/C05。
+runner 控制命令等待有 600 秒上限；App 上传观察点从采集完成起最多等待 300 秒，之后不再放行。需要结束时发 `command --action abort`；中止/超时会让 XCTest 失败，清理另记。点击激活前记录 `https_started`；已经开始 HTTPS 但未观察到 A1 时记为 PARTIAL，而非 NOT_RUN。预演、跳过测试、仅清理成功或退出 0 但缺少业务阶段均不得产出业务 PASS；`phone_steps` 中 `OBSERVED` 仅表示收到阶段记录，未观察步骤保持 `NOT_RUN`。原生手机入口不证明 Mac/worker，因此报告保留整体验收 `PARTIAL`，由实际后端证据补齐 C03/C05。
 
 在正常结束或异常停止后，检查 runner 当前 session 的无秘密命令文件已移除；上传密钥不经过 runner 或剪贴板，清理本机一次性文件；保留脱敏状态与构建证据。若测试进程被系统终止，自动 teardown 可能未执行，不能假定已清理；按本轮归属人工清理，不将此作为本轮恢复测试。
+
+## 待上传与逐条审计取证
+
+`physical` 入口只在 Debug、独立 bundle `local.openhealthagent.rm4synthetic.HealthBridge` 和规范 session UUID 同时匹配时启用观察点。正常采集完成后立即刷新真实 Outbox；暂停的是首次上传时序，不注入 batch、信封、计数或 A1/A2。自动触发与回执轮询在放行前不进入上传。页面主标题可为“正在同步”，截图中“待上传：N”必须为正数，不为截图伪造“待上传”主标题。Release 不编译该控制器；`configure --mode physical` 在设备操作前核对签名产物实际包含观察点，旧构建或 Release 会被拒绝。
+
+观察到 `queued_observed` 后立即执行，避免超过 300 秒观察窗：
+
+```bash
+python3 scripts/rm5_iphone_core.py snapshot-queued --session "$RM5_SESSION" \
+  --output "$RM5_SESSION/queued.json"
+python3 scripts/rm5_iphone_core.py command --session "$RM5_SESSION" \
+  --action upload --queued-evidence "$RM5_SESSION/queued.json"
+```
+
+快照只读本轮 App 的 Outbox：校验实际文件名/批次、设备签名和归属、checkpoint 已提交、尚未 A1/无回执及 UI 计数，按批次使用独立临时目的文件。导出的 JSON 只含会话、计数、布尔值及 batch/device/body/envelope 的散列，不保留原始正文或密钥。上传命令校验同一会话的完整证据记录后，先让 runner 等待 A1，再向 App 的 `Documents/rm5-<session>-upload.json` 写公开控制信号；两者都只包含 session/动作，不写业务目录或凭据。命令投递成功不代表上传成功，必须观察真实 A1。文件复制未完成时继续在原期限内等待读取；错会话、错动作或到期不释放。信号仅在本轮清理时移除，App 删除业务数据前先完成辅助信号清理。
+
+Mac 正常入库并发布 A2 后，worker 启动前执行以下快照；使用安装了锁定 SQLCipher 依赖的本地环境：
+
+```bash
+python3 scripts/rm5_mac_evidence.py --owner-config "$RM5_OWNER_CONFIG" \
+  --queued-evidence "$RM5_SESSION/queued.json" \
+  --output "$RM5_SESSION/commit-audit.json"
+```
+
+该工具通过原生 Keychain 取 DB key，以 SQLCipher `mode=ro`、`query_only` 和读事务核对一致快照，不调用会登记身份的 `MacWarehouse` 构造器。每个 batch 必须关联一个 ingest、一个 job、至少一份回执材料和恰好一条 `relay.batch.commit` 审计；审计由 `resource_id=commit_id` 关联。额外核对手机的设备、批次、正文和信封散列，任意缺少、重复或不匹配均不能 PASS。旧库缺少关联继续 PARTIAL，不迁移或补写。
+
+输出的 `scope=commit_audit_association` 和 `association_complete` 仅说明入库关联完整。回执 `receipt_present`/`posted`、job 状态分别记录；工具不验 A2 签名、不核实事实内容/FULL writer，也不证明分析完成。因此它补齐 C03 的逐条审计证据，不能替代原 C03–C05 的其他检查。A1/A2/worker 的正常证据与真实 XCTest 退出码仍须保存。测试机原生 Keychain 不可用时如实停止，不换文件 key。
+
+本地入口检查见[自动验证记录](../evidence/rm5_queued_audit_local.md)，当前原生正常闭环及独立审计 CLI 结果见[登录后续报](../evidence/rm5_queued_audit_native.md)。本轮不创建远端资源；旧窗口已结束，取得新的窗口确认后才按上述顺序补真机 HTTPS 证据。
 
 ## 当前停点
 

@@ -28,6 +28,7 @@ extension HealthBridgeUITests {
         }
         let session = try RM5NativeSession(environment: env, physical: physical)
         let app = XCUIApplication(bundleIdentifier: "local.openhealthagent.rm4synthetic.HealthBridge")
+        if physical { app.launchEnvironment["RM5_QUEUE_OBSERVATION"] = env["RM5_NATIVE_SESSION"] }
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
         // Refuse an occupied scope; never delete another run's pairing or queue to make a test pass.
@@ -135,9 +136,23 @@ extension HealthBridgeUITests {
         XCTAssertTrue(sync.isEnabled)
         sync.tap()
         let title = app.staticTexts["sync-result-title"]
+        let queued = app.staticTexts["relay-pending-count"]
+        let hasQueued = NSPredicate { _, _ in
+            queued.exists && Int(queued.label.split(separator: "：").last.map(String.init) ?? "").map { $0 > 0 } == true
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: hasQueued, object: queued)], timeout: 20), .completed)
+        let queuedCount = relayCount("relay-pending-count", in: app)
+        XCTAssertEqual(relayCount("relay-awaiting-count", in: app), 0)
+        XCTAssertEqual(relayCount("relay-attention-count", in: app), 0)
+        capture("RM5-待上传-真实队列", app)
+        try session.record("queued_observed", fields: ["pending": queuedCount, "awaiting": 0,
+            "attention": 0, "title": title.label])
+        // Host reads actual Outbox, arms this A1 wait, then signals the isolated App to upload.
+        _ = try session.command("upload")
         let a1 = NSPredicate(format: "label == %@", "云端已收件，等待 Mac")
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: a1, object: title)], timeout: 60), .completed)
         let pending = relayCount("relay-pending-count", in: app) + relayCount("relay-awaiting-count", in: app) + relayCount("relay-attention-count", in: app)
+        XCTAssertEqual(pending, queuedCount, "A1 must retain every queued batch")
         XCTAssertGreaterThan(relayCount("relay-awaiting-count", in: app), 0)
         XCTAssertGreaterThan(pending, 0, "A1 must retain the phone's unconfirmed batches")
         capture("RM5-A1-保留批次", app)
@@ -192,7 +207,7 @@ private final class RM5NativeSession {
     }
 
     func clearCommands() {
-        for command in ["activate", "submit", "observe_a2", "finish", "abort"] {
+        for command in ["activate", "submit", "upload", "observe_a2", "finish", "abort"] {
             try? FileManager.default.removeItem(at: directory.appendingPathComponent("rm5-\(session)-\(command).json"))
         }
     }

@@ -24,6 +24,7 @@ import uuid
 from rm4_local_pipeline import PhoneProbe, phone_entry, verify_native, warehouse_counts
 from rm5_boundary_probe import check as boundaries, request, signed_headers, origin_parts
 from rm3_native_pipeline import wait_for
+from rm5_mac_evidence import snapshot as commit_evidence
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'services/health-server'))
@@ -245,6 +246,10 @@ class Session:
             assert before['full_sync']
             with self.warehouse.transaction() as db:
                 assert db.execute("SELECT count(*) FROM rm3_jobs WHERE state='queued'").fetchone()[0]==len(pending)
+            evidence = commit_evidence(self.config, self.keys)
+            self.result['core_stages']['commit_evidence'] = evidence
+            assert evidence['status'] == 'PASS' and evidence['batch_count'] == len(self.batches)
+            self.result['checks']['per_commit_audit_matched'] = True
             self.result['core_stages']['after_a2_before_worker'] = before
             self.release_phone(pending)
             self.result['core_stages']['phone_released_before_worker'] = self.phone.command('snapshot')['state']
@@ -351,7 +356,7 @@ class Session:
                   'a2_verified_by_swift_before_release','native_sqlcipher_sentinel_absent',
                   'independent_worker_completed','exactly_one_fact_per_batch')
         if self.core_only:
-            core_required=required+('a2_release_precedes_analysis','deterministic_results_verified')
+            core_required=required+('a2_release_precedes_analysis','deterministic_results_verified','per_commit_audit_matched')
             core_complete=all(self.result['checks'].get(k) is True for k in core_required)
             security_complete=(self.result.get('boundaries',{}).get('status')=='PASS'
                                and self.result.get('native_signed_products_verified') is True
