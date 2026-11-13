@@ -146,7 +146,8 @@ Railway 卷删除有最长 48 小时恢复窗口；报告删除请求时间及�
 
 1. 在已核对的独立 probe 中使用 `mode=g03`、`private=true` 和本轮 `http://<relay>.railway.internal:8080`。`ownership` 的 `owner`、`other_device`、`other_epoch` 分别提供 `upload`、`envelope_id`、`envelope_sha256`、`seed`（合成密文 JSON 对象）。入口从 stdin 读取，probe 容器沿用 sealed 配置转 stdin。三组各自写入 `202`、读回 `200` 并核对 queued、ID 与散列。再以两组不同归属读取原信封，均须固定 `404`，最后再次核对原归属仍读到同一信封。
 2. 私网结果为 `status=PASS`、`scope=g03`、`transport=private_http` 后才开放本轮 HTTPS。对已核对的本轮公开域名，通过本机 `PYTHONPATH=services/health-server python3 scripts/rm5_boundary_probe.py < "$RM5_G03_PUBLIC_PLAN"` 执行同样读取检查。公网计划从同一私有计划派生，删除三个 `seed`，改为 HTTPS origin、`private=false`。核对 `status=PASS`、`scope=g03`、`transport=public_https` 及三组 `control_envelopes` ID／散列完全一致。`transport` 只说明请求传输方式，实际公开域名、运行实例、配置与卷同一性另行回读。`scope=smoke` 或 `transport=loopback_http` 不替代任一侧远端结果。
-3. 两侧完成后，按本轮独立探针清单使用现有 `relay_admin --synthetic revoke-credential <principal_id> <key_id>` 及 `revoke-device <device_id> <pairing_epoch>`，分别撤销三组凭据和三个配对并回读。清单二元组必须与实际手机配对不重叠。停止 probe 并移除预检配置；只撤销 HMAC 不足以阻止已入队信封被领取。核对配对撤销后，预检信封由领取查询排除并随本轮卷回收，单独记录，不纳入手机业务或逐条审计计数。无法确认全部隔离时不得启动 owner 或放行手机业务。
+3. 两侧完成后，按本轮独立探针清单使用现有 `relay_admin --synthetic revoke-credential <principal_id> <key_id>` 及 `revoke-device <device_id> <pairing_epoch>`，分别撤销三组凭据和三个配对并回读。清单二元组必须与实际手机配对不重叠。停止 probe 并移除其输入。此时 relay 继续使用已撤销的预检绑定及有效的 consumer 配置，以满足非空配对和角色检查。预检信封由已撤销配对的领取过滤排除，单独记录并随本轮卷回收；手机业务和逐条审计只统计手机批次。
+4. 手机生成公开 enrollment 后，以实际手机配对、一次性 upload 凭据和 consumer 配置替换 relay 的预检配置，沿用同一仓库和卷身份。回读新配置与实际手机登记一致，并确认三组预检配对和凭据仍已撤销，再放行手机激活。Mac owner 仍等手机 A1 后启动。无法确认隔离或配置一致时暂停在此步。
 
 上述 sealed 使用仅覆盖本轮合成临时配置。工具不将密钥写入命令行或报告，平台构建环境是否曾取得 sealed 值仍无法由这些结果证明。
 
