@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import traceback
+
 import pytest
 
 from health_server.ingest import (
     IngestValidationError,
+    _stored_affected_local_dates,
     affected_local_dates,
     normalize_sample_quantity,
     normalize_time_range,
@@ -55,6 +58,20 @@ def test_normalize_time_range_rejects_offsetless_datetime():
             "2026-06-22T06:00:00",
             "2026-06-22T06:05:00+08:00",
         )
+
+
+def test_invalid_datetime_exception_omits_raw_input():
+    sentinel = "RM2_SYNTHETIC_INVALID_DATETIME"
+    with pytest.raises(IngestValidationError, match="^invalid datetime$") as error:
+        normalize_time_range(sentinel, "2026-06-22T06:05:00+08:00")
+    assert sentinel not in "".join(traceback.format_exception(error.value))
+
+
+def test_invalid_stored_timezone_exception_omits_raw_input():
+    sentinel = "QZ"
+    with pytest.raises(IngestValidationError, match="^stored timezone label is invalid$") as error:
+        _stored_affected_local_dates("2026-06-21T22:00:00Z", "2026-06-21T22:05:00Z", f"+{sentinel}:00")
+    assert sentinel not in "".join(traceback.format_exception(error.value))
 
 
 def test_affected_local_dates_includes_cross_midnight_range():
