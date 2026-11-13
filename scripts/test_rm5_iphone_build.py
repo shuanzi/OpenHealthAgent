@@ -49,7 +49,8 @@ class BuildGateTests(unittest.TestCase):
 
     def configure(self):
         with patch.object(core, 'empty_scope'):
-            core.configure(Namespace(build=self.build, output=self.session, mode='prepare', device='simulator', offer=None))
+            core.configure(Namespace(build=self.build, reviewed_sha=self.manifest['source']['sha'],
+                                     output=self.session, mode='prepare', device='simulator', offer=None))
 
     def test_launch_records_actual_exit_and_stays_bound_to_configuration(self):
         self.configure()
@@ -102,7 +103,7 @@ class BuildGateTests(unittest.TestCase):
         del plist[build.BUILD_KEY]
         info.write_bytes(plistlib.dumps(plist))
         with self.assertRaisesRegex(ValueError, 'build UUID'):
-            build.verify_build(self.build)
+            build.verify_build(self.build, self.manifest['source']['sha'])
         config = self.root / 'signing.xcconfig'
         build.private_write(config, b'DEVELOPMENT_TEAM = SYNTHETIC\n#include "other.xcconfig"\n')
         with self.assertRaisesRegex(ValueError, 'literal signing settings'):
@@ -120,6 +121,21 @@ class BuildGateTests(unittest.TestCase):
         self.assertEqual(summary['source_sha'], self.manifest['source']['sha'])
         self.assertEqual(set(summary['product_sha256']), {'UITargetAppPath', 'TestHostPath', 'TestBundlePath'})
         self.assertNotIn('source', summary)
+
+    def test_different_or_abbreviated_reviewed_sha_stops_before_build_or_device(self):
+        for sha in ('a' * 7, 'b' * 40):
+            with self.subTest(sha=sha):
+                with patch.object(build, 'source_inputs', return_value=self.manifest['source']), \
+                     patch.object(build.subprocess, 'run') as xcode, self.assertRaisesRegex(ValueError, 'reviewed'):
+                    build.build(Namespace(reviewed_sha=sha, simulator=str(uuid.uuid4()), signing_xcconfig=None,
+                                          output=self.root / 'not-built'))
+                xcode.assert_not_called()
+                self.assertFalse((self.root / 'not-built').exists())
+                with patch.object(core, 'empty_scope') as scope, self.assertRaisesRegex(ValueError, 'reviewed'):
+                    core.configure(Namespace(build=self.build, reviewed_sha=sha, output=self.session,
+                                             mode='prepare', device='simulator', offer=None))
+                scope.assert_not_called()
+                self.assertFalse(self.session.exists())
 
 
 if __name__ == '__main__':
