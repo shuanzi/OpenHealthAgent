@@ -730,6 +730,41 @@ public actor PhoneOutbox {
                                    waitingForMoreRecent: waiting)
     }
 
+    #if DEBUG
+    /// Evidence for the isolated XCTest runner. The selected plaintext is
+    /// re-opened from the real cache before its binding or digest is reported.
+    public func resultAcceptanceEvidence(for body: RelayResultBody?, now: Date = Date()) throws -> Data? {
+        guard let pairing = try activePairing(), let resultKeys = pairing.resultKeys,
+              try !resultsDenied(for: pairing) else { return nil }
+        let state = try results.load(for: pairing, now: now)
+        func link(_ anchor: PhoneResultStore.Anchor) -> [String: Any] {
+            [
+                "commit_sha256": PhoneRelayHTTP.digest(Data(anchor.binding.commitID.utf8)),
+                "envelope_id_sha256": PhoneRelayHTTP.digest(Data(anchor.binding.envelopeID.utf8)),
+                "envelope_sha256": anchor.binding.envelopeSHA256,
+                "order": anchor.order
+            ]
+        }
+        let anchors = state.anchors.filter { $0.isCurrent(at: now) }.sorted { $0.order < $1.order }
+        var evidence: [String: Any] = ["anchors": anchors.map(link)]
+        if let body {
+            let cached = try resultSnapshot(state, pairing: pairing, keys: resultKeys, now: now).latest
+            guard cached == body, let cache = state.cache, anchors.contains(cache.anchor) else { return nil }
+            var proof = link(cache.anchor)
+            proof["ciphertext_sha256"] = PhoneRelayHTTP.digest(cache.bytes)
+            proof["completed_at"] = body.completedAt
+            proof["daily_metrics"] = body.dailyMetrics.map { day -> [String: Any] in
+                ["date": day.date, "steps_x100": day.stepsX100 as Any? ?? NSNull(),
+                 "sleep_centi_hours": day.sleepCentiHours as Any? ?? NSNull()]
+            }
+            evidence["proof"] = proof
+        } else if state.cache != nil {
+            return nil
+        }
+        return try CanonicalJSON.encode(evidence)
+    }
+    #endif
+
     private func deleteKey(_ purpose: RelayKeyPurpose, pairing: PhonePairing, keyID: String) throws {
         do {
             try keys.delete(warehouseID: pairing.warehouseID, purpose: purpose, keyID: keyID)

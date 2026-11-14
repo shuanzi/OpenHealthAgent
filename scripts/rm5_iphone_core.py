@@ -5,11 +5,13 @@ from __future__ import annotations
 import argparse
 import base64
 import copy
+from datetime import date
 import hashlib
 import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -23,6 +25,104 @@ from rm5_iphone_build import (RUNNER, build, private_write, private_read, public
 TEST = 'HealthBridgeUITests/HealthBridgeUITests/'
 PUBLIC_FIELDS = {'protocol', 'origin', 'warehouse_id', 'pairing_epoch', 'recipient_key_id',
                  'receipt_key_id', 'recipient_public', 'receipt_public'}
+ONLINE = ('physical', 'physical-results')
+METHODS = {'prepare': 'testRM5NativePreparation', 'physical': 'testRM5PhysicalHTTPSCore',
+           'physical-results': 'testRM5PhysicalResults'}
+RESULT_COMMANDS = {'read_first': 'result_waiting', 'collect_second': 'result_first',
+                   'upload_second': 'queued_observed_second', 'observe_a2_second': 'a1_retained_second',
+                   'read_second': 'result_before_offline'}
+LINK_FIELDS = {'commit_sha256', 'envelope_id_sha256', 'envelope_sha256', 'order'}
+PROOF_FIELDS = LINK_FIELDS | {'ciphertext_sha256', 'completed_at', 'daily_metrics'}
+
+
+def valid_result_proof(proof: dict, order: int, *, link_only: bool = False) -> bool:
+    if not isinstance(proof, dict) or set(proof) != (LINK_FIELDS if link_only else PROOF_FIELDS):
+        return False
+    if type(proof['order']) is not int or proof['order'] != order:
+        return False
+    if any(not isinstance(proof[name], str) or re.fullmatch('[a-f0-9]{64}', proof[name]) is None
+           for name in proof if name.endswith('sha256')):
+        return False
+    if link_only:
+        return True
+    rows = proof['daily_metrics']
+    if (type(proof['completed_at']) is not int or not 0 < proof['completed_at'] <= 9_007_199_254_740_991
+            or not isinstance(rows, list) or not 1 <= len(rows) <= 7):
+        return False
+    dates = []
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {'date', 'steps_x100', 'sleep_centi_hours'}:
+            return False
+        try:
+            if date.fromisoformat(row['date']).isoformat() != row['date']:
+                return False
+        except (TypeError, ValueError):
+            return False
+        dates.append(row['date'])
+        if any(value is not None and (type(value) is not int or not 0 <= value <= 9_007_199_254_740_991)
+               for value in (row['steps_x100'], row['sleep_centi_hours'])):
+            return False
+    return dates == sorted(set(dates))
+
+
+def result_matches_anchor(proof: dict, anchor: dict, order: int) -> bool:
+    return (valid_result_proof(proof, order) and valid_result_proof(anchor, order, link_only=True)
+            and all(proof[key] == anchor[key] for key in LINK_FIELDS))
+
+
+def valid_result_events(events: dict, consumed: list) -> bool:
+    if consumed != ['activate', 'submit', 'upload', 'observe_a2', 'read_first', 'collect_second',
+                    'upload_second', 'observe_a2_second', 'read_second', 'finish']:
+        return False
+    for suffix in ('', '_second'):
+        queued = events.get('queued_observed' + suffix, {})
+        retained = events.get('a1_retained' + suffix, {})
+        released = events.get('a2_released' + suffix, {})
+        if (queued.get('pending') != 1 or queued.get('awaiting') != 0 or queued.get('attention') != 0
+                or queued.get('title') not in ('正在同步', '待上传')
+                or retained.get('pending') != 1 or retained.get('awaiting') != 1
+                or retained.get('title') != '云端已收件，等待 Mac'
+                or released.get('pending') != 0 or released.get('title') != 'Mac 已入库'):
+            return False
+    first_anchors = events['a2_released'].get('anchors')
+    both = events['a2_released_second'].get('anchors')
+    if (not isinstance(first_anchors, list) or len(first_anchors) != 1
+            or not isinstance(both, list) or len(both) != 2 or first_anchors != both[:1]
+            or not all(valid_result_proof(anchor, order, link_only=True) for order, anchor in enumerate(both, 1))
+            or any(both[0][field] == both[1][field] for field in LINK_FIELDS - {'order'})):
+        return False
+    waiting = events.get('result_waiting', {})
+    first = events.get('result_first', {})
+    before = events.get('result_before_offline', {})
+    second = events.get('result_second_offline', {})
+    return (waiting.get('anchors') == first_anchors and 'proof' not in waiting
+            and waiting.get('waiting_for_more_recent') is True
+            and first.get('anchors') == first_anchors and first.get('waiting_for_more_recent') is False
+            and result_matches_anchor(first.get('proof'), both[0], 1)
+            and before.get('anchors') == both and before.get('waiting_for_more_recent') is True
+            and before.get('proof') == first['proof']
+            and second.get('anchors') == both and second.get('waiting_for_more_recent') is False
+            and type(second.get('prefetch_order')) is int and second['prefetch_order'] == 1
+            and result_matches_anchor(second.get('proof'), both[1], 2)
+            and first['proof']['ciphertext_sha256'] != second['proof']['ciphertext_sha256'])
+
+
+def validate_offline_witness(witness: dict, status: dict, context: dict) -> None:
+    fields = {'protocol', 'session', 'build_id', 'owner_stopped', 'worker_stopped',
+              'checked_at_unix_ms', 'first', 'second'}
+    before = next((e for e in status['events'] if e['stage'] == 'result_before_offline'), {})
+    anchors = before.get('anchors', [])
+    if (not isinstance(witness, dict) or set(witness) != fields
+            or witness['protocol'] != 'oha-mac-result-offline-evidence-v1'
+            or witness['session'] != context['session'] or witness['build_id'] != context['provenance']['build_id']
+            or witness['owner_stopped'] is not True or witness['worker_stopped'] is not True
+            or type(witness['checked_at_unix_ms']) is not int or witness['checked_at_unix_ms'] <= 0
+            or not isinstance(anchors, list) or len(anchors) != 2 or before.get('waiting_for_more_recent') is not True
+            or not result_matches_anchor(witness['first'], anchors[0], 1)
+            or not result_matches_anchor(witness['second'], anchors[1], 2)
+            or witness['first'] != before.get('proof')
+            or witness['second']['ciphertext_sha256'] == witness['first']['ciphertext_sha256']):
+        raise ValueError('Mac offline evidence does not match the pending native acceptance stage')
 
 
 def canonical(value: dict) -> str:
@@ -36,13 +136,15 @@ def key32(value: str) -> bytes:
     return raw
 
 
-def validate_offer(raw: str, mode: str, result_prepare: bool = False) -> dict:
-    if mode not in ('prepare', 'physical'):
+def validate_offer(raw: str, mode: str, result_prepare: bool = False, *, expected_origin: str | None = None) -> dict:
+    if mode not in METHODS:
         raise ValueError('Unknown acceptance mode')
     value = json.loads(raw)
-    fields = PUBLIC_FIELDS | ({'result_signing_key_id', 'result_signing_public'} if result_prepare else set())
-    protocol = 'oha-relay-pairing-v2' if result_prepare else 'oha-relay-pairing-v1'
-    if (result_prepare and mode != 'prepare') or set(value) != fields or value['protocol'] != protocol:
+    result_mode = result_prepare or mode == 'physical-results'
+    fields = PUBLIC_FIELDS | ({'result_signing_key_id', 'result_signing_public'} if result_mode else set())
+    protocol = 'oha-relay-pairing-v2' if result_mode else 'oha-relay-pairing-v1'
+    if ((result_prepare and mode != 'prepare') or not isinstance(value, dict) or set(value) != fields
+            or value['protocol'] != protocol or (mode == 'physical-results' and canonical(value) != raw)):
         raise ValueError('Unexpected pairing offer schema')
     origin = urlsplit(value['origin'])
     if (origin.scheme != 'https' or origin.username or origin.password or origin.port
@@ -52,12 +154,20 @@ def validate_offer(raw: str, mode: str, result_prepare: bool = False) -> dict:
         raise ValueError('Offline preparation must use the reserved .invalid origin')
     if mode == 'physical' and not origin.hostname.endswith('.up.railway.app'):
         raise ValueError('This acceptance entry is limited to a Railway-generated domain')
+    if mode == 'physical-results':
+        if (value['origin'] != expected_origin or expected_origin != f'https://{origin.hostname}'
+                or len(origin.hostname) > 253 or origin.hostname.endswith('.invalid')
+                or re.fullmatch(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+'
+                                r'[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?', origin.hostname) is None):
+            raise ValueError('Result HTTPS requires an explicitly confirmed exact DNS origin')
+    elif expected_origin is not None:
+        raise ValueError('An explicit result origin only applies to native results mode')
     for field in ('warehouse_id', 'pairing_epoch', 'recipient_key_id', 'receipt_key_id'):
         if str(uuid.UUID(value[field])) != value[field]:
             raise ValueError('Non-canonical pairing UUID')
     for field in ('recipient_public', 'receipt_public'):
         key32(value[field])
-    if result_prepare:
+    if result_mode:
         if (str(uuid.UUID(value['result_signing_key_id'])) != value['result_signing_key_id']
                 or len({value[key] for key in ('recipient_key_id', 'receipt_key_id', 'result_signing_key_id')}) != 3
                 or len({value[key] for key in ('recipient_public', 'receipt_public', 'result_signing_public')}) != 3):
@@ -81,8 +191,9 @@ def rehearsal_offer(result_prepare: bool = False) -> str:
     return canonical(value)
 
 
-def prepare_config(original: dict, raw: str, mode: str, session: str, build_id: str, result_prepare: bool = False) -> dict:
-    validate_offer(raw, mode, result_prepare)
+def prepare_config(original: dict, raw: str, mode: str, session: str, build_id: str,
+                   result_prepare: bool = False, *, expected_origin: str | None = None) -> dict:
+    validate_offer(raw, mode, result_prepare, expected_origin=expected_origin)
     if str(uuid.UUID(session)) != session:
         raise ValueError('Non-canonical session UUID')
     config = copy.deepcopy(original)
@@ -103,45 +214,53 @@ def prepare_config(original: dict, raw: str, mode: str, session: str, build_id: 
     if result_prepare:
         env['RM5_RESULT_PREPARE'] = '1'
     target['CommandLineArguments'] = []
-    method = 'testRM5NativePreparation' if mode == 'prepare' else 'testRM5PhysicalHTTPSCore'
-    target['OnlyTestIdentifiers'] = ['HealthBridgeUITests/' + method]
+    target['OnlyTestIdentifiers'] = ['HealthBridgeUITests/' + METHODS[mode]]
     return config
 
 
-def result(status: dict, session: str, raw: str, exit_code: int, build_id: str, result_prepare: bool = False) -> dict:
+def result(status: dict, session: str, raw: str, exit_code: int, build_id: str,
+           result_prepare: bool = False, *, expected_origin: str | None = None) -> dict:
     """Cleanup, a zero exit code or a skipped test alone never proves a normal business loop."""
     if status.get('session') != session:
         raise ValueError('Status belongs to another acceptance session')
     mode = status.get('mode')
-    offer = validate_offer(raw, mode, result_prepare)
+    offer = validate_offer(raw, mode, result_prepare, expected_origin=expected_origin)
+    online_results = mode == 'physical-results'
+    result_mode = result_prepare or online_results
     events = status.get('events', [])
     stages = [item['stage'] for item in events]
     expected = ['started', 'build_observed', 'prepared']
-    if mode == 'physical':
+    if mode in ONLINE:
         expected += ['awaiting_credential']
     expected += ['credential_input']
-    expected += (['preparation_complete'] if mode == 'prepare' else
-                 ['https_started', 'queued_observed', 'a1_retained', 'a2_released', 'phone_complete'])
+    if mode in ONLINE:
+        expected += ['https_started', 'queued_observed', 'a1_retained', 'a2_released']
+        if online_results:
+            expected += ['result_waiting', 'result_first', 'queued_observed_second', 'a1_retained_second',
+                         'a2_released_second', 'result_before_offline', 'result_second_offline']
+        expected += ['phone_complete']
+    else:
+        expected += ['preparation_complete']
     expected += ['cleanup']
     valid = stages == expected and exit_code == 0 and status.get('build_id') == require_build_id(build_id)
     by_stage = {item['stage']: item for item in events}
     prepared = by_stage.get('prepared', {})
     enrollment = prepared.get('enrollment', {})
     valid &= prepared.get('fingerprint') == hashlib.sha256(raw.encode()).hexdigest()
-    protocol = 'oha-relay-device-enrollment-v2' if result_prepare else 'oha-relay-device-enrollment-v1'
+    protocol = 'oha-relay-device-enrollment-v2' if result_mode else 'oha-relay-device-enrollment-v1'
     valid &= enrollment.get('protocol') == protocol
     valid &= all(enrollment.get(k) == offer[k] for k in ('warehouse_id', 'pairing_epoch'))
     try:
         fields = {'protocol', 'warehouse_id', 'pairing_epoch', 'device_id',
                   'device_signing_key_id', 'device_public', 'upload_principal_id', 'upload_key_id'}
         uuid_fields = ['device_id', 'device_signing_key_id', 'upload_principal_id', 'upload_key_id']
-        if result_prepare:
+        if result_mode:
             fields |= {'result_recipient_key_id', 'result_recipient_public'}
             uuid_fields.append('result_recipient_key_id')
         if set(enrollment) != fields:
             raise ValueError('Unexpected public enrollment')
         key32(enrollment['device_public'])
-        if result_prepare:
+        if result_mode:
             public_keys = (enrollment['device_public'], enrollment['result_recipient_public'],
                            offer['recipient_public'], offer['receipt_public'], offer['result_signing_public'])
             key32(enrollment['result_recipient_public'])
@@ -154,7 +273,7 @@ def result(status: dict, session: str, raw: str, exit_code: int, build_id: str, 
                 raise ValueError('Invalid enrollment UUID')
     except (ValueError, KeyError, TypeError):
         valid = False
-    if mode == 'physical':
+    if mode in ONLINE:
         queued = by_stage.get('queued_observed', {})
         valid &= (type(queued.get('pending')) is int and queued['pending'] > 0
                   and queued.get('awaiting') == 0 and queued.get('attention') == 0
@@ -164,18 +283,27 @@ def result(status: dict, session: str, raw: str, exit_code: int, build_id: str, 
                   and a1['pending'] == queued.get('pending')
                   and a1.get('title') == '云端已收件，等待 Mac'
                   and a2.get('pending') == 0 and a2.get('title') == 'Mac 已入库')
+    if online_results:
+        valid &= valid_result_events(by_stage, status.get('consumed_commands', []))
     cleanup = by_stage.get('cleanup', {}).get('status', 'NOT_RUN')
     valid &= cleanup == 'PASS' and by_stage.get('credential_input', {}).get('status') == 'PASS'
     if mode == 'prepare':
         valid &= by_stage.get('preparation_complete', {}).get('network_activation') is False
-    phone_steps = {name: ('OBSERVED' if name in by_stage else 'NOT_RUN')
-                   for name in ('prepared', 'https_started', 'queued_observed', 'a1_retained', 'a2_released', 'phone_complete')}
-    return {'mode': mode, 'phone_steps': phone_steps, 'entry_status': 'PASS' if valid else 'FAIL',
-            'phone_https': ('PASS' if valid else ('PARTIAL' if 'https_started' in stages else 'NOT_RUN')) if mode == 'physical' else 'NOT_RUN',
+    names = ('prepared', 'https_started', 'queued_observed', 'a1_retained', 'a2_released', 'phone_complete')
+    if online_results:
+        names += ('result_waiting', 'result_first', 'queued_observed_second', 'a1_retained_second',
+                  'a2_released_second', 'result_before_offline', 'result_second_offline')
+    phone_steps = {name: ('OBSERVED' if name in by_stage else 'NOT_RUN') for name in names}
+    report = {'mode': mode, 'phone_steps': phone_steps, 'entry_status': 'PASS' if valid else 'FAIL',
+            'phone_https': ('PASS' if valid else ('PARTIAL' if 'https_started' in stages else 'NOT_RUN')) if mode in ONLINE else 'NOT_RUN',
             'mac_sqlcipher_and_worker': 'NOT_RUN', 'core_business': 'PARTIAL', 'rm5': 'PARTIAL',
             'cleanup': cleanup, 'model_calls': 0, 'data_class': 'synthetic',
             'deferred': '用户要求后置：业务异常与恢复、睡眠、首次解锁前',
             'scope': 'Native UI evidence only; backend records and safety gates must be checked separately'}
+    if online_results:
+        report['phone_result_evidence'] = 'PASS' if valid else ('PARTIAL' if 'https_started' in stages else 'NOT_RUN')
+        report['pairing_version'] = 'v2'
+    return report
 
 
 def private_json(path: Path, value: dict) -> None:
@@ -227,7 +355,7 @@ def empty_scope(device: str, mode: str) -> None:
                 raise ValueError('Isolated device scope is not confirmed empty')
 
 
-def validate_observation_product(products: Path, config: dict) -> None:
+def validate_observation_product(products: Path, config: dict, *, results: bool = False) -> None:
     """Called after codesign/profile checks; Release or an old App cannot enter physical mode."""
     products = products.resolve()
     app = Path(config['HealthBridgeUITests']['UITargetAppPath'].replace('__TESTROOT__', str(products))).resolve()
@@ -239,12 +367,15 @@ def validate_observation_product(products: Path, config: dict) -> None:
         raise ValueError('Unexpected observation app')
     # Xcode can place Debug Swift code in a signed debug dylib beside the launch stub.
     paths = [app/executable, app/(executable+'.debug.dylib')]
-    if not any(p.is_file() and not p.is_symlink() and b'RM5_QUEUE_OBSERVATION' in p.read_bytes() for p in paths):
+    binaries = [p.read_bytes() for p in paths if p.is_file() and not p.is_symlink()]
+    if not any(b'RM5_QUEUE_OBSERVATION' in raw for raw in binaries):
         raise ValueError('Physical mode requires the current Debug upload observation point')
+    if results and not any(b'RM5_RESULT_OBSERVATION' in raw for raw in binaries):
+        raise ValueError('Physical results require the isolated Debug result observation point')
 
 
 def configured_run(original: dict, products: Path, raw: str, mode: str, session: str, build_id: str,
-                   result_prepare: bool = False) -> bytes:
+                   result_prepare: bool = False, *, expected_origin: str | None = None) -> bytes:
     # __TESTROOT__ must point at the original products, not the session directory.
     def resolve(value):
         if isinstance(value, str):
@@ -255,20 +386,22 @@ def configured_run(original: dict, products: Path, raw: str, mode: str, session:
             return {key: resolve(item) for key, item in value.items()}
         return value
 
-    return plistlib.dumps(resolve(prepare_config(original, raw, mode, session, build_id, result_prepare)))
+    return plistlib.dumps(resolve(prepare_config(original, raw, mode, session, build_id, result_prepare,
+                                                 expected_origin=expected_origin)))
 
 
 def configure(args: argparse.Namespace) -> None:
     physical_prepare = getattr(args, 'physical_prepare', False)
     result_prepare = getattr(args, 'result_prepare', False)
+    expected_origin = getattr(args, 'expected_origin', None)
     if physical_prepare and args.mode != 'prepare':
         raise ValueError('Physical preparation requires offline prepare mode')
     raw = args.offer.read_text().strip() if args.offer else (rehearsal_offer(True) if result_prepare else rehearsal_offer())
-    validate_offer(raw, args.mode, result_prepare)
+    validate_offer(raw, args.mode, result_prepare, expected_origin=expected_origin)
     session = str(uuid.uuid4())
     build_directory = args.build.resolve()
     manifest, manifest_hash, xctestrun, original = verify_build(build_directory, args.reviewed_sha)
-    physical = args.mode == 'physical' or physical_prepare
+    physical = args.mode in ONLINE or physical_prepare
     if manifest['platform'] != ('iphoneos' if physical else 'simulator'):
         raise ValueError('Build platform does not match acceptance mode')
     if physical:
@@ -276,8 +409,9 @@ def configure(args: argparse.Namespace) -> None:
         profiles = validate_products(xctestrun.parent, original)
         if not args.device or any(args.device not in p.get('ProvisionedDevices', []) for p in profiles):
             raise ValueError('Selected physical device is not covered by both profiles')
-    validate_observation_product(xctestrun.parent, original)
-    configured_bytes = configured_run(original, xctestrun.parent, raw, args.mode, session, manifest['build_id'], result_prepare)
+    validate_observation_product(xctestrun.parent, original, results=args.mode == 'physical-results')
+    configured_bytes = configured_run(original, xctestrun.parent, raw, args.mode, session, manifest['build_id'],
+                                      result_prepare, expected_origin=expected_origin)
     output = args.output.resolve()
     if output.is_relative_to(Path(__file__).resolve().parents[1]):
         raise ValueError('Keep acceptance session files outside the repository')
@@ -287,8 +421,9 @@ def configure(args: argparse.Namespace) -> None:
     private_write(configured, configured_bytes)
     private_json(output / 'session.json', {'session': session, 'mode': args.mode, 'offer': raw,
                  'result_prepare': result_prepare,
+                 'expected_origin': expected_origin,
                  'physical_device': physical, 'build': str(build_directory), 'reviewed_sha': args.reviewed_sha,
-                 'test': TEST + ('testRM5NativePreparation' if args.mode == 'prepare' else 'testRM5PhysicalHTTPSCore'),
+                 'test': TEST + METHODS[args.mode],
                  'device': args.device, 'provenance': public_manifest(manifest, manifest_hash, sha256(configured_bytes))})
     print(configured)
 
@@ -303,12 +438,13 @@ def verify_session_products(directory: Path, context: dict, *, check_device=Fals
     configured_hash = sha256(configured)
     if public_manifest(manifest, manifest_hash, configured_hash) != context['provenance']:
         raise ValueError('Configured run or signed products no longer match the session')
-    method = 'testRM5PhysicalHTTPSCore' if context['mode'] == 'physical' else 'testRM5NativePreparation'
+    method = METHODS[context['mode']]
     physical = context['physical_device']
     if (manifest['platform'] != ('iphoneos' if physical else 'simulator')
-            or (context['mode'] == 'physical' and not physical) or context['test'] != TEST + method
+            or (context['mode'] in ONLINE and not physical) or context['test'] != TEST + method
             or configured != configured_run(original, xctestrun.parent, context['offer'], context['mode'],
-                                            context['session'], manifest['build_id'], context.get('result_prepare', False))):
+                                            context['session'], manifest['build_id'], context.get('result_prepare', False),
+                                            expected_origin=context.get('expected_origin'))):
         raise ValueError('Configured XCTest identity does not match the session')
     if check_device and physical:
         profiles = validate_products(xctestrun.parent, original)
@@ -365,9 +501,11 @@ def read_status(context: dict, output: Path) -> dict:
 
 def command(args: argparse.Namespace) -> None:
     context = load_session(args.session)
-    if context['mode'] != 'physical' or not context.get('device'):
+    mode = context['mode']
+    if mode not in ONLINE or not context.get('device'):
         raise ValueError('Device commands require a validated physical session')
-    if args.action in ('activate', 'submit', 'upload'):
+    online_results = mode == 'physical-results'
+    if online_results or args.action in ('activate', 'submit', 'upload'):
         verify_launch(args.session, context)
     with tempfile.TemporaryDirectory(prefix='oha-rm5-stage-') as folder:
         status = read_status(context, Path(folder) / 'status.json')
@@ -379,25 +517,45 @@ def command(args: argparse.Namespace) -> None:
         raise ValueError('Command already consumed; do not resend')
     expected = {'activate': 'prepared', 'submit': 'awaiting_credential',
                 'upload': 'queued_observed', 'observe_a2': 'a1_retained', 'finish': 'a2_released'}
+    if online_results:
+        expected.update(RESULT_COMMANDS, finish='result_second_offline')
+    if args.action != 'abort' and args.action not in expected:
+        raise ValueError('Command not allowed for this acceptance mode')
     if args.action != 'abort' and (not stages or stages[-1] != expected[args.action]):
         raise ValueError('Command does not match the observed native stage')
     value = {'session': context['session'], 'command': args.action}
-    if args.action == 'upload':
+    if args.action in ('upload', 'upload_second'):
         proof = json.loads(args.queued_evidence.read_text()) if args.queued_evidence else {}
         validate_queued_proof(proof)
         queued = status['events'][-1]
         if (proof.get('session') != context['session'] or proof.get('status') != 'PASS'
                 or proof.get('batch_count') != queued.get('pending')):
             raise ValueError('A matching read-only queued snapshot is required before upload')
-    def signal_app():
+        phase = 2 if args.action == 'upload_second' else 1
+        if online_results and (proof.get('build_id') != context['provenance']['build_id']
+                               or proof.get('phase') != phase or proof['batch_count'] != 1):
+            raise ValueError('Queued proof does not belong to this result session phase')
+    if args.action == 'read_second':
+        witness = getattr(args, 'result_evidence', None)
+        if witness is None:
+            raise ValueError('Mac stopped/publication proof is required before reading result 2')
+        raw_witness = private_read(witness)
+        validate_offline_witness(json.loads(raw_witness), status, context)
+        expected_release = {'evidence_sha256': sha256(raw_witness)}
+        release = args.session / 'offline-release.json'
+        if release.exists():
+            if json.loads(private_read(release)) != expected_release:
+                raise ValueError('Release attempt must use exactly the previously verified Mac evidence')
+        else:
+            private_json(release, expected_release)
+
+    def signal_app(action):
         with tempfile.TemporaryDirectory(prefix='oha-rm5-app-signal-') as folder:
             source = Path(folder) / 'signal.json'
-            private_json(source, value)
+            private_json(source, {'session': context['session'], 'command': action})
             device_json(context['device'], Path(folder) / 'copy.json', 'copy', 'to', '--source', str(source),
-                        '--destination', f"Documents/rm5-{context['session']}-upload.json",
+                        '--destination', f"Documents/rm5-{context['session']}-{action}.json",
                         '--domain-type', 'appDataContainer', '--domain-identifier', BUNDLE)
-    if args.action == 'abort' and stages[-1:] == ['queued_observed']:
-        signal_app()
     # Public control only; credentials are entered directly in the app by the user.
     with tempfile.TemporaryDirectory(prefix='oha-rm5-command-') as folder:
         source = Path(folder) / 'command.json'
@@ -412,9 +570,18 @@ def command(args: argparse.Namespace) -> None:
             acknowledged = read_status(context, Path(folder) / 'ack.json')
             if args.action not in acknowledged.get('consumed_commands', []):
                 raise
-    if args.action == 'upload':
+    if args.action in ('upload', 'upload_second'):
         # The runner must enter its A1 wait before the App can begin uploading.
-        signal_app()
+        signal_app(args.action)
+    if args.action == 'abort' and stages[-1:] in (['queued_observed'], ['queued_observed_second']):
+        # The App treats an abort value as cancellation, not upload permission.
+        gate = 'upload_second' if stages[-1].endswith('_second') else 'upload'
+        with tempfile.TemporaryDirectory(prefix='oha-rm5-app-abort-') as folder:
+            source = Path(folder) / 'signal.json'
+            private_json(source, value)
+            device_json(context['device'], Path(folder) / 'copy.json', 'copy', 'to', '--source', str(source),
+                        '--destination', f"Documents/rm5-{context['session']}-{gate}.json",
+                        '--domain-type', 'appDataContainer', '--domain-identifier', BUNDLE)
     print('Command delivered; this does not establish business success')
 
 
@@ -460,23 +627,32 @@ def snapshot_queued(args: argparse.Namespace) -> None:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'services/health-server'))
     from health_server.relay_config import parse_pairing
     context = load_session(args.session)
-    if context['mode'] != 'physical':
+    if context['mode'] not in ONLINE:
         raise ValueError('Requires a physical session')
+    online_results = context['mode'] == 'physical-results'
+    locator = getattr(args, 'local_locator', None)
+    if locator is not None and (not online_results or locator.resolve() == args.output.resolve()):
+        raise ValueError('A distinct restricted locator applies only to v2 results')
+    outputs = [args.output] + ([locator] if locator else [])
+    if any(path.exists() for path in outputs):
+        raise ValueError('Choose fresh evidence paths')
     root = 'Library/Application Support/HealthBridge/relay-outbox'
     with tempfile.TemporaryDirectory(prefix='oha-rm5-queued-read-') as folder:
         temp = Path(folder)
         status = read_status(context, temp / 'status.json')
-        if (status.get('build_id') != context['provenance']['build_id']
-                or status['events'][-1]['stage'] != 'queued_observed'):
+        queued = status['events'][-1]
+        stages = ('queued_observed', 'queued_observed_second') if online_results else ('queued_observed',)
+        if status.get('build_id') != context['provenance']['build_id'] or queued['stage'] not in stages:
             raise ValueError('Native queued observation not ready')
         enrollment = next(e['enrollment'] for e in status['events'] if e['stage'] == 'prepared')
-        offer = validate_offer(context['offer'], 'physical')
+        offer = validate_offer(context['offer'], context['mode'], expected_origin=context.get('expected_origin'))
         pairing = parse_pairing({k:(enrollment if k in enrollment else offer)[k] for k in (
             'warehouse_id','device_id','pairing_epoch','recipient_key_id','recipient_public',
             'device_signing_key_id','device_public','receipt_key_id','receipt_public')})
         listing = device_json(context['device'], temp/'list.json', 'info', 'files', '--domain-type',
             'appDataContainer', '--domain-identifier', BUNDLE, '--subdirectory', root, '--recurse')
         records = []
+        envelopes = []
         for item in listing['files']:
             name = item['relativePath']
             if name == 'owner.plist':
@@ -490,12 +666,19 @@ def snapshot_queued(args: argparse.Namespace) -> None:
             if entry['id'] != Path(name).stem:
                 raise ValueError('Outbox filename and batch identity differ')
             records.append(queued_record(entry, pairing))
-        if not records or len(records) != status['events'][-1]['pending']:
+            envelopes.append(entry['envelopeID'])
+        if not records or len(records) != queued['pending'] or (online_results and len(records) != 1):
             raise ValueError('Native UI and actual Outbox count differ')
         if len({r['batch_sha256'] for r in records}) != len(records):
             raise ValueError('Duplicate Outbox identity')
-        private_json(args.output, dict(session=context['session'], status='PASS', batch_count=len(records),
-                     records=records, data_class='synthetic', model_calls=0))
+        proof = dict(session=context['session'], status='PASS', batch_count=len(records),
+                     records=records, data_class='synthetic', model_calls=0)
+        if online_results:
+            proof.update(phase=2 if queued['stage'].endswith('_second') else 1, build_id=status['build_id'])
+        private_json(args.output, proof)
+        if locator:
+            private_json(locator, dict(session=context['session'], build_id=proof['build_id'],
+                                      phase=proof['phase'], envelope_id=envelopes[0]))
         print(f'Queued readback verified: {len(records)} batches; upload remains held')
 
 
@@ -513,7 +696,8 @@ def main() -> None:
     prepare.add_argument('--build', type=Path, required=True)
     prepare.add_argument('--reviewed-sha', required=True)
     prepare.add_argument('--output', type=Path, required=True)
-    prepare.add_argument('--mode', choices=['prepare', 'physical'], required=True)
+    prepare.add_argument('--mode', choices=list(METHODS), required=True)
+    prepare.add_argument('--expected-origin', help='Exact approved DNS HTTPS origin for physical-results')
     prepare.add_argument('--physical-prepare', action='store_true',
                          help='Run the offline public-sentinel preparation on a signed physical device')
     prepare.add_argument('--result-prepare', action='store_true',
@@ -526,12 +710,15 @@ def main() -> None:
     runner.set_defaults(func=run)
     send = sub.add_parser('command')
     send.add_argument('--session', type=Path, required=True)
-    send.add_argument('--action', choices=['activate', 'submit', 'upload', 'observe_a2', 'finish', 'abort'], required=True)
+    send.add_argument('--action', choices=['activate', 'submit', 'upload', 'observe_a2', 'finish', 'abort',
+                                           *RESULT_COMMANDS], required=True)
     send.add_argument('--queued-evidence', type=Path)
+    send.add_argument('--result-evidence', type=Path)
     send.set_defaults(func=command)
     queued = sub.add_parser('snapshot-queued')
     queued.add_argument('--session', type=Path, required=True)
     queued.add_argument('--output', type=Path, required=True)
+    queued.add_argument('--local-locator', type=Path)
     queued.set_defaults(func=snapshot_queued)
     fetch = sub.add_parser('fetch')
     fetch.add_argument('--session', type=Path, required=True)
@@ -540,6 +727,7 @@ def main() -> None:
     collect = sub.add_parser('report')
     collect.add_argument('--session', type=Path, required=True)
     collect.add_argument('--status', type=Path, required=True)
+    collect.add_argument('--result-evidence', type=Path)
     def report(args):
         context = load_session(args.session)
         verify_launch(args.session, context)
@@ -547,10 +735,25 @@ def main() -> None:
         if type(exit_code) is not int:
             raise ValueError('Missing Xcode exit status from the verified run')
         value = result(json.loads(private_read(args.status)), context['session'], context['offer'], exit_code,
-                       context['provenance']['build_id'], context.get('result_prepare', False))
-        if context.get('result_prepare'):
+                       context['provenance']['build_id'], context.get('result_prepare', False),
+                       expected_origin=context.get('expected_origin'))
+        if context.get('result_prepare') or context['mode'] == 'physical-results':
             empty_scope(context['device'], 'physical' if context['physical_device'] else 'prepare')
             value['pairing_version'] = 'v2'
+        if context['mode'] == 'physical-results' and value['phone_result_evidence'] == 'PASS':
+            witness = getattr(args, 'result_evidence', None)
+            if witness is None:
+                raise ValueError('Final result comparison requires the same Mac offline evidence')
+            status = json.loads(private_read(args.status))
+            saved = json.loads(private_read(args.session / 'offline-release.json'))
+            if saved != {'evidence_sha256': sha256(private_read(witness))}:
+                raise ValueError('Final Mac evidence differs from the proof used to release the phone')
+            offline = json.loads(private_read(witness))
+            validate_offline_witness(offline, status, context)
+            observed = next(e for e in status['events'] if e['stage'] == 'result_second_offline')
+            if observed['proof'] != offline['second']:
+                raise ValueError('Phone result 2 differs from the published Mac evidence')
+            value['offline_mac_publication_matched'] = True
         value['build_provenance'] = context['provenance']
         private_json(args.session / 'result.json', value)
         print(canonical(value))

@@ -52,6 +52,10 @@ python3 -m pytest -q scripts/test_rm5_iphone_build.py scripts/test_rm5_iphone_co
 
 按相同签名产物流程运行 `configure --mode prepare --result-prepare`。实体设备另加 `--physical-prepare` 并使用有效 iPhoneOS 签名。使用 `.invalid` origin 核对 v2 配对文件指纹、手机原生生成结果收件身份和导出的公开登记，再清理本轮合成 scope。离线入口只验证 v2 配对及清理，不点击激活，不进行业务请求。结果查看实际联网和实体 HTTPS 仍按[结果工作包](../../mvp_task_package/post_p6/relay_mac/phone_results_plan.md)验收。
 
+## v2 结果在线取证入口
+
+实体 HTTPS 进入 `configure --mode physical-results --offer "$RM5_MAC_OFFER" --expected-origin "$RM5_ORIGIN"`，另按原生入口传入同一审核 SHA 的签名产物和目标设备。要求现有受信 HTTPS origin 对实体设备可达，使用系统默认信任。配对后按测试阶段分别运行两次 `snapshot-queued --output <本轮批次摘要> --local-locator <本机受限定位文件>`。Mac 协调入口 `scripts/phone_results_mac_session.py` 将每批关联到真实入库和持久结果，在第二份结果发布后验证 owner 与 worker 已停止，生成 `offline-result.json`。手机第二次主动取件先使用 `command --action read_second --result-evidence <该文件>`，结束时 `report --result-evidence <同一文件>` 核对结果投影与散列、手机未提前缓存第二份结果以及清理。运行范围与设备授权以 [STATUS](../STATUS.md) 为准。
+
 ## 恢复远端窗口后的顺序
 
 执行以下步骤前需先满足[部署前最小剩余条件](relay_core_acceptance.md#4-运维清理与最小剩余条件)。先完成固定 SHA、初始化、非 root 和必要公网门禁，再安排手机，不让手机持续等待平台排障。

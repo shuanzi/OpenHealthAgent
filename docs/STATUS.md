@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新于 2026-11-14。下一步优先补手机查看处理结果。首版内容已确认为确定性合成步数和睡眠时长摘要。[技术方案](deployment/relay_phone_results_proposal.md)与[工作包](../mvp_task_package/post_p6/relay_mac/phone_results_plan.md)已确认回程、平台可见性、期限及缓存，本轮已验证[本地正常结果闭环](evidence/phone_results_native_local.md)。[实体 v2 离线准备续报](evidence/phone_results_iphone_v2_preparation.md)通过，结果查看的真机 HTTPS 尚未验收。任何 Railway 新窗口另行确认。
+更新于 2026-11-14。下一步优先补手机查看处理结果。首版内容已确认为确定性合成步数和睡眠时长摘要。[技术方案](deployment/relay_phone_results_proposal.md)与[工作包](../mvp_task_package/post_p6/relay_mac/phone_results_plan.md)已确认回程、平台可见性、期限及缓存，本轮已验证[本地正常结果闭环](evidence/phone_results_native_local.md)。[实体 v2 离线准备续报](evidence/phone_results_iphone_v2_preparation.md)通过。真实结果查看的双批次 XCTest、Mac 后验及停 owner 后取件的取证入口已实现。[本机 8080 与 HTTPS 门禁](deployment/relay_queue_local.md#手机结果回程双入口门禁)通过。真机可信 HTTPS 与 Railway 验收均未执行，Tailscale 私网入口待用户确认，Railway 新窗口另行确认。
 
 最新 [RM5 独立合成窗口](evidence/rm5_final_remote_window.md)固定审核 `0a0402e`，**实体 iPhone HTTPS 正常闭环 C01–C06 通过**。真机待上传 2 批、A1 留存 2 批、有效 A2 后归零，三阶段截图与 Outbox 读回一致。Mac SQLCipher 提交 2 批、2 条合成事实，逐条关联入库审计与回执。手机 A2 后，独立 worker 完成 2 个确定性任务。完整原生 XCTest 退出 0，全程零模型调用。该窗口未覆盖手机查看处理结果，RM3/RM4/RM5 整包保持 PARTIAL。
 
