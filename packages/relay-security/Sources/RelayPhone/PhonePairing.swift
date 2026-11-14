@@ -1,6 +1,20 @@
 import Foundation
 import RelaySecurity
 
+public struct PhoneResultKeys: Codable, Equatable, Sendable {
+    public let recipientKeyID: String
+    public let recipientPublic: Data
+    public let signingKeyID: String
+    public let signingPublic: Data
+
+    public init(recipientKeyID: String, recipientPublic: Data, signingKeyID: String, signingPublic: Data) {
+        self.recipientKeyID = recipientKeyID
+        self.recipientPublic = recipientPublic
+        self.signingKeyID = signingKeyID
+        self.signingPublic = signingPublic
+    }
+}
+
 /// Public, locally verified pairing information. Upload and signing secrets are stored separately.
 public struct PhonePairing: Codable, Equatable, Sendable {
     public let origin: URL
@@ -15,12 +29,14 @@ public struct PhonePairing: Codable, Equatable, Sendable {
     public let recipientPublic: Data
     public let devicePublic: Data
     public let receiptPublic: Data
+    public let resultKeys: PhoneResultKeys?
 
     public init(
         origin: URL, warehouseID: String, deviceID: String, epoch: String,
         recipientKeyID: String, deviceSigningKeyID: String, receiptKeyID: String,
         uploadPrincipalID: String, uploadKeyID: String, recipientPublic: Data,
-        devicePublic: Data, receiptPublic: Data, allowLoopbackHTTP: Bool = false
+        devicePublic: Data, receiptPublic: Data, resultKeys: PhoneResultKeys? = nil,
+        allowLoopbackHTTP: Bool = false
     ) throws {
         self.origin = try Self.normalizedOrigin(origin, allowLoopbackHTTP: allowLoopbackHTTP)
         self.warehouseID = warehouseID
@@ -34,6 +50,7 @@ public struct PhonePairing: Codable, Equatable, Sendable {
         self.recipientPublic = recipientPublic
         self.devicePublic = devicePublic
         self.receiptPublic = receiptPublic
+        self.resultKeys = resultKeys
         try validate(allowLoopbackHTTP: allowLoopbackHTTP)
     }
 
@@ -43,6 +60,14 @@ public struct PhonePairing: Codable, Equatable, Sendable {
             throw PhoneOutboxError.invalidPairing
         }
         _ = try cryptoPairing()
+        if let resultKeys {
+            let ids = Set([recipientKeyID, receiptKeyID, deviceSigningKeyID, uploadKeyID,
+                           resultKeys.recipientKeyID, resultKeys.signingKeyID])
+            let existingKeys = [recipientPublic, receiptPublic, devicePublic]
+            guard ids.count == 6, !existingKeys.contains(resultKeys.recipientPublic),
+                  !existingKeys.contains(resultKeys.signingPublic) else { throw PhoneOutboxError.invalidPairing }
+            _ = try resultPairing(resultKeys)
+        }
     }
 
     public static func normalizedOrigin(_ value: URL, allowLoopbackHTTP: Bool = false) throws -> URL {
@@ -86,7 +111,14 @@ public struct PhonePairing: Codable, Equatable, Sendable {
             && epoch == other.epoch && recipientKeyID == other.recipientKeyID
             && deviceSigningKeyID == other.deviceSigningKeyID && receiptKeyID == other.receiptKeyID
             && recipientPublic == other.recipientPublic && devicePublic == other.devicePublic
-            && receiptPublic == other.receiptPublic
+            && receiptPublic == other.receiptPublic && resultKeys == other.resultKeys
+    }
+
+    func resultPairing(_ keys: PhoneResultKeys) throws -> RelayResultPairing {
+        return try RelayResultPairing(identifiers: [
+            "warehouse_id": warehouseID, "device_id": deviceID, "pairing_epoch": epoch,
+            "result_recipient_key_id": keys.recipientKeyID, "result_signing_key_id": keys.signingKeyID
+        ], recipientPublic: keys.recipientPublic, signingPublic: keys.signingPublic)
     }
 }
 

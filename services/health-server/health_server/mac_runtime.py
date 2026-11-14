@@ -36,12 +36,20 @@ async def serve(config):
             server_header=False,proxy_headers=False,log_level='critical',timeout_graceful_shutdown=25,
             headers=[('connection','close'),('cache-control','no-store')]))
         serving=asyncio.create_task(server.serve(sockets=[listener]));pulling=asyncio.create_task(run_cycles(puller))
+        loops = [pulling]
+        if config.results_enabled:
+            from .mac_results import MacResultPublisher
+            loops.append(asyncio.create_task(run_cycles(MacResultPublisher(warehouse))))
         try:
-            await asyncio.wait([serving,pulling],return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait([serving, *loops],return_when=asyncio.FIRST_COMPLETED)
             server.should_exit=True;await serving
-            if pulling.done():pulling.result()
+            for loop in loops:
+                if loop.done():
+                    loop.result()
         finally:
-            pulling.cancel();await asyncio.gather(pulling,return_exceptions=True)
+            for loop in loops:
+                loop.cancel()
+            await asyncio.gather(*loops,return_exceptions=True)
             if app.pending:await asyncio.gather(*app.pending,return_exceptions=True)
             assert warehouse.open_connections==0
 

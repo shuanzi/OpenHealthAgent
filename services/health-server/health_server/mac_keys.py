@@ -6,7 +6,7 @@ import re
 import subprocess
 import sys
 
-from .relay_crypto import unb64,valid_uuid
+from .relay_crypto import b64,unb64,valid_uuid
 
 
 class KeyUnavailable(Exception):
@@ -28,10 +28,10 @@ class NativeKeys:
         verified=subprocess.run(['codesign','--verify','--strict',str(app)],capture_output=True,timeout=15)
         if verified.returncode:raise KeyUnavailable()
 
-    def _call(self,action,purpose,key_id):
+    def _call(self,action,purpose,key_id,**fields):
         valid_uuid(key_id)
-        if purpose not in ('warehouse','recipient','receipt','consumer','worker'):raise KeyUnavailable()
-        request=dict(synthetic=True,action=action,warehouse_id=self.warehouse_id,key_id=key_id,purpose=purpose)
+        if purpose not in ('warehouse','recipient','receipt','consumer','worker','result_signing'):raise KeyUnavailable()
+        request=dict(synthetic=True,action=action,warehouse_id=self.warehouse_id,key_id=key_id,purpose=purpose,**fields)
         try:
             result=subprocess.run([str(self.helper),'--synthetic-keychain-bridge'],input=json.dumps(request).encode(),
                 capture_output=True,timeout=10,env={})
@@ -58,3 +58,14 @@ class NativeKeys:
     def public(self,purpose,key_id):
         try:return unb64(self._call('public',purpose,key_id)['public'],32)
         except (ValueError,KeyError,TypeError):raise KeyUnavailable() from None
+
+    def sign_result(self,key_id,payload):
+        if not isinstance(payload,bytes) or not 0 < len(payload) <= 8192:
+            raise KeyUnavailable()
+        try:
+            reply = self._call('sign','result_signing',key_id,payload=b64(payload))
+            if set(reply) != {'signature'}:
+                raise ValueError()
+            return unb64(reply['signature'],64)
+        except (ValueError,KeyError,TypeError):
+            raise KeyUnavailable() from None

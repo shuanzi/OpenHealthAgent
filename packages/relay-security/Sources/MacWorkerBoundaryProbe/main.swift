@@ -18,6 +18,15 @@ do {
     } catch RelayError.unavailableKeychain(let status) {
         checks["owner_key_denied"]=status == -34018 || status == -25243 || status == -25300
     }
+    if let resultSigningKey = obj["result_signing_key_id"] {
+        do {
+            _ = try RelayKeychain(warehouseID: warehouse, accessGroup: ownerGroup)
+                .load(purpose: .resultSigning, keyID: resultSigningKey)
+            checks["result_signing_key_denied"] = false
+        } catch RelayError.unavailableKeychain(let status) {
+            checks["result_signing_key_denied"] = [-34018,-25243,-25300].contains(status)
+        }
+    }
     do { _=try Data(contentsOf:URL(fileURLWithPath:dbPath));checks["database_read_denied"]=false }
     catch { checks["database_read_denied"]=true }
     let process=Process();process.executableURL=URL(fileURLWithPath:ownerHelper)
@@ -48,6 +57,7 @@ do {
         try launcher.run();launcher.waitUntilExit()
         checks["launch_services_channel_denied"] = !FileManager.default.fileExists(atPath:outFile.path) && !FileManager.default.fileExists(atPath:errFile.path)
     } catch { checks["launch_services_channel_denied"]=true }
-    guard checks.count==5,checks.values.allSatisfy({$0}) else { throw RelayError.invalidProtocol }
+    guard checks.count == (obj["result_signing_key_id"] == nil ? 5 : 6),
+          checks.values.allSatisfy({$0}) else { throw RelayError.invalidProtocol }
     FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject:checks))
 } catch { FileHandle.standardError.write(Data("worker isolation validation failed\n".utf8));exit(1) }

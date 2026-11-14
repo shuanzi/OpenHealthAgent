@@ -8,6 +8,10 @@ from .relay_config import parse_pairing
 from .relay_crypto import valid_uuid
 
 
+RESULTS_PROFILE = 'relay-mac-results-synthetic'
+BASE_KEY_PURPOSES = {'warehouse', 'recipient', 'receipt', 'consumer', 'worker'}
+
+
 class MacConfigError(ValueError):pass
 
 
@@ -35,13 +39,20 @@ class MacConfig:
     port: int
     pairings: tuple
 
+    @property
+    def results_enabled(self):
+        return 'result_signing' in self.key_ids
+
     @classmethod
     def from_mapping(cls,value):
         try:
             fields={'profile','synthetic_only','root','warehouse_id','key_ids','consumer_principal_id','relay_origin','helper','port','pairings'}
-            if (set(value)!=fields or value['profile']!='relay-mac-synthetic' or value['synthetic_only'] is not True):raise ValueError()
+            if (set(value)!=fields or value['profile'] not in ('relay-mac-synthetic', RESULTS_PROFILE)
+                    or value['synthetic_only'] is not True):raise ValueError()
+            results = value['profile'] == RESULTS_PROFILE
             ids=value['key_ids']
-            if set(ids)!={'warehouse','recipient','receipt','consumer','worker'} or len(set(ids.values()))!=5:raise ValueError()
+            expected = BASE_KEY_PURPOSES | ({'result_signing'} if results else set())
+            if set(ids) != expected or len(set(ids.values())) != len(expected):raise ValueError()
             for key in ids.values():valid_uuid(key)
             valid_uuid(value['warehouse_id']);valid_uuid(value['consumer_principal_id'])
             root=Path(value['root']);helper=Path(value['helper'])
@@ -52,6 +63,11 @@ class MacConfig:
             pairings=tuple(parse_pairing(p) for p in value['pairings'])
             if not pairings or len({(p.device_id,p.pairing_epoch) for p in pairings})!=len(pairings):raise ValueError()
             if any(p.warehouse_id!=value['warehouse_id'] or p.recipient_key_id!=ids['recipient'] or p.receipt_key_id!=ids['receipt'] for p in pairings):raise ValueError()
+            if results:
+                if len(pairings) != 1 or pairings[0].result_signing_key_id != ids['result_signing']:
+                    raise ValueError()
+            elif any(p.result_signing_key_id is not None for p in pairings):
+                raise ValueError()
             return cls(root,value['warehouse_id'],dict(ids),value['consumer_principal_id'],relay_origin(value['relay_origin']),helper,value['port'],pairings)
         except (ValueError,TypeError,KeyError,AttributeError):raise MacConfigError('invalid synthetic Mac configuration') from None
 

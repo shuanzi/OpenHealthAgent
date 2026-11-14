@@ -7,6 +7,7 @@ import asyncio
 import socket
 import threading
 import time
+from types import SimpleNamespace
 import uuid
 
 import uvicorn
@@ -17,11 +18,16 @@ from health_server.relay_runtime import RelayProtocol
 from rm5_boundary_probe import request
 
 
+class EmptyQueue:
+    config = SimpleNamespace(results_enabled=False)
+
+    def authenticate(self, *args):
+        raise RelayError(401)
+
+
 async def check():
     if not __debug__ or RESPONSE_SECONDS != 30:
         raise RuntimeError('real deadline required')
-    class EmptyQueue:
-        def authenticate(self, *args): raise RelayError(401)
     app=RelayApp(EmptyQueue())
     release=threading.Event()
     original=app._dispatch

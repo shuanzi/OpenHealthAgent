@@ -9,6 +9,62 @@ entrypoints:
 - docs/STATUS.md
 - docs/maintenance.md
 documents:
+- path: docs/evidence/phone_results_pr42_review.md
+  kind: evidence
+  scope: relay-phone-results-pr42-review
+  source: mvp_task_package/post_p6/relay_mac/phone_results_plan.md
+- path: docs/evidence/phone_results_lan_normal.md
+  kind: evidence
+  scope: relay-phone-results-lan-normal
+  source: mvp_task_package/post_p6/relay_mac/phone_results_plan.md
+- path: docs/evidence/phone_results_lan_first_result.md
+  kind: evidence
+  scope: relay-phone-results-lan-first-result
+  source: mvp_task_package/post_p6/relay_mac/phone_results_plan.md
+- path: docs/evidence/phone_results_usb_credential.md
+  kind: evidence
+  scope: relay-phone-results-usb-credential
+  source: mvp_task_package/post_p6/relay_mac/phone_results_plan.md
+- path: docs/evidence/phone_results_lan_retry.md
+  kind: evidence
+  scope: relay-phone-results-lan-retry
+  source: mvp_task_package/post_p6/relay_mac/phone_results_plan.md
+- path: docs/evidence/phone_results_lan_device.md
+  kind: evidence
+  scope: relay-phone-results-lan-device
+  source: mvp_task_package/post_p6/relay_mac/phone_results_plan.md
+- path: docs/evidence/phone_results_lan_preparation.md
+  kind: evidence
+  scope: relay-phone-results-lan-preparation
+  source: mvp_task_package/post_p6/relay_mac/phone_results_plan.md
+- path: docs/evidence/phone_results_online_preparation.md
+  kind: evidence
+  scope: relay-phone-results-online-preparation
+  source: mvp_task_package/post_p6/relay_mac/phone_results_plan.md
+- path: docs/evidence/phone_results_iphone_v2_preparation.md
+  kind: evidence
+  scope: relay-phone-results-iphone-offline
+  source: mvp_task_package/post_p6/relay_mac/phone_results_plan.md
+- path: docs/evidence/phone_results_native_local.md
+  kind: evidence
+  scope: relay-phone-results-native-local
+  source: mvp_task_package/post_p6/relay_mac/phone_results_plan.md
+- path: docs/evidence/phone_results_local.md
+  kind: evidence
+  scope: relay-phone-results-local
+  source: mvp_task_package/post_p6/relay_mac/phone_results_plan.md
+- path: docs/decisions/0006-relay-phone-results.md
+  kind: decision
+  scope: relay-phone-results
+  source: docs/decisions/0005-railway-ciphertext-relay-mac.md
+- path: docs/deployment/relay_phone_results_proposal.md
+  kind: design
+  scope: relay-phone-results-proposed
+  source: contracts/post_p6_ciphertext_relay.md
+- path: mvp_task_package/post_p6/relay_mac/phone_results_plan.md
+  kind: plan
+  scope: relay-phone-results-proposed
+  source: docs/deployment/relay_phone_results_proposal.md
 - path: docs/relay_mac_review_plan.md
   kind: plan
   scope: relay-mac-review-remediation
@@ -442,6 +498,12 @@ mirror_roots:
 - source: fixtures
   target: mvp_task_package/fixtures
 mirrors:
+- source: fixtures/rm5_usb_credential_v1.json
+  target: mvp_task_package/fixtures/rm5_usb_credential_v1.json
+- source: contracts/schema_rm3_results.sql
+  target: mvp_task_package/contracts/schema_rm3_results.sql
+- source: fixtures/relay_result_v1_vectors.json
+  target: mvp_task_package/fixtures/relay_result_v1_vectors.json
 - source: contracts/schema_rm3_mac.sql
   target: mvp_task_package/contracts/schema_rm3_mac.sql
 - source: fixtures/relay_rm1_vectors.json

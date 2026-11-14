@@ -77,6 +77,10 @@ class MacWarehouse:
         # Each operation opens and closes its own keyed connection. No session key
         # or decrypted database handle is cached across protected-data rejection.
         with self.transaction() as db:
+            if config.results_enabled:
+                scope = db.execute('SELECT pairing FROM rm3_result_scope WHERE singleton=1').fetchone()
+                if len(config.pairings) != 1 or scope != (canonical(pairing_mapping(config.pairings[0])),):
+                    raise MacConflict()
             recipient=x25519.X25519PrivateKey.from_private_bytes(keys.load('recipient',config.key_ids['recipient'])).public_key().public_bytes_raw()
             receipt=ed25519.Ed25519PrivateKey.from_private_bytes(keys.load('receipt',config.key_ids['receipt'])).public_key().public_bytes_raw()
             for p in config.pairings:
@@ -120,8 +124,13 @@ class MacWarehouse:
             db.executescript(SCHEMA_PATH.read_text())
             _ensure_schema_migrations(db)
             db.executescript((ROOT/'contracts/schema_rm3_mac.sql').read_text())
+            if config.results_enabled:
+                db.executescript((ROOT/'contracts/schema_rm3_results.sql').read_text())
             db.execute('BEGIN IMMEDIATE')
-            db.execute('INSERT INTO rm3_identity VALUES (1,1,?,?)',(config.warehouse_id,config.key_ids['warehouse']))
+            db.execute('INSERT INTO rm3_identity VALUES (1,?,?,?)',
+                       (2 if config.results_enabled else 1,config.warehouse_id,config.key_ids['warehouse']))
+            if config.results_enabled:
+                db.execute('INSERT INTO rm3_result_scope VALUES (1,?)',(canonical(pairing_mapping(config.pairings[0])),))
             db.commit();db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
         finally:db.close()
         fd=os.open(root/'.runtime.lock',os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600);os.fsync(fd);os.close(fd)
@@ -147,7 +156,8 @@ class MacWarehouse:
             rolled_back=False
             try:
                 identity=db.execute('SELECT version,warehouse_id,db_key_id FROM rm3_identity WHERE singleton=1').fetchone()
-                if identity!=(1,self.config.warehouse_id,self.config.key_ids['warehouse']):raise MacConflict()
+                version = 2 if self.config.results_enabled else 1
+                if identity!=(version,self.config.warehouse_id,self.config.key_ids['warehouse']):raise MacConflict()
                 db.execute('BEGIN IMMEDIATE')
                 yield db
                 # Recheck availability before committing new work. A denial closes
@@ -169,7 +179,19 @@ class MacWarehouse:
     def pairing(self,db,device,epoch):
         row=db.execute('SELECT body,revoked FROM rm3_pairings WHERE device_id=? AND epoch=?',(device,epoch)).fetchone()
         if not row or row[1]:raise MacConflict()
-        return parse_pairing(json.loads(row[0]))
+        pairing = parse_pairing(json.loads(row[0]))
+        if self.config.results_enabled and pairing != self.config.pairings[0]:
+            raise MacConflict()
+        return pairing
+
+    def require_result_source(self,db,device):
+        if device != self.config.pairings[0].device_id:
+            raise MacConflict()
+        # The fixed context is a warehouse-wide daily aggregate. Check source
+        # scope before creating it as well as before preparing a result.
+        for table in ('health_samples','health_sleep_segments','health_workouts','ingest_batches'):
+            if db.execute(f'SELECT 1 FROM {table} WHERE device_id<>? LIMIT 1',(device,)).fetchone():
+                raise MacConflict()
 
     def credential(self,purpose):
         key_id=self.config.key_ids[purpose]
@@ -249,13 +271,28 @@ class MacWarehouse:
             db.execute('UPDATE rm3_receipts SET receipt=? WHERE envelope_id=?',(receipt,envelope_id))
         return receipt
 
-    def mark_posted(self,envelope_id):
-        with self.transaction() as db:db.execute('UPDATE rm3_receipts SET posted=1 WHERE envelope_id=? AND receipt IS NOT NULL',(envelope_id,))
+    def mark_posted(self,envelope_id,*,receipt_expires_at=None):
+        with self.transaction() as db:
+            db.execute('UPDATE rm3_receipts SET posted=1 WHERE envelope_id=? AND receipt IS NOT NULL',(envelope_id,))
+            now = int(self.clock())
+            if (self.config.results_enabled and type(receipt_expires_at) is int
+                    and now < receipt_expires_at <= now + 30 * 86400 + 300):
+                # Only the first durably published A2 for a commit can bind a result.
+                db.execute(
+                    'INSERT INTO rm3_result_deliveries(commit_id,envelope_id,receipt_expires_at) '
+                    'SELECT commit_id,envelope_id,? FROM rm3_receipts WHERE envelope_id=? AND posted=1 '
+                    'ON CONFLICT(commit_id) DO NOTHING',
+                    (receipt_expires_at,envelope_id),
+                )
 
     def revoke_device(self,device_id,epoch):
         valid_uuid(device_id);valid_uuid(epoch)
         with self.transaction() as db:
             if not db.execute('UPDATE rm3_pairings SET revoked=1 WHERE device_id=? AND epoch=?',(device_id,epoch)).rowcount:raise MacConflict()
+            if self.config.results_enabled:
+                db.execute('UPDATE rm3_result_deliveries SET ciphertext=NULL WHERE envelope_id IN '
+                           '(SELECT envelope_id FROM rm3_receipts WHERE device_id=? AND epoch=?)',
+                           (device_id,epoch))
             audit(db,'relay.device.revoke',int(self.clock()))
 
     def revoke_credential(self,purpose,key_id):

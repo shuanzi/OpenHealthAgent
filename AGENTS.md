@@ -4,9 +4,9 @@
 
 先读 [当前状态](docs/STATUS.md)、[文档导航](docs/README.md)和 [架构地图](ARCHITECTURE.md)，再读当前任务所需合同。文档维护遵循 [维护规则](docs/maintenance.md)。
 
-以下规则保留 P0–P6 本地 MVP 基线。post-P6 的已认可差异只在 [Railway 范围补充](docs/decisions/0001-railway-post-p6-scope.md)、[双入口决策](docs/decisions/0002-railway-dual-entry-monolith.md)、[RW4 加密合成范围](docs/decisions/0003-railway-encrypted-synthetic-storage.md)、[Trial 源码构建合成例外](docs/decisions/0004-rw4-trial-source-build-exception.md)及[密文中转与 Mac 本地处理](docs/decisions/0005-railway-ciphertext-relay-mac.md)列明；其余隐私、安全和发布边界继续生效。post-P6 使用对应工作包验收，不冒称 P7 或以新方案通过替代旧发布门槛。
+以下规则保留 P0–P6 本地 MVP 基线。post-P6 的已认可差异只在 [Railway 范围补充](docs/decisions/0001-railway-post-p6-scope.md)、[双入口决策](docs/decisions/0002-railway-dual-entry-monolith.md)、[RW4 加密合成范围](docs/decisions/0003-railway-encrypted-synthetic-storage.md)、[Trial 源码构建合成例外](docs/decisions/0004-rw4-trial-source-build-exception.md)、[密文中转与 Mac 本地处理](docs/decisions/0005-railway-ciphertext-relay-mac.md)及[手机读取处理结果](docs/decisions/0006-relay-phone-results.md)列明；其余隐私、安全和发布边界继续生效。post-P6 使用对应工作包验收，不冒称 P7 或以新方案通过替代旧发布门槛。
 
-当前执行范围和停点见 [STATUS](docs/STATUS.md)。后续目标为 Railway 密文中转＋Mac 本地处理，协议见[中转合同](contracts/post_p6_ciphertext_relay.md)，顺序见 [RM 工作包](mvp_task_package/post_p6/relay_mac/README.md)。当前授权 RM1–RM4 连续本地合成实现、分阶段 PR、审查修复与通过后合并；合成数据、零模型调用，不配置或部署 Railway。2026-11-11 先按[核心验收计划](docs/deployment/relay_core_acceptance.md)验证正常闭环，全部业务异常与恢复为“用户要求后置”，实体 iPhone HTTPS 为核心必测；安全门禁不降低，完整包未满足继续 PARTIAL。RM5 当前不重新创建资源、不部署 Railway，恢复远端仍须另行确认。RW0–RW4 保留各自历史范围与未完成验收；D3 暂缓。
+当前执行范围和停点见 [STATUS](docs/STATUS.md)。后续目标为 Railway 密文中转＋Mac 本地处理，协议见[中转合同](contracts/post_p6_ciphertext_relay.md)，顺序见 [RM 工作包](mvp_task_package/post_p6/relay_mac/README.md)。当前授权 RM1–RM4 连续本地合成实现、分阶段 PR、审查修复与通过后合并；合成数据、零模型调用，不配置或部署 Railway。2026-11-11 先按[核心验收计划](docs/deployment/relay_core_acceptance.md)验证正常闭环，全部业务异常与恢复为“用户要求后置”，实体 iPhone HTTPS 为核心必测；安全门禁不降低，完整包未满足继续 PARTIAL。RM5 当前不重新创建资源、不部署 Railway，恢复远端仍须另行确认。RW0–RW4 保留各自历史范围与未完成验收；D3 暂缓。 2026-11-14 已认可手机结果回程并授权[本地合成实现](mvp_task_package/post_p6/relay_mac/phone_results_plan.md)，异常恢复继续后置，Railway 新窗口另行确认。
 
 你是 Codex，负责实现“Apple Health 数据采集层 + 本地健康仓库 + OpenClaw 智能层”的第一个 MVP。
 

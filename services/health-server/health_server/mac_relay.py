@@ -48,6 +48,10 @@ class RelayClient:
             status,raw,date=exchange(self.origin+path,method,headers,body)
             self.elapsed=time.monotonic()-start
             self.server_time=parsedate_to_datetime(date).timestamp() if date else None
+            if method == 'POST' and path.endswith('/result'):
+                if status == 200 and not raw:
+                    return None
+                raise RelayUnavailable(status)
             if status==204 and not raw:return None
             if status != 200 and (status != 202 or path.endswith('/release')):
                 raise RelayUnavailable(status)
@@ -134,7 +138,7 @@ class MacPuller:
             if (not isinstance(result,dict) or result.get('status')!='committed'
                     or result.get('envelope_id')!=claim['envelope_id'] or result.get('envelope_sha256')!=claim['envelope_sha256']
                     or result.get('receipt')!=json.loads(receipt)):raise RelayUnavailable()
-            w.mark_posted(claim['envelope_id'])
+            w.mark_posted(claim['envelope_id'],receipt_expires_at=result.get('receipt_expires_at'))
             self.pending=None;self.state='stored';self.failures=0
             return 0
         except KeyUnavailable:

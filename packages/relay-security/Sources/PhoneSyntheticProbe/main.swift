@@ -65,22 +65,39 @@ struct PhoneSyntheticProbe {
                     guard store == nil else { throw RelayError.invalidProtocol }
                     let root = URL(fileURLWithPath: try field(command, "root"), isDirectory: true)
                     let privateKey = Curve25519.Signing.PrivateKey()
+                    let warehouseID = try field(command, "warehouse_id")
+                    var resultKeys: PhoneResultKeys?
+                    if let signingID = command["result_signing_key_id"] as? String {
+                        let key = Curve25519.KeyAgreement.PrivateKey()
+                        let recipientID = UUID().uuidString.lowercased()
+                        resultKeys = PhoneResultKeys(recipientKeyID: recipientID,
+                            recipientPublic: key.publicKey.rawRepresentation, signingKeyID: signingID,
+                            signingPublic: try RelayEnvelope.unbase64(command["result_signing_public"], length: 32))
+                        try keys.saveNew(key.rawRepresentation, warehouseID: warehouseID,
+                                         purpose: .resultRecipient, keyID: recipientID)
+                    }
                     let candidate = try PhonePairing(origin: URL(string: field(command, "origin"))!,
-                        warehouseID: field(command, "warehouse_id"), deviceID: UUID().uuidString.lowercased(),
+                        warehouseID: warehouseID, deviceID: UUID().uuidString.lowercased(),
                         epoch: field(command, "pairing_epoch"), recipientKeyID: field(command, "recipient_key_id"),
                         deviceSigningKeyID: UUID().uuidString.lowercased(), receiptKeyID: field(command, "receipt_key_id"),
                         uploadPrincipalID: field(command, "upload_principal_id"), uploadKeyID: field(command, "upload_key_id"),
                         recipientPublic: RelayEnvelope.unbase64(command["recipient_public"], length: 32),
                         devicePublic: privateKey.publicKey.rawRepresentation,
                         receiptPublic: RelayEnvelope.unbase64(command["receipt_public"], length: 32),
+                        resultKeys: resultKeys,
                         allowLoopbackHTTP: true)
                     try keys.saveNew(privateKey.rawRepresentation, warehouseID: candidate.warehouseID,
                                      purpose: .deviceSignature, keyID: candidate.deviceSigningKeyID)
                     store = PhoneOutbox(root: root, keys: keys, allowLoopbackHTTP: true)
                     storageRoot = root; pairing = candidate
-                    send(["ok": true, "device_id": candidate.deviceID,
-                          "device_signing_key_id": candidate.deviceSigningKeyID,
-                          "device_public": RelayEnvelope.base64(candidate.devicePublic)])
+                    var registration: [String: Any] = ["ok": true, "device_id": candidate.deviceID,
+                        "device_signing_key_id": candidate.deviceSigningKeyID,
+                        "device_public": RelayEnvelope.base64(candidate.devicePublic)]
+                    if let resultKeys {
+                        registration["result_recipient_key_id"] = resultKeys.recipientKeyID
+                        registration["result_recipient_public"] = RelayEnvelope.base64(resultKeys.recipientPublic)
+                    }
+                    send(registration)
                 case "activate":
                     guard let store, let pairing else { throw RelayError.invalidProtocol }
                     try await store.activate(pairing,
@@ -104,6 +121,24 @@ struct PhoneSyntheticProbe {
                 case "snapshot":
                     guard let store else { throw RelayError.invalidProtocol }
                     send(["ok": true, "state": try await snapshot(store)])
+                case "results":
+                    guard let store, let result = try await store.processingResults(
+                        refresh: command["refresh"] as? Bool == true) else { throw RelayError.invalidProtocol }
+                    var reply: [String: Any] = [
+                        "ok": true, "availability": String(describing: result.availability),
+                        "waiting_for_more_recent": result.waitingForMoreRecent,
+                    ]
+                    if let body = result.latest {
+                        reply["result"] = [
+                            "commit_id": body.binding.commitID, "envelope_id": body.binding.envelopeID,
+                            "completed_at": body.completedAt,
+                            "daily_metrics": body.dailyMetrics.map { day -> [String: Any] in
+                                ["date": day.date, "steps_x100": day.stepsX100.map { $0 as Any } ?? NSNull(),
+                                 "sleep_centi_hours": day.sleepCentiHours.map { $0 as Any } ?? NSNull()]
+                            }
+                        ]
+                    }
+                    send(reply)
                 case "reopen":
                     guard let root = storageRoot else { throw RelayError.invalidProtocol }
                     let next = PhoneOutbox(root: root, keys: keys, allowLoopbackHTTP: true)

@@ -1,6 +1,11 @@
 import Foundation
+#if DEBUG
+import CoreFoundation
+import CryptoKit
+#endif
 import HealthKit
 import RelayPhone
+import RelaySecurity
 import UIKit
 
 @MainActor
@@ -14,13 +19,71 @@ final class AppModel: ObservableObject {
     @Published private(set) var isRelayMode = false
     @Published private(set) var relayEnrollment: String?
     @Published private(set) var relayFingerprint: String?
+    @Published private(set) var resultSnapshot: PhoneResultSnapshot?
+    @Published private(set) var resultRefreshing = false
+    @Published private(set) var resultLoadFailed = false
+    private var resultTask: Task<Void, Never>?
+    private var resultExpiryTask: Task<Void, Never>?
+    private var resultViewGeneration = UUID()
     private var relayController: RelayPhoneController?
     private var relayCollector: ((Set<HealthDataGroup>, Date) async throws -> Void)?
     private var legacyCanSwitch: (() async -> Bool)?
     #if DEBUG
-    private let queueObservation = RM5QueueObservation.fromEnvironment()
+    private let queueObservation = RM5QueueObservation.fromEnvironment(resultSession: AppModel.rm5ResultObservation)
 
     static let rm5BuildObservation = RM5QueueObservation.buildObservation()
+    static let rm5ResultObservation: String? = {
+        guard let session = ProcessInfo.processInfo.environment["RM5_RESULT_OBSERVATION"],
+              rm5BuildObservation?.hasSuffix(":" + session) == true else { return nil }
+        return session
+    }()
+    @Published private(set) var rm5ResultEvidence = ""
+    let rm5USBCredential = RM5USBCredential.fromEnvironment()
+    @Published private(set) var rm5USBRecipient: String?
+    @Published private(set) var rm5USBStatus: String?
+    private var rm5USBExpiryTask: Task<Void, Never>?
+
+    func prepareRM5USBCredential() {
+        guard UIApplication.shared.isProtectedDataAvailable, let relayEnrollment, let rm5USBCredential else { return }
+        rm5USBRecipient = rm5USBCredential.prepare(enrollment: relayEnrollment)
+        guard rm5USBRecipient != nil else { return }
+        rm5USBExpiryTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(600)) } catch { return }
+            self?.invalidateRM5USBCredential()
+        }
+    }
+
+    func importRM5USBCredential(locallyVerified: Bool) async -> Bool {
+        guard locallyVerified, !isBusy, UIApplication.shared.isProtectedDataAvailable,
+              !syncState.isPaired, let relayEnrollment, let rm5USBCredential else { return false }
+        defer {
+            rm5USBExpiryTask?.cancel()
+            rm5USBExpiryTask = nil
+            rm5USBRecipient = nil
+        }
+        do {
+            let key = try rm5USBCredential.consume(enrollment: relayEnrollment)
+            if rm5USBCredential.offline {
+                guard key == Data("RM5-PUBLIC-USB-CREDENTIAL-TEST-1".utf8) else { throw RelayError.invalidProtocol }
+            } else {
+                let activated = await activateRelayPairing(uploadKey: RelayEnvelope.base64(key), locallyVerified: locallyVerified)
+                guard activated else { throw RelayError.invalidProtocol }
+            }
+            rm5USBStatus = "PASS"
+            return true
+        } catch {
+            rm5USBStatus = "FAIL"
+            return false
+        }
+    }
+
+    func invalidateRM5USBCredential() {
+        rm5USBExpiryTask?.cancel()
+        rm5USBExpiryTask = nil
+        rm5USBCredential?.invalidate()
+        rm5USBRecipient = nil
+        rm5USBStatus = nil
+    }
     #endif
     let isAvailable: Bool
     let unavailableMessage: String?
@@ -70,7 +133,8 @@ final class AppModel: ObservableObject {
         persistPause: @escaping @Sendable (Bool) -> Void = { _ in },
         networkMonitor: NetworkMonitor? = nil,
         isAvailable: Bool = true,
-        unavailableMessage: String? = nil
+        unavailableMessage: String? = nil,
+        relayController: RelayPhoneController? = nil
     ) {
         self.coordinator = coordinator
         syncState = initialState
@@ -88,11 +152,16 @@ final class AppModel: ObservableObject {
         self.networkMonitor = networkMonitor
         self.isAvailable = isAvailable
         self.unavailableMessage = unavailableMessage
+        self.relayController = relayController
         networkMonitor?.onNetworkRestored = { [weak self] in
             Task { @MainActor [weak self] in
                 await self?.sync(trigger: .networkRestored)
             }
         }
+    }
+
+    deinit {
+        resultExpiryTask?.cancel()
     }
 
     var isOnboardingComplete: Bool {
@@ -104,6 +173,126 @@ final class AppModel: ObservableObject {
     }
 
     var requiresRemovalRetry: Bool { pendingRemoval() }
+
+    var canViewResults: Bool {
+        isRelayMode && syncState.isPaired && !removalActive && !pendingRemoval()
+            && (relayController?.draft?.resultKeys != nil || hasResultFixture)
+    }
+
+    func refreshProcessingResults() {
+        #if DEBUG
+        if let resultFixture {
+            showResultSnapshot(resultFixture)
+            return
+        }
+        #endif
+        guard canViewResults, UIApplication.shared.isProtectedDataAvailable, !resultRefreshing,
+              let outbox = relayController?.outbox else { return }
+        resultRefreshing = true
+        resultLoadFailed = false
+        let generation = resultViewGeneration
+        resultTask = Task { [weak self] in
+            // A refresh may persist ciphertext just before cancellation or the page closes.
+            defer { self?.scheduleResultCacheExpiry() }
+            do {
+                let local = try await outbox.processingResults()
+                guard let self, self.canPresentResults(generation) else { return }
+                self.showResultSnapshot(local)
+                self.scheduleResultCacheExpiry()
+                #if DEBUG
+                var prefetchOrder: Int?
+                if Self.rm5ResultObservation != nil {
+                    let bytes = try await outbox.resultAcceptanceEvidence(for: local?.latest)
+                    guard self.canPresentResults(generation) else { return }
+                    guard let bytes else { throw PhoneOutboxError.invalidRelayResponse }
+                    let object = try CanonicalJSON.object(bytes)
+                    prefetchOrder = (object["proof"] as? [String: Any])?["order"] as? Int
+                }
+                #endif
+                let refreshed = try await outbox.processingResults(refresh: true)
+                guard self.canPresentResults(generation) else { return }
+                self.showResultSnapshot(refreshed)
+                #if DEBUG
+                if let session = Self.rm5ResultObservation {
+                    guard let refreshed, refreshed.availability == .waiting || refreshed.availability == .ready else {
+                        throw PhoneOutboxError.invalidRelayResponse
+                    }
+                    let evidence = try await outbox.resultAcceptanceEvidence(for: refreshed.latest)
+                    guard self.canPresentResults(generation) else { return }
+                    guard let evidence else { throw PhoneOutboxError.invalidRelayResponse }
+                    var object = try CanonicalJSON.object(evidence)
+                    if let prefetchOrder { object["prefetch_order"] = prefetchOrder }
+                    self.rm5ResultEvidence = session + ":" + String(decoding: try CanonicalJSON.encode(object), as: UTF8.self)
+                }
+                #endif
+                self.resultRefreshing = false
+                self.resultTask = nil
+            } catch {
+                guard let self, self.canPresentResults(generation) else { return }
+                self.showResultSnapshot(nil)
+                self.resultLoadFailed = true
+                self.resultRefreshing = false
+                self.resultTask = nil
+            }
+        }
+    }
+
+    private var hasResultFixture: Bool {
+        #if DEBUG
+        return resultFixture != nil
+        #else
+        return false
+        #endif
+    }
+
+    #if DEBUG
+    private var resultFixture: PhoneResultSnapshot?
+    #endif
+
+    func hideProcessingResults() {
+        #if DEBUG
+        rm5ResultEvidence = ""
+        #endif
+        resultViewGeneration = UUID()
+        resultTask?.cancel()
+        resultTask = nil
+        resultSnapshot = nil
+        resultRefreshing = false
+        resultLoadFailed = false
+    }
+
+    private func canPresentResults(_ generation: UUID) -> Bool {
+        resultViewGeneration == generation && !Task.isCancelled && canViewResults
+            && UIApplication.shared.isProtectedDataAvailable
+    }
+
+    private func showResultSnapshot(_ snapshot: PhoneResultSnapshot?) {
+        #if DEBUG
+        rm5ResultEvidence = ""
+        #endif
+        resultSnapshot = snapshot
+    }
+
+    func scheduleResultCacheExpiry() {
+        resultExpiryTask?.cancel()
+        resultExpiryTask = nil
+        guard !removalActive, !pendingRemoval(), UIApplication.shared.isProtectedDataAvailable,
+              let relayController, let owner = relayController.draft, owner.resultKeys != nil else { return }
+        let outbox = relayController.outbox
+        resultExpiryTask = Task { [weak self] in
+            while !Task.isCancelled && UIApplication.shared.isProtectedDataAvailable && self != nil {
+                if let visible = self?.resultSnapshot?.expiresAt, visible <= Date() {
+                    self?.showResultSnapshot(nil)
+                }
+                let stored = try? await outbox.pruneResultCache(for: owner)
+                guard !Task.isCancelled else { return }
+                let cutoff = [stored, self?.resultSnapshot?.expiresAt].compactMap { $0 }.min()
+                guard let cutoff else { return }
+                do { try await Task.sleep(for: .seconds(max(0, cutoff.timeIntervalSinceNow))) }
+                catch { return }
+            }
+        }
+    }
 
     func startNetworkMonitoring() {
         guard isAvailable else { return }
@@ -220,6 +409,7 @@ final class AppModel: ObservableObject {
     }
 
     func syncOnForeground() async {
+        scheduleResultCacheExpiry()
         await sync(trigger: .foreground)
     }
 
@@ -259,16 +449,23 @@ final class AppModel: ObservableObject {
 
     func removeLocalData(_ action: BridgeRemovalAction) async {
         guard isAvailable, !removalActive else { return }
+        hideProcessingResults()
         setPaused(true)
         guard !syncOperationActive, !pairingOperationActive, !authorizationOperationActive else {
             removalMessage = "已暂停新的同步，请等待当前操作结束后重试。"
             return
         }
         removalActive = true
+        resultExpiryTask?.cancel()
+        resultExpiryTask = nil
         defer { removalActive = false }
         do {
             #if DEBUG
-            if action == .deleteLocal { try queueObservation?.cleanup() }
+            if action == .deleteLocal {
+                try queueObservation?.cleanup()
+                try rm5USBCredential?.cleanup()
+                invalidateRM5USBCredential()
+            }
             #endif
             try await removeBridgeData(action)
             await coordinator.resetAfterRemoval(deleteLocal: action == .deleteLocal)
@@ -288,7 +485,8 @@ final class AppModel: ObservableObject {
 
     private func sync(trigger: SyncTrigger) async {
         #if DEBUG
-        if queueObservation?.blocksAutomaticUpload == true && trigger != .manual { return }
+        if trigger != .manual,
+           queueObservation.map({ $0.blocksAutomaticUpload || $0.testsResults }) == true { return }
         #endif
         guard isAvailable,
               !pendingRemoval(), !removalActive,
@@ -311,6 +509,9 @@ final class AppModel: ObservableObject {
 
     func previewRelayPairing(offerText: String) {
         guard !isBusy else { return }
+        #if DEBUG
+        invalidateRM5USBCredential()
+        #endif
         relayEnrollment = nil; relayFingerprint = nil
         do { relayFingerprint = try RelayMacOffer(text: offerText).fingerprint; pairingValidationMessage = nil }
         catch { pairingValidationMessage = "配对文件无效。请从 Mac 取得规范 JSON 文件。" }
@@ -319,6 +520,9 @@ final class AppModel: ObservableObject {
     func prepareRelayPairing(offerText: String, fingerprintVerified: Bool) async {
         guard isAvailable, !isBusy, !pendingRemoval(), fingerprintVerified, let relayController else { return }
         pairingOperationActive = true
+        #if DEBUG
+        invalidateRM5USBCredential()
+        #endif
         relayEnrollment = nil
         defer { pairingOperationActive = false }
         do {
@@ -346,15 +550,19 @@ final class AppModel: ObservableObject {
         guard isAvailable, !isBusy, !pendingRemoval(), let relayController, relayEnrollment != nil else { return }
         pairingOperationActive = true
         defer { pairingOperationActive = false }
+        #if DEBUG
+        invalidateRM5USBCredential()
+        #endif
         do {
             relayEnrollment = try await relayController.renewTransportRegistration()
             pairingValidationMessage = nil
         } catch { pairingValidationMessage = "请先断开同步，再更新上传凭据登记。原队列与签名身份继续保留。" }
     }
 
-    func activateRelayPairing(uploadKey: String, locallyVerified: Bool) async {
+    @discardableResult
+    func activateRelayPairing(uploadKey: String, locallyVerified: Bool) async -> Bool {
         guard isAvailable, !isBusy, !pendingRemoval(), locallyVerified, relayEnrollment != nil,
-              let relayController else { return }
+              let relayController else { return false }
         pairingOperationActive = true
         defer { pairingOperationActive = false }
         do {
@@ -362,8 +570,10 @@ final class AppModel: ObservableObject {
             isRelayMode = true
             pairingValidationMessage = nil
             await refreshRelayState()
+            return syncState.isPaired
         } catch {
             pairingValidationMessage = "无法激活配对。请核对本机登记与上传凭据，保持原队列和公钥不变。"
+            return false
         }
     }
 
@@ -399,7 +609,12 @@ final class AppModel: ObservableObject {
         if collect {
             syncState.relayLocalIssue = nil
             do {
-                try await relayCollector?(selectedGroups, Date())
+                #if DEBUG
+                let groups = queueObservation?.beginCollection(groups: selectedGroups) ?? selectedGroups
+                #else
+                let groups = selectedGroups
+                #endif
+                try await relayCollector?(groups, Date())
                 await refreshRelayState() // Publish durable queued batches before beginning HTTP.
                 #if DEBUG
                 if syncState.relayPendingUpload > 0 { try await queueObservation?.waitForUpload() }
@@ -423,7 +638,10 @@ final class AppModel: ObservableObject {
             _ = try await relayController.outbox.synchronize(shouldContinue: { [coordinator] in
                 !coordinator.isPaused()
             })
-        } catch { syncState.errorCategory = .network }
+        } catch {
+            syncState.errorCategory = .network
+            if await relayController.outbox.processingResultsAuthorizationDenied() { hideProcessingResults() }
+        }
         await refreshRelayState()
     }
 
@@ -560,9 +778,9 @@ extension AppModel {
                 removeBridgeData: { try await removal.perform($0) },
                 pendingRemoval: { removal.hasPendingRemoval },
                 persistPause: { removal.savePaused($0) },
-                networkMonitor: NetworkMonitor()
+                networkMonitor: NetworkMonitor(),
+                relayController: relay
             )
-            model.relayController = relay
             model.isRelayMode = relay.hasIdentity
             if relay.hasIdentity {
                 model.syncState.isRelay = true
@@ -586,14 +804,15 @@ extension AppModel {
                                   lastSuccessAt: Date(timeIntervalSince1970: 1_794_013_260),
                                   serverStatus: "ok", serverStatusIsCurrent: true)
         switch stateName {
-        case "relay-queued", "relay-awaiting", "relay-committed", "relay-attention":
+        case "relay-queued", "relay-awaiting", "relay-committed", "relay-attention", "relay-results-ready", "relay-results-waiting":
             state.isRelay = true
             state.serverStatusIsCurrent = false
-            state.lastSuccessAt = stateName == "relay-committed" ? Date(timeIntervalSince1970: 1_794_013_260) : nil
+            let committed = ["relay-committed", "relay-results-ready", "relay-results-waiting"].contains(stateName)
+            state.lastSuccessAt = committed ? Date(timeIntervalSince1970: 1_794_013_260) : nil
             state.relayPendingUpload = stateName == "relay-queued" ? 1 : 0
             state.relayAwaitingMac = stateName == "relay-awaiting" ? 1 : 0
             state.relayNeedsAttention = stateName == "relay-attention" ? 1 : 0
-            state.localPendingCount = stateName == "relay-committed" ? 0 : 1
+            state.localPendingCount = committed ? 0 : 1
         case "status", "slow-sync", "removal-error":
             state.authorizationStates[.activity] = .dataAvailable
             state.authorizationStates[.sleep] = .dataAvailable
@@ -618,7 +837,21 @@ extension AppModel {
         case "pairing-error": state = SyncViewState(authorizationStates: requested)
         default: state = SyncViewState()
         }
-        return testFixture(state: state, scenario: stateName)
+        let model = testFixture(state: state, scenario: stateName)
+        #if DEBUG
+        if stateName == "relay-results-ready" {
+            let binding = RelayResultBinding(warehouseID: "", deviceID: "", epoch: "", envelopeID: "",
+                                             batchID: "", commitID: "", envelopeSHA256: "")
+            let body = RelayResultBody(binding: binding, completedAt: 1_794_013_260, dailyMetrics: [
+                RelayResultDay(date: "2026-11-07", stepsX100: 123_400, sleepCentiHours: nil),
+                RelayResultDay(date: "2026-11-09", stepsX100: 0, sleepCentiHours: 100)
+            ])
+            model.resultFixture = PhoneResultSnapshot(availability: .ready, latest: body, expiresAt: nil, waitingForMoreRecent: false)
+        } else if stateName == "relay-results-waiting" {
+            model.resultFixture = PhoneResultSnapshot(availability: .waiting, latest: nil, expiresAt: nil, waitingForMoreRecent: true)
+        }
+        #endif
+        return model
     }
 
     private static func unavailable() -> AppModel {
@@ -950,7 +1183,11 @@ struct PersistedAuthorizationRequester: Sendable {
 final class RM5QueueObservation {
     static let bundle = "local.openhealthagent.rm4synthetic.HealthBridge"
     let session: String
-    let commandURL: URL
+    let testsResults: Bool
+    private let directory: URL
+    private var upload = "upload"
+    private var completedUploads = 0
+    var commandURL: URL { directory.appendingPathComponent("rm5-\(session)-\(upload).json") }
     private(set) var blocksAutomaticUpload = true
     private var failed = false
     private let timeout: Duration
@@ -966,17 +1203,33 @@ final class RM5QueueObservation {
     }
 
     static func fromEnvironment(bundle: String? = Bundle.main.bundleIdentifier,
-                                environment: [String: String] = ProcessInfo.processInfo.environment) -> RM5QueueObservation? {
+                                environment: [String: String] = ProcessInfo.processInfo.environment,
+                                resultSession: String? = nil) -> RM5QueueObservation? {
         guard bundle == Self.bundle, let session = environment["RM5_QUEUE_OBSERVATION"],
               UUID(uuidString: session)?.uuidString.lowercased() == session else { return nil }
         let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        return RM5QueueObservation(session: session, directory: directory)
+        return RM5QueueObservation(session: session, directory: directory, testsResults: resultSession == session)
     }
 
-    init(session: String, directory: URL, timeout: Duration = .seconds(300)) {
+    init(session: String, directory: URL, timeout: Duration = .seconds(300), testsResults: Bool = false) {
         self.session = session
-        commandURL = directory.appendingPathComponent("rm5-\(session)-upload.json")
+        self.directory = directory
         self.timeout = timeout
+        self.testsResults = testsResults
+    }
+
+    // The existing synthetic source, reader and queue still run unchanged.
+    // Stage the existing synthetic input types as two normal manual syncs.
+    func beginCollection(groups: Set<HealthDataGroup>) -> Set<HealthDataGroup> {
+        guard testsResults else { return groups }
+        switch completedUploads {
+        case 0: return [.activity]
+        case 1:
+            upload = "upload_second"
+            blocksAutomaticUpload = true
+            return [.sleep]
+        default: return []
+        }
     }
 
     func waitForUpload() async throws {
@@ -993,9 +1246,10 @@ final class RM5QueueObservation {
                     // An incomplete JSON/read never releases the gate; wait within the same deadline.
                     if let object = try? JSONSerialization.jsonObject(with: data) {
                         guard let command = object as? [String: String],
-                              command == ["session": session, "command": "upload"] else { throw CancellationError() }
+                              command == ["session": session, "command": upload] else { throw CancellationError() }
                         // Keep the public signal until cleanup so copy cannot race its unlink.
                         blocksAutomaticUpload = false
+                        completedUploads += 1
                         return
                     }
                 }
@@ -1006,9 +1260,113 @@ final class RM5QueueObservation {
     }
 
     func cleanup() throws {
-        if FileManager.default.fileExists(atPath: commandURL.path) {
-            try FileManager.default.removeItem(at: commandURL)
+        for name in (testsResults ? ["upload", "upload_second"] : ["upload"]) {
+            let url = directory.appendingPathComponent("rm5-\(session)-\(name).json")
+            if FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.removeItem(at: url)
+            }
         }
+    }
+}
+
+/// Only the opt-in signed synthetic App can import a credential scoped to this run.
+@MainActor
+final class RM5USBCredential {
+    private static let protocolName = "oha-rm5-usb-credential-v1"
+    private static let domain = Data("OHA-RM5-USB-CREDENTIAL-HPKE-v1\n".utf8)
+    static let maxBytes = 1024
+
+    let offline: Bool
+    private let session: String
+    private let build: String
+    private let url: URL
+    private var key: Curve25519.KeyAgreement.PrivateKey?
+    private var enrollmentAtPreparation: String?
+    private var issued = false
+
+    static func fromEnvironment(bundle: Bundle = .main,
+                                environment: [String: String] = ProcessInfo.processInfo.environment) -> RM5USBCredential? {
+        guard let mode = environment["RM5_USB_CREDENTIAL"], mode == "online" || mode == "offline",
+              let observation = RM5QueueObservation.buildObservation(bundle: bundle, environment: environment) else { return nil }
+        let parts = observation.split(separator: ":").map(String.init)
+        guard parts.count == 2,
+              mode == "offline" || environment["RM5_RESULT_OBSERVATION"] == parts[1] else { return nil }
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return RM5USBCredential(session: parts[1], build: parts[0], directory: documents, offline: mode == "offline")
+    }
+
+    init(session: String, build: String, directory: URL, offline: Bool = false) {
+        self.session = session
+        self.build = build
+        self.offline = offline
+        url = directory.appendingPathComponent("rm5-\(session)-credential.json")
+    }
+
+    func prepare(enrollment: String, key: Curve25519.KeyAgreement.PrivateKey = .init()) -> String? {
+        guard !issued else { return nil }
+        issued = true
+        self.key = key
+        enrollmentAtPreparation = enrollment
+        return RelayEnvelope.base64(key.publicKey.rawRepresentation)
+    }
+
+    func invalidate() {
+        if issued { key = nil; enrollmentAtPreparation = nil }
+    }
+
+    func cleanup() throws {
+        invalidate()
+        do { try FileManager.default.removeItem(at: url) }
+        catch CocoaError.fileNoSuchFile {} // A successfully consumed handoff already removed its file.
+    }
+
+    func consume(enrollment: String, now: Date = Date()) throws -> Data {
+        let once = key
+        let prepared = enrollmentAtPreparation
+        invalidate()
+        guard let once, prepared == enrollment else {
+            try cleanup()
+            throw RelayError.invalidProtocol
+        }
+        let file: FileHandle
+        do {
+            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard values.isRegularFile == true, values.isSymbolicLink == false else { throw RelayError.invalidProtocol }
+            file = try FileHandle(forReadingFrom: url)
+        } catch {
+            try cleanup()
+            throw error
+        }
+        defer { try? file.close() }
+        // Unlink before decrypting, and never leave an activation retry with this private key.
+        try cleanup()
+        guard let raw = try file.read(upToCount: Self.maxBytes + 1) else { throw RelayError.invalidProtocol }
+        return try Self.open(raw, key: once, session: session, build: build, enrollment: enrollment, now: now)
+    }
+
+    private static func open(_ raw: Data, key: Curve25519.KeyAgreement.PrivateKey, session: String,
+                             build: String, enrollment: String, now: Date) throws -> Data {
+        let envelope = try CanonicalJSON.object(raw, limit: Self.maxBytes)
+        let hash = SHA256.hash(data: Data(enrollment.utf8)).map { String(format: "%02x", $0) }.joined()
+        guard Set(envelope.keys) == ["header", "enc", "ciphertext"],
+              let header = envelope["header"] as? [String: Any],
+              Set(header.keys) == ["protocol", "session", "build_id", "enrollment_sha256", "expires_at"],
+              header["protocol"] as? String == Self.protocolName,
+              header["session"] as? String == session,
+              header["build_id"] as? String == build,
+              header["enrollment_sha256"] as? String == hash,
+              let expiry = header["expires_at"] as? NSNumber, CFGetTypeID(expiry) != CFBooleanGetTypeID(),
+              expiry.doubleValue.rounded(.towardZero) == expiry.doubleValue,
+              now.timeIntervalSince1970 < expiry.doubleValue,
+              expiry.doubleValue <= now.timeIntervalSince1970 + 120 else {
+            throw RelayError.invalidProtocol
+        }
+        let aad = try CanonicalJSON.encode(header)
+        let enc = try RelayEnvelope.unbase64(envelope["enc"], length: 32)
+        let ciphertext = try RelayEnvelope.unbase64(envelope["ciphertext"], length: 48)
+        var recipient = try HPKE.Recipient(privateKey: key, ciphersuite: .Curve25519_SHA256_ChachaPoly,
+                                           info: Self.domain + aad, encapsulatedKey: enc)
+        return try recipient.open(ciphertext, authenticating: aad)
     }
 }
 #endif
