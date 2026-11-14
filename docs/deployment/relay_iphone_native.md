@@ -56,6 +56,15 @@ python3 -m pytest -q scripts/test_rm5_iphone_build.py scripts/test_rm5_iphone_co
 
 实体 HTTPS 进入 `configure --mode physical-results --offer "$RM5_MAC_OFFER" --expected-origin "$RM5_ORIGIN"`，另按原生入口传入同一审核 SHA 的签名产物和目标设备。要求经确认的 DNS HTTPS origin 对实体设备可达，使用系统默认信任。Mac 协调器使用 RFC 8785 规范字节生成 offer，host 配置拒绝普通 JSON 序列化的 offer。配对后按测试阶段分别运行两次 `snapshot-queued --output <本轮批次摘要> --local-locator <本机受限定位文件>`。Mac 协调入口 `scripts/phone_results_mac_session.py` 将每批关联到真实入库和持久结果，在第二份结果发布后验证 owner 与 worker 已停止，生成 `offline-result.json`。手机第二次主动取件先使用 `command --action read_second --result-evidence <该文件>`，结束时 `report --result-evidence <同一文件>` 核对结果投影与散列、手机未提前缓存第二份结果以及清理。运行范围与设备授权以 [STATUS](../STATUS.md) 为准。
 
+### 局域网临时 HTTPS 验收
+
+Mac 与 iPhone 使用同一受控局域网。手机只使用明确批准的 `https://<mac-host>.local:18443`。配置手机时同时传入 `--allow-lan-origin` 与精确的 `--expected-origin`，Mac 协调器使用 `--allow-lan-origin --local-relay-origin http://127.0.0.1:8080`。Mac 协调器发给手机的配对文件仍记录 HTTPS 地址。`scripts/phone_results_lan.py` 将同一个 relay 应用和队列分别绑定在 Mac 指定的局域网 IPv4 `18443` 与回环 `8080`。设备继续使用 URLSession 默认 TLS 校验。全程只使用合成数据和一次性测试密钥，零模型调用。
+
+1. 使用 `phone_results_lan.py probe` 准备五分钟匿名连通性探针。iPhone Safari 必须在窗口内读取指定地址并显示本轮随机标记。探针仅响应单一路径，不包含证书、凭据或业务数据。结束后确认端口释放。探针只证明该次手机到 Mac 的局域网连通。
+2. 手机连通性与 Mac Keychain 预检通过后，用 `prepare` 生成本轮约四小时的证书与仅含公根的描述文件。一次性 CA 只签发一张带指定 `.local` DNS SAN 的服务端证书，其私钥留在生成进程内。通过可信本地渠道交接描述文件，iPhone 用户核对本轮名称及证书指纹，手动安装并在「设置 → 通用 → 关于本机 → 证书信任设置」开启对应证书完全信任。首次本地网络访问提示和证书信任分别处理。Mac 测试客户端在进程内加载测试 CA。[Apple 证书信任说明](https://support.apple.com/en-us/102390)
+3. 使用 `gate` 核对同一 relay 在两个入口对三组独立合成控制对象的读写、作用域和撤销。完成后关闭控制实例，再使用 `serve --relay-config <本轮私有配置>` 启动单手机业务队列。按本节的双批次流程取证，并以实体 App 实际通过默认 TLS 上传与取回结果为准。Mac、模拟器或探针成功各自单列。Railway 验收及业务异常与恢复测试仍保留原停点。
+4. 收尾核对两侧监听停止、控制对象及单手机合成队列清理、临时服务端私钥和 Mac 描述文件已删除。请用户在 iPhone 手动移除本轮描述文件，并回读对应信任项已消失。证书到期时间和人工移除结果分别记录。[Apple 描述文件说明](https://support.apple.com/en-euro/guide/iphone/iph6c493b19/ios)
+
 ## 恢复远端窗口后的顺序
 
 执行以下步骤前需先满足[部署前最小剩余条件](relay_core_acceptance.md#4-运维清理与最小剩余条件)。先完成固定 SHA、初始化、非 root 和必要公网门禁，再安排手机，不让手机持续等待平台排障。

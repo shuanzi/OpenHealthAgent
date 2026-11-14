@@ -26,6 +26,7 @@ TEST = 'HealthBridgeUITests/HealthBridgeUITests/'
 PUBLIC_FIELDS = {'protocol', 'origin', 'warehouse_id', 'pairing_epoch', 'recipient_key_id',
                  'receipt_key_id', 'recipient_public', 'receipt_public'}
 ONLINE = ('physical', 'physical-results')
+LAN_RESULTS_PORT = 18443
 METHODS = {'prepare': 'testRM5NativePreparation', 'physical': 'testRM5PhysicalHTTPSCore',
            'physical-results': 'testRM5PhysicalResults'}
 RESULT_COMMANDS = {'read_first': 'result_waiting', 'collect_second': 'result_first',
@@ -136,7 +137,8 @@ def key32(value: str) -> bytes:
     return raw
 
 
-def validate_offer(raw: str, mode: str, result_prepare: bool = False, *, expected_origin: str | None = None) -> dict:
+def validate_offer(raw: str, mode: str, result_prepare: bool = False, *, expected_origin: str | None = None,
+                   allow_lan_origin: bool = False) -> dict:
     if mode not in METHODS:
         raise ValueError('Unknown acceptance mode')
     value = json.loads(raw)
@@ -147,15 +149,26 @@ def validate_offer(raw: str, mode: str, result_prepare: bool = False, *, expecte
             or value['protocol'] != protocol or (mode == 'physical-results' and canonical(value) != raw)):
         raise ValueError('Unexpected pairing offer schema')
     origin = urlsplit(value['origin'])
-    if (origin.scheme != 'https' or origin.username or origin.password or origin.port
+    if (origin.scheme != 'https' or origin.username is not None or origin.password is not None
             or origin.path or origin.query or origin.fragment or not origin.hostname):
-        raise ValueError('Expected an HTTPS origin without credentials, port or path')
+        raise ValueError('Expected an HTTPS origin without credentials or path')
+    if allow_lan_origin and mode != 'physical-results':
+        raise ValueError('The LAN origin opt-in applies only to physical-results')
+    if not allow_lan_origin and origin.port is not None:
+        raise ValueError('An explicit port requires the physical-results LAN opt-in')
     if mode == 'prepare' and value['origin'] != 'https://rm5-synthetic.invalid':
         raise ValueError('Offline preparation must use the reserved .invalid origin')
     if mode == 'physical' and not origin.hostname.endswith('.up.railway.app'):
         raise ValueError('This acceptance entry is limited to a Railway-generated domain')
     if mode == 'physical-results':
-        if (value['origin'] != expected_origin or expected_origin != f'https://{origin.hostname}'
+        expected_host = f'https://{origin.hostname}'
+        if allow_lan_origin:
+            if not origin.hostname.endswith('.local') or origin.port != LAN_RESULTS_PORT:
+                raise ValueError('LAN results require the confirmed .local host on port 18443')
+            expected_host += f':{LAN_RESULTS_PORT}'
+        elif origin.hostname.endswith('.local'):
+            raise ValueError('A .local host requires the physical-results LAN opt-in')
+        if (value['origin'] != expected_origin or expected_origin != expected_host
                 or len(origin.hostname) > 253 or origin.hostname.endswith('.invalid')
                 or re.fullmatch(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+'
                                 r'[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?', origin.hostname) is None):
@@ -192,8 +205,9 @@ def rehearsal_offer(result_prepare: bool = False) -> str:
 
 
 def prepare_config(original: dict, raw: str, mode: str, session: str, build_id: str,
-                   result_prepare: bool = False, *, expected_origin: str | None = None) -> dict:
-    validate_offer(raw, mode, result_prepare, expected_origin=expected_origin)
+                   result_prepare: bool = False, *, expected_origin: str | None = None,
+                   allow_lan_origin: bool = False) -> dict:
+    validate_offer(raw, mode, result_prepare, expected_origin=expected_origin, allow_lan_origin=allow_lan_origin)
     if str(uuid.UUID(session)) != session:
         raise ValueError('Non-canonical session UUID')
     config = copy.deepcopy(original)
@@ -213,18 +227,22 @@ def prepare_config(original: dict, raw: str, mode: str, session: str, build_id: 
                RM5_EXPECTED_BUILD_ID=require_build_id(build_id))
     if result_prepare:
         env['RM5_RESULT_PREPARE'] = '1'
+    if allow_lan_origin:
+        # Bind the explicit LAN choice into the verified xctestrun.
+        env['RM5_ACCEPTANCE_LAN'] = '1'
     target['CommandLineArguments'] = []
     target['OnlyTestIdentifiers'] = ['HealthBridgeUITests/' + METHODS[mode]]
     return config
 
 
 def result(status: dict, session: str, raw: str, exit_code: int, build_id: str,
-           result_prepare: bool = False, *, expected_origin: str | None = None) -> dict:
+           result_prepare: bool = False, *, expected_origin: str | None = None,
+           allow_lan_origin: bool = False) -> dict:
     """Cleanup, a zero exit code or a skipped test alone never proves a normal business loop."""
     if status.get('session') != session:
         raise ValueError('Status belongs to another acceptance session')
     mode = status.get('mode')
-    offer = validate_offer(raw, mode, result_prepare, expected_origin=expected_origin)
+    offer = validate_offer(raw, mode, result_prepare, expected_origin=expected_origin, allow_lan_origin=allow_lan_origin)
     online_results = mode == 'physical-results'
     result_mode = result_prepare or online_results
     events = status.get('events', [])
@@ -303,6 +321,7 @@ def result(status: dict, session: str, raw: str, exit_code: int, build_id: str,
     if online_results:
         report['phone_result_evidence'] = 'PASS' if valid else ('PARTIAL' if 'https_started' in stages else 'NOT_RUN')
         report['pairing_version'] = 'v2'
+        report['endpoint_scope'] = 'local-lan-https' if allow_lan_origin else 'confirmed-https-origin'
     return report
 
 
@@ -375,7 +394,8 @@ def validate_observation_product(products: Path, config: dict, *, results: bool 
 
 
 def configured_run(original: dict, products: Path, raw: str, mode: str, session: str, build_id: str,
-                   result_prepare: bool = False, *, expected_origin: str | None = None) -> bytes:
+                   result_prepare: bool = False, *, expected_origin: str | None = None,
+                   allow_lan_origin: bool = False) -> bytes:
     # __TESTROOT__ must point at the original products, not the session directory.
     def resolve(value):
         if isinstance(value, str):
@@ -387,17 +407,18 @@ def configured_run(original: dict, products: Path, raw: str, mode: str, session:
         return value
 
     return plistlib.dumps(resolve(prepare_config(original, raw, mode, session, build_id, result_prepare,
-                                                 expected_origin=expected_origin)))
+                                                 expected_origin=expected_origin, allow_lan_origin=allow_lan_origin)))
 
 
 def configure(args: argparse.Namespace) -> None:
     physical_prepare = getattr(args, 'physical_prepare', False)
     result_prepare = getattr(args, 'result_prepare', False)
     expected_origin = getattr(args, 'expected_origin', None)
+    allow_lan_origin = getattr(args, 'allow_lan_origin', False)
     if physical_prepare and args.mode != 'prepare':
         raise ValueError('Physical preparation requires offline prepare mode')
     raw = args.offer.read_text().strip() if args.offer else (rehearsal_offer(True) if result_prepare else rehearsal_offer())
-    validate_offer(raw, args.mode, result_prepare, expected_origin=expected_origin)
+    validate_offer(raw, args.mode, result_prepare, expected_origin=expected_origin, allow_lan_origin=allow_lan_origin)
     session = str(uuid.uuid4())
     build_directory = args.build.resolve()
     manifest, manifest_hash, xctestrun, original = verify_build(build_directory, args.reviewed_sha)
@@ -411,7 +432,7 @@ def configure(args: argparse.Namespace) -> None:
             raise ValueError('Selected physical device is not covered by both profiles')
     validate_observation_product(xctestrun.parent, original, results=args.mode == 'physical-results')
     configured_bytes = configured_run(original, xctestrun.parent, raw, args.mode, session, manifest['build_id'],
-                                      result_prepare, expected_origin=expected_origin)
+                                      result_prepare, expected_origin=expected_origin, allow_lan_origin=allow_lan_origin)
     output = args.output.resolve()
     if output.is_relative_to(Path(__file__).resolve().parents[1]):
         raise ValueError('Keep acceptance session files outside the repository')
@@ -422,6 +443,7 @@ def configure(args: argparse.Namespace) -> None:
     private_json(output / 'session.json', {'session': session, 'mode': args.mode, 'offer': raw,
                  'result_prepare': result_prepare,
                  'expected_origin': expected_origin,
+                 'allow_lan_origin': allow_lan_origin,
                  'physical_device': physical, 'build': str(build_directory), 'reviewed_sha': args.reviewed_sha,
                  'test': TEST + METHODS[args.mode],
                  'device': args.device, 'provenance': public_manifest(manifest, manifest_hash, sha256(configured_bytes))})
@@ -444,7 +466,8 @@ def verify_session_products(directory: Path, context: dict, *, check_device=Fals
             or (context['mode'] in ONLINE and not physical) or context['test'] != TEST + method
             or configured != configured_run(original, xctestrun.parent, context['offer'], context['mode'],
                                             context['session'], manifest['build_id'], context.get('result_prepare', False),
-                                            expected_origin=context.get('expected_origin'))):
+                                            expected_origin=context.get('expected_origin'),
+                                            allow_lan_origin=context.get('allow_lan_origin', False))):
         raise ValueError('Configured XCTest identity does not match the session')
     if check_device and physical:
         profiles = validate_products(xctestrun.parent, original)
@@ -645,7 +668,8 @@ def snapshot_queued(args: argparse.Namespace) -> None:
         if status.get('build_id') != context['provenance']['build_id'] or queued['stage'] not in stages:
             raise ValueError('Native queued observation not ready')
         enrollment = next(e['enrollment'] for e in status['events'] if e['stage'] == 'prepared')
-        offer = validate_offer(context['offer'], context['mode'], expected_origin=context.get('expected_origin'))
+        offer = validate_offer(context['offer'], context['mode'], expected_origin=context.get('expected_origin'),
+                               allow_lan_origin=context.get('allow_lan_origin', False))
         pairing = parse_pairing({k:(enrollment if k in enrollment else offer)[k] for k in (
             'warehouse_id','device_id','pairing_epoch','recipient_key_id','recipient_public',
             'device_signing_key_id','device_public','receipt_key_id','receipt_public')})
@@ -698,6 +722,8 @@ def main() -> None:
     prepare.add_argument('--output', type=Path, required=True)
     prepare.add_argument('--mode', choices=list(METHODS), required=True)
     prepare.add_argument('--expected-origin', help='Exact approved DNS HTTPS origin for physical-results')
+    prepare.add_argument('--allow-lan-origin', action='store_true',
+                         help='Allow only the confirmed .local HTTPS host on port 18443 in physical-results')
     prepare.add_argument('--physical-prepare', action='store_true',
                          help='Run the offline public-sentinel preparation on a signed physical device')
     prepare.add_argument('--result-prepare', action='store_true',
@@ -736,7 +762,8 @@ def main() -> None:
             raise ValueError('Missing Xcode exit status from the verified run')
         value = result(json.loads(private_read(args.status)), context['session'], context['offer'], exit_code,
                        context['provenance']['build_id'], context.get('result_prepare', False),
-                       expected_origin=context.get('expected_origin'))
+                       expected_origin=context.get('expected_origin'),
+                       allow_lan_origin=context.get('allow_lan_origin', False))
         if context.get('result_prepare') or context['mode'] == 'physical-results':
             empty_scope(context['device'], 'physical' if context['physical_device'] else 'prepare')
             value['pairing_version'] = 'v2'

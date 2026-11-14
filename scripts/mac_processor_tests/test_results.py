@@ -17,7 +17,7 @@ from health_server.relay_crypto import b64, canonical, open_result, seal_batch
 from test_store import store, uid
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from phone_results_mac_session import current_stage, expect_phone_result, write_offer
+from phone_results_mac_session import current_stage, expect_phone_result, session_origins, write_offer
 from rm5_iphone_core import validate_offer
 from rm5_mac_evidence import digest, result_snapshot
 
@@ -198,17 +198,36 @@ def test_stale_or_mismatched_phone_evidence_cannot_advance():
         expect_phone_result(evidence,stage['anchors'],{'order':True},waiting=True)
 
 
-def test_mac_offer_bytes_are_accepted_by_the_native_iphone_prepare(result_store,tmp_path):
+@pytest.mark.parametrize('origin,mac_origin,lan',[
+    ('https://relay.synthetic.test','https://relay.synthetic.test',False),
+    ('https://relay.local:18443','http://127.0.0.1:8080',True),
+])
+def test_mac_offer_bytes_are_accepted_by_the_native_iphone_prepare(result_store,tmp_path,origin,mac_origin,lan):
     _,warehouse,_,_,_,_,_,_ = result_store
     pairing = pairing_mapping(warehouse.config.pairings[0])
-    origin = 'https://relay.synthetic.test'
     offer = dict(protocol='oha-relay-pairing-v2',origin=origin) | {field:pairing[field] for field in (
         'warehouse_id','pairing_epoch','recipient_key_id','recipient_public','receipt_key_id','receipt_public',
         'result_signing_key_id','result_signing_public',
     )}
     path = tmp_path/'offer.json'
-    write_offer(path,offer,origin)
+    assert session_origins(origin,lan,mac_origin if lan else None)==(origin,mac_origin)
+    write_offer(path,offer,origin,allow_lan_origin=lan)
     assert stat.S_IMODE(path.stat().st_mode)==0o600
-    assert validate_offer(path.read_text(),'physical-results',expected_origin=origin)==offer
+    assert validate_offer(path.read_text(),'physical-results',expected_origin=origin,allow_lan_origin=lan)==offer
     with pytest.raises(ValueError,match='schema'):
-        validate_offer(json.dumps(offer),'physical-results',expected_origin=origin)
+        validate_offer(json.dumps(offer),'physical-results',expected_origin=origin,allow_lan_origin=lan)
+    if lan:
+        with pytest.raises(ValueError):
+            validate_offer(path.read_text(),'physical-results',expected_origin=origin)
+
+
+@pytest.mark.parametrize('lan,owner',[
+    (False,'http://127.0.0.1:8080'),
+    (True,None),
+    (True,'http://127.0.0.1:18443'),
+    (True,'http://192.168.1.40:8080'),
+    (True,'https://relay.synthetic.test'),
+])
+def test_local_mac_transport_requires_explicit_lan_and_fixed_loopback(lan,owner):
+    with pytest.raises(ValueError,match='loopback'):
+        session_origins('https://relay.local:18443',lan,owner)
