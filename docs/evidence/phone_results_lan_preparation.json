@@ -7,6 +7,7 @@
     "iphone_host_tests_passed": 34,
     "iphone_host_test_log_sha256": "807f03db80396b0963d1e35731df48bd984aef38f8608877459f67f63d03029c",
     "mac_coordinator_focused_tests_passed": 7,
+    "mac_coordinator_test_evidence": "observed command output",
     "lan_runner_syntax": "PASS"
   },
   "iphone_signed_build": {
@@ -27,6 +28,7 @@
   "mac_native_preflight": {
     "checked_at": "2026-11-14T17:43:11.419281+08:00",
     "status": "FAIL",
+    "process_exit_code": 1,
     "scope": "one disposable result signer",
     "keychain_osstatus": -25308,
     "native_key_cleanup_verified": true,
