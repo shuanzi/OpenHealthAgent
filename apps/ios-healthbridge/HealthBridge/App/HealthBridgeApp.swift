@@ -31,6 +31,9 @@ struct HealthBridgeApp: App {
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
                     host.model.hideProcessingResults()
+                    #if DEBUG
+                    host.model.invalidateRM5USBCredential()
+                    #endif
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
                     host.model.hideProcessingResults()

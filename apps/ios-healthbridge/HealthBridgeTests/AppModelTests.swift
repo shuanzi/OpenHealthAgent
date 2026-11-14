@@ -1,7 +1,60 @@
 import XCTest
+#if DEBUG
+import CryptoKit
+import RelaySecurity
+#endif
 @testable import HealthBridge
 
 final class AppModelTests: XCTestCase {
+    #if DEBUG
+    @MainActor
+    func testRM5USBImportsPythonVectorOnlyOnceAndRejectsChangedBinding() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let fixture = root.appendingPathComponent("fixtures/rm5_usb_credential_v1.json")
+        let vector = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: fixture)) as? [String: Any])
+        let header = try XCTUnwrap(vector["header"] as? [String: Any])
+        let session = try XCTUnwrap(header["session"] as? String)
+        let build = try XCTUnwrap(header["build_id"] as? String)
+        let enrollment = String(decoding: try CanonicalJSON.encode(try XCTUnwrap(vector["enrollment"])), as: UTF8.self)
+        let envelope = Data(try XCTUnwrap(vector["envelope"] as? String).utf8)
+        let secret = try RelayEnvelope.unbase64(vector["credential"], length: 32)
+        let key = try Curve25519.KeyAgreement.PrivateKey(
+            rawRepresentation: RelayEnvelope.unbase64(vector["recipient_private"], length: 32))
+        let now = Date(timeIntervalSince1970: try XCTUnwrap(vector["now"] as? Double))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        func run(_ caseSession: String = session, _ caseBuild: String = build, prepared: String = enrollment,
+                 usedEnrollment: String = enrollment, when: Date = now, raw: Data = envelope,
+                 receivingKey: Curve25519.KeyAgreement.PrivateKey = key, invalidate: Bool = false,
+                 passes: Bool = false) throws {
+            let url = directory.appendingPathComponent("rm5-\(caseSession)-credential.json")
+            let challenge = RM5USBCredential(session: caseSession, build: caseBuild, directory: directory)
+            XCTAssertNotNil(challenge.prepare(enrollment: prepared, key: receivingKey))
+            if invalidate { challenge.invalidate() }
+            try raw.write(to: url)
+            if passes { XCTAssertEqual(try challenge.consume(enrollment: usedEnrollment, now: when), secret) }
+            else { XCTAssertThrowsError(try challenge.consume(enrollment: usedEnrollment, now: when)) }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+            XCTAssertNil(challenge.prepare(enrollment: prepared))
+            try raw.write(to: url)
+            XCTAssertThrowsError(try challenge.consume(enrollment: usedEnrollment, now: when))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        }
+        try run(passes: true)
+        try run(UUID().uuidString.lowercased())
+        try run(session, UUID().uuidString.lowercased())
+        try run(prepared: "different", usedEnrollment: "different")
+        try run(usedEnrollment: "different")
+        try run(when: now + 60) // Expired at the exact boundary.
+        try run(when: now - 61) // Excessive valid-until interval.
+        try run(raw: envelope + Data([10]))
+        try run(receivingKey: .init())
+        try run(invalidate: true)
+    }
+    #endif
+
     @MainActor
     func testPauseAndResumeInvalidatePreviouslyFetchedServerCount() {
         let model = AppModel.uiTest(stateName: "status")

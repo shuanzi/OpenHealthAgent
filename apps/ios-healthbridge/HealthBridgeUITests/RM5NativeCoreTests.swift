@@ -39,6 +39,14 @@ extension HealthBridgeUITests {
         let resultPrepare = env["RM5_RESULT_PREPARE"] == "1"
         guard !physical || !resultPrepare else { throw NSError(domain: "RM5", code: 7) }
         let app = XCUIApplication(bundleIdentifier: "local.openhealthagent.rm4synthetic.HealthBridge")
+        let usbMode = env["RM5_USB_CREDENTIAL"]
+        if let usbMode {
+            guard (usbMode == "online" && physical && results && env["RM5_ACCEPTANCE_LAN"] == "1") ||
+                    (usbMode == "offline" && !physical && resultPrepare) else {
+                throw NSError(domain: "RM5", code: 9)
+            }
+            app.launchEnvironment["RM5_USB_CREDENTIAL"] = usbMode
+        }
         if physical { app.launchEnvironment["RM5_QUEUE_OBSERVATION"] = env["RM5_NATIVE_SESSION"] }
         if results { app.launchEnvironment["RM5_RESULT_OBSERVATION"] = env["RM5_NATIVE_SESSION"] }
         app.launchEnvironment["RM5_BUILD_OBSERVATION"] = env["RM5_NATIVE_SESSION"]
@@ -109,50 +117,78 @@ extension HealthBridgeUITests {
             registered.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         }
         XCTAssertEqual(registered.value as? String, "1", "Registration acknowledgement must be on")
-        let field = app.secureTextFields.firstMatch
-        reveal(field, in: app)
-        field.tap()
-        let save = app.buttons["save-pairing-button"]
-        guard !save.isEnabled else { throw NSError(domain: "RM5", code: 3) }
-        if physical {
-            try session.record("awaiting_credential")
-            // The user enters the one-time key directly in the native SecureField.
-            // XCTest never reads, types, transports or copies the credential.
-            _ = try session.command("submit") // Sent only after the user confirms entry is complete.
-        } else {
-            field.typeText("RM5_PUBLIC_INPUT_SENTINEL_01234567890123456789")
-        }
-        // Manual interaction can renew the public upload IDs. Never submit a key
-        // against a registration different from the one the host verified.
+        // Deliberately re-read only the public binding. Never inspect a populated SecureField.
         func verifyRegistration() throws {
             let current = enrollment.exists ? (try? JSONSerialization.jsonObject(with: Data(enrollment.label.utf8)) as? [String: Any]) : nil
             let unchanged = current.map { NSDictionary(dictionary: $0).isEqual(to: object) } ?? false
             let acknowledged = registered.exists && registered.value as? String == "1"
             guard unchanged && acknowledged else {
                 try session.record("submission_blocked", fields: ["registration_unchanged": unchanged,
-                    "registration_acknowledged": acknowledged, "secure_field_enabled": field.exists && field.isEnabled,
-                    "save_enabled": save.exists && save.isEnabled])
+                    "registration_acknowledged": acknowledged])
                 throw NSError(domain: "RM5", code: 4, userInfo: [NSLocalizedDescriptionKey: "Public registration changed or acknowledgement is off"])
             }
         }
-        try verifyRegistration()
-        let ready = NSPredicate(format: "exists == true AND enabled == true AND hittable == true")
-        let saveReady = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: save)], timeout: 10) == .completed
-        try verifyRegistration() // Recheck even when the bounded wait times out.
-        guard saveReady else {
-            try session.record("submission_blocked", fields: ["registration_unchanged": true,
-                "registration_acknowledged": true, "secure_field_enabled": field.exists && field.isEnabled,
-                "save_enabled": save.exists && save.isEnabled, "save_hittable": save.exists && save.isHittable])
-            throw NSError(domain: "RM5", code: 5, userInfo: [NSLocalizedDescriptionKey: "Native save control is not ready"])
+        if let usbMode {
+            let receive = app.buttons["rm5-usb-credential"]
+            reveal(receive, in: app)
+            try verifyRegistration()
+            guard receive.exists, receive.isEnabled, receive.isHittable,
+                  let publicKey = receive.value as? String, publicKey.count == 43 else {
+                throw NSError(domain: "RM5", code: 10)
+            }
+            try session.record("awaiting_credential", fields: ["credential_recipient_public": publicKey])
+            _ = try session.command("submit")
+            try verifyRegistration()
+            guard receive.isEnabled, receive.isHittable, receive.value as? String == publicKey else {
+                throw NSError(domain: "RM5", code: 11)
+            }
+            if physical { try session.record("https_started") }
+            receive.tap()
+            if usbMode == "offline" {
+                let proof = app.staticTexts["rm5-usb-credential-status"]
+                guard proof.waitForExistence(timeout: 5), proof.label == "PASS" else {
+                    throw NSError(domain: "RM5", code: 12)
+                }
+            }
+        } else {
+            let field = app.secureTextFields.firstMatch
+            reveal(field, in: app)
+            field.tap()
+            let save = app.buttons["save-pairing-button"]
+            guard !save.isEnabled else { throw NSError(domain: "RM5", code: 3) }
+            if physical {
+                try session.record("awaiting_credential")
+                // The user enters the one-time key directly in the native SecureField.
+                // XCTest never reads, types, transports or copies the credential.
+                _ = try session.command("submit")
+            } else {
+                field.typeText("RM5_PUBLIC_INPUT_SENTINEL_01234567890123456789")
+            }
+            try verifyRegistration()
+            let ready = NSPredicate(format: "exists == true AND enabled == true AND hittable == true")
+            let saveReady = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: save)], timeout: 10) == .completed
+            try verifyRegistration()
+            guard saveReady else {
+                try session.record("submission_blocked", fields: ["registration_unchanged": true,
+                    "registration_acknowledged": true, "secure_field_enabled": field.exists && field.isEnabled,
+                    "save_enabled": save.exists && save.isEnabled, "save_hittable": save.exists && save.isHittable])
+                throw NSError(domain: "RM5", code: 5, userInfo: [NSLocalizedDescriptionKey: "Native save control is not ready"])
+            }
+            try session.record("credential_input", fields: ["status": "PASS"])
+            if physical {
+                try session.record("https_started")
+                save.tap()
+            }
         }
-        try session.record("credential_input", fields: ["status": "PASS"])
         if !physical {
+            if usbMode != nil { try session.record("credential_input", fields: ["status": "PASS", "method": "usb"]) }
             try session.record("preparation_complete", fields: ["network_activation": false])
             return
         }
-        try session.record("https_started")
-        save.tap()
-        XCTAssertTrue(app.buttons["tab-sync"].waitForExistence(timeout: 20), "Pairing activation did not succeed")
+        guard app.buttons["tab-sync"].waitForExistence(timeout: 20) else {
+            throw NSError(domain: "RM5", code: 13, userInfo: [NSLocalizedDescriptionKey: "Pairing activation did not succeed"])
+        }
+        if usbMode != nil { try session.record("credential_input", fields: ["status": "PASS", "method": "usb"]) }
         app.buttons["tab-sync"].tap()
         let resume = app.buttons["resume-sync-button"]
         if resume.exists { resume.tap() } // Explicit normal user action; deletion may preserve pause.

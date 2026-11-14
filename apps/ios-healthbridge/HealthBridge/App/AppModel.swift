@@ -1,4 +1,8 @@
 import Foundation
+#if DEBUG
+import CoreFoundation
+import CryptoKit
+#endif
 import HealthKit
 import RelayPhone
 import RelaySecurity
@@ -34,6 +38,52 @@ final class AppModel: ObservableObject {
         return session
     }()
     @Published private(set) var rm5ResultEvidence = ""
+    let rm5USBCredential = RM5USBCredential.fromEnvironment()
+    @Published private(set) var rm5USBRecipient: String?
+    @Published private(set) var rm5USBStatus: String?
+    private var rm5USBExpiryTask: Task<Void, Never>?
+
+    func prepareRM5USBCredential() {
+        guard UIApplication.shared.isProtectedDataAvailable, let relayEnrollment, let rm5USBCredential else { return }
+        rm5USBRecipient = rm5USBCredential.prepare(enrollment: relayEnrollment)
+        guard rm5USBRecipient != nil else { return }
+        rm5USBExpiryTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(600)) } catch { return }
+            self?.invalidateRM5USBCredential()
+        }
+    }
+
+    func importRM5USBCredential(locallyVerified: Bool) async -> Bool {
+        guard locallyVerified, !isBusy, UIApplication.shared.isProtectedDataAvailable,
+              !syncState.isPaired, let relayEnrollment, let rm5USBCredential else { return false }
+        defer {
+            rm5USBExpiryTask?.cancel()
+            rm5USBExpiryTask = nil
+            rm5USBRecipient = nil
+        }
+        do {
+            let key = try rm5USBCredential.consume(enrollment: relayEnrollment)
+            if rm5USBCredential.offline {
+                guard key == Data("RM5-PUBLIC-USB-CREDENTIAL-TEST-1".utf8) else { throw RelayError.invalidProtocol }
+            } else {
+                let activated = await activateRelayPairing(uploadKey: RelayEnvelope.base64(key), locallyVerified: locallyVerified)
+                guard activated else { throw RelayError.invalidProtocol }
+            }
+            rm5USBStatus = "PASS"
+            return true
+        } catch {
+            rm5USBStatus = "FAIL"
+            return false
+        }
+    }
+
+    func invalidateRM5USBCredential() {
+        rm5USBExpiryTask?.cancel()
+        rm5USBExpiryTask = nil
+        rm5USBCredential?.invalidate()
+        rm5USBRecipient = nil
+        rm5USBStatus = nil
+    }
     #endif
     let isAvailable: Bool
     let unavailableMessage: String?
@@ -391,7 +441,11 @@ final class AppModel: ObservableObject {
         defer { removalActive = false }
         do {
             #if DEBUG
-            if action == .deleteLocal { try queueObservation?.cleanup() }
+            if action == .deleteLocal {
+                try queueObservation?.cleanup()
+                try rm5USBCredential?.cleanup()
+                invalidateRM5USBCredential()
+            }
             #endif
             try await removeBridgeData(action)
             await coordinator.resetAfterRemoval(deleteLocal: action == .deleteLocal)
@@ -435,6 +489,9 @@ final class AppModel: ObservableObject {
 
     func previewRelayPairing(offerText: String) {
         guard !isBusy else { return }
+        #if DEBUG
+        invalidateRM5USBCredential()
+        #endif
         relayEnrollment = nil; relayFingerprint = nil
         do { relayFingerprint = try RelayMacOffer(text: offerText).fingerprint; pairingValidationMessage = nil }
         catch { pairingValidationMessage = "配对文件无效。请从 Mac 取得规范 JSON 文件。" }
@@ -443,6 +500,9 @@ final class AppModel: ObservableObject {
     func prepareRelayPairing(offerText: String, fingerprintVerified: Bool) async {
         guard isAvailable, !isBusy, !pendingRemoval(), fingerprintVerified, let relayController else { return }
         pairingOperationActive = true
+        #if DEBUG
+        invalidateRM5USBCredential()
+        #endif
         relayEnrollment = nil
         defer { pairingOperationActive = false }
         do {
@@ -470,15 +530,19 @@ final class AppModel: ObservableObject {
         guard isAvailable, !isBusy, !pendingRemoval(), let relayController, relayEnrollment != nil else { return }
         pairingOperationActive = true
         defer { pairingOperationActive = false }
+        #if DEBUG
+        invalidateRM5USBCredential()
+        #endif
         do {
             relayEnrollment = try await relayController.renewTransportRegistration()
             pairingValidationMessage = nil
         } catch { pairingValidationMessage = "请先断开同步，再更新上传凭据登记。原队列与签名身份继续保留。" }
     }
 
-    func activateRelayPairing(uploadKey: String, locallyVerified: Bool) async {
+    @discardableResult
+    func activateRelayPairing(uploadKey: String, locallyVerified: Bool) async -> Bool {
         guard isAvailable, !isBusy, !pendingRemoval(), locallyVerified, relayEnrollment != nil,
-              let relayController else { return }
+              let relayController else { return false }
         pairingOperationActive = true
         defer { pairingOperationActive = false }
         do {
@@ -486,8 +550,10 @@ final class AppModel: ObservableObject {
             isRelayMode = true
             pairingValidationMessage = nil
             await refreshRelayState()
+            return syncState.isPaired
         } catch {
             pairingValidationMessage = "无法激活配对。请核对本机登记与上传凭据，保持原队列和公钥不变。"
+            return false
         }
     }
 
@@ -1180,6 +1246,107 @@ final class RM5QueueObservation {
                 try FileManager.default.removeItem(at: url)
             }
         }
+    }
+}
+
+/// Only the opt-in signed synthetic App can import a credential scoped to this run.
+@MainActor
+final class RM5USBCredential {
+    private static let protocolName = "oha-rm5-usb-credential-v1"
+    private static let domain = Data("OHA-RM5-USB-CREDENTIAL-HPKE-v1\n".utf8)
+    static let maxBytes = 1024
+
+    let offline: Bool
+    private let session: String
+    private let build: String
+    private let url: URL
+    private var key: Curve25519.KeyAgreement.PrivateKey?
+    private var enrollmentAtPreparation: String?
+    private var issued = false
+
+    static func fromEnvironment(bundle: Bundle = .main,
+                                environment: [String: String] = ProcessInfo.processInfo.environment) -> RM5USBCredential? {
+        guard let mode = environment["RM5_USB_CREDENTIAL"], mode == "online" || mode == "offline",
+              let observation = RM5QueueObservation.buildObservation(bundle: bundle, environment: environment) else { return nil }
+        let parts = observation.split(separator: ":").map(String.init)
+        guard parts.count == 2,
+              mode == "offline" || environment["RM5_RESULT_OBSERVATION"] == parts[1] else { return nil }
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return RM5USBCredential(session: parts[1], build: parts[0], directory: documents, offline: mode == "offline")
+    }
+
+    init(session: String, build: String, directory: URL, offline: Bool = false) {
+        self.session = session
+        self.build = build
+        self.offline = offline
+        url = directory.appendingPathComponent("rm5-\(session)-credential.json")
+    }
+
+    func prepare(enrollment: String, key: Curve25519.KeyAgreement.PrivateKey = .init()) -> String? {
+        guard !issued else { return nil }
+        issued = true
+        self.key = key
+        enrollmentAtPreparation = enrollment
+        return RelayEnvelope.base64(key.publicKey.rawRepresentation)
+    }
+
+    func invalidate() {
+        if issued { key = nil; enrollmentAtPreparation = nil }
+    }
+
+    func cleanup() throws {
+        invalidate()
+        do { try FileManager.default.removeItem(at: url) }
+        catch CocoaError.fileNoSuchFile {} // A successfully consumed handoff already removed its file.
+    }
+
+    func consume(enrollment: String, now: Date = Date()) throws -> Data {
+        let once = key
+        let prepared = enrollmentAtPreparation
+        invalidate()
+        guard let once, prepared == enrollment else {
+            try cleanup()
+            throw RelayError.invalidProtocol
+        }
+        let file: FileHandle
+        do {
+            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard values.isRegularFile == true, values.isSymbolicLink == false else { throw RelayError.invalidProtocol }
+            file = try FileHandle(forReadingFrom: url)
+        } catch {
+            try cleanup()
+            throw error
+        }
+        defer { try? file.close() }
+        // Unlink before decrypting, and never leave an activation retry with this private key.
+        try cleanup()
+        guard let raw = try file.read(upToCount: Self.maxBytes + 1) else { throw RelayError.invalidProtocol }
+        return try Self.open(raw, key: once, session: session, build: build, enrollment: enrollment, now: now)
+    }
+
+    private static func open(_ raw: Data, key: Curve25519.KeyAgreement.PrivateKey, session: String,
+                             build: String, enrollment: String, now: Date) throws -> Data {
+        let envelope = try CanonicalJSON.object(raw, limit: Self.maxBytes)
+        let hash = SHA256.hash(data: Data(enrollment.utf8)).map { String(format: "%02x", $0) }.joined()
+        guard Set(envelope.keys) == ["header", "enc", "ciphertext"],
+              let header = envelope["header"] as? [String: Any],
+              Set(header.keys) == ["protocol", "session", "build_id", "enrollment_sha256", "expires_at"],
+              header["protocol"] as? String == Self.protocolName,
+              header["session"] as? String == session,
+              header["build_id"] as? String == build,
+              header["enrollment_sha256"] as? String == hash,
+              let expiry = header["expires_at"] as? NSNumber, CFGetTypeID(expiry) != CFBooleanGetTypeID(),
+              expiry.doubleValue.rounded(.towardZero) == expiry.doubleValue,
+              now.timeIntervalSince1970 < expiry.doubleValue,
+              expiry.doubleValue <= now.timeIntervalSince1970 + 120 else {
+            throw RelayError.invalidProtocol
+        }
+        let aad = try CanonicalJSON.encode(header)
+        let enc = try RelayEnvelope.unbase64(envelope["enc"], length: 32)
+        let ciphertext = try RelayEnvelope.unbase64(envelope["ciphertext"], length: 48)
+        var recipient = try HPKE.Recipient(privateKey: key, ciphersuite: .Curve25519_SHA256_ChachaPoly,
+                                           info: Self.domain + aad, encapsulatedKey: enc)
+        return try recipient.open(ciphertext, authenticating: aad)
     }
 }
 #endif

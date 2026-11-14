@@ -78,7 +78,8 @@ def source_inputs() -> dict:
         raise ValueError('RM5 acceptance requires a clean reviewed source worktree')
     names = git('ls-files', '-z', '--', 'apps/ios-healthbridge', 'packages/relay-security',
                 'scripts/rm5_iphone_build.py', 'scripts/rm5_iphone_core.py',
-                'scripts/rm4_iphone_lifecycle.py').decode().split('\0')
+                'scripts/rm4_iphone_lifecycle.py', 'scripts/rm5_iphone_credential_seal.py',
+                'fixtures/rm5_usb_credential_v1.json').decode().split('\0')
     return {'sha': git('rev-parse', 'HEAD').decode().strip(),
             'files': {name: file_hash(ROOT / name) for name in names if name}}
 
