@@ -116,7 +116,8 @@ public enum RelayEnvelope {
         body["signature"]=base64(try key.signature(for:receiptDomain+CanonicalJSON.encode(body)))
         return try CanonicalJSON.encode(body)
     }
-    public static func verifyReceipt(_ receipt:Data,envelope:Data,pairing:RelayPairing) throws {
+    @discardableResult
+    public static func verifyReceipt(_ receipt:Data,envelope:Data,pairing:RelayPairing) throws -> [String: String] {
         guard var body=try CanonicalJSON.object(receipt,limit:8192) as? [String:String] else { throw RelayError.invalidProtocol }
         let expected=try receiptBinding(envelope,pairing:pairing)
         guard Set(body.keys)==Set(expected.keys).union(["commit_id","signature"]),
@@ -124,5 +125,6 @@ public enum RelayEnvelope {
         let signature=try unbase64(body.removeValue(forKey:"signature"),length:64)
         let key=try Curve25519.Signing.PublicKey(rawRepresentation:pairing.receiptPublic)
         guard key.isValidSignature(signature,for:receiptDomain+(try CanonicalJSON.encode(body))) else { throw RelayError.invalidProtocol }
+        return body
     }
 }

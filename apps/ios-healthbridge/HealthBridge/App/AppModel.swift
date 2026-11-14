@@ -1,6 +1,7 @@
 import Foundation
 import HealthKit
 import RelayPhone
+import RelaySecurity
 import UIKit
 
 @MainActor
@@ -14,6 +15,12 @@ final class AppModel: ObservableObject {
     @Published private(set) var isRelayMode = false
     @Published private(set) var relayEnrollment: String?
     @Published private(set) var relayFingerprint: String?
+    @Published private(set) var resultSnapshot: PhoneResultSnapshot?
+    @Published private(set) var resultRefreshing = false
+    @Published private(set) var resultLoadFailed = false
+    private var resultTask: Task<Void, Never>?
+    private var resultExpiryTask: Task<Void, Never>?
+    private var resultViewGeneration = UUID()
     private var relayController: RelayPhoneController?
     private var relayCollector: ((Set<HealthDataGroup>, Date) async throws -> Void)?
     private var legacyCanSwitch: (() async -> Bool)?
@@ -104,6 +111,86 @@ final class AppModel: ObservableObject {
     }
 
     var requiresRemovalRetry: Bool { pendingRemoval() }
+
+    var canViewResults: Bool {
+        isRelayMode && syncState.isPaired && !removalActive && !pendingRemoval()
+            && (relayController?.draft?.resultKeys != nil || hasResultFixture)
+    }
+
+    func refreshProcessingResults() {
+        #if DEBUG
+        if let resultFixture {
+            showResultSnapshot(resultFixture)
+            return
+        }
+        #endif
+        guard canViewResults, UIApplication.shared.isProtectedDataAvailable, !resultRefreshing,
+              let outbox = relayController?.outbox else { return }
+        resultRefreshing = true
+        resultLoadFailed = false
+        let generation = resultViewGeneration
+        resultTask = Task { [weak self] in
+            do {
+                let local = try await outbox.processingResults()
+                guard let self, self.canPresentResults(generation) else { return }
+                self.showResultSnapshot(local)
+                let refreshed = try await outbox.processingResults(refresh: true)
+                guard self.canPresentResults(generation) else { return }
+                self.showResultSnapshot(refreshed)
+                self.resultRefreshing = false
+                self.resultTask = nil
+            } catch {
+                guard let self, self.canPresentResults(generation) else { return }
+                self.showResultSnapshot(nil)
+                self.resultLoadFailed = true
+                self.resultRefreshing = false
+                self.resultTask = nil
+            }
+        }
+    }
+
+    private var hasResultFixture: Bool {
+        #if DEBUG
+        return resultFixture != nil
+        #else
+        return false
+        #endif
+    }
+
+    #if DEBUG
+    private var resultFixture: PhoneResultSnapshot?
+    #endif
+
+    func hideProcessingResults() {
+        resultViewGeneration = UUID()
+        resultTask?.cancel()
+        resultTask = nil
+        resultExpiryTask?.cancel()
+        resultExpiryTask = nil
+        resultSnapshot = nil
+        resultRefreshing = false
+        resultLoadFailed = false
+    }
+
+    private func canPresentResults(_ generation: UUID) -> Bool {
+        resultViewGeneration == generation && !Task.isCancelled && canViewResults
+            && UIApplication.shared.isProtectedDataAvailable
+    }
+
+    private func showResultSnapshot(_ snapshot: PhoneResultSnapshot?) {
+        resultExpiryTask?.cancel()
+        resultSnapshot = snapshot
+        guard let cutoff = snapshot?.expiresAt else { return }
+        let generation = resultViewGeneration
+        resultExpiryTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(max(0, cutoff.timeIntervalSinceNow))) }
+            catch { return }
+            guard let self, self.canPresentResults(generation), self.resultSnapshot?.expiresAt == cutoff else { return }
+            self.resultSnapshot = nil
+            // A local-only read evicts the expired encrypted copy without polling relay.
+            _ = try? await self.relayController?.outbox.processingResults()
+        }
+    }
 
     func startNetworkMonitoring() {
         guard isAvailable else { return }
@@ -259,6 +346,7 @@ final class AppModel: ObservableObject {
 
     func removeLocalData(_ action: BridgeRemovalAction) async {
         guard isAvailable, !removalActive else { return }
+        hideProcessingResults()
         setPaused(true)
         guard !syncOperationActive, !pairingOperationActive, !authorizationOperationActive else {
             removalMessage = "已暂停新的同步，请等待当前操作结束后重试。"
@@ -423,7 +511,10 @@ final class AppModel: ObservableObject {
             _ = try await relayController.outbox.synchronize(shouldContinue: { [coordinator] in
                 !coordinator.isPaused()
             })
-        } catch { syncState.errorCategory = .network }
+        } catch {
+            syncState.errorCategory = .network
+            if await relayController.outbox.processingResultsAuthorizationDenied() { hideProcessingResults() }
+        }
         await refreshRelayState()
     }
 
@@ -586,14 +677,15 @@ extension AppModel {
                                   lastSuccessAt: Date(timeIntervalSince1970: 1_794_013_260),
                                   serverStatus: "ok", serverStatusIsCurrent: true)
         switch stateName {
-        case "relay-queued", "relay-awaiting", "relay-committed", "relay-attention":
+        case "relay-queued", "relay-awaiting", "relay-committed", "relay-attention", "relay-results-ready", "relay-results-waiting":
             state.isRelay = true
             state.serverStatusIsCurrent = false
-            state.lastSuccessAt = stateName == "relay-committed" ? Date(timeIntervalSince1970: 1_794_013_260) : nil
+            let committed = ["relay-committed", "relay-results-ready", "relay-results-waiting"].contains(stateName)
+            state.lastSuccessAt = committed ? Date(timeIntervalSince1970: 1_794_013_260) : nil
             state.relayPendingUpload = stateName == "relay-queued" ? 1 : 0
             state.relayAwaitingMac = stateName == "relay-awaiting" ? 1 : 0
             state.relayNeedsAttention = stateName == "relay-attention" ? 1 : 0
-            state.localPendingCount = stateName == "relay-committed" ? 0 : 1
+            state.localPendingCount = committed ? 0 : 1
         case "status", "slow-sync", "removal-error":
             state.authorizationStates[.activity] = .dataAvailable
             state.authorizationStates[.sleep] = .dataAvailable
@@ -618,7 +710,21 @@ extension AppModel {
         case "pairing-error": state = SyncViewState(authorizationStates: requested)
         default: state = SyncViewState()
         }
-        return testFixture(state: state, scenario: stateName)
+        let model = testFixture(state: state, scenario: stateName)
+        #if DEBUG
+        if stateName == "relay-results-ready" {
+            let binding = RelayResultBinding(warehouseID: "", deviceID: "", epoch: "", envelopeID: "",
+                                             batchID: "", commitID: "", envelopeSHA256: "")
+            let body = RelayResultBody(binding: binding, completedAt: 1_794_013_260, dailyMetrics: [
+                RelayResultDay(date: "2026-11-07", stepsX100: 123_400, sleepCentiHours: nil),
+                RelayResultDay(date: "2026-11-09", stepsX100: 0, sleepCentiHours: 100)
+            ])
+            model.resultFixture = PhoneResultSnapshot(availability: .ready, latest: body, expiresAt: nil, waitingForMoreRecent: false)
+        } else if stateName == "relay-results-waiting" {
+            model.resultFixture = PhoneResultSnapshot(availability: .waiting, latest: nil, expiresAt: nil, waitingForMoreRecent: true)
+        }
+        #endif
+        return model
     }
 
     private static func unavailable() -> AppModel {
