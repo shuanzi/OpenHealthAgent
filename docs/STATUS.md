@@ -49,7 +49,7 @@ RW0 已完成平台核实。RW1 已通过本地合成验收。RW2 已跑通签�
 | RM3 | ACCEPTED | IN_PROGRESS | PARTIAL | [本地原生闭环](evidence/rm_core_native_pass.md)与[远端真机关联](evidence/rm5_final_remote_window.md)的取件、SQLCipher、A2、逐条审计和独立 worker 通过。异常与恢复含 R18 睡眠按用户要求后置，完整包条件未全部满足 |
 | RM4 | ACCEPTED | IN_PROGRESS | PARTIAL | [本地协议](evidence/rm4_phone.md)、[真机保护](evidence/rm4_iphone.md)、[生命周期](evidence/rm4_iphone_lifecycle_review_fix.md)与[重启](evidence/rm4_iphone_reboot.md)历史保留。[实体 HTTPS](evidence/rm5_final_remote_window.md)的 C01–C06、三阶段 UI 和完整 XCTest 通过。首次解锁前与业务恢复后置，手机实体结果查看按独立工作包验收 |
 | RM5 | ACCEPTED | IN_PROGRESS | PARTIAL | [实体 iPhone 正常 HTTPS 与清理](evidence/rm5_final_remote_window.md)的 C01–C06 通过，私网后公开及三组跨归属证据补齐。项目软删除、临时授权撤销，物理回收、最终账单、构建隔离及后置恢复待验收 |
-| RM-PHONE-RESULTS | ACCEPTED | IN_PROGRESS | PARTIAL | [实体 iPhone 局域网正常业务](evidence/phone_results_lan_normal.md)通过，含两个实际结果、Mac 停止后的首次取回、局域网双入口和清理。[USB 密文导入](evidence/phone_results_usb_credential.md)通过离线、真机有线及实际合成凭据取证。Railway 和异常与恢复仍待对应验收 |
+| RM-PHONE-RESULTS | ACCEPTED | IN_PROGRESS | PARTIAL | [实体 iPhone 局域网正常业务](evidence/phone_results_lan_normal.md)通过，含两个实际结果、Mac 停止后的首次取回、局域网双入口和清理。[USB 密文导入](evidence/phone_results_usb_credential.md)通过离线、真机有线及实际合成凭据取证。[PR #42 本地审查续验](evidence/phone_results_pr42_review.md)保留独立修复证据。Railway 和异常与恢复仍待对应验收 |
 | RM-REVIEW-A | ACCEPTED | DONE | PASS | [领取审计、RM2 验收门禁与脱敏聚焦验证](evidence/relay_mac_review_a.md)，完整容器和恢复验收未重跑 |
 | RM-REVIEW-B | ACCEPTED | DONE | PASS | [租约释放及回滚聚焦验证](evidence/relay_mac_review_b.md)，D01–D10 整体恢复验收继续后置 |
 | RM-REVIEW-C | ACCEPTED | DONE | PASS | [归属门禁、回执约束与构建归因的本地验证](evidence/relay_mac_review_c.md)。[本轮远端续验](evidence/rm5_final_remote_window.md)补齐同实例两侧归属和真机证据 |
