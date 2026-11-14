@@ -1,0 +1,54 @@
+{
+  "source_sha": "c04ff378f43d7081d472b83b08a2452c3f9deba4",
+  "data_class": "synthetic",
+  "model_calls": 0,
+  "entry_preparation": {
+    "independent_review": "PASS",
+    "iphone_host_tests_passed": 34,
+    "iphone_host_test_log_sha256": "807f03db80396b0963d1e35731df48bd984aef38f8608877459f67f63d03029c",
+    "mac_coordinator_focused_tests_passed": 7,
+    "lan_runner_syntax": "PASS"
+  },
+  "iphone_signed_build": {
+    "status": "PASS",
+    "platform": "iphoneos",
+    "build_id": "01034324-fba6-4363-8662-f06a1b1a838f",
+    "inputs": 78,
+    "signed_products": 3,
+    "valid_profiles": 2,
+    "existing_device_covered_by_both": true,
+    "app_and_runner_entitlements_verified": true,
+    "debug_result_observation_present": true,
+    "device_contact": "NOT_RUN",
+    "report_sha256": "dd0fbc1a69223ec0759ffbe340e030ccf6ef39126cee3a8125181254a91af206",
+    "manifest_sha256": "738fbc21ab84472a0d27f59e6a1f492afa42c0295f2a84bf35f1bfa5a0beeea5",
+    "build_driver_log_sha256": "8f73a3c37c1d4a9c798353353efa68a755e30d99243a93ba93bd8e65f97b8144"
+  },
+  "mac_native_preflight": {
+    "checked_at": "2026-11-14T17:43:11.419281+08:00",
+    "status": "FAIL",
+    "scope": "one disposable result signer",
+    "keychain_osstatus": -25308,
+    "native_key_cleanup_verified": true,
+    "report_sha256": "633e21568ab69b9248237ade24d690b51d43d924e4ff2368d09ac4da9e3671a5"
+  },
+  "lan_connectivity": {
+    "anonymous_probe_finished_at": "2026-11-14T17:42:05+08:00",
+    "anonymous_probe_metadata_sha256": "8216b3c4a520919652fc54bd709e6cfebc75d2ad32d00b549ea19313c444b0cf",
+    "iphone_safari_readback": "NOT_RUN",
+    "mac_self_connection_timed_out": true,
+    "lan_dual_entry_gate": "NOT_RUN"
+  },
+  "actual_device_https": "NOT_RUN",
+  "iphone_first_read_after_mac_stop": "NOT_RUN",
+  "operational_cleanup": {
+    "diagnostic_certificates_removed": true,
+    "acceptance_certificates_generated": false,
+    "iphone_root_installed": false,
+    "listener_remaining": false,
+    "business_relay_started": false
+  },
+  "railway": "NOT_RUN",
+  "anomaly_and_recovery": "NOT_RUN",
+  "package": "PARTIAL"
+}
