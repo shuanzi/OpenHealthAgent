@@ -615,6 +615,15 @@ public actor PhoneOutbox {
         try results.clearCache(for: pairing, now: now)
     }
 
+    /// Reap expired protected ciphertext and report the next local cache deadline.
+    public func pruneResultCache(for owner: PhonePairing, now: Date = Date()) throws -> Date? {
+        try Task.checkCancellation()
+        guard !erasing, owner.resultKeys != nil,
+              try activePairing()?.hasSameOwner(as: owner) == true else { return nil }
+        let cache = try results.load(for: owner, now: now).cache
+        return cache.map { min($0.expiresAt, $0.anchor.validUntil) }
+    }
+
     /// Without an explicit refresh this only reads the current protected local state.
     public func processingResults(
         refresh: Bool = false, now: @Sendable () -> Date = { Date() }

@@ -28,6 +28,7 @@ struct HealthBridgeApp: App {
                 .onDisappear { host.model.stopNetworkMonitoring() }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
                     host.reopenProtectedStores()
+                    host.model.scheduleResultCacheExpiry()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
                     host.model.hideProcessingResults()
@@ -37,6 +38,7 @@ struct HealthBridgeApp: App {
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
                     host.model.hideProcessingResults()
+                    host.model.scheduleResultCacheExpiry()
                 }
                 .task(id: scenePhase) {
                     guard scenePhase == .active, !host.isFixture else { return }

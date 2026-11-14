@@ -90,15 +90,15 @@ final class RelayPhoneController {
     private let files = ProtectedFileStore()
     var hasIdentity: Bool { draft != nil }
 
-    init(root: URL, keys: any PhoneKeyAccess = PhoneKeychain()) throws {
+    init(root: URL, keys: any PhoneKeyAccess = PhoneKeychain(), outbox: PhoneOutbox? = nil) throws {
         self.keys = keys
         draftURL = root.appendingPathComponent("relay-setup.json")
         healthState = try HealthStateStore(root: root.appendingPathComponent("relay-checkpoints"))
-        outbox = PhoneOutbox(root: root.appendingPathComponent("relay-outbox"), keys: keys)
+        self.outbox = outbox ?? PhoneOutbox(root: root.appendingPathComponent("relay-outbox"), keys: keys)
         if FileManager.default.fileExists(atPath: draftURL.path) {
             draft = try JSONDecoder().decode(PhonePairing.self, from: Data(contentsOf: draftURL))
             try draft?.validate()
-        } else { draft = outbox.initialOwner }
+        } else { draft = self.outbox.initialOwner }
     }
 
     func prepare(offer: RelayMacOffer) async throws -> String {

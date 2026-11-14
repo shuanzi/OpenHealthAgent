@@ -7,6 +7,11 @@ struct PhoneFiles {
         var beforeWriting: (@Sendable (URL) throws -> Void)?
         var beforePublishing: (@Sendable (URL, URL) throws -> Void)?
         var beforeRemoving: (@Sendable (URL) throws -> Void)?
+        #if DEBUG && targetEnvironment(simulator)
+        // Simulator lacks a device Data Protection class. Opt in only in tests
+        // of file lifecycle that do not assert protection attributes.
+        var simulateCompleteProtection = false
+        #endif
     }
 
     let root: URL
@@ -136,7 +141,12 @@ struct PhoneFiles {
         #if os(iOS)
         try fm.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
         let attrs = try fm.attributesOfItem(atPath: url.path)
-        guard attrs[.protectionKey] as? FileProtectionType == .complete else {
+        #if DEBUG && targetEnvironment(simulator)
+        let verified = attrs[.protectionKey] as? FileProtectionType == .complete || hooks.simulateCompleteProtection
+        #else
+        let verified = attrs[.protectionKey] as? FileProtectionType == .complete
+        #endif
+        guard verified else {
             throw PhoneOutboxError.storageUnavailable
         }
         #endif
