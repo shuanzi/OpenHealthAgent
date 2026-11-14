@@ -25,9 +25,15 @@ final class AppModel: ObservableObject {
     private var relayCollector: ((Set<HealthDataGroup>, Date) async throws -> Void)?
     private var legacyCanSwitch: (() async -> Bool)?
     #if DEBUG
-    private let queueObservation = RM5QueueObservation.fromEnvironment()
+    private let queueObservation = RM5QueueObservation.fromEnvironment(resultSession: AppModel.rm5ResultObservation)
 
     static let rm5BuildObservation = RM5QueueObservation.buildObservation()
+    static let rm5ResultObservation: String? = {
+        guard let session = ProcessInfo.processInfo.environment["RM5_RESULT_OBSERVATION"],
+              rm5BuildObservation?.hasSuffix(":" + session) == true else { return nil }
+        return session
+    }()
+    @Published private(set) var rm5ResultEvidence = ""
     #endif
     let isAvailable: Bool
     let unavailableMessage: String?
@@ -134,9 +140,32 @@ final class AppModel: ObservableObject {
                 let local = try await outbox.processingResults()
                 guard let self, self.canPresentResults(generation) else { return }
                 self.showResultSnapshot(local)
+                #if DEBUG
+                var prefetchOrder: Int?
+                if Self.rm5ResultObservation != nil {
+                    let bytes = try await outbox.resultAcceptanceEvidence(for: local?.latest)
+                    guard self.canPresentResults(generation) else { return }
+                    guard let bytes else { throw PhoneOutboxError.invalidRelayResponse }
+                    let object = try CanonicalJSON.object(bytes)
+                    prefetchOrder = (object["proof"] as? [String: Any])?["order"] as? Int
+                }
+                #endif
                 let refreshed = try await outbox.processingResults(refresh: true)
                 guard self.canPresentResults(generation) else { return }
                 self.showResultSnapshot(refreshed)
+                #if DEBUG
+                if let session = Self.rm5ResultObservation {
+                    guard let refreshed, refreshed.availability == .waiting || refreshed.availability == .ready else {
+                        throw PhoneOutboxError.invalidRelayResponse
+                    }
+                    let evidence = try await outbox.resultAcceptanceEvidence(for: refreshed.latest)
+                    guard self.canPresentResults(generation) else { return }
+                    guard let evidence else { throw PhoneOutboxError.invalidRelayResponse }
+                    var object = try CanonicalJSON.object(evidence)
+                    if let prefetchOrder { object["prefetch_order"] = prefetchOrder }
+                    self.rm5ResultEvidence = session + ":" + String(decoding: try CanonicalJSON.encode(object), as: UTF8.self)
+                }
+                #endif
                 self.resultRefreshing = false
                 self.resultTask = nil
             } catch {
@@ -162,6 +191,9 @@ final class AppModel: ObservableObject {
     #endif
 
     func hideProcessingResults() {
+        #if DEBUG
+        rm5ResultEvidence = ""
+        #endif
         resultViewGeneration = UUID()
         resultTask?.cancel()
         resultTask = nil
@@ -178,6 +210,9 @@ final class AppModel: ObservableObject {
     }
 
     private func showResultSnapshot(_ snapshot: PhoneResultSnapshot?) {
+        #if DEBUG
+        rm5ResultEvidence = ""
+        #endif
         resultExpiryTask?.cancel()
         resultSnapshot = snapshot
         guard let cutoff = snapshot?.expiresAt else { return }
@@ -186,7 +221,7 @@ final class AppModel: ObservableObject {
             do { try await Task.sleep(for: .seconds(max(0, cutoff.timeIntervalSinceNow))) }
             catch { return }
             guard let self, self.canPresentResults(generation), self.resultSnapshot?.expiresAt == cutoff else { return }
-            self.resultSnapshot = nil
+            self.showResultSnapshot(nil)
             // A local-only read evicts the expired encrypted copy without polling relay.
             _ = try? await self.relayController?.outbox.processingResults()
         }
@@ -376,7 +411,8 @@ final class AppModel: ObservableObject {
 
     private func sync(trigger: SyncTrigger) async {
         #if DEBUG
-        if queueObservation?.blocksAutomaticUpload == true && trigger != .manual { return }
+        if trigger != .manual,
+           queueObservation.map({ $0.blocksAutomaticUpload || $0.testsResults }) == true { return }
         #endif
         guard isAvailable,
               !pendingRemoval(), !removalActive,
@@ -487,7 +523,12 @@ final class AppModel: ObservableObject {
         if collect {
             syncState.relayLocalIssue = nil
             do {
-                try await relayCollector?(selectedGroups, Date())
+                #if DEBUG
+                let groups = queueObservation?.beginCollection(groups: selectedGroups) ?? selectedGroups
+                #else
+                let groups = selectedGroups
+                #endif
+                try await relayCollector?(groups, Date())
                 await refreshRelayState() // Publish durable queued batches before beginning HTTP.
                 #if DEBUG
                 if syncState.relayPendingUpload > 0 { try await queueObservation?.waitForUpload() }
@@ -1056,7 +1097,11 @@ struct PersistedAuthorizationRequester: Sendable {
 final class RM5QueueObservation {
     static let bundle = "local.openhealthagent.rm4synthetic.HealthBridge"
     let session: String
-    let commandURL: URL
+    let testsResults: Bool
+    private let directory: URL
+    private var upload = "upload"
+    private var completedUploads = 0
+    var commandURL: URL { directory.appendingPathComponent("rm5-\(session)-\(upload).json") }
     private(set) var blocksAutomaticUpload = true
     private var failed = false
     private let timeout: Duration
@@ -1072,17 +1117,33 @@ final class RM5QueueObservation {
     }
 
     static func fromEnvironment(bundle: String? = Bundle.main.bundleIdentifier,
-                                environment: [String: String] = ProcessInfo.processInfo.environment) -> RM5QueueObservation? {
+                                environment: [String: String] = ProcessInfo.processInfo.environment,
+                                resultSession: String? = nil) -> RM5QueueObservation? {
         guard bundle == Self.bundle, let session = environment["RM5_QUEUE_OBSERVATION"],
               UUID(uuidString: session)?.uuidString.lowercased() == session else { return nil }
         let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        return RM5QueueObservation(session: session, directory: directory)
+        return RM5QueueObservation(session: session, directory: directory, testsResults: resultSession == session)
     }
 
-    init(session: String, directory: URL, timeout: Duration = .seconds(300)) {
+    init(session: String, directory: URL, timeout: Duration = .seconds(300), testsResults: Bool = false) {
         self.session = session
-        commandURL = directory.appendingPathComponent("rm5-\(session)-upload.json")
+        self.directory = directory
         self.timeout = timeout
+        self.testsResults = testsResults
+    }
+
+    // The existing synthetic source, reader and queue still run unchanged.
+    // Stage the existing synthetic input types as two normal manual syncs.
+    func beginCollection(groups: Set<HealthDataGroup>) -> Set<HealthDataGroup> {
+        guard testsResults else { return groups }
+        switch completedUploads {
+        case 0: return [.activity]
+        case 1:
+            upload = "upload_second"
+            blocksAutomaticUpload = true
+            return [.sleep]
+        default: return []
+        }
     }
 
     func waitForUpload() async throws {
@@ -1099,9 +1160,10 @@ final class RM5QueueObservation {
                     // An incomplete JSON/read never releases the gate; wait within the same deadline.
                     if let object = try? JSONSerialization.jsonObject(with: data) {
                         guard let command = object as? [String: String],
-                              command == ["session": session, "command": "upload"] else { throw CancellationError() }
+                              command == ["session": session, "command": upload] else { throw CancellationError() }
                         // Keep the public signal until cleanup so copy cannot race its unlink.
                         blocksAutomaticUpload = false
+                        completedUploads += 1
                         return
                     }
                 }
@@ -1112,8 +1174,11 @@ final class RM5QueueObservation {
     }
 
     func cleanup() throws {
-        if FileManager.default.fileExists(atPath: commandURL.path) {
-            try FileManager.default.removeItem(at: commandURL)
+        for name in (testsResults ? ["upload", "upload_second"] : ["upload"]) {
+            let url = directory.appendingPathComponent("rm5-\(session)-\(name).json")
+            if FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.removeItem(at: url)
+            }
         }
     }
 }

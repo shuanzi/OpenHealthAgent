@@ -172,6 +172,33 @@ private final class RelayAppKeys: PhoneKeyAccess, @unchecked Sendable {
 #if DEBUG
 @MainActor
 final class RM5QueueObservationTests: XCTestCase {
+    func testResultsCollectionUsesTwoIndependentUploadSignals() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let session = UUID().uuidString.lowercased()
+        let gate = RM5QueueObservation(session: session, directory: root, timeout: .seconds(1), testsResults: true)
+        XCTAssertEqual(gate.beginCollection(groups: [.activity, .sleep]), [.activity])
+        XCTAssertTrue(gate.blocksAutomaticUpload)
+        let firstSignal = gate.commandURL
+        try JSONSerialization.data(withJSONObject: ["session": session, "command": "upload"]).write(to: firstSignal)
+        try await gate.waitForUpload()
+        XCTAssertFalse(gate.blocksAutomaticUpload)
+        XCTAssertEqual(gate.beginCollection(groups: [.activity, .sleep]), [.sleep])
+        XCTAssertTrue(gate.blocksAutomaticUpload)
+        XCTAssertNotEqual(gate.commandURL, firstSignal)
+        let waiting = Task { try await gate.waitForUpload() }
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertTrue(gate.blocksAutomaticUpload, "First upload signal must not release the second batch")
+        try JSONSerialization.data(withJSONObject: ["session": session, "command": "upload_second"])
+            .write(to: gate.commandURL, options: .atomic)
+        try await waiting.value
+        XCTAssertFalse(gate.blocksAutomaticUpload)
+        XCTAssertEqual(gate.beginCollection(groups: [.activity, .sleep]), [])
+        try gate.cleanup()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
+    }
+
     func testObservationRequiresIsolatedAppAndCanonicalSession() {
         let id = UUID().uuidString.lowercased()
         XCTAssertNil(RM5QueueObservation.fromEnvironment(bundle: "local.openhealthagent.HealthBridge", environment: ["RM5_QUEUE_OBSERVATION": id]))

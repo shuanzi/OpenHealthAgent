@@ -8,10 +8,16 @@ import os
 from pathlib import Path
 import sys
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'services/health-server'))
 from health_server.mac_config import MacConfig, MacConfigError
 from health_server.mac_keys import NativeKeys
 from health_server.mac_store import driver
+from health_server.mac_jobs import deterministic_result
+from health_server.mac_results import _hundredths
+from health_server.relay_crypto import (RECEIPT_DOMAIN, RECEIPT_FIELDS, canonical, unb64,
+                                        valid_uuid, verify_result)
 
 
 def digest(value):
@@ -93,6 +99,91 @@ def match_queued(evidence, queued):
             for r in candidates[0]['receipts'])
     return evidence | dict(queued_session=queued.get('session'), queued_binding=bool(matched),
                            status='PASS' if matched and evidence['status'] == 'PASS' else 'PARTIAL')
+
+
+def result_snapshot(config, keys, order, envelope_id, queued, relay_receipt, *, published=False):
+    """Read one fixed order's durable A2, job and publication without opening a writer."""
+    valid_uuid(envelope_id)
+    pairing, = config.pairings
+    if (not config.results_enabled or not pairing.supports_results or order not in (1, 2)
+            or queued['device_sha256'] != digest(pairing.device_id)
+            or queued['envelope_id_sha256'] != digest(envelope_id)):
+        raise ValueError('Unexpected result scope')
+    with readonly(config, keys) as db:
+        row = db.execute("""
+            SELECT b.batch_id,b.body_hash,b.commit_id,b.ingest_id,r.envelope_hash,r.receipt,r.posted,
+                   j.state,j.context,j.result,c.completed_at,d.expires_at,d.ciphertext,d.published
+            FROM rm3_receipts r JOIN rm3_batches b ON b.commit_id=r.commit_id AND b.device_id=r.device_id
+            JOIN rm3_jobs j ON j.commit_id=b.commit_id
+            LEFT JOIN rm3_result_completions c ON c.job_id=j.id
+            LEFT JOIN rm3_result_deliveries d ON d.commit_id=b.commit_id AND d.envelope_id=r.envelope_id
+            WHERE r.envelope_id=? AND r.device_id=? AND r.epoch=?
+        """, (envelope_id,pairing.device_id,pairing.pairing_epoch)).fetchone()
+        if row is None or not row[6] or (published and not row[13]):
+            return None
+        (batch_id,body_hash,commit,ingest,envelope_hash,raw_receipt,_,state,raw_context,worker_result,
+         completed_at,deadline,ciphertext,_) = row
+        if (digest(batch_id) != queued['batch_sha256'] or body_hash != queued['body_sha256']
+                or envelope_hash != queued['envelope_sha256'] or raw_receipt != canonical(relay_receipt)):
+            raise ValueError('Mac receipt or batch differs from phone and relay')
+        expected = dict(protocol='oha-relay-receipt-v1',status='durably_committed',
+                        warehouse_id=pairing.warehouse_id,device_id=pairing.device_id,
+                        pairing_epoch=pairing.pairing_epoch,batch_id=batch_id,commit_id=commit,
+                        envelope_id=envelope_id,envelope_sha256=envelope_hash,receipt_key_id=pairing.receipt_key_id)
+        if set(expected) != RECEIPT_FIELDS or {k:v for k,v in relay_receipt.items() if k!='signature'} != expected:
+            raise ValueError('A2 identity mismatch')
+        Ed25519PublicKey.from_public_bytes(pairing.receipt_public).verify(
+            unb64(relay_receipt['signature'],64), RECEIPT_DOMAIN + canonical(expected))
+
+        def audit_for(action):
+            return db.execute('SELECT actor,resource_type,scope_json,metadata_json,created_at '
+                              'FROM audit_log WHERE action=? AND resource_id=?',(action,commit)).fetchall()
+
+        audit_expected = ('mac-owner','relay-commit','{}','{}')
+        commit_audit = audit_for('relay.batch.commit')
+        publish_audit = audit_for('relay.result.publish')
+        facts = db.execute('SELECT sample_count,workout_count,sleep_segment_count FROM ingest_batches '
+                           'WHERE id=? AND device_id=? AND status=\'accepted\'',(ingest,pairing.device_id)).fetchone()
+        sample_rows = db.execute("SELECT count(*) FROM health_samples WHERE device_id=? AND first_seen_batch_id=? "
+                                 "AND metric_type='steps' AND value=1234 AND is_deleted=0",
+                                 (pairing.device_id,ingest)).fetchone()[0]
+        sleep_rows = db.execute("SELECT count(*) FROM health_sleep_segments WHERE device_id=? AND first_seen_batch_id=? "
+                                "AND stage='rem' AND is_deleted=0 "
+                                "AND unixepoch(end_time_utc)-unixepoch(start_time_utc)=3600",
+                                (pairing.device_id,ingest)).fetchone()[0]
+        phase_facts = ((1,0,0),1,0) if order==1 else ((0,0,1),0,1)
+        if (len(commit_audit)!=1 or commit_audit[0][:4]!=audit_expected
+                or (facts,sample_rows,sleep_rows)!=phase_facts):
+            raise ValueError('Expected the phase-specific synthetic fact and redacted commit audit')
+        proof = dict(commit_sha256=digest(commit),envelope_id_sha256=digest(envelope_id),
+                     envelope_sha256=envelope_hash,order=order)
+        evidence = dict(anchor=proof,job_state=state,commit_audit=True,
+                        samples=facts[0],sleep_segments=facts[2],
+                        sqlcipher=db.execute('PRAGMA cipher_version').fetchone()[0])
+        if not published:
+            if state!='queued' or ciphertext is not None or completed_at is not None or publish_audit:
+                raise ValueError('Worker had already processed the current A2')
+            return evidence
+        context = json.loads(raw_context)
+        header = verify_result(ciphertext,pairing)['header']
+        if (state!='done' or worker_result != canonical(deterministic_result(context))
+                or type(completed_at) is not int or not 0 < completed_at <= deadline
+                or header['expires_at'] != deadline or header['envelope_id'] != envelope_id
+                or len(publish_audit)!=1 or publish_audit[0][:4]!=audit_expected
+                or int(publish_audit[0][4]) < completed_at):
+            raise ValueError('Failed to link the deterministic job to a published result')
+        daily = [dict(date=d['date'], steps_x100=_hundredths(d['metrics'],'steps'),
+                      sleep_centi_hours=_hundredths(d['metrics'],'sleep_duration_h'))
+                 for d in context['daily_metrics']]
+        # Both fixtures cover the same day. The second completed context
+        # includes the steps already present in the warehouse.
+        expected_sleep = None if order==1 else 100
+        if len(daily)!=1 or daily[0]['steps_x100']!=123400 or daily[0]['sleep_centi_hours']!=expected_sleep:
+            raise ValueError('Persisted projection differs from the v2 synthetic fixture')
+        evidence.update(proof=proof | dict(ciphertext_sha256=hashlib.sha256(ciphertext).hexdigest(),
+                                         completed_at=completed_at,daily_metrics=daily),
+                        publish_audit=True,expires_at=deadline)
+        return evidence
 
 
 def main():

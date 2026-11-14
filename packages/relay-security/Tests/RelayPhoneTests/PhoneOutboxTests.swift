@@ -48,6 +48,17 @@ final class PhoneOutboxTests: XCTestCase {
         let retrieved = try await box.processingResults(refresh: true, now: { instant })
         XCTAssertEqual(retrieved?.latest?.binding, binding)
         XCTAssertEqual(retrieved?.latest?.dailyMetrics.first?.stepsX100, 123_400)
+        #if DEBUG
+        let nativeEvidence = try await box.resultAcceptanceEvidence(for: retrieved?.latest, now: instant)
+        let object = try CanonicalJSON.object(XCTUnwrap(nativeEvidence))
+        let proof = try XCTUnwrap(object["proof"] as? [String: Any])
+        XCTAssertEqual(proof["ciphertext_sha256"] as? String, PhoneRelayHTTP.digest(wire))
+        XCTAssertEqual(proof["order"] as? Int, 1)
+        XCTAssertEqual(proof["commit_sha256"] as? String, PhoneRelayHTTP.digest(Data(binding.commitID.utf8)))
+        let mismatched = RelayResultBody(binding: binding, completedAt: 1, dailyMetrics: [])
+        let unverified = try await box.resultAcceptanceEvidence(for: mismatched, now: instant)
+        XCTAssertNil(unverified)
+        #endif
         let resultFile = try XCTUnwrap(FileManager.default.contentsOfDirectory(
             at: fixture.root.appendingPathExtension("results"), includingPropertiesForKeys: [.isExcludedFromBackupKey]
         ).first)

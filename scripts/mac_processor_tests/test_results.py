@@ -1,5 +1,8 @@
 from dataclasses import replace
+import hashlib
 import json
+from pathlib import Path
+import sys
 
 from cryptography.hazmat.primitives.asymmetric import ed25519, x25519
 import pytest
@@ -9,8 +12,12 @@ from health_server.mac_jobs import MacJobs, deterministic_result
 from health_server.mac_results import MacResultPublisher
 from health_server.mac_store import MacConflict, MacWarehouse
 from health_server.relay_config import pairing_mapping
-from health_server.relay_crypto import b64, open_result, seal_batch
+from health_server.relay_crypto import b64, canonical, open_result, seal_batch
 from test_store import store, uid
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from phone_results_mac_session import current_stage, expect_phone_result
+from rm5_mac_evidence import digest, result_snapshot
 
 
 @pytest.fixture
@@ -133,3 +140,57 @@ def test_foreign_facts_block_snapshot_without_changing_a2(result_store):
     with warehouse.transaction() as db:
         assert db.execute('SELECT posted FROM rm3_receipts').fetchone() == (1,)
         assert db.execute('SELECT state FROM rm3_jobs').fetchone() == ('queued',)
+
+
+def test_result_evidence_reconciles_phone_a2_job_ciphertext_and_audits(result_store):
+    _, warehouse, keys, clock, device, _, batch, _ = result_store
+    pairing, = warehouse.config.pairings
+    wire = seal_batch(batch,pairing,device)
+    eid = json.loads(wire)['header']['envelope_id']
+    commit = warehouse.accept(wire)
+    receipt = json.loads(warehouse.receipt_for(eid))
+    warehouse.mark_posted(eid,receipt_expires_at=clock[0]+86400)
+    queued = dict(device_sha256=digest(pairing.device_id),batch_sha256=digest(batch['batch_id']),
+                  body_sha256=hashlib.sha256(canonical(batch)).hexdigest(),
+                  envelope_id_sha256=digest(eid),envelope_sha256=receipt['envelope_sha256'])
+    before = result_snapshot(warehouse.config,keys,1,eid,queued,receipt)
+    assert before['anchor']['commit_sha256']==digest(commit) and before['job_state']=='queued'
+    with pytest.raises(ValueError,match='phase-specific synthetic fact'):
+        result_snapshot(warehouse.config,keys,2,eid,queued,receipt)
+    with pytest.raises(ValueError,match='differs'):
+        result_snapshot(warehouse.config,keys,1,eid,queued,receipt | {'commit_id':uid()})
+    assert result_snapshot(warehouse.config,keys,1,eid,queued,receipt,published=True) is None
+
+    jobs = MacJobs(warehouse)
+    worker_key = keys.load('worker',warehouse.config.key_ids['worker'])
+    claim = jobs.claim(worker_key)
+    jobs.complete(claim['job_id'],claim['lease_id'],deterministic_result(claim['context']),worker_key)
+    published = []
+
+    class Client:
+        def request(self, method, path, raw):
+            published.append(raw)
+
+    assert MacResultPublisher(warehouse,Client()).cycle()==0
+    result = result_snapshot(warehouse.config,keys,1,eid,queued,receipt,published=True)
+    assert result['publish_audit'] and result['proof']['ciphertext_sha256']==hashlib.sha256(published[0]).hexdigest()
+    assert result['proof']['daily_metrics'][0]['steps_x100']==123400 and result['proof']['completed_at']==clock[0]
+    with warehouse.transaction() as db:
+        db.execute("DELETE FROM audit_log WHERE action='relay.result.publish'")
+    with pytest.raises(ValueError,match='deterministic job'):
+        result_snapshot(warehouse.config,keys,1,eid,queued,receipt,published=True)
+
+
+def test_stale_or_mismatched_phone_evidence_cannot_advance():
+    session,build = uid(),uid()
+    stage = dict(stage='result_before_offline',proof={'order':1},anchors=[{'order':1},{'order':2}],
+                 waiting_for_more_recent=True)
+    status = dict(session=session,mode='physical-results',build_id=build,events=[{'stage':'build_observed'},stage])
+    evidence = current_stage(status,session,build,'result_before_offline')
+    expect_phone_result(evidence,stage['anchors'],stage['proof'],waiting=True)
+    with pytest.raises(ValueError,match='scope'):
+        current_stage(status,session,uid(),'result_before_offline')
+    with pytest.raises(ValueError,match='stage'):
+        current_stage(status,session,build,'result_second_offline')
+    with pytest.raises(ValueError,match='durable Mac'):
+        expect_phone_result(evidence,stage['anchors'],{'order':True},waiting=True)

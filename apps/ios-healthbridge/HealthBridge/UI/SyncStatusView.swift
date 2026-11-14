@@ -223,6 +223,9 @@ private struct RelayResultsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 Text(status).font(.headline).accessibilityIdentifier("relay-results-status")
+                    #if DEBUG
+                    .accessibilityValue(model.rm5ResultEvidence)
+                    #endif
                 if model.resultRefreshing { ProgressView() }
                 if let snapshot = model.resultSnapshot, let result = snapshot.latest {
                     resultDetail(result, isPrevious: snapshot.waitingForMoreRecent || snapshot.availability == .unavailable)

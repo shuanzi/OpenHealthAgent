@@ -98,6 +98,13 @@ def stop(process):
         raise RuntimeError('synthetic owner did not exit quietly')
 
 
+def require_owner_port_closed(port):
+    with socket.socket() as client:
+        client.settimeout(1)
+        if client.connect_ex(('127.0.0.1',port)) == 0:
+            raise RuntimeError('synthetic owner loopback still listening')
+
+
 def stop_relay(server, thread):
     server.should_exit = True
     thread.join(10)
@@ -250,7 +257,6 @@ def run(args, evidence):
         pairing = parse_pairing(pairing)
         sentinel = 'OHA_RESULT_SYNTHETIC_PLAINTEXT_' + uuid.uuid4().hex
         previous = None
-        owner = None
         for index,(batch,expected) in enumerate(batches(pairing.device_id,sentinel),start=1):
             phone.command('enqueue',batch=canonical(batch).decode(),checkpoint='result-synthetic')
             phone.command('commit_checkpoint',batch_id=batch['batch_id'])
@@ -258,11 +264,10 @@ def run(args, evidence):
             assert a1['awaiting_mac'] == 1 and a1['unconfirmed'] == 1
             upload_wire = phone_entry(phone_root,batch['batch_id'])['envelope']
             eid = json.loads(upload_wire)['header']['envelope_id']
-            if owner is None:
-                env = {'PATH':'/usr/bin:/bin','PYTHONPATH':str(ROOT/'services/health-server')}
-                owner = subprocess.Popen([sys.executable,'-m','health_server.mac_runtime','--config',str(config_file)],
-                    cwd=root,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
-                scope.callback(stop,owner)
+            env = {'PATH':'/usr/bin:/bin','PYTHONPATH':str(ROOT/'services/health-server')}
+            owner = subprocess.Popen([sys.executable,'-m','health_server.mac_runtime','--config',str(config_file)],
+                cwd=root,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+            scope.callback(stop,owner)
             def a2():
                 status = read.request('GET','/relay/v1/envelopes/'+eid)
                 return status if status['status']=='committed' else None
@@ -299,6 +304,12 @@ def run(args, evidence):
             assert canonical(relay_result)==ciphertext
             assert verify_result(ciphertext,pairing)['header']['expires_at']==deadline
             assert int(time.time())<deadline<=receipt_status['receipt_expires_at']
+            if index==2:
+                # Keep the relay running while the Mac owner and the once
+                # worker are gone. The second result is still fresh to Swift.
+                assert phone.command('results')['result']==previous
+                stop(owner)
+                require_owner_port_closed(port)
             ready = phone.command('results',refresh=True)
             assert ready['availability']=='ready' and not ready['waiting_for_more_recent']
             result = ready['result']
@@ -318,9 +329,13 @@ def run(args, evidence):
             verified.append(dict(batch_number=index,commit_sha256=digest(commit),envelope_id_sha256=digest(eid),
                 result_sha256=digest(ciphertext),received_metrics=expected,completion_and_audits_matched=True))
             previous = result
+            if index==1:
+                stop(owner)
+                require_owner_port_closed(port)
         checks.update(a1_retained=True,a2_released_before_worker=True,old_result_while_waiting=True,
                       native_worker_completed=True,result_ciphertext_matches_relay=True,
-                      completed_at_matches_mac=True,latest_result_verified_by_swift=True,sqlcipher=cipher)
+                      completed_at_matches_mac=True,latest_result_verified_by_swift=True,sqlcipher=cipher,
+                      second_first_successful_swift_read_after_owner_worker_stop=True)
         assert not (config.root/'warehouse.db').read_bytes().startswith(b'SQLite format 3')
         with closing(sqlite3.connect((config.root/'warehouse.db').as_uri()+'?mode=ro',uri=True)) as db:
             try:
