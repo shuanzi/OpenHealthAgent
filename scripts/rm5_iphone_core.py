@@ -7,14 +7,17 @@ import base64
 import copy
 from datetime import date
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
 import plistlib
 import re
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from urllib.parse import urlsplit
 
@@ -27,6 +30,7 @@ PUBLIC_FIELDS = {'protocol', 'origin', 'warehouse_id', 'pairing_epoch', 'recipie
                  'receipt_key_id', 'recipient_public', 'receipt_public'}
 ONLINE = ('physical', 'physical-results')
 LAN_RESULTS_PORT = 18443
+OFFLINE_CREDENTIAL_SENTINEL = b"RM5-PUBLIC-USB-CREDENTIAL-TEST-1"
 METHODS = {'prepare': 'testRM5NativePreparation', 'physical': 'testRM5PhysicalHTTPSCore',
            'physical-results': 'testRM5PhysicalResults'}
 RESULT_COMMANDS = {'read_first': 'result_waiting', 'collect_second': 'result_first',
@@ -204,9 +208,30 @@ def rehearsal_offer(result_prepare: bool = False) -> str:
     return canonical(value)
 
 
+def validate_usb_mode(mode: str, usb_mode: str | None, result_prepare: bool, allow_lan_origin: bool) -> None:
+    if usb_mode is None:
+        return
+    if usb_mode == 'online' and mode == 'physical-results' and allow_lan_origin and not result_prepare:
+        return
+    if usb_mode == 'offline' and mode == 'prepare' and result_prepare and not allow_lan_origin:
+        return
+    raise ValueError('USB admission requires an explicit local LAN results run or a v2 offline rehearsal')
+
+
+def parse_ephemeral_recipient(awaiting: dict, enrollment: dict, offer: dict) -> str:
+    value = awaiting.get('credential_recipient_public')
+    if (not isinstance(value, str) or not re.fullmatch('[A-Za-z0-9_-]{43}', value)
+            or value in {enrollment.get('device_public'), enrollment.get('result_recipient_public'),
+                         offer.get('receipt_public'), offer.get('recipient_public'), offer.get('result_signing_public')}):
+        raise ValueError('Expected a dedicated ephemeral USB credential recipient')
+    key32(value)
+    return value
+
+
 def prepare_config(original: dict, raw: str, mode: str, session: str, build_id: str,
                    result_prepare: bool = False, *, expected_origin: str | None = None,
-                   allow_lan_origin: bool = False) -> dict:
+                   allow_lan_origin: bool = False, usb_mode: str | None = None) -> dict:
+    validate_usb_mode(mode, usb_mode, result_prepare, allow_lan_origin)
     validate_offer(raw, mode, result_prepare, expected_origin=expected_origin, allow_lan_origin=allow_lan_origin)
     if str(uuid.UUID(session)) != session:
         raise ValueError('Non-canonical session UUID')
@@ -230,6 +255,8 @@ def prepare_config(original: dict, raw: str, mode: str, session: str, build_id: 
     if allow_lan_origin:
         # Bind the explicit LAN choice into the verified xctestrun.
         env['RM5_ACCEPTANCE_LAN'] = '1'
+    if usb_mode:
+        env['RM5_USB_CREDENTIAL'] = usb_mode
     target['CommandLineArguments'] = []
     target['OnlyTestIdentifiers'] = ['HealthBridgeUITests/' + METHODS[mode]]
     return config
@@ -237,22 +264,28 @@ def prepare_config(original: dict, raw: str, mode: str, session: str, build_id: 
 
 def result(status: dict, session: str, raw: str, exit_code: int, build_id: str,
            result_prepare: bool = False, *, expected_origin: str | None = None,
-           allow_lan_origin: bool = False) -> dict:
+           allow_lan_origin: bool = False, usb_mode: str | None = None) -> dict:
     """Cleanup, a zero exit code or a skipped test alone never proves a normal business loop."""
     if status.get('session') != session:
         raise ValueError('Status belongs to another acceptance session')
     mode = status.get('mode')
+    validate_usb_mode(mode, usb_mode, result_prepare, allow_lan_origin)
     offer = validate_offer(raw, mode, result_prepare, expected_origin=expected_origin, allow_lan_origin=allow_lan_origin)
     online_results = mode == 'physical-results'
     result_mode = result_prepare or online_results
     events = status.get('events', [])
     stages = [item['stage'] for item in events]
     expected = ['started', 'build_observed', 'prepared']
-    if mode in ONLINE:
+    if mode in ONLINE or usb_mode:
         expected += ['awaiting_credential']
-    expected += ['credential_input']
+    if usb_mode == 'online':
+        expected += ['https_started', 'credential_input']
+    else:
+        expected += ['credential_input']
+        if mode in ONLINE:
+            expected += ['https_started']
     if mode in ONLINE:
-        expected += ['https_started', 'queued_observed', 'a1_retained', 'a2_released']
+        expected += ['queued_observed', 'a1_retained', 'a2_released']
         if online_results:
             expected += ['result_waiting', 'result_first', 'queued_observed_second', 'a1_retained_second',
                          'a2_released_second', 'result_before_offline', 'result_second_offline']
@@ -304,7 +337,14 @@ def result(status: dict, session: str, raw: str, exit_code: int, build_id: str,
     if online_results:
         valid &= valid_result_events(by_stage, status.get('consumed_commands', []))
     cleanup = by_stage.get('cleanup', {}).get('status', 'NOT_RUN')
-    valid &= cleanup == 'PASS' and by_stage.get('credential_input', {}).get('status') == 'PASS'
+    credential_input = by_stage.get('credential_input', {})
+    valid &= cleanup == 'PASS' and credential_input.get('status') == 'PASS'
+    if usb_mode:
+        valid &= credential_input.get('method') == 'usb'
+        try:
+            parse_ephemeral_recipient(by_stage.get('awaiting_credential', {}), enrollment, offer)
+        except ValueError:
+            valid = False
     if mode == 'prepare':
         valid &= by_stage.get('preparation_complete', {}).get('network_activation') is False
     names = ('prepared', 'https_started', 'queued_observed', 'a1_retained', 'a2_released', 'phone_complete')
@@ -318,6 +358,8 @@ def result(status: dict, session: str, raw: str, exit_code: int, build_id: str,
             'cleanup': cleanup, 'model_calls': 0, 'data_class': 'synthetic',
             'deferred': '用户要求后置：业务异常与恢复、睡眠、首次解锁前',
             'scope': 'Native UI evidence only; backend records and safety gates must be checked separately'}
+    if usb_mode:
+        report['synthetic_usb_credential'] = 'PASS' if valid else 'FAIL'
     if online_results:
         report['phone_result_evidence'] = 'PASS' if valid else ('PARTIAL' if 'https_started' in stages else 'NOT_RUN')
         report['pairing_version'] = 'v2'
@@ -374,7 +416,7 @@ def empty_scope(device: str, mode: str) -> None:
                 raise ValueError('Isolated device scope is not confirmed empty')
 
 
-def validate_observation_product(products: Path, config: dict, *, results: bool = False) -> None:
+def validate_observation_product(products: Path, config: dict, *, results: bool = False, usb: bool = False) -> None:
     """Called after codesign/profile checks; Release or an old App cannot enter physical mode."""
     products = products.resolve()
     app = Path(config['HealthBridgeUITests']['UITargetAppPath'].replace('__TESTROOT__', str(products))).resolve()
@@ -391,11 +433,13 @@ def validate_observation_product(products: Path, config: dict, *, results: bool 
         raise ValueError('Physical mode requires the current Debug upload observation point')
     if results and not any(b'RM5_RESULT_OBSERVATION' in raw for raw in binaries):
         raise ValueError('Physical results require the isolated Debug result observation point')
+    if usb and not any(b'RM5_USB_CREDENTIAL' in raw for raw in binaries):
+        raise ValueError('USB credential acceptance requires the isolated Debug import point')
 
 
 def configured_run(original: dict, products: Path, raw: str, mode: str, session: str, build_id: str,
                    result_prepare: bool = False, *, expected_origin: str | None = None,
-                   allow_lan_origin: bool = False) -> bytes:
+                   allow_lan_origin: bool = False, usb_mode: str | None = None) -> bytes:
     # __TESTROOT__ must point at the original products, not the session directory.
     def resolve(value):
         if isinstance(value, str):
@@ -407,7 +451,8 @@ def configured_run(original: dict, products: Path, raw: str, mode: str, session:
         return value
 
     return plistlib.dumps(resolve(prepare_config(original, raw, mode, session, build_id, result_prepare,
-                                                 expected_origin=expected_origin, allow_lan_origin=allow_lan_origin)))
+                                                 expected_origin=expected_origin, allow_lan_origin=allow_lan_origin,
+                                                 usb_mode=usb_mode)))
 
 
 def configure(args: argparse.Namespace) -> None:
@@ -415,6 +460,8 @@ def configure(args: argparse.Namespace) -> None:
     result_prepare = getattr(args, 'result_prepare', False)
     expected_origin = getattr(args, 'expected_origin', None)
     allow_lan_origin = getattr(args, 'allow_lan_origin', False)
+    usb_mode = getattr(args, 'usb_credential', None)
+    validate_usb_mode(args.mode, usb_mode, result_prepare, allow_lan_origin)
     if physical_prepare and args.mode != 'prepare':
         raise ValueError('Physical preparation requires offline prepare mode')
     raw = args.offer.read_text().strip() if args.offer else (rehearsal_offer(True) if result_prepare else rehearsal_offer())
@@ -430,9 +477,13 @@ def configure(args: argparse.Namespace) -> None:
         profiles = validate_products(xctestrun.parent, original)
         if not args.device or any(args.device not in p.get('ProvisionedDevices', []) for p in profiles):
             raise ValueError('Selected physical device is not covered by both profiles')
-    validate_observation_product(xctestrun.parent, original, results=args.mode == 'physical-results')
+    if usb_mode:
+        validate_observation_product(xctestrun.parent, original, results=args.mode == 'physical-results', usb=True)
+    else:
+        validate_observation_product(xctestrun.parent, original, results=args.mode == 'physical-results')
     configured_bytes = configured_run(original, xctestrun.parent, raw, args.mode, session, manifest['build_id'],
-                                      result_prepare, expected_origin=expected_origin, allow_lan_origin=allow_lan_origin)
+                                      result_prepare, expected_origin=expected_origin, allow_lan_origin=allow_lan_origin,
+                                      usb_mode=usb_mode)
     output = args.output.resolve()
     if output.is_relative_to(Path(__file__).resolve().parents[1]):
         raise ValueError('Keep acceptance session files outside the repository')
@@ -444,6 +495,7 @@ def configure(args: argparse.Namespace) -> None:
                  'result_prepare': result_prepare,
                  'expected_origin': expected_origin,
                  'allow_lan_origin': allow_lan_origin,
+                 **({'usb_credential': usb_mode} if usb_mode else {}),
                  'physical_device': physical, 'build': str(build_directory), 'reviewed_sha': args.reviewed_sha,
                  'test': TEST + METHODS[args.mode],
                  'device': args.device, 'provenance': public_manifest(manifest, manifest_hash, sha256(configured_bytes))})
@@ -467,7 +519,8 @@ def verify_session_products(directory: Path, context: dict, *, check_device=Fals
             or configured != configured_run(original, xctestrun.parent, context['offer'], context['mode'],
                                             context['session'], manifest['build_id'], context.get('result_prepare', False),
                                             expected_origin=context.get('expected_origin'),
-                                            allow_lan_origin=context.get('allow_lan_origin', False))):
+                                            allow_lan_origin=context.get('allow_lan_origin', False),
+                                            usb_mode=context.get('usb_credential'))):
         raise ValueError('Configured XCTest identity does not match the session')
     if check_device and physical:
         profiles = validate_products(xctestrun.parent, original)
@@ -522,13 +575,116 @@ def read_status(context: dict, output: Path) -> dict:
     return value
 
 
+def credential_device_path(context: dict) -> str:
+    return f"Documents/rm5-{context['session']}-credential.json"
+
+
+def copy_to_container(context: dict, source: Path, destination: str, bundle: str) -> None:
+    if context['physical_device']:
+        device_json(context['device'], source.parent / 'copy.json', 'copy', 'to', '--source', str(source),
+                    '--destination', destination, '--domain-type', 'appDataContainer', '--domain-identifier', bundle)
+    else:
+        container = Path(subprocess.check_output(
+            ['xcrun', 'simctl', 'get_app_container', context['device'], bundle, 'data'], text=True).strip())
+        private_write(container / destination, private_read(source))
+
+
+def verify_credential_file_removed(context: dict) -> None:
+    relative = credential_device_path(context)
+    if context['physical_device']:
+        with tempfile.TemporaryDirectory(prefix='oha-rm5-credential-cleanup-') as directory:
+            listing = device_json(context['device'], Path(directory) / 'files.json', 'info', 'files',
+                                  '--domain-type', 'appDataContainer', '--domain-identifier', BUNDLE,
+                                  '--subdirectory', 'Documents')
+        files = listing.get('files')
+        if not isinstance(files, list) or any(item.get('relativePath') == Path(relative).name for item in files):
+            raise ValueError('The App USB credential file was not confirmed removed')
+    else:
+        container = Path(subprocess.check_output(
+            ['xcrun', 'simctl', 'get_app_container', context['device'], BUNDLE, 'data'], text=True).strip())
+        if os.path.lexists(container / relative):
+            raise ValueError('The App USB credential file remains')
+
+
+def scoped_usb_key(source: Path, enrollment: dict, offer: dict) -> bytes:
+    from health_server.relay_config import RelayConfig, pairing_mapping
+    from phone_results_mac_session import setup_pairing
+
+    parent = source.parent
+    info = parent.lstat()
+    if (source.name != 'phone-upload-key.txt' or parent.absolute() != parent.resolve()
+            or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o700 or stat.S_IMODE(source.lstat().st_mode) != 0o600):
+        raise ValueError('Expected the private one-time Mac coordinator credential path')
+    config_file = parent / 'relay-config.json'
+    if stat.S_IMODE(config_file.lstat().st_mode) != 0o600:
+        raise ValueError('Expected the private Mac relay registration file')
+    registration = RelayConfig.from_mapping(json.loads(private_read(config_file)), parent)
+    upload = [credential for credential in registration.credentials if credential.role == 'upload']
+    if (not registration.results_enabled or len(registration.pairings) != 1 or len(upload) != 1
+            or pairing_mapping(registration.pairings[0]) != setup_pairing(offer, enrollment)
+            or (upload[0].principal_id, upload[0].key_id, upload[0].device_id, upload[0].pairing_epoch) !=
+               (enrollment['upload_principal_id'], enrollment['upload_key_id'],
+                enrollment['device_id'], enrollment['pairing_epoch'])):
+        raise ValueError('USB credential is outside the matching synthetic registration')
+    secret = private_read(source)
+    if re.fullmatch(b'[A-Za-z0-9_-]{43}\n?', secret) is None:
+        raise ValueError('Expected a canonical restricted one-use credential file')
+    key = key32(secret.rstrip(b'\n').decode('ascii'))
+    if not hmac.compare_digest(key, upload[0].secret):
+        raise ValueError('USB credential does not match the registered upload key')
+    return key
+
+
+def deliver_usb_credential(context: dict, status: dict, source: Path | None) -> None:
+    if status.get('consumed_commands') != (['activate'] if context['usb_credential'] == 'online' else []):
+        raise ValueError('USB handoff requires the first pending submit')
+    if [event['stage'] for event in status['events']] != ['started', 'build_observed', 'prepared', 'awaiting_credential']:
+        raise ValueError('USB handoff is not at the verified enrollment stage')
+    online = context['usb_credential'] == 'online'
+    offer = validate_offer(context['offer'], context['mode'], context.get('result_prepare', False),
+                           expected_origin=context.get('expected_origin'),
+                           allow_lan_origin=context.get('allow_lan_origin', False))
+    prepared = status['events'][-2]
+    enrollment = prepared['enrollment']
+    if (status.get('session') != context['session'] or status.get('build_id') != context['provenance']['build_id']
+            or prepared['fingerprint'] != sha256(context['offer'].encode())
+            or enrollment.get('protocol') != 'oha-relay-device-enrollment-v2'
+            or any(enrollment.get(field) != offer[field] for field in ('warehouse_id', 'pairing_epoch'))):
+        raise ValueError('USB handoff does not match the verified phone enrollment')
+    public = parse_ephemeral_recipient(status['events'][-1], enrollment, offer)
+    if online != (source is not None):
+        raise ValueError('Online mode needs a private synthetic credential file; offline only uses the public sentinel')
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'services/health-server'))
+    from health_server.relay_crypto import canonical as wire
+    from rm5_iphone_credential_seal import PROTOCOL, seal_credential
+    key = OFFLINE_CREDENTIAL_SENTINEL if source is None else scoped_usb_key(source, enrollment, offer)
+    verify_credential_file_removed(context)
+    with tempfile.TemporaryDirectory(prefix='oha-rm5-usb-credential-') as directory:
+        folder = Path(directory)
+        if context['physical_device']:
+            observed = device_json(context['device'], folder / 'transport.json', 'info', 'details')
+            if observed.get('connectionProperties', {}).get('transportType') != 'wired':
+                raise ValueError('The credential handoff requires the verified wired iPhone connection')
+        header = {'protocol': PROTOCOL, 'session': context['session'], 'build_id': status['build_id'],
+                  'enrollment_sha256': sha256(wire(enrollment)), 'expires_at': int(time.time()) + 60}
+        delivery = folder / 'credential.json'
+        private_write(delivery, seal_credential(header, public, key))
+        copy_to_container(context, delivery, credential_device_path(context), BUNDLE)
+
+
 def command(args: argparse.Namespace) -> None:
     context = load_session(args.session)
     mode = context['mode']
-    if mode not in ONLINE or not context.get('device'):
-        raise ValueError('Device commands require a validated physical session')
+    usb_mode = context.get('usb_credential')
+    offline = usb_mode == 'offline'
+    credential = getattr(args, 'credential_file', None)
+    if not context.get('device') or (mode not in ONLINE and not (offline and args.action in ('submit', 'abort'))):
+        raise ValueError('Device commands require a validated physical session or USB rehearsal')
+    if credential is not None and not (usb_mode == 'online' and args.action == 'submit'):
+        raise ValueError('A private credential file is only allowed for the local USB online submit')
     online_results = mode == 'physical-results'
-    if online_results or args.action in ('activate', 'submit', 'upload'):
+    if usb_mode or online_results or args.action in ('activate', 'submit', 'upload'):
         verify_launch(args.session, context)
     with tempfile.TemporaryDirectory(prefix='oha-rm5-stage-') as folder:
         status = read_status(context, Path(folder) / 'status.json')
@@ -547,6 +703,8 @@ def command(args: argparse.Namespace) -> None:
     if args.action != 'abort' and (not stages or stages[-1] != expected[args.action]):
         raise ValueError('Command does not match the observed native stage')
     value = {'session': context['session'], 'command': args.action}
+    if usb_mode and args.action == 'submit':
+        deliver_usb_credential(context, status, credential)
     if args.action in ('upload', 'upload_second'):
         proof = json.loads(args.queued_evidence.read_text()) if args.queued_evidence else {}
         validate_queued_proof(proof)
@@ -579,14 +737,17 @@ def command(args: argparse.Namespace) -> None:
             device_json(context['device'], Path(folder) / 'copy.json', 'copy', 'to', '--source', str(source),
                         '--destination', f"Documents/rm5-{context['session']}-{action}.json",
                         '--domain-type', 'appDataContainer', '--domain-identifier', BUNDLE)
-    # Public control only; credentials are entered directly in the app by the user.
+    # The runner only receives public control; USB mode copies sealed data to the signed App container separately.
     with tempfile.TemporaryDirectory(prefix='oha-rm5-command-') as folder:
         source = Path(folder) / 'command.json'
         private_json(source, value)
         try:
-            device_json(context['device'], Path(folder) / 'copy.json', 'copy', 'to', '--source', str(source),
-                        '--destination', f"Documents/rm5-{context['session']}-{args.action}.json",
-                        '--domain-type', 'appDataContainer', '--domain-identifier', RUNNER)
+            destination = f"Documents/rm5-{context['session']}-{args.action}.json"
+            if offline:
+                copy_to_container(context, source, destination, RUNNER)
+            else:
+                device_json(context['device'], Path(folder) / 'copy.json', 'copy', 'to', '--source', str(source),
+                            '--destination', destination, '--domain-type', 'appDataContainer', '--domain-identifier', RUNNER)
         except subprocess.CalledProcessError:
             # The runner promptly removes consumed commands. A transfer can
             # report failure after that unlink; only its scoped ack resolves it.
@@ -724,6 +885,8 @@ def main() -> None:
     prepare.add_argument('--expected-origin', help='Exact approved DNS HTTPS origin for physical-results')
     prepare.add_argument('--allow-lan-origin', action='store_true',
                          help='Allow only the confirmed .local HTTPS host on port 18443 in physical-results')
+    prepare.add_argument('--usb-credential', choices=['offline', 'online'],
+                         help='Opt into a v2 offline rehearsal or local LAN-only synthetic USB handoff')
     prepare.add_argument('--physical-prepare', action='store_true',
                          help='Run the offline public-sentinel preparation on a signed physical device')
     prepare.add_argument('--result-prepare', action='store_true',
@@ -740,6 +903,7 @@ def main() -> None:
                                            *RESULT_COMMANDS], required=True)
     send.add_argument('--queued-evidence', type=Path)
     send.add_argument('--result-evidence', type=Path)
+    send.add_argument('--credential-file', type=Path, help='Restricted one-use synthetic credential file; USB online submit only')
     send.set_defaults(func=command)
     queued = sub.add_parser('snapshot-queued')
     queued.add_argument('--session', type=Path, required=True)
@@ -763,7 +927,10 @@ def main() -> None:
         value = result(json.loads(private_read(args.status)), context['session'], context['offer'], exit_code,
                        context['provenance']['build_id'], context.get('result_prepare', False),
                        expected_origin=context.get('expected_origin'),
-                       allow_lan_origin=context.get('allow_lan_origin', False))
+                       allow_lan_origin=context.get('allow_lan_origin', False),
+                       usb_mode=context.get('usb_credential'))
+        if context.get('usb_credential'):
+            verify_credential_file_removed(context)
         if context.get('result_prepare') or context['mode'] == 'physical-results':
             empty_scope(context['device'], 'physical' if context['physical_device'] else 'prepare')
             value['pairing_version'] = 'v2'

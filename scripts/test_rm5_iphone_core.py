@@ -481,6 +481,108 @@ class NativeEntryTests(unittest.TestCase):
                 native.command(args)
             contact.assert_not_called()
 
+    def test_usb_config_explicit_and_reserved_to_lan_or_offline_v2(self):
+        raw = native.rehearsal_offer(True)
+        config = native.prepare_config({'HealthBridgeUITests': {}}, raw, 'prepare', self.session, self.build_id,
+                                       True, usb_mode='offline')
+        self.assertEqual(config['HealthBridgeUITests']['EnvironmentVariables']['RM5_USB_CREDENTIAL'], 'offline')
+        for mode, usb, result, lan in [
+            ('prepare', 'offline', False, False),
+            ('physical', 'online', False, False),
+            ('physical-results', 'online', False, False),
+            ('prepare', 'online', True, False),
+        ]:
+            with self.subTest(mode=mode, usb=usb, result=result, lan=lan), self.assertRaises(ValueError):
+                native.validate_usb_mode(mode, usb, result, lan)
+
+    def test_usb_online_submit_delivers_only_ciphertext_to_app_and_public_control_to_runner(self):
+        import base64
+        from phone_results_mac_session import setup_pairing
+
+        _, raw, status, _ = self.online_result_fixture()
+        offer = json.loads(raw) | {'origin': 'https://oha-test.local:18443'}
+        raw = native.canonical(offer)
+        enrollment = status['events'][2]['enrollment']
+        status['events'] = status['events'][:4]
+        status['events'][2]['fingerprint'] = hashlib.sha256(raw.encode()).hexdigest()
+        status['consumed_commands'] = ['activate']
+        vector = json.loads((Path(native.__file__).resolve().parents[1] / 'fixtures/rm5_usb_credential_v1.json').read_text())
+        status['events'][3]['credential_recipient_public'] = vector['recipient_public']
+        context = dict(mode='physical-results', usb_credential='online', physical_device=True,
+                       allow_lan_origin=True, expected_origin=offer['origin'], device='device',
+                       session=self.session, provenance={'build_id': self.build_id}, offer=raw)
+        registered = dict(role='upload', secret=vector['credential'],
+                          warehouse_id=enrollment['warehouse_id'], device_id=enrollment['device_id'],
+                          pairing_epoch=enrollment['pairing_epoch'], principal_id=enrollment['upload_principal_id'],
+                          key_id=enrollment['upload_key_id'])
+        consumer_secret = base64.urlsafe_b64encode(b'c' * 32).decode().rstrip('=')
+        relay = dict(profile='relay-results-synthetic', synthetic_only=True, warehouse_id=enrollment['warehouse_id'],
+                     volume_id=str(uuid.uuid4()), pairings=[setup_pairing(offer, enrollment)],
+                     credentials=[registered, dict(role='consumer', secret=consumer_secret,
+                         warehouse_id=enrollment['warehouse_id'], principal_id=str(uuid.uuid4()), key_id=str(uuid.uuid4()))])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            session = root / 'session'; session.mkdir(mode=0o700)
+            mac = root / 'mac'; mac.mkdir(mode=0o700)
+            native.private_json(session / 'session.json', context)
+            key_file = mac / 'phone-upload-key.txt'
+            native.private_write(key_file, vector['credential'].encode() + b'\n')
+            native.private_json(mac / 'relay-config.json', relay)
+            args = argparse.Namespace(session=session, action='submit', credential_file=key_file)
+            app_delivery = []
+            def inspect_device(*values):
+                if values[2:] == ('info', 'details'):
+                    return {'connectionProperties': {'transportType': 'wired'}}
+                source = Path(values[values.index('--source') + 1])
+                self.assertNotEqual(source, key_file)
+                self.assertEqual(json.loads(source.read_bytes()), {'session': self.session, 'command': 'submit'})
+                self.assertEqual(values[-1], native.RUNNER)
+            def inspect_attachment(checked_context, path, destination, bundle):
+                self.assertEqual(checked_context, context)
+                self.assertEqual(destination, f'Documents/rm5-{self.session}-credential.json')
+                self.assertEqual(bundle, native.BUNDLE)
+                raw_cipher = path.read_bytes()
+                self.assertNotIn(vector['credential'].encode(), raw_cipher)
+                self.assertNotIn(native.key32(vector['credential']), raw_cipher)
+                packet = json.loads(raw_cipher)
+                self.assertEqual(set(packet), {'header', 'enc', 'ciphertext'})
+                self.assertEqual(packet['header']['enrollment_sha256'],
+                                 hashlib.sha256(native.canonical(enrollment).encode()).hexdigest())
+                app_delivery.append(packet)
+            with patch.object(native, 'verify_launch') as verify, patch.object(native, 'read_status', return_value=status), \
+                 patch.object(native, 'verify_credential_file_removed'), \
+                 patch.object(native, 'copy_to_container', side_effect=inspect_attachment), \
+                 patch.object(native, 'device_json', side_effect=inspect_device) as send:
+                native.command(args)
+                verify.assert_called_once()
+                self.assertEqual(send.call_count, 2)
+            self.assertEqual(len(app_delivery), 1)
+            with patch.object(native, 'verify_launch'), patch.object(native, 'read_status', return_value=status), \
+                 patch.object(native, 'verify_credential_file_removed'), \
+                 patch.object(native, 'copy_to_container') as app_write, \
+                 patch.object(native, 'device_json', return_value={'connectionProperties': {'transportType': 'wireless'}}) as probe, \
+                 self.assertRaises(ValueError):
+                native.command(args)
+            probe.assert_called_once()
+            app_write.assert_not_called()
+            for altered_status, mode, token in (
+                (status, 0o644, vector['credential']),
+                (status, 0o600, consumer_secret),
+                (copy.deepcopy(status), 0o600, vector['credential']),
+            ):
+                key_file.write_text(token + '\n')
+                key_file.chmod(mode)
+                if altered_status is not status:
+                    altered_status['events'][3]['credential_recipient_public'] = enrollment['result_recipient_public']
+                with patch.object(native, 'verify_launch'), patch.object(native, 'read_status', return_value=altered_status), \
+                     patch.object(native, 'verify_credential_file_removed') as device_read, \
+                     patch.object(native, 'copy_to_container') as app_write, patch.object(native, 'device_json') as runner_write, \
+                     self.assertRaises(ValueError):
+                    native.command(args)
+                device_read.assert_not_called()
+                app_write.assert_not_called()
+                runner_write.assert_not_called()
+
     def test_physical_preparation_requires_device_profile_gate(self):
         import plistlib
         with tempfile.TemporaryDirectory() as folder:

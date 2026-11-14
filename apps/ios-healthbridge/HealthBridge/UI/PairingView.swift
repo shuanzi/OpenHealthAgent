@@ -58,6 +58,23 @@ struct PairingView: View {
                             Text("上传凭据被撤销时，先断开同步，再更新登记；保留原队列和签名身份。")
                                 .font(.caption).foregroundStyle(BridgeStyle.secondary)
                             Toggle("已完成 Mac 与中转服务的身份登记", isOn: $verified)
+                            #if DEBUG
+                            if model.rm5USBCredential != nil {
+                                Button("接收本次合成验收密钥") {
+                                    Task {
+                                        if await model.importRM5USBCredential(locallyVerified: verified) {
+                                            dismissAfterPairing()
+                                        }
+                                    }
+                                }
+                                .accessibilityIdentifier("rm5-usb-credential")
+                                .accessibilityValue(model.rm5USBRecipient ?? "")
+                                .disabled(model.isBusy || !verified || model.rm5USBRecipient == nil)
+                                if let status = model.rm5USBStatus {
+                                    Text(status).accessibilityIdentifier("rm5-usb-credential-status")
+                                }
+                            }
+                            #endif
                         }
                         field("上传密钥（base64url）") {
                             SecureField("只存入本机钥匙串", text: $secret)
@@ -101,7 +118,7 @@ struct PairingView: View {
                     } else {
                         await model.savePairing(serverURL: serverURL, deviceID: deviceID, secret: submittedSecret)
                     }
-                    if model.syncState.isPaired && model.pairingValidationMessage == nil && !isOnboarding { dismiss() }
+                    dismissAfterPairing()
                 }
             } label: {
                 if model.pairingOperationActive { ProgressView("正在验证连接…").tint(.white) }
@@ -114,12 +131,23 @@ struct PairingView: View {
         }
         .onChange(of: offer) { _, _ in verified = false; fingerprintVerified = false; model.previewRelayPairing(offerText: offer) }
         .onChange(of: relayMode) { _, _ in secret = ""; verified = false }
+        #if DEBUG
+        .onChange(of: verified) { _, confirmed in
+            if confirmed { model.prepareRM5USBCredential() }
+            else { model.invalidateRM5USBCredential() }
+        }
+        .onDisappear { model.invalidateRM5USBCredential() }
+        #endif
         .toolbar {
             if !isOnboarding {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(model.isBusy) }
             }
         }
         .interactiveDismissDisabled(model.isBusy)
+    }
+
+    private func dismissAfterPairing() {
+        if model.syncState.isPaired && model.pairingValidationMessage == nil && !isOnboarding { dismiss() }
     }
 
     private func field<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
