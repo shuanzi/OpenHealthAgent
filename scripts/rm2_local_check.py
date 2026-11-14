@@ -192,8 +192,8 @@ print('queue_integrity_pass')
             image_scan(directory,all_patterns)
             code="""from pathlib import Path
 import importlib.util
-if Path('/validation').exists() or importlib.util.find_spec('pytest') is not None:
-    raise RuntimeError('validation files in runtime image')
+if Path('/validation').exists() or Path('/fixtures').exists() or importlib.util.find_spec('pytest') is not None:
+    raise RuntimeError('validation files or fixtures in runtime image')
 print('clean_runtime')
 """
             if run(['docker','run','--rm','--network','none',RUNTIME,'python','-c',code]).strip()!=b'clean_runtime':
@@ -211,7 +211,7 @@ print('clean_runtime')
             if any('FAILED' in value for value in cleanup):raise RuntimeError('local synthetic cleanup incomplete')
     paths=list((ROOT/'services/health-server/health_server').glob('relay_*.py'))+[ROOT/'services/health-server/health_server/http_protocol.py']
     paths+=list((ROOT/'deployment/railway/relay').glob('*'))+list((ROOT/'scripts/relay_queue_tests').glob('*.py'))
-    paths+=[ROOT/'scripts/rm2_local_check.py',ROOT/'scripts/relay_runtime_probe.py']
+    paths+=[ROOT/'scripts/rm2_local_check.py',ROOT/'scripts/relay_runtime_probe.py',ROOT/'fixtures/relay_result_v1_vectors.json']
     result['source_sha256']={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(paths) if p.is_file()}
     result['status']='PASS'
     if args.report:args.report.write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n')
