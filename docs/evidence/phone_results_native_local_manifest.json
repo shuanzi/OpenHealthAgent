@@ -1,0 +1,246 @@
+{
+  "candidate_sha": "ea167db88ced230c50ad40f4290cd997c55bcc1a",
+  "source_clean_at_run": true,
+  "files": [
+    {
+      "path": "AGENTS.md",
+      "sha256": "b1d29497efe998532d5411d57abf927cc6b8f3898b8464dc4dcf43224bb6ae61"
+    },
+    {
+      "path": "ARCHITECTURE.md",
+      "sha256": "e14b40e2e94dfcaa917b467bfc7096cf79a0622ab9d385c6c6f2d51d0d73afba"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/App/AppModel.swift",
+      "sha256": "47b76b951b8d68d0e47498b641a749281e8fe70dfdf99e8ac8a86f893194e2b5"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/App/HealthBridgeApp.swift",
+      "sha256": "d3d8ac75b4e37b55f34d17e327ff415a6ab1afefcca9778bcf7caa2b82106b7a"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/Persistence/RelayPhoneController.swift",
+      "sha256": "f763d9e668e2e218dc70c946ab1c6867f86d0e41e8760c6e40684d53d7beb6b5"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/UI/SyncStatusView.swift",
+      "sha256": "7da2cab1ea67df9e48d9916a4bd4739cc686b8a4638592d51151ff8d6bd268e9"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeTests/RelayAppTests.swift",
+      "sha256": "58fa6b6204fbac48877b0a97f9795513ebf424bb786c556850157b4566285480"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeUITests/HealthBridgeUITests.swift",
+      "sha256": "ab7a7b90cc05f13420fb1f97241fdfaf7435c68514489e33413ddd179bcb7b48"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeUITests/RM5NativeCoreTests.swift",
+      "sha256": "2ae4164c61e91b3af60499a9f5c8c830c33b61d3be7d51765cb0675c3ce6185a"
+    },
+    {
+      "path": "contracts/post_p6_ciphertext_relay.md",
+      "sha256": "beca0c5a2031ab082b4e359a1c8ec9148f0b48aefacae99cf6fa899b42ce6227"
+    },
+    {
+      "path": "contracts/schema_rm3_results.sql",
+      "sha256": "b185d103d9e4ebf1f1165f57d406f42b5543323a3ef69b95b68c017dc3dd35ee"
+    },
+    {
+      "path": "docs/README.md",
+      "sha256": "d1287cbef0ec5c0cc836aa4673d9cd027c27f3b9a37aca91d9a493374fd65fbc"
+    },
+    {
+      "path": "docs/STATUS.md",
+      "sha256": "9995eca0b2db6b5ad31b879ed94a0d015dc0bdcacbb81287ebbcd4d76b51c7f0"
+    },
+    {
+      "path": "docs/catalog.yaml",
+      "sha256": "c6183b626f18b072a24d4d028d2b26235cab3e7b4b4fd6bb8cc7617813c04097"
+    },
+    {
+      "path": "docs/decision_links.md",
+      "sha256": "3ae338889ed786f6c337954ac59a3a5e55ead9bcdbd49a29c2ae9cd2404d6428"
+    },
+    {
+      "path": "docs/decisions/0006-relay-phone-results.md",
+      "sha256": "de8c11e422c0b9ab6e95baa3ac91546c387f8fbe8c9d1d494537375807641728"
+    },
+    {
+      "path": "docs/deployment/relay_core_acceptance.md",
+      "sha256": "af902cb5a9b68f0ae6024bf18bc2222835a851ef04174a2d6d004d3c341972ba"
+    },
+    {
+      "path": "docs/deployment/relay_iphone_native.md",
+      "sha256": "72fbda2324584d615aab6b9d4ba521a460c25b1efe81ca6ed75d084c42d64870"
+    },
+    {
+      "path": "docs/deployment/relay_mac_processor.md",
+      "sha256": "bf4a121bfb35c7d59885fff2c614316c31edd2117a5da2d3979109aa4bfc2c5f"
+    },
+    {
+      "path": "docs/deployment/relay_phone.md",
+      "sha256": "033e522034ba501f811801037921e701819d2d8c6448697ffd5207b090c9e35f"
+    },
+    {
+      "path": "docs/deployment/relay_phone_results_proposal.md",
+      "sha256": "8c2ed07fcf6bf029810e964b0f4d9b49eb10cb190defdb31ad13f39e8ab13d36"
+    },
+    {
+      "path": "docs/evidence/phone_results_local.md",
+      "sha256": "76dcd442cafc6e83aec01d983d0688f4734bde2ef759367b7c3114a9b052fd5a"
+    },
+    {
+      "path": "fixtures/relay_result_v1_vectors.json",
+      "sha256": "59f618edfa709688bccaabdeb50c02560503f6a344a98f3b6ecd737827236ccb"
+    },
+    {
+      "path": "mvp_task_package/contracts/post_p6_ciphertext_relay.md",
+      "sha256": "beca0c5a2031ab082b4e359a1c8ec9148f0b48aefacae99cf6fa899b42ce6227"
+    },
+    {
+      "path": "mvp_task_package/contracts/schema_rm3_results.sql",
+      "sha256": "b185d103d9e4ebf1f1165f57d406f42b5543323a3ef69b95b68c017dc3dd35ee"
+    },
+    {
+      "path": "mvp_task_package/fixtures/relay_result_v1_vectors.json",
+      "sha256": "59f618edfa709688bccaabdeb50c02560503f6a344a98f3b6ecd737827236ccb"
+    },
+    {
+      "path": "mvp_task_package/post_p6/relay_mac/README.md",
+      "sha256": "32298af07f87f2dd0719df935559e488e9d0063b427d059d1585b9e707c4ceca"
+    },
+    {
+      "path": "mvp_task_package/post_p6/relay_mac/phone_results_plan.md",
+      "sha256": "d58c2ad1574c9b04556c41cc6a518e31f43dada21e4ce29edc92d2f4548e6a73"
+    },
+    {
+      "path": "packages/relay-security/Sources/MacKeychainBridge/main.swift",
+      "sha256": "c4e51d61623f47ca44d432031ba0e1eeb8788f384e8b3dc5a19898d476ea109c"
+    },
+    {
+      "path": "packages/relay-security/Sources/MacWorkerBoundaryProbe/main.swift",
+      "sha256": "f2904b73270a7bd0d84ce8b1b26a9ffe1b0aa4a124f9c66245ad26ecd61ec0b4"
+    },
+    {
+      "path": "packages/relay-security/Sources/PhoneSyntheticProbe/main.swift",
+      "sha256": "55ff0104cb2593cd469ad58512ccfe3c2dc5494189db78592b091e96e64b7d60"
+    },
+    {
+      "path": "packages/relay-security/Sources/RelayPhone/PhoneOutbox.swift",
+      "sha256": "1ab8344a6d67608684c1d07fb0b6cb82f1026920dbcb8c6051c4cb28eb4c1e98"
+    },
+    {
+      "path": "packages/relay-security/Sources/RelayPhone/PhonePairing.swift",
+      "sha256": "8178ec750c56df87c96230c18a12edb1a1ebce1256bcdd77a22dc1fa11c7413e"
+    },
+    {
+      "path": "packages/relay-security/Sources/RelayPhone/PhoneRelayHTTP.swift",
+      "sha256": "a59d181ecb398cf0f9ec7e7f82d34c6df08eb3d5f29c16c78d120875313150c7"
+    },
+    {
+      "path": "packages/relay-security/Sources/RelayPhone/PhoneResultStore.swift",
+      "sha256": "1be21cf0c2f7bb86558d8cea2c7d5353aab2059f965f86fa09f6aaaaee084c14"
+    },
+    {
+      "path": "packages/relay-security/Sources/RelaySecurity/RelayEnvelope.swift",
+      "sha256": "72101787d4c63d02b0703e4d5a845698d7ca7f8a690e50879971c727609feb60"
+    },
+    {
+      "path": "packages/relay-security/Sources/RelaySecurity/RelayKeychain.swift",
+      "sha256": "0418fd501367b5b3dc91d509a1f89f5d183a03309a8e3a37c64a6cb940134b96"
+    },
+    {
+      "path": "packages/relay-security/Sources/RelaySecurity/RelayResultEnvelope.swift",
+      "sha256": "3f7bc5c16a5e2f9d652a961fca5c47b2b73faa20eee3be4f3b066861a990ebd9"
+    },
+    {
+      "path": "packages/relay-security/Tests/RelayPhoneTests/PhoneOutboxTests.swift",
+      "sha256": "7cc3200cc8fef0fe29d84a200f7f41065f7b32cd569967d2351e87859aac1558"
+    },
+    {
+      "path": "packages/relay-security/Tests/RelaySecurityTests/RelayResultEnvelopeTests.swift",
+      "sha256": "af06eba77ecac1b51ebeaad9b2d07cf6a6834d898eccd8e35de4d2031d74d87a"
+    },
+    {
+      "path": "scripts/mac_processor_tests/test_result_storage_evidence.py",
+      "sha256": "45430d4bc79b2729ed984a23db647019ccf82d2c4055c28e394c1c65552417c7"
+    },
+    {
+      "path": "scripts/mac_processor_tests/test_results.py",
+      "sha256": "2a65ca38078d18bff78557ff63545f55565a91a4477650bbbf0952ebefa5f130"
+    },
+    {
+      "path": "scripts/phone_results_native_check.py",
+      "sha256": "2cec0b441f6f85b558f4188e4c440b0247262b4c4084d8418f09ffb562c1b843"
+    },
+    {
+      "path": "scripts/relay_queue_tests/test_results.py",
+      "sha256": "25dc10fa8f3fee276a803f02ec64bc1b28bcfb1300c0fe3f023dbc3434526bb5"
+    },
+    {
+      "path": "scripts/rm4_local_pipeline.py",
+      "sha256": "2f79f96d8116dae1eb38d4448752b9942f13a4e849dd817822c1dbf1031c1eeb"
+    },
+    {
+      "path": "scripts/rm5_execution_slots.py",
+      "sha256": "febfea21fff1b9333839e7ff9bcb20532481992e599f29fa25ad11e95e31a3ba"
+    },
+    {
+      "path": "scripts/rm5_iphone_core.py",
+      "sha256": "646943e2714bf0d6dd7329385876f7de45cedc9aadd7e6f1e767dadbdb7d6e11"
+    },
+    {
+      "path": "scripts/rm5_mac_evidence.py",
+      "sha256": "19fc453f450ca682631f73a71e1a66f5ac1967ce00db46ac13bcb7201d1b1b31"
+    },
+    {
+      "path": "scripts/test_rm5_iphone_core.py",
+      "sha256": "4f81a282f2504d7568600c7746619477df77edc17a4a9179e333c2fde2c27219"
+    },
+    {
+      "path": "services/health-server/health_server/mac_config.py",
+      "sha256": "db295f48aa5e7d709e235260a06f3aa2d27d0cd0e7ea5ce7106f244688ba2c1c"
+    },
+    {
+      "path": "services/health-server/health_server/mac_jobs.py",
+      "sha256": "ff8997fb48b6ab87d1904ea1019139806228243b291fcc64ba743ed55bf55561"
+    },
+    {
+      "path": "services/health-server/health_server/mac_keys.py",
+      "sha256": "6880209ef819c8110759b24876ead84199384ba661d439923551774e73e83c08"
+    },
+    {
+      "path": "services/health-server/health_server/mac_relay.py",
+      "sha256": "92610cc851d7ef8f44759184bfb62052c0ec7561594e0f572618ea57dca97ef4"
+    },
+    {
+      "path": "services/health-server/health_server/mac_results.py",
+      "sha256": "81af09d3fb4a44a4ecb88282e98035f47a1dd9fa3c2e43b3d8b7347eef3b4509"
+    },
+    {
+      "path": "services/health-server/health_server/mac_runtime.py",
+      "sha256": "ef986e08eb504464956af21ae69b2e121a2cae2262a0866cc4fc9c286f798999"
+    },
+    {
+      "path": "services/health-server/health_server/mac_store.py",
+      "sha256": "d163a15ce9d01580115b3ce82a3ae267a219f0e0b4ba2a98d955d7e9ba90bb21"
+    },
+    {
+      "path": "services/health-server/health_server/relay_api.py",
+      "sha256": "0eedd2def6b1ebf4c8098a75130562e9c21d7f146b18fd28a418a3d7a066953e"
+    },
+    {
+      "path": "services/health-server/health_server/relay_config.py",
+      "sha256": "d21de421c937513c9c36a1ee6cc7927c7b7862f670352279f016ccecf03a8c7c"
+    },
+    {
+      "path": "services/health-server/health_server/relay_crypto.py",
+      "sha256": "215666334eb93a09ab3af6f5fe7d6681fbc65375cd0b5356dc8ef3773b21fb39"
+    },
+    {
+      "path": "services/health-server/health_server/relay_queue.py",
+      "sha256": "da37729cff8dc8479a6c1b934eac55f0e98e18b12889cd995a6c5ad9a0099afb"
+    }
+  ]
+}
