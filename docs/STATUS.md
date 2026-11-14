@@ -1,14 +1,14 @@
 # 当前项目状态
 
-更新于 2026-11-14。下一步优先补手机查看处理结果。首版内容已确认为确定性合成步数和睡眠时长摘要。[技术方案](deployment/relay_phone_results_proposal.md)与[工作包](../mvp_task_package/post_p6/relay_mac/phone_results_plan.md)已确认回程、平台可见性、期限及缓存，本轮已验证[本地正常结果闭环](evidence/phone_results_native_local.md)。[实体 v2 离线准备续报](evidence/phone_results_iphone_v2_preparation.md)通过。[在线准备续报](evidence/phone_results_online_preparation.md)记录双批次 XCTest 入口、本机 8080 与 HTTPS 门禁，以及 Mac 停止后 Swift 客户端首次取回第二份结果。用户已选择局域网与本轮临时证书。[局域网准备续报](evidence/phone_results_lan_preparation.md)记录签名构建通过，手机连通性尚待实测，Mac 本轮原生预检遇到 Keychain `-25308`，等待本机解锁后回读。真机结果 HTTPS 与 Railway 验收均为 `NOT_RUN`。Railway 新窗口另行确认。
+更新于 2026-11-14。下一步优先补手机查看处理结果。首版内容已确认为确定性合成步数和睡眠时长摘要。[技术方案](deployment/relay_phone_results_proposal.md)与[工作包](../mvp_task_package/post_p6/relay_mac/phone_results_plan.md)已确认回程、平台可见性、期限及缓存，此前已验证[本地正常结果闭环](evidence/phone_results_native_local.md)。[实体 v2 离线准备续报](evidence/phone_results_iphone_v2_preparation.md)通过。[在线准备续报](evidence/phone_results_online_preparation.md)记录双批次 XCTest 入口、本机 8080 与 HTTPS 门禁，以及 Mac 停止后 Swift 客户端首次取回第二份结果。用户为本次局域网验收选择临时证书。[局域网真机续验](evidence/phone_results_lan_device.md)记录 Mac Keychain 解锁后预检、局域网双入口及真机默认 HTTPS 探针通过。签名 App 等待提交凭据满 600 秒后结束，真机业务取件、结果显示及 Mac 停止后首次取回均为 `NOT_RUN`。本次局域网资源已清理，Railway 验收仍为 `NOT_RUN`。Railway 新窗口另行确认。
 
-最新 [RM5 独立合成窗口](evidence/rm5_final_remote_window.md)固定审核 `0a0402e`，**实体 iPhone HTTPS 正常闭环 C01–C06 通过**。真机待上传 2 批、A1 留存 2 批、有效 A2 后归零，三阶段截图与 Outbox 读回一致。Mac SQLCipher 提交 2 批、2 条合成事实，逐条关联入库审计与回执。手机 A2 后，独立 worker 完成 2 个确定性任务。完整原生 XCTest 退出 0，全程零模型调用。该窗口未覆盖手机查看处理结果，RM3/RM4/RM5 整包保持 PARTIAL。
+此前 [RM5 远端独立合成窗口](evidence/rm5_final_remote_window.md)固定审核 `0a0402e`，**实体 iPhone HTTPS 正常闭环 C01–C06 通过**。真机待上传 2 批、A1 留存 2 批、有效 A2 后归零，三阶段截图与 Outbox 读回一致。Mac SQLCipher 提交 2 批、2 条合成事实，逐条关联入库审计与回执。手机 A2 后，独立 worker 完成 2 个确定性任务。完整原生 XCTest 退出 0，全程零模型调用。该窗口未覆盖手机查看处理结果，RM3/RM4/RM5 整包保持 PARTIAL。
 
-本轮已完成私网后开放 HTTPS 的 G03 时序、同运行实例三组归属及撤销后隔离。23:16:54.923 项目软删除，临时 GitHub 安装、同应用的用户授权和 SSH 公钥均已撤销。仅本轮项目已记录用量约 $0.001212，卷底层物理回收和最终账单待平台确认。原 RW2 两服务和卷与开窗前相同。当前窗口已关闭。D01–D10 异常与恢复、iPhone 首次解锁前和 Mac 睡眠继续后置。
+该远端窗口已完成私网后开放 HTTPS 的 G03 时序、同运行实例三组归属及撤销后隔离。23:16:54.923 项目软删除，临时 GitHub 安装、同应用的用户授权和 SSH 公钥均已撤销。该远端项目已记录用量约 $0.001212，卷底层物理回收和最终账单待平台确认。原 RW2 两服务和卷与开窗前相同。该远端窗口已关闭。D01–D10 异常与恢复、iPhone 首次解锁前和 Mac 睡眠继续后置。
 
 [PR #37](https://github.com/shuanzi/OpenHealthAgent/pull/37) 交付本地待上传和逐条审计取证入口。[审查处置计划](relay_mac_review_plan.md)中的包 A、B、C 已分别通过本地聚焦验证并合并。2026-11-12 的独立 **6 小时／$1** RM5 合成窗口固定审核 `3ddd6e7`，原 C01–C05 结果和取证限制见[真机 HTTPS 结果与清理](evidence/rm5_iphone_https_normal.md)。
 
-11 月 12 日远端窗口是 2 个批次、1 条合成事实。原报告的完整核心为 PARTIAL：A1/A2 界面与后台一致性通过，C06 的非零待上传瞬态和逐条入库审计未取证，XCTest 因清理后的页面跳转断言退出 65。上述历史结论保留。本轮从新会话重新取得缺失证据。
+11 月 12 日远端窗口是 2 个批次、1 条合成事实。原报告的完整核心为 PARTIAL：A1/A2 界面与后台一致性通过，C06 的非零待上传瞬态和逐条入库审计未取证，XCTest 因清理后的页面跳转断言退出 65。上述历史结论保留。后续独立远端窗口从新会话取得缺失证据。
 
 11 月 12 日远端窗口受控新卷初始化、固定 SHA、非 root、两侧 HMAC/即时防重放及路由门禁检查通过。G03 时序有偏差：私网探针前公网预检监听已存在，但两侧门禁均先于真实手机上传；不能声明完全遵循“私网后公开”的流程。两侧探针尚缺已存在信封的跨归属访问证据。sealed 同时可用于 builds/deployments，完整镜像层及正式构建隔离目标仍待验收。
 
@@ -49,7 +49,7 @@ RW0 已完成平台核实。RW1 已通过本地合成验收。RW2 已跑通签�
 | RM3 | ACCEPTED | IN_PROGRESS | PARTIAL | [本地原生闭环](evidence/rm_core_native_pass.md)与[远端真机关联](evidence/rm5_final_remote_window.md)的取件、SQLCipher、A2、逐条审计和独立 worker 通过。异常与恢复含 R18 睡眠按用户要求后置，完整包条件未全部满足 |
 | RM4 | ACCEPTED | IN_PROGRESS | PARTIAL | [本地协议](evidence/rm4_phone.md)、[真机保护](evidence/rm4_iphone.md)、[生命周期](evidence/rm4_iphone_lifecycle_review_fix.md)与[重启](evidence/rm4_iphone_reboot.md)历史保留。[实体 HTTPS](evidence/rm5_final_remote_window.md)的 C01–C06、三阶段 UI 和完整 XCTest 通过。首次解锁前与业务恢复后置，手机实体结果查看按独立工作包验收 |
 | RM5 | ACCEPTED | IN_PROGRESS | PARTIAL | [实体 iPhone 正常 HTTPS 与清理](evidence/rm5_final_remote_window.md)的 C01–C06 通过，私网后公开及三组跨归属证据补齐。项目软删除、临时授权撤销，物理回收、最终账单、构建隔离及后置恢复待验收 |
-| RM-PHONE-RESULTS | ACCEPTED | IN_PROGRESS | PARTIAL | [手机查看处理结果方案](deployment/relay_phone_results_proposal.md)与[工作包及验收](../mvp_task_package/post_p6/relay_mac/phone_results_plan.md)依据[决定 0006](decisions/0006-relay-phone-results.md)推进本地合成实现。[本地正常结果闭环](evidence/phone_results_native_local.md)与[实体 v2 离线准备](evidence/phone_results_iphone_v2_preparation.md)通过。[在线准备](evidence/phone_results_online_preparation.md)核对本机错峰取件和双入口，[局域网准备](evidence/phone_results_lan_preparation.md)完成签名构建，实体 HTTPS 待验证 |
+| RM-PHONE-RESULTS | ACCEPTED | IN_PROGRESS | PARTIAL | [手机查看处理结果方案](deployment/relay_phone_results_proposal.md)与[工作包及验收](../mvp_task_package/post_p6/relay_mac/phone_results_plan.md)依据[决定 0006](decisions/0006-relay-phone-results.md)推进本地合成实现。[本地正常结果闭环](evidence/phone_results_native_local.md)与[实体 v2 离线准备](evidence/phone_results_iphone_v2_preparation.md)通过。[在线准备](evidence/phone_results_online_preparation.md)核对本机错峰取件和双入口，[局域网真机续验](evidence/phone_results_lan_device.md)通过默认 HTTPS 前置和本地双入口。实体业务凭据等待超时，实际结果 HTTPS 未运行 |
 | RM-REVIEW-A | ACCEPTED | DONE | PASS | [领取审计、RM2 验收门禁与脱敏聚焦验证](evidence/relay_mac_review_a.md)，完整容器和恢复验收未重跑 |
 | RM-REVIEW-B | ACCEPTED | DONE | PASS | [租约释放及回滚聚焦验证](evidence/relay_mac_review_b.md)，D01–D10 整体恢复验收继续后置 |
 | RM-REVIEW-C | ACCEPTED | DONE | PASS | [归属门禁、回执约束与构建归因的本地验证](evidence/relay_mac_review_c.md)。[本轮远端续验](evidence/rm5_final_remote_window.md)补齐同实例两侧归属和真机证据 |
@@ -67,9 +67,9 @@ RW0 已完成平台核实。RW1 已通过本地合成验收。RW2 已跑通签�
 | 类别 | 当前结论与下一步 |
 | --- | --- |
 | 核心业务功能 | [实体 iPhone C01–C06 PASS](evidence/rm5_final_remote_window.md#核心业务功能)。同两批待上传/A1/A2 界面及 Outbox 一致，Mac 逐条入库审计、独立 worker 和完整 XCTest 均通过。C07 的[本地原生结果闭环](evidence/phone_results_native_local.md)通过，实体 HTTPS 结果查看未验 |
-| 安全门禁 | [本轮 G01–G05](evidence/rm5_final_remote_window.md#安全门禁)覆盖原生身份、SQLCipher、固定 SHA 和 UID、私网先于公开、两侧归属/HMAC/即时防重放、A2 和可见日志。正式私有镜像、完整镜像层与无密钥构建证据仍待验收 |
+| 安全门禁 | [此前远端 G01–G05](evidence/rm5_final_remote_window.md#安全门禁)覆盖原生身份、SQLCipher、固定 SHA 和 UID、私网先于公开、两侧归属/HMAC/即时防重放、A2 和可见日志。[本次局域网前置与门禁](evidence/phone_results_lan_device.md#已验证的前置与安全门禁)通过。正式私有镜像、完整镜像层与无密钥构建证据仍待验收 |
 | 后置的异常与恢复 | D01–D10 统一用户要求后置；已通过历史不重跑，未执行仍 NOT_RUN，不阻塞正常功能独立结论；iPhone 首次解锁前继续暂缓 |
-| 运维与清理 | [本轮清理](evidence/rm5_final_remote_window.md#运维费用与清理)覆盖端侧合成 scope、五项 Mac key、临时 SSH 与 GitHub 授权，云项目软删除。本轮已记录用量约 $0.001212，物理卷回收和最终账单待平台。原 RW2 2/2 在线 |
+| 运维与清理 | [本次局域网清理](evidence/phone_results_lan_device.md#清理与下一次执行)覆盖端侧范围、临时证书、双入口队列和六项 Mac key。[此前远端清理](evidence/rm5_final_remote_window.md#运维费用与清理)覆盖端侧合成 scope、五项 Mac key、临时 SSH 与 GitHub 授权，云项目软删除。该远端窗口已记录用量约 $0.001212，物理卷回收和最终账单待平台。原 RW2 2/2 在线 |
 
 ## 已有基线与证据限制
 
