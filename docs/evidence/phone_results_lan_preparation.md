@@ -7,6 +7,14 @@ worktree_state: clean
 environment: Mac 本地、iPhoneOS 签名构建、局域网匿名探针
 data_class: synthetic
 commands:
+  - command: python3 -m unittest discover -s scripts -p 'test_rm5_iphone_*.py'
+    result: PASS
+    exit_code: 0
+  - command: >-
+      PYTHONPATH=services/health-server python3 -m pytest -q -c /dev/null --noconftest
+      scripts/mac_processor_tests/test_results.py -k 'offer_bytes or local_mac_transport'
+    result: PASS
+    exit_code: 0
   - command: >-
       python3 scripts/rm5_iphone_core.py build --reviewed-sha 9042498072d3704be16c97414697f0b50081cbbc
       --signing-xcconfig <本机签名配置> --output <本机构建目录>
