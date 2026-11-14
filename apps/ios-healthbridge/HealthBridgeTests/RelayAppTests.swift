@@ -2,12 +2,119 @@ import XCTest
 import CryptoKit
 import HealthKit
 import Security
-import RelayPhone
+@testable import RelayPhone
 import RelaySecurity
 @testable import HealthBridge
 
 @MainActor
 final class RelayAppTests: XCTestCase {
+    #if DEBUG && targetEnvironment(simulator)
+    func testResultCacheEvictsAtDeadlineWhilePresentedOrClosedAndOnForeground() async throws {
+        let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil,
+                                               create: true).appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let keys = RelayAppKeys()
+        let requests = ResultRequestCounter()
+        let outboxRoot = root.appendingPathComponent("relay-outbox")
+        var storage = PhoneFiles.Hooks()
+        storage.simulateCompleteProtection = true
+        let outbox = PhoneOutbox(root: outboxRoot, keys: keys, fileHooks: storage, resultHooks: storage) { _ in
+            await requests.reject()
+        }
+        let controller = try RelayPhoneController(root: root, keys: keys, outbox: outbox)
+        let signer = Curve25519.Signing.PrivateKey()
+        var fields = offerFields()
+        fields["protocol"] = "oha-relay-pairing-v2"
+        fields["result_signing_key_id"] = UUID().uuidString.lowercased()
+        fields["result_signing_public"] = RelayEnvelope.base64(signer.publicKey.rawRepresentation)
+        let offer = try RelayMacOffer(text: String(decoding: CanonicalJSON.encode(fields), as: UTF8.self))
+        _ = try await controller.prepare(offer: offer)
+        let pairing = try XCTUnwrap(controller.draft)
+        let resultKeys = try XCTUnwrap(pairing.resultKeys)
+        try await outbox.activate(pairing, uploadKey: Data(repeating: 0x5a, count: 32))
+        let resultRoot = outboxRoot.appendingPathExtension("results")
+        let store = PhoneResultStore(root: resultRoot, hooks: storage)
+        let resultFile = resultRoot.appendingPathComponent([pairing.warehouseID, pairing.deviceID, pairing.epoch].joined(separator: ".") + ".plist")
+        let initialState = SyncViewState(isPaired: true, isRelay: true)
+        let coordinator = SyncCoordinator(initialState: initialState, loadPairing: { nil }, loadSecret: { _ in nil },
+            collect: { _, _ in throw CancellationError() }, synchronizeRemote: { _, _, _ in throw CancellationError() },
+            localPendingCount: { 0 })
+        let model = AppModel(coordinator: coordinator, initialState: initialState, authorizationRequest: { _ in [:] },
+            selectionSave: { _ in }, pairingValidate: { _, _ in }, pairingCommit: { _, _ in }, retryFailedItems: {},
+            relayController: controller)
+
+        func seed(order: Int, expiresAt: Int64) throws -> Data {
+            func uuid() -> String { UUID().uuidString.lowercased() }
+            let binding = RelayResultBinding(warehouseID: pairing.warehouseID, deviceID: pairing.deviceID,
+                epoch: pairing.epoch, envelopeID: uuid(), batchID: uuid(), commitID: uuid(),
+                envelopeSHA256: String(repeating: "a", count: 64))
+            let body = RelayResultBody(binding: binding, completedAt: expiresAt - 120, dailyMetrics: [])
+            let wire = try RelayResultEnvelope.seal(body, pairing: pairing.resultPairing(resultKeys),
+                                                   signingKey: signer, expiresAt: expiresAt)
+            let anchor = PhoneResultStore.Anchor(binding: binding, confirmedAt: Date() - 1, order: order)
+            let cache = PhoneResultStore.Cache(anchor: anchor, bytes: wire,
+                                               expiresAt: Date(timeIntervalSince1970: Double(expiresAt)))
+            try store.save(.init(anchors: [anchor], newestOrder: order, displayedOrder: order,
+                                 displayedCommitID: binding.commitID, cache: cache), for: pairing)
+            return wire
+        }
+        // Read the physical backing file directly so the assertion never triggers the purge.
+        func inspectCache() throws -> Data? {
+            try PropertyListDecoder().decode(PhoneResultStore.State.self, from: Data(contentsOf: resultFile)).cache?.bytes
+        }
+        func present() async throws {
+            model.refreshProcessingResults()
+            let deadline = ContinuousClock.now + .seconds(2)
+            while model.resultRefreshing && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertFalse(model.resultRefreshing)
+            XCTAssertNotNil(model.resultSnapshot?.latest)
+        }
+        func assertClockEvicted() async throws {
+            let prior = await requests.count
+            let deadline = ContinuousClock.now + .seconds(4)
+            while try inspectCache() != nil && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertNil(try inspectCache())
+            XCTAssertNil(model.resultSnapshot)
+            let after = await requests.count
+            XCTAssertEqual(after, prior)
+        }
+
+        let opening = try seed(order: 1, expiresAt: Int64(Date().timeIntervalSince1970) + 2)
+        try await present()
+        XCTAssertEqual(try inspectCache(), opening)
+        try await assertClockEvicted()
+
+        let oldDeadline = Int64(Date().timeIntervalSince1970) + 2
+        _ = try seed(order: 2, expiresAt: oldDeadline)
+        try await present()
+        let newerDeadline = oldDeadline + 3
+        let newer = try seed(order: 3, expiresAt: newerDeadline)
+        try await present()
+        // A stale expiry task must not clear the replacement at the old cutoff.
+        let afterOldDeadline = Date(timeIntervalSince1970: Double(oldDeadline)) + 0.15
+        try await Task.sleep(for: .seconds(max(0, afterOldDeadline.timeIntervalSinceNow)))
+        XCTAssertEqual(try inspectCache(), newer)
+        XCTAssertEqual(model.resultSnapshot?.expiresAt, Date(timeIntervalSince1970: Double(newerDeadline)))
+        model.hideProcessingResults()
+        XCTAssertNil(model.resultSnapshot)
+        try await assertClockEvicted()
+
+        let last = try seed(order: 4, expiresAt: Int64(Date().timeIntervalSince1970) - 5)
+        XCTAssertEqual(try inspectCache(), last)
+        model.setPaused(true)
+        let prior = await requests.count
+        await model.syncOnForeground()
+        try await assertClockEvicted()
+        let after = await requests.count
+        XCTAssertEqual(after, prior)
+    }
+    #endif
+
     func testUnavailableProtectedStoresReopenAfterUnlockWithoutDiscardingModelEarly() {
         var available = false
         var builds = 0
@@ -150,6 +257,15 @@ final class RelayAppTests: XCTestCase {
         ]
     }
     private func temporaryRoot() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString) }
+}
+
+private actor ResultRequestCounter {
+    private(set) var count = 0
+
+    func reject() -> PhoneHTTPResult {
+        count += 1
+        return PhoneHTTPResult(status: 404, body: Data(#"{"error":"relay_request_rejected"}"#.utf8))
+    }
 }
 
 private final class RelayAppKeys: PhoneKeyAccess, @unchecked Sendable {

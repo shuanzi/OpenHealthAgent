@@ -133,7 +133,8 @@ final class AppModel: ObservableObject {
         persistPause: @escaping @Sendable (Bool) -> Void = { _ in },
         networkMonitor: NetworkMonitor? = nil,
         isAvailable: Bool = true,
-        unavailableMessage: String? = nil
+        unavailableMessage: String? = nil,
+        relayController: RelayPhoneController? = nil
     ) {
         self.coordinator = coordinator
         syncState = initialState
@@ -151,11 +152,16 @@ final class AppModel: ObservableObject {
         self.networkMonitor = networkMonitor
         self.isAvailable = isAvailable
         self.unavailableMessage = unavailableMessage
+        self.relayController = relayController
         networkMonitor?.onNetworkRestored = { [weak self] in
             Task { @MainActor [weak self] in
                 await self?.sync(trigger: .networkRestored)
             }
         }
+    }
+
+    deinit {
+        resultExpiryTask?.cancel()
     }
 
     var isOnboardingComplete: Bool {
@@ -186,10 +192,13 @@ final class AppModel: ObservableObject {
         resultLoadFailed = false
         let generation = resultViewGeneration
         resultTask = Task { [weak self] in
+            // A refresh may persist ciphertext just before cancellation or the page closes.
+            defer { self?.scheduleResultCacheExpiry() }
             do {
                 let local = try await outbox.processingResults()
                 guard let self, self.canPresentResults(generation) else { return }
                 self.showResultSnapshot(local)
+                self.scheduleResultCacheExpiry()
                 #if DEBUG
                 var prefetchOrder: Int?
                 if Self.rm5ResultObservation != nil {
@@ -247,8 +256,6 @@ final class AppModel: ObservableObject {
         resultViewGeneration = UUID()
         resultTask?.cancel()
         resultTask = nil
-        resultExpiryTask?.cancel()
-        resultExpiryTask = nil
         resultSnapshot = nil
         resultRefreshing = false
         resultLoadFailed = false
@@ -263,17 +270,27 @@ final class AppModel: ObservableObject {
         #if DEBUG
         rm5ResultEvidence = ""
         #endif
-        resultExpiryTask?.cancel()
         resultSnapshot = snapshot
-        guard let cutoff = snapshot?.expiresAt else { return }
-        let generation = resultViewGeneration
+    }
+
+    func scheduleResultCacheExpiry() {
+        resultExpiryTask?.cancel()
+        resultExpiryTask = nil
+        guard !removalActive, !pendingRemoval(), UIApplication.shared.isProtectedDataAvailable,
+              let relayController, let owner = relayController.draft, owner.resultKeys != nil else { return }
+        let outbox = relayController.outbox
         resultExpiryTask = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(max(0, cutoff.timeIntervalSinceNow))) }
-            catch { return }
-            guard let self, self.canPresentResults(generation), self.resultSnapshot?.expiresAt == cutoff else { return }
-            self.showResultSnapshot(nil)
-            // A local-only read evicts the expired encrypted copy without polling relay.
-            _ = try? await self.relayController?.outbox.processingResults()
+            while !Task.isCancelled && UIApplication.shared.isProtectedDataAvailable && self != nil {
+                if let visible = self?.resultSnapshot?.expiresAt, visible <= Date() {
+                    self?.showResultSnapshot(nil)
+                }
+                let stored = try? await outbox.pruneResultCache(for: owner)
+                guard !Task.isCancelled else { return }
+                let cutoff = [stored, self?.resultSnapshot?.expiresAt].compactMap { $0 }.min()
+                guard let cutoff else { return }
+                do { try await Task.sleep(for: .seconds(max(0, cutoff.timeIntervalSinceNow))) }
+                catch { return }
+            }
         }
     }
 
@@ -392,6 +409,7 @@ final class AppModel: ObservableObject {
     }
 
     func syncOnForeground() async {
+        scheduleResultCacheExpiry()
         await sync(trigger: .foreground)
     }
 
@@ -438,6 +456,8 @@ final class AppModel: ObservableObject {
             return
         }
         removalActive = true
+        resultExpiryTask?.cancel()
+        resultExpiryTask = nil
         defer { removalActive = false }
         do {
             #if DEBUG
@@ -758,9 +778,9 @@ extension AppModel {
                 removeBridgeData: { try await removal.perform($0) },
                 pendingRemoval: { removal.hasPendingRemoval },
                 persistPause: { removal.savePaused($0) },
-                networkMonitor: NetworkMonitor()
+                networkMonitor: NetworkMonitor(),
+                relayController: relay
             )
-            model.relayController = relay
             model.isRelayMode = relay.hasIdentity
             if relay.hasIdentity {
                 model.syncState.isRelay = true
