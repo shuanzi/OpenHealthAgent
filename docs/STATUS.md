@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新于 2026-11-14。下一步优先补手机查看处理结果。首版内容已确认为确定性合成步数和睡眠时长摘要。[技术方案](deployment/relay_phone_results_proposal.md)与[工作包](../mvp_task_package/post_p6/relay_mac/phone_results_plan.md)已确认回程、平台可见性、期限及缓存，本轮已验证[本地正常结果闭环](evidence/phone_results_native_local.md)。实体 iPhone 的 v2 离线准备首次停在 UI Automation 启动，结果查看的真机 HTTPS 尚未验收。任何 Railway 新窗口另行确认。
+更新于 2026-11-14。下一步优先补手机查看处理结果。首版内容已确认为确定性合成步数和睡眠时长摘要。[技术方案](deployment/relay_phone_results_proposal.md)与[工作包](../mvp_task_package/post_p6/relay_mac/phone_results_plan.md)已确认回程、平台可见性、期限及缓存，本轮已验证[本地正常结果闭环](evidence/phone_results_native_local.md)。[实体 v2 离线准备续报](evidence/phone_results_iphone_v2_preparation.md)通过，结果查看的真机 HTTPS 尚未验收。任何 Railway 新窗口另行确认。
 
 最新 [RM5 独立合成窗口](evidence/rm5_final_remote_window.md)固定审核 `0a0402e`，**实体 iPhone HTTPS 正常闭环 C01–C06 通过**。真机待上传 2 批、A1 留存 2 批、有效 A2 后归零，三阶段截图与 Outbox 读回一致。Mac SQLCipher 提交 2 批、2 条合成事实，逐条关联入库审计与回执。手机 A2 后，独立 worker 完成 2 个确定性任务。完整原生 XCTest 退出 0，全程零模型调用。该窗口未覆盖手机查看处理结果，RM3/RM4/RM5 整包保持 PARTIAL。
 
@@ -49,7 +49,7 @@ RW0 已完成平台核实。RW1 已通过本地合成验收。RW2 已跑通签�
 | RM3 | ACCEPTED | IN_PROGRESS | PARTIAL | [本地原生闭环](evidence/rm_core_native_pass.md)与[远端真机关联](evidence/rm5_final_remote_window.md)的取件、SQLCipher、A2、逐条审计和独立 worker 通过。异常与恢复含 R18 睡眠按用户要求后置，完整包条件未全部满足 |
 | RM4 | ACCEPTED | IN_PROGRESS | PARTIAL | [本地协议](evidence/rm4_phone.md)、[真机保护](evidence/rm4_iphone.md)、[生命周期](evidence/rm4_iphone_lifecycle_review_fix.md)与[重启](evidence/rm4_iphone_reboot.md)历史保留。[实体 HTTPS](evidence/rm5_final_remote_window.md)的 C01–C06、三阶段 UI 和完整 XCTest 通过。首次解锁前与业务恢复后置，手机实体结果查看按独立工作包验收 |
 | RM5 | ACCEPTED | IN_PROGRESS | PARTIAL | [实体 iPhone 正常 HTTPS 与清理](evidence/rm5_final_remote_window.md)的 C01–C06 通过，私网后公开及三组跨归属证据补齐。项目软删除、临时授权撤销，物理回收、最终账单、构建隔离及后置恢复待验收 |
-| RM-PHONE-RESULTS | ACCEPTED | IN_PROGRESS | PARTIAL | [手机查看处理结果方案](deployment/relay_phone_results_proposal.md)与[工作包及验收](../mvp_task_package/post_p6/relay_mac/phone_results_plan.md)依据[决定 0006](decisions/0006-relay-phone-results.md)推进本地合成实现。[原生续验](evidence/phone_results_native_local.md)证实本地正常结果闭环，实体 v2 离线与 HTTPS 结果查看仍待验证 |
+| RM-PHONE-RESULTS | ACCEPTED | IN_PROGRESS | PARTIAL | [手机查看处理结果方案](deployment/relay_phone_results_proposal.md)与[工作包及验收](../mvp_task_package/post_p6/relay_mac/phone_results_plan.md)依据[决定 0006](decisions/0006-relay-phone-results.md)推进本地合成实现。[本地正常结果闭环](evidence/phone_results_native_local.md)与[实体 v2 离线准备](evidence/phone_results_iphone_v2_preparation.md)通过，实体 HTTPS 结果查看仍待验证 |
 | RM-REVIEW-A | ACCEPTED | DONE | PASS | [领取审计、RM2 验收门禁与脱敏聚焦验证](evidence/relay_mac_review_a.md)，完整容器和恢复验收未重跑 |
 | RM-REVIEW-B | ACCEPTED | DONE | PASS | [租约释放及回滚聚焦验证](evidence/relay_mac_review_b.md)，D01–D10 整体恢复验收继续后置 |
 | RM-REVIEW-C | ACCEPTED | DONE | PASS | [归属门禁、回执约束与构建归因的本地验证](evidence/relay_mac_review_c.md)。[本轮远端续验](evidence/rm5_final_remote_window.md)补齐同实例两侧归属和真机证据 |
