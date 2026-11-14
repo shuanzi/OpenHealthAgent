@@ -9,6 +9,10 @@ entrypoints:
 - docs/STATUS.md
 - docs/maintenance.md
 documents:
+- path: docs/evidence/phone_results_lan_preparation.md
+  kind: evidence
+  scope: relay-phone-results-lan-preparation
+  source: mvp_task_package/post_p6/relay_mac/phone_results_plan.md
 - path: docs/evidence/phone_results_online_preparation.md
   kind: evidence
   scope: relay-phone-results-online-preparation
