@@ -21,6 +21,30 @@ extension HealthBridgeUITests {
         #endif
     }
 
+    func testRM5ResultCompletionTimeChecksMinuteAcrossDisplaySeparators() throws {
+        let date = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-14T15:07:49Z"))
+        let zone = try XCTUnwrap(TimeZone(secondsFromGMT: 8 * 3600))
+        for label in ["2026/11/14, 23:07", "2026/11/14 23:07"] {
+            XCTAssertTrue(resultCompletionTimeMatches("Mac 处理完成时间：" + label, completion: date, zone: zone))
+        }
+        for label in ["2026/11/14 23:08", "2026/11/14 15:07", "2026/11/15 23:07", "2026/11/14 23:07:49"] {
+            XCTAssertFalse(resultCompletionTimeMatches("Mac 处理完成时间：" + label, completion: date, zone: zone))
+        }
+    }
+
+    private func resultCompletionTimeMatches(_ label: String, completion: Date, zone: TimeZone) -> Bool {
+        let prefix = "Mac 处理完成时间："
+        guard label.hasPrefix(prefix) else { return false }
+        let displayed = label.dropFirst(prefix.count)
+        guard displayed.range(of: #"^[0-9]{4}/[0-9]{1,2}/[0-9]{1,2}[,，]?\s+[0-9]{1,2}:[0-9]{2}$"#,
+                              options: .regularExpression) != nil else { return false }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        let expected = calendar.dateComponents([.year,.month,.day,.hour,.minute], from: completion)
+        return displayed.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) } ==
+            [expected.year, expected.month, expected.day, expected.hour, expected.minute].compactMap { $0 }
+    }
+
     func relayCount(_ identifier: String, in app: XCUIApplication) -> Int {
         let element = app.staticTexts[identifier]
         XCTAssertTrue(element.waitForExistence(timeout: 5))
@@ -300,10 +324,9 @@ extension HealthBridgeUITests {
             XCTAssertEqual(proof["order"] as? Int, order)
             let time = try XCTUnwrap(proof["completed_at"] as? Double)
             let locale = Locale(identifier: "zh_CN")
-            let timeText = Date(timeIntervalSince1970: time).formatted(
-                Date.FormatStyle(date: .numeric, time: .shortened).locale(locale)
-            )
-            XCTAssertEqual(completed.label, "Mac 处理完成时间：" + timeText)
+            XCTAssertTrue(resultCompletionTimeMatches(completed.label, completion: Date(timeIntervalSince1970: time),
+                                                      zone: .current),
+                          "Displayed completion time must match the verified result's local date and minute")
             let rows = try XCTUnwrap(proof["daily_metrics"] as? [[String: Any]])
             XCTAssertFalse(rows.isEmpty)
             for row in rows {
