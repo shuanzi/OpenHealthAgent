@@ -27,6 +27,8 @@ extension HealthBridgeUITests {
             throw XCTSkip("Use scripts/rm5_iphone_core.py with an isolated synthetic build")
         }
         let session = try RM5NativeSession(environment: env, physical: physical)
+        let resultPrepare = env["RM5_RESULT_PREPARE"] == "1"
+        guard !physical || !resultPrepare else { throw NSError(domain: "RM5", code: 7) }
         let app = XCUIApplication(bundleIdentifier: "local.openhealthagent.rm4synthetic.HealthBridge")
         if physical { app.launchEnvironment["RM5_QUEUE_OBSERVATION"] = env["RM5_NATIVE_SESSION"] }
         app.launchEnvironment["RM5_BUILD_OBSERVATION"] = env["RM5_NATIVE_SESSION"]
@@ -76,9 +78,17 @@ extension HealthBridgeUITests {
         reveal(prepare, in: app)
         session.ownsDraft = true // Native preparation may create a key before its UI response arrives.
         prepare.tap()
-        let enrollment = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "oha-relay-device-enrollment-v1")).firstMatch
+        let enrollmentProtocol = resultPrepare ? "oha-relay-device-enrollment-v2" : "oha-relay-device-enrollment-v1"
+        let enrollment = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", enrollmentProtocol)).firstMatch
         XCTAssertTrue(enrollment.waitForExistence(timeout: 8))
         let object = try JSONSerialization.jsonObject(with: Data(enrollment.label.utf8)) as! [String: Any]
+        if resultPrepare {
+            let recipient = try XCTUnwrap(object["result_recipient_public"] as? String)
+            let keyID = try XCTUnwrap(object["result_recipient_key_id"] as? String)
+            XCTAssertEqual(recipient.count, 43)
+            XCTAssertEqual(UUID(uuidString: keyID)?.uuidString.lowercased(), keyID)
+            XCTAssertNotEqual(recipient, object["device_public"] as? String)
+        }
         try session.record("prepared", fields: ["enrollment": object, "fingerprint": session.fingerprint])
 
         if physical { _ = try session.command("activate") } // Public registration-ready signal only.

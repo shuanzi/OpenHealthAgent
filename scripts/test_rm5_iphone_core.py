@@ -68,6 +68,32 @@ class NativeEntryTests(unittest.TestCase):
             self.assertEqual(report[name], 'NOT_RUN')
         self.assertEqual(report['rm5'], 'PARTIAL')
 
+    def test_result_preparation_validates_v2_and_cannot_enter_physical_business_mode(self):
+        raw = native.rehearsal_offer(True)
+        offer = native.validate_offer(raw, 'prepare', True)
+        with self.assertRaises(ValueError):
+            native.validate_offer(raw, 'prepare')
+        with self.assertRaises(ValueError):
+            native.validate_offer(raw, 'physical', True)
+        with self.assertRaises(ValueError):
+            native.validate_offer(self.raw, 'prepare', True)
+        status = copy.deepcopy(self.status)
+        prepared = status['events'][2]
+        prepared['fingerprint'] = hashlib.sha256(raw.encode()).hexdigest()
+        enrollment = prepared['enrollment']
+        fixture = Path(native.__file__).resolve().parents[1] / 'fixtures/relay_result_v1_vectors.json'
+        signing_example = json.loads(fixture.read_text())['pairing']
+        enrollment.update(protocol='oha-relay-device-enrollment-v2', warehouse_id=offer['warehouse_id'],
+                          pairing_epoch=offer['pairing_epoch'], device_public=signing_example['device_public'],
+                          result_recipient_key_id=str(uuid.uuid4()),
+                          result_recipient_public=signing_example['result_recipient_public'])
+        self.assertEqual(native.result(status, self.session, raw, 0, self.build_id, True)['entry_status'], 'PASS')
+        for name in ('result_signing_public', 'receipt_public', 'recipient_public'):
+            enrollment['result_recipient_public'] = offer[name]
+            self.assertEqual(native.result(status, self.session, raw, 0, self.build_id, True)['entry_status'], 'FAIL')
+        config = native.prepare_config({'HealthBridgeUITests': {}}, raw, 'prepare', self.session, self.build_id, True)
+        self.assertEqual(config['HealthBridgeUITests']['EnvironmentVariables']['RM5_RESULT_PREPARE'], '1')
+
     def test_phone_success_does_not_imply_worker_or_whole_core(self):
         self.physical()
         report = self.report()
@@ -157,10 +183,11 @@ class NativeEntryTests(unittest.TestCase):
 
     def test_device_scope_allows_only_known_empty_real_directories(self):
         entries = [{'relativePath': name, 'resources': {'isDirectory': True, 'isSymbolicLink': False}}
-                   for name in ('outbox', 'relay-outbox', 'relay-checkpoints')]
+                   for name in ('outbox', 'relay-outbox', 'relay-checkpoints', 'relay-outbox.results')]
         self.assertTrue(native.clean_device_scope({'files': entries}))
         self.assertTrue(native.clean_device_scope({'files': []}))
         for extra in ({'relativePath': 'relay-outbox/batch.json', 'resources': {'isDirectory': False, 'isSymbolicLink': False}},
+                      {'relativePath': 'relay-outbox.results/protected.plist', 'resources': {'isDirectory': False, 'isSymbolicLink': False}},
                       {'relativePath': 'unknown', 'resources': {'isDirectory': True, 'isSymbolicLink': False}},
                       {'relativePath': 'outbox', 'resources': {'isDirectory': True, 'isSymbolicLink': True}},
                       {'relativePath': 'outbox', 'resources': {'isDirectory': True}}):

@@ -1,6 +1,7 @@
 import Foundation
 import CryptoKit
 import HealthKit
+import Security
 import RelaySecurity
 import RelayPhone
 
@@ -13,14 +14,30 @@ struct RelayMacOffer: Equatable {
     let receiptKeyID: String
     let recipientPublic: Data
     let receiptPublic: Data
+    let resultSigningKeyID: String?
+    let resultSigningPublic: Data?
     let fingerprint: String
 
     init(text: String) throws {
         let raw = Data(text.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
         guard raw.count <= 8192 else { throw PhoneOutboxError.invalidBatch }
         let object = try CanonicalJSON.object(raw, limit: 8192)
-        guard Set(object.keys) == Set(["protocol", "origin", "warehouse_id", "pairing_epoch", "recipient_key_id", "receipt_key_id", "recipient_public", "receipt_public"]),
-              object["protocol"] as? String == "oha-relay-pairing-v1",
+        let common = Set(["protocol", "origin", "warehouse_id", "pairing_epoch", "recipient_key_id",
+                          "receipt_key_id", "recipient_public", "receipt_public"])
+        switch object["protocol"] as? String {
+        case "oha-relay-pairing-v1" where Set(object.keys) == common:
+            resultSigningKeyID = nil
+            resultSigningPublic = nil
+        case "oha-relay-pairing-v2" where Set(object.keys) == common.union(["result_signing_key_id", "result_signing_public"]):
+            guard let id = object["result_signing_key_id"] as? String, RelayEnvelope.validUUID(id) else {
+                throw PhoneOutboxError.invalidPairing
+            }
+            resultSigningKeyID = id
+            resultSigningPublic = try RelayEnvelope.unbase64(object["result_signing_public"], length: 32)
+        default:
+            throw PhoneOutboxError.invalidPairing
+        }
+        guard
               let originText = object["origin"] as? String, let origin = URL(string: originText),
               let warehouse = object["warehouse_id"] as? String, let epoch = object["pairing_epoch"] as? String,
               let recipient = object["recipient_key_id"] as? String, let receipt = object["receipt_key_id"] as? String,
@@ -36,7 +53,8 @@ struct RelayMacOffer: Equatable {
     func matches(_ pairing: PhonePairing) -> Bool {
         origin == pairing.origin && warehouseID == pairing.warehouseID && epoch == pairing.epoch &&
         recipientKeyID == pairing.recipientKeyID && receiptKeyID == pairing.receiptKeyID &&
-        recipientPublic == pairing.recipientPublic && receiptPublic == pairing.receiptPublic
+        recipientPublic == pairing.recipientPublic && receiptPublic == pairing.receiptPublic &&
+        resultSigningKeyID == pairing.resultKeys?.signingKeyID && resultSigningPublic == pairing.resultKeys?.signingPublic
     }
 }
 
@@ -91,18 +109,37 @@ final class RelayPhoneController {
             guard try Curve25519.Signing.PrivateKey(rawRepresentation: secret).publicKey.rawRepresentation == existing.devicePublic else {
                 throw PhoneOutboxError.credentialUnavailable
             }
+            if let resultKeys = existing.resultKeys {
+                let raw = try keys.load(warehouseID: existing.warehouseID, purpose: .resultRecipient,
+                                        keyID: resultKeys.recipientKeyID)
+                guard try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: raw).publicKey.rawRepresentation == resultKeys.recipientPublic else {
+                    throw PhoneOutboxError.credentialUnavailable
+                }
+            }
             draft = existing
         } else {
             let key = Curve25519.Signing.PrivateKey()
+            let resultKey = offer.resultSigningKeyID.map { _ in Curve25519.KeyAgreement.PrivateKey() }
+            let resultKeys: PhoneResultKeys?
+            if let resultKey, let signingID = offer.resultSigningKeyID, let signingPublic = offer.resultSigningPublic {
+                resultKeys = PhoneResultKeys(recipientKeyID: UUID().uuidString.lowercased(),
+                                             recipientPublic: resultKey.publicKey.rawRepresentation,
+                                             signingKeyID: signingID, signingPublic: signingPublic)
+            } else { resultKeys = nil }
             let pairing = try PhonePairing(origin: offer.origin, warehouseID: offer.warehouseID,
                 deviceID: UUID().uuidString.lowercased(), epoch: offer.epoch, recipientKeyID: offer.recipientKeyID,
                 deviceSigningKeyID: UUID().uuidString.lowercased(), receiptKeyID: offer.receiptKeyID,
                 uploadPrincipalID: UUID().uuidString.lowercased(), uploadKeyID: UUID().uuidString.lowercased(),
-                recipientPublic: offer.recipientPublic, devicePublic: key.publicKey.rawRepresentation, receiptPublic: offer.receiptPublic)
+                recipientPublic: offer.recipientPublic, devicePublic: key.publicKey.rawRepresentation,
+                receiptPublic: offer.receiptPublic, resultKeys: resultKeys)
             // Journal the key identity before creating it. Interrupted enrollment remains explicitly clearable.
             try files.write(JSONEncoder().encode(pairing), to: draftURL)
             draft = pairing
             try keys.saveNew(key.rawRepresentation, warehouseID: pairing.warehouseID, purpose: .deviceSignature, keyID: pairing.deviceSigningKeyID)
+            if let resultKey, let resultKeys {
+                try keys.saveNew(resultKey.rawRepresentation, warehouseID: pairing.warehouseID, purpose: .resultRecipient,
+                                 keyID: resultKeys.recipientKeyID)
+            }
         }
         return try enrollment()
     }
@@ -113,7 +150,7 @@ final class RelayPhoneController {
             epoch: old.epoch, recipientKeyID: old.recipientKeyID, deviceSigningKeyID: old.deviceSigningKeyID,
             receiptKeyID: old.receiptKeyID, uploadPrincipalID: UUID().uuidString.lowercased(),
             uploadKeyID: UUID().uuidString.lowercased(), recipientPublic: old.recipientPublic,
-            devicePublic: old.devicePublic, receiptPublic: old.receiptPublic)
+            devicePublic: old.devicePublic, receiptPublic: old.receiptPublic, resultKeys: old.resultKeys)
         try files.write(JSONEncoder().encode(updated), to: draftURL)
         draft = updated
         return try enrollment()
@@ -121,13 +158,19 @@ final class RelayPhoneController {
 
     private func enrollment() throws -> String {
         guard let draft else { throw PhoneOutboxError.pairingRequired }
-        return String(decoding: try CanonicalJSON.encode([
+        var fields = [
             "protocol": "oha-relay-device-enrollment-v1", "warehouse_id": draft.warehouseID,
             "pairing_epoch": draft.epoch, "device_id": draft.deviceID,
             "device_signing_key_id": draft.deviceSigningKeyID,
             "device_public": RelayEnvelope.base64(draft.devicePublic),
             "upload_principal_id": draft.uploadPrincipalID, "upload_key_id": draft.uploadKeyID
-        ]), as: UTF8.self)
+        ]
+        if let resultKeys = draft.resultKeys {
+            fields["protocol"] = "oha-relay-device-enrollment-v2"
+            fields["result_recipient_key_id"] = resultKeys.recipientKeyID
+            fields["result_recipient_public"] = RelayEnvelope.base64(resultKeys.recipientPublic)
+        }
+        return String(decoding: try CanonicalJSON.encode(fields), as: UTF8.self)
     }
 
     func activate(uploadKey: String) async throws {
@@ -141,6 +184,13 @@ final class RelayPhoneController {
         if let draft {
             try keys.delete(warehouseID: draft.warehouseID, purpose: .upload, keyID: draft.uploadKeyID)
             try keys.delete(warehouseID: draft.warehouseID, purpose: .deviceSignature, keyID: draft.deviceSigningKeyID)
+            if let resultKeys = draft.resultKeys {
+                try keys.delete(warehouseID: draft.warehouseID, purpose: .resultRecipient, keyID: resultKeys.recipientKeyID)
+                do {
+                    _ = try keys.load(warehouseID: draft.warehouseID, purpose: .resultRecipient, keyID: resultKeys.recipientKeyID)
+                    throw PhoneOutboxError.credentialUnavailable
+                } catch RelayError.unavailableKeychain(errSecItemNotFound) {}
+            }
         }
         if FileManager.default.fileExists(atPath: draftURL.path) { try FileManager.default.removeItem(at: draftURL) }
         draft = nil

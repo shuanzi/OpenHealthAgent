@@ -29,6 +29,12 @@ struct HealthBridgeApp: App {
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
                     host.reopenProtectedStores()
                 }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
+                    host.model.hideProcessingResults()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+                    host.model.hideProcessingResults()
+                }
                 .task(id: scenePhase) {
                     guard scenePhase == .active, !host.isFixture else { return }
                     while !Task.isCancelled {
@@ -39,6 +45,7 @@ struct HealthBridgeApp: App {
                 }
         }
         .onChange(of: scenePhase, initial: true) { _, newPhase in
+            if newPhase != .active { host.model.hideProcessingResults() }
             guard newPhase == .active,
                   ProcessInfo.processInfo.arguments.contains("--ui-test-state") == false else {
                 return

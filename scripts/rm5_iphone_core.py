@@ -36,11 +36,13 @@ def key32(value: str) -> bytes:
     return raw
 
 
-def validate_offer(raw: str, mode: str) -> dict:
+def validate_offer(raw: str, mode: str, result_prepare: bool = False) -> dict:
     if mode not in ('prepare', 'physical'):
         raise ValueError('Unknown acceptance mode')
     value = json.loads(raw)
-    if set(value) != PUBLIC_FIELDS or value['protocol'] != 'oha-relay-pairing-v1':
+    fields = PUBLIC_FIELDS | ({'result_signing_key_id', 'result_signing_public'} if result_prepare else set())
+    protocol = 'oha-relay-pairing-v2' if result_prepare else 'oha-relay-pairing-v1'
+    if (result_prepare and mode != 'prepare') or set(value) != fields or value['protocol'] != protocol:
         raise ValueError('Unexpected pairing offer schema')
     origin = urlsplit(value['origin'])
     if (origin.scheme != 'https' or origin.username or origin.password or origin.port
@@ -55,21 +57,32 @@ def validate_offer(raw: str, mode: str) -> dict:
             raise ValueError('Non-canonical pairing UUID')
     for field in ('recipient_public', 'receipt_public'):
         key32(value[field])
+    if result_prepare:
+        if (str(uuid.UUID(value['result_signing_key_id'])) != value['result_signing_key_id']
+                or len({value[key] for key in ('recipient_key_id', 'receipt_key_id', 'result_signing_key_id')}) != 3
+                or len({value[key] for key in ('recipient_public', 'receipt_public', 'result_signing_public')}) != 3):
+            raise ValueError('Invalid result signing identity')
+        key32(value['result_signing_public'])
     return value
 
 
-def rehearsal_offer() -> str:
+def rehearsal_offer(result_prepare: bool = False) -> str:
     # Disposable public bytes: never used to encrypt/upload. No corresponding private key is persisted.
     value = {'protocol': 'oha-relay-pairing-v1', 'origin': 'https://rm5-synthetic.invalid'}
     for field in ('warehouse_id', 'pairing_epoch', 'recipient_key_id', 'receipt_key_id'):
         value[field] = str(uuid.uuid4())
     for field in ('recipient_public', 'receipt_public'):
         value[field] = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip('=')
+    if result_prepare:
+        # Use the reviewed valid public signer from the shared offline vector.
+        vector = Path(__file__).resolve().parents[1] / 'fixtures/relay_result_v1_vectors.json'
+        value.update(protocol='oha-relay-pairing-v2', result_signing_key_id=str(uuid.uuid4()),
+                     result_signing_public=json.loads(vector.read_text())['pairing']['result_signing_public'])
     return canonical(value)
 
 
-def prepare_config(original: dict, raw: str, mode: str, session: str, build_id: str) -> dict:
-    validate_offer(raw, mode)
+def prepare_config(original: dict, raw: str, mode: str, session: str, build_id: str, result_prepare: bool = False) -> dict:
+    validate_offer(raw, mode, result_prepare)
     if str(uuid.UUID(session)) != session:
         raise ValueError('Non-canonical session UUID')
     config = copy.deepcopy(original)
@@ -87,18 +100,20 @@ def prepare_config(original: dict, raw: str, mode: str, session: str, build_id: 
     env.update(RM5_NATIVE_MODE=mode, RM5_NATIVE_SESSION=session, RM5_NATIVE_OFFER=raw,
                RM5_NATIVE_FINGERPRINT=hashlib.sha256(raw.encode()).hexdigest(),
                RM5_EXPECTED_BUILD_ID=require_build_id(build_id))
+    if result_prepare:
+        env['RM5_RESULT_PREPARE'] = '1'
     target['CommandLineArguments'] = []
     method = 'testRM5NativePreparation' if mode == 'prepare' else 'testRM5PhysicalHTTPSCore'
     target['OnlyTestIdentifiers'] = ['HealthBridgeUITests/' + method]
     return config
 
 
-def result(status: dict, session: str, raw: str, exit_code: int, build_id: str) -> dict:
+def result(status: dict, session: str, raw: str, exit_code: int, build_id: str, result_prepare: bool = False) -> dict:
     """Cleanup, a zero exit code or a skipped test alone never proves a normal business loop."""
     if status.get('session') != session:
         raise ValueError('Status belongs to another acceptance session')
     mode = status.get('mode')
-    offer = validate_offer(raw, mode)
+    offer = validate_offer(raw, mode, result_prepare)
     events = status.get('events', [])
     stages = [item['stage'] for item in events]
     expected = ['started', 'build_observed', 'prepared']
@@ -113,14 +128,28 @@ def result(status: dict, session: str, raw: str, exit_code: int, build_id: str) 
     prepared = by_stage.get('prepared', {})
     enrollment = prepared.get('enrollment', {})
     valid &= prepared.get('fingerprint') == hashlib.sha256(raw.encode()).hexdigest()
-    valid &= enrollment.get('protocol') == 'oha-relay-device-enrollment-v1'
+    protocol = 'oha-relay-device-enrollment-v2' if result_prepare else 'oha-relay-device-enrollment-v1'
+    valid &= enrollment.get('protocol') == protocol
     valid &= all(enrollment.get(k) == offer[k] for k in ('warehouse_id', 'pairing_epoch'))
     try:
-        if set(enrollment) != {'protocol', 'warehouse_id', 'pairing_epoch', 'device_id',
-                               'device_signing_key_id', 'device_public', 'upload_principal_id', 'upload_key_id'}:
+        fields = {'protocol', 'warehouse_id', 'pairing_epoch', 'device_id',
+                  'device_signing_key_id', 'device_public', 'upload_principal_id', 'upload_key_id'}
+        uuid_fields = ['device_id', 'device_signing_key_id', 'upload_principal_id', 'upload_key_id']
+        if result_prepare:
+            fields |= {'result_recipient_key_id', 'result_recipient_public'}
+            uuid_fields.append('result_recipient_key_id')
+        if set(enrollment) != fields:
             raise ValueError('Unexpected public enrollment')
         key32(enrollment['device_public'])
-        for name in ('device_id', 'device_signing_key_id', 'upload_principal_id', 'upload_key_id'):
+        if result_prepare:
+            public_keys = (enrollment['device_public'], enrollment['result_recipient_public'],
+                           offer['recipient_public'], offer['receipt_public'], offer['result_signing_public'])
+            key32(enrollment['result_recipient_public'])
+            ids = (enrollment['device_signing_key_id'], enrollment['result_recipient_key_id'], enrollment['upload_key_id'],
+                   offer['recipient_key_id'], offer['receipt_key_id'], offer['result_signing_key_id'])
+            if len(set(public_keys)) != len(public_keys) or len(set(ids)) != len(ids):
+                raise ValueError('Result keys must be distinct from earlier identities')
+        for name in uuid_fields:
             if str(uuid.UUID(enrollment[name])) != enrollment[name]:
                 raise ValueError('Invalid enrollment UUID')
     except (ValueError, KeyError, TypeError):
@@ -157,7 +186,7 @@ def clean_device_scope(listing: dict) -> bool:
     entries = listing.get('files')
     if not isinstance(entries, list):
         return False
-    allowed = {'outbox', 'relay-outbox', 'relay-checkpoints'}
+    allowed = {'outbox', 'relay-outbox', 'relay-checkpoints', 'relay-outbox.results'}
     return all(isinstance(item, dict) and item.get('relativePath') in allowed
                and item.get('resources', {}).get('isDirectory') is True
                and item.get('resources', {}).get('isSymbolicLink') is False for item in entries)
@@ -214,7 +243,8 @@ def validate_observation_product(products: Path, config: dict) -> None:
         raise ValueError('Physical mode requires the current Debug upload observation point')
 
 
-def configured_run(original: dict, products: Path, raw: str, mode: str, session: str, build_id: str) -> bytes:
+def configured_run(original: dict, products: Path, raw: str, mode: str, session: str, build_id: str,
+                   result_prepare: bool = False) -> bytes:
     # __TESTROOT__ must point at the original products, not the session directory.
     def resolve(value):
         if isinstance(value, str):
@@ -225,15 +255,16 @@ def configured_run(original: dict, products: Path, raw: str, mode: str, session:
             return {key: resolve(item) for key, item in value.items()}
         return value
 
-    return plistlib.dumps(resolve(prepare_config(original, raw, mode, session, build_id)))
+    return plistlib.dumps(resolve(prepare_config(original, raw, mode, session, build_id, result_prepare)))
 
 
 def configure(args: argparse.Namespace) -> None:
     physical_prepare = getattr(args, 'physical_prepare', False)
+    result_prepare = getattr(args, 'result_prepare', False)
     if physical_prepare and args.mode != 'prepare':
         raise ValueError('Physical preparation requires offline prepare mode')
-    raw = args.offer.read_text().strip() if args.offer else rehearsal_offer()
-    validate_offer(raw, args.mode)
+    raw = args.offer.read_text().strip() if args.offer else (rehearsal_offer(True) if result_prepare else rehearsal_offer())
+    validate_offer(raw, args.mode, result_prepare)
     session = str(uuid.uuid4())
     build_directory = args.build.resolve()
     manifest, manifest_hash, xctestrun, original = verify_build(build_directory, args.reviewed_sha)
@@ -246,7 +277,7 @@ def configure(args: argparse.Namespace) -> None:
         if not args.device or any(args.device not in p.get('ProvisionedDevices', []) for p in profiles):
             raise ValueError('Selected physical device is not covered by both profiles')
     validate_observation_product(xctestrun.parent, original)
-    configured_bytes = configured_run(original, xctestrun.parent, raw, args.mode, session, manifest['build_id'])
+    configured_bytes = configured_run(original, xctestrun.parent, raw, args.mode, session, manifest['build_id'], result_prepare)
     output = args.output.resolve()
     if output.is_relative_to(Path(__file__).resolve().parents[1]):
         raise ValueError('Keep acceptance session files outside the repository')
@@ -255,6 +286,7 @@ def configure(args: argparse.Namespace) -> None:
     configured = output / 'native.xctestrun'
     private_write(configured, configured_bytes)
     private_json(output / 'session.json', {'session': session, 'mode': args.mode, 'offer': raw,
+                 'result_prepare': result_prepare,
                  'physical_device': physical, 'build': str(build_directory), 'reviewed_sha': args.reviewed_sha,
                  'test': TEST + ('testRM5NativePreparation' if args.mode == 'prepare' else 'testRM5PhysicalHTTPSCore'),
                  'device': args.device, 'provenance': public_manifest(manifest, manifest_hash, sha256(configured_bytes))})
@@ -276,7 +308,7 @@ def verify_session_products(directory: Path, context: dict, *, check_device=Fals
     if (manifest['platform'] != ('iphoneos' if physical else 'simulator')
             or (context['mode'] == 'physical' and not physical) or context['test'] != TEST + method
             or configured != configured_run(original, xctestrun.parent, context['offer'], context['mode'],
-                                            context['session'], manifest['build_id'])):
+                                            context['session'], manifest['build_id'], context.get('result_prepare', False))):
         raise ValueError('Configured XCTest identity does not match the session')
     if check_device and physical:
         profiles = validate_products(xctestrun.parent, original)
@@ -484,6 +516,8 @@ def main() -> None:
     prepare.add_argument('--mode', choices=['prepare', 'physical'], required=True)
     prepare.add_argument('--physical-prepare', action='store_true',
                          help='Run the offline public-sentinel preparation on a signed physical device')
+    prepare.add_argument('--result-prepare', action='store_true',
+                         help='Use the v2 result-enabled pairing only in offline prepare mode')
     prepare.add_argument('--offer', type=Path)
     prepare.add_argument('--device', required=True)
     prepare.set_defaults(func=configure)
@@ -513,7 +547,10 @@ def main() -> None:
         if type(exit_code) is not int:
             raise ValueError('Missing Xcode exit status from the verified run')
         value = result(json.loads(private_read(args.status)), context['session'], context['offer'], exit_code,
-                       context['provenance']['build_id'])
+                       context['provenance']['build_id'], context.get('result_prepare', False))
+        if context.get('result_prepare'):
+            empty_scope(context['device'], 'physical' if context['physical_device'] else 'prepare')
+            value['pairing_version'] = 'v2'
         value['build_provenance'] = context['provenance']
         private_json(args.session / 'result.json', value)
         print(canonical(value))

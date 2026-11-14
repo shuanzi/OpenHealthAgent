@@ -40,6 +40,34 @@ final class HealthBridgeUITests: XCTestCase {
         print("RM4_LIFECYCLE_RELAUNCH_DONE")
     }
 
+    func testRelayResultShowsA2WaitingAndVerifiedSnapshotSeparately() {
+        let app = XCUIApplication()
+        for (fixture, status) in [
+            ("relay-results-waiting", "已入库，尚未收到处理结果"),
+            ("relay-results-ready", "处理结果可查看")
+        ] {
+            app.launchArguments = ["--ui-test-state", fixture, "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+            app.launch()
+            XCTAssertTrue(app.staticTexts["Mac 已入库"].waitForExistence(timeout: 5))
+            let entry = app.buttons["relay-results-entry"]
+            if !entry.isHittable { app.swipeUp() }
+            entry.tap()
+            let statusLine = app.staticTexts["relay-results-status"]
+            XCTAssertTrue(statusLine.waitForExistence(timeout: 5))
+            XCTAssertEqual(statusLine.label, status)
+            if fixture == "relay-results-ready" {
+                XCTAssertTrue(app.staticTexts["relay-results-completed-at"].exists)
+                XCTAssertEqual(app.staticTexts["relay-results-steps-2026-11-07"].label, "步数：1,234 步")
+                XCTAssertEqual(app.staticTexts["relay-results-sleep-2026-11-07"].label, "睡眠时长：暂无数据")
+                XCTAssertEqual(app.staticTexts["relay-results-steps-2026-11-09"].label, "步数：0 步")
+                XCTAssertEqual(app.staticTexts["relay-results-sleep-2026-11-09"].label, "睡眠时长：1 小时")
+            } else {
+                XCTAssertFalse(app.staticTexts["relay-results-completed-at"].exists)
+            }
+            app.terminate()
+        }
+    }
+
     func testRelayCoreStatesAndSyntheticOnboarding() {
         for (fixture, title) in [("relay-queued", "待上传"), ("relay-awaiting", "云端已收件，等待 Mac"),
                                  ("relay-committed", "Mac 已入库")] {

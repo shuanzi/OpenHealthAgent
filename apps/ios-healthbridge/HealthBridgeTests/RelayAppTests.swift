@@ -46,6 +46,45 @@ final class RelayAppTests: XCTestCase {
         XCTAssertFalse(after.hasIdentity)
     }
 
+    func testResultEnrollmentPinsMacSignerAndCreatesAndDeletesSeparateRecipient() async throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let keys = RelayAppKeys()
+        var fields = offerFields()
+        fields["protocol"] = "oha-relay-pairing-v2"
+        fields["result_signing_key_id"] = UUID().uuidString.lowercased()
+        fields["result_signing_public"] = RelayEnvelope.base64(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)
+        func parse(_ fields: [String: String]) throws -> RelayMacOffer {
+            try RelayMacOffer(text: String(decoding: CanonicalJSON.encode(fields), as: UTF8.self))
+        }
+        XCTAssertThrowsError(try parse(fields.filter { $0.key != "result_signing_public" }))
+        let offer = try parse(fields)
+        let controller = try RelayPhoneController(root: root, keys: keys)
+        let enrollment = try await controller.prepare(offer: offer)
+        let publicFields = try CanonicalJSON.object(Data(enrollment.utf8))
+        let pairing = try XCTUnwrap(controller.draft)
+        let recipient = try XCTUnwrap(pairing.resultKeys)
+        XCTAssertEqual(publicFields["protocol"] as? String, "oha-relay-device-enrollment-v2")
+        XCTAssertEqual(publicFields["result_recipient_key_id"] as? String, recipient.recipientKeyID)
+        XCTAssertEqual(try RelayEnvelope.unbase64(publicFields["result_recipient_public"], length: 32), recipient.recipientPublic)
+        XCTAssertEqual(keys.count, 2)
+        let secret = try keys.load(warehouseID: pairing.warehouseID, purpose: .resultRecipient, keyID: recipient.recipientKeyID)
+        XCTAssertEqual(try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: secret).publicKey.rawRepresentation,
+                       recipient.recipientPublic)
+        XCTAssertThrowsError(try keys.load(warehouseID: pairing.warehouseID, purpose: .deviceSignature, keyID: recipient.recipientKeyID))
+        let reopened = try RelayPhoneController(root: root, keys: keys)
+        let again = try await reopened.prepare(offer: offer)
+        XCTAssertEqual(again, enrollment)
+        fields["result_signing_public"] = RelayEnvelope.base64(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)
+        do { _ = try await reopened.prepare(offer: parse(fields)); XCTFail("Pinned Mac result key must not change") }
+        catch PhoneOutboxError.ownerMismatch {}
+        fields["protocol"] = "oha-relay-pairing-v1"
+        XCTAssertThrowsError(try parse(fields))
+        try await reopened.clear()
+        XCTAssertEqual(keys.count, 0)
+        XCTAssertFalse(reopened.hasIdentity)
+    }
+
     func testTransportRotationRetainsPublicOwnerAndSurvivesReopen() async throws {
         let root = temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -97,14 +136,18 @@ final class RelayAppTests: XCTestCase {
     }
 
     private func macOffer(origin: String = "https://example.invalid") throws -> RelayMacOffer {
-        let data = try CanonicalJSON.encode([
+        let data = try CanonicalJSON.encode(offerFields(origin: origin))
+        return try RelayMacOffer(text: String(decoding: data, as: UTF8.self))
+    }
+
+    private func offerFields(origin: String = "https://example.invalid") -> [String: String] {
+        [
             "protocol": "oha-relay-pairing-v1", "origin": origin,
             "warehouse_id": UUID().uuidString.lowercased(), "pairing_epoch": UUID().uuidString.lowercased(),
             "recipient_key_id": UUID().uuidString.lowercased(), "receipt_key_id": UUID().uuidString.lowercased(),
             "recipient_public": RelayEnvelope.base64(Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation),
             "receipt_public": RelayEnvelope.base64(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)
-        ])
-        return try RelayMacOffer(text: String(decoding: data, as: UTF8.self))
+        ]
     }
     private func temporaryRoot() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString) }
 }
