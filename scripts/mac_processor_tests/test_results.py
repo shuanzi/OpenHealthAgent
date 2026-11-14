@@ -1,0 +1,135 @@
+from dataclasses import replace
+import json
+
+from cryptography.hazmat.primitives.asymmetric import ed25519, x25519
+import pytest
+
+from health_server.mac_config import MacConfig, MacConfigError, RESULTS_PROFILE
+from health_server.mac_jobs import MacJobs, deterministic_result
+from health_server.mac_results import MacResultPublisher
+from health_server.mac_store import MacConflict, MacWarehouse
+from health_server.relay_config import pairing_mapping
+from health_server.relay_crypto import b64, open_result, seal_batch
+from test_store import store, uid
+
+
+@pytest.fixture
+def result_store(store, tmp_path):
+    old, _, keys, clock, device, upstream_pairing, batch = store
+    result_recipient = x25519.X25519PrivateKey.generate()
+    signing_key = ed25519.Ed25519PrivateKey.generate()
+    signing_id = uid()
+    pairing = pairing_mapping(upstream_pairing) | {
+        'result_recipient_key_id': uid(),
+        'result_recipient_public': b64(result_recipient.public_key().public_bytes_raw()),
+        'result_signing_key_id': signing_id,
+        'result_signing_public': b64(signing_key.public_key().public_bytes_raw()),
+    }
+
+    def sign_result(key_id, payload):
+        assert key_id == signing_id
+        return signing_key.sign(payload)
+
+    keys.sign_result = sign_result
+    config_data = vars(old) | {
+        'profile': RESULTS_PROFILE, 'synthetic_only': True,
+        'root': str(tmp_path/'results-warehouse'), 'helper': str(old.helper),
+        'key_ids': old.key_ids | {'result_signing': signing_id}, 'pairings': [pairing],
+    }
+    config = MacConfig.from_mapping(config_data)
+    MacWarehouse.initialize(config, keys)
+    warehouse = MacWarehouse(config, keys, clock=lambda: clock[0])
+    return old, warehouse, keys, clock, device, result_recipient, batch, config_data
+
+
+def test_result_profile_requires_a_new_pinned_single_phone_warehouse(result_store):
+    old, warehouse, keys, _, _, _, _, data = result_store
+    config = warehouse.config
+    with pytest.raises(MacConflict):
+        MacWarehouse(replace(config, root=old.root), keys)
+    with pytest.raises(MacConflict):
+        MacWarehouse(replace(old, root=config.root), keys)
+    another = data['pairings'][0] | {'device_id': uid()}
+    with pytest.raises(MacConfigError):
+        MacConfig.from_mapping(data | {'pairings': data['pairings'] + [another]})
+    changed = MacConfig.from_mapping(data | {'pairings': [another]})
+    with pytest.raises(MacConflict):
+        MacWarehouse(changed, keys)
+
+
+def test_only_published_a2_and_done_snapshot_yield_one_immutable_result(result_store):
+    _, warehouse, keys, clock, device, recipient, batch, _ = result_store
+    cfg = warehouse.config
+    pairing, = cfg.pairings
+    # A zero measurement stays available; absent sleep must be represented by null.
+    batch['samples'][0]['value'] = 0
+    payload = seal_batch(batch, pairing, device)
+    eid = json.loads(payload)['header']['envelope_id']
+    commit_id = warehouse.accept(payload)
+    receipt = json.loads(warehouse.receipt_for(eid))
+    calls = []
+
+    class Client:
+        def request(self, method, path, raw):
+            assert warehouse.open_connections == 0
+            assert (method, path) == ('POST', f'/relay/v1/envelopes/{eid}/result')
+            with warehouse.transaction() as db:
+                durable = db.execute('SELECT ciphertext FROM rm3_result_deliveries WHERE commit_id=?',
+                                     (commit_id,)).fetchone()[0]
+            assert durable == raw
+            calls.append(raw)
+
+    publisher = MacResultPublisher(warehouse, Client())
+    assert publisher.cycle() == 5 and not calls
+    warehouse.mark_posted(eid, receipt_expires_at=clock[0] + 86400)
+    assert publisher.cycle() == 5 and not calls
+    jobs = MacJobs(warehouse)
+    token = keys.load('worker', cfg.key_ids['worker'])
+    claim = jobs.claim(token)
+    jobs.complete(claim['job_id'], claim['lease_id'], deterministic_result(claim['context']), token)
+
+    alias = seal_batch(batch, pairing, device)
+    alias_id = json.loads(alias)['header']['envelope_id']
+    assert warehouse.accept(alias) == commit_id
+    warehouse.receipt_for(alias_id)
+    warehouse.mark_posted(alias_id, receipt_expires_at=clock[0] + 2 * 86400)
+    assert publisher.cycle() == 0
+    assert publisher.cycle() == 5 and len(calls) == 1
+    opened = open_result(calls[0], pairing, recipient, receipt, now=clock[0])
+    assert opened['completed_at'] == clock[0]
+    assert opened['daily_metrics'] == [
+        {'date': '2026-11-08', 'steps_x100': 0, 'sleep_centi_hours': None},
+    ]
+    assert json.loads(calls[0])['header']['expires_at'] == clock[0] + 86400
+    with warehouse.transaction() as db:
+        assert db.execute('SELECT envelope_id,published FROM rm3_result_deliveries').fetchall() == [(eid,1)]
+        assert db.execute("SELECT resource_id FROM audit_log WHERE action='relay.result.publish'").fetchall() == [(commit_id,)]
+
+
+def test_missing_result_expiry_does_not_prevent_posted_receipt(result_store):
+    _, warehouse, _, _, device, _, batch, _ = result_store
+    raw = seal_batch(batch, warehouse.config.pairings[0], device)
+    eid = json.loads(raw)['header']['envelope_id']
+    warehouse.accept(raw)
+    warehouse.receipt_for(eid)
+    warehouse.mark_posted(eid)
+    with warehouse.transaction() as db:
+        assert db.execute('SELECT posted FROM rm3_receipts').fetchone() == (1,)
+        assert db.execute('SELECT count(*) FROM rm3_result_deliveries').fetchone() == (0,)
+
+
+def test_foreign_facts_block_snapshot_without_changing_a2(result_store):
+    _, warehouse, keys, clock, device, _, batch, _ = result_store
+    raw = seal_batch(batch, warehouse.config.pairings[0], device)
+    eid = json.loads(raw)['header']['envelope_id']
+    warehouse.accept(raw)
+    warehouse.receipt_for(eid)
+    warehouse.mark_posted(eid, receipt_expires_at=clock[0] + 86400)
+    with warehouse.transaction() as db:
+        db.execute('UPDATE health_samples SET device_id=?', (uid(),))
+    token = keys.load('worker', warehouse.config.key_ids['worker'])
+    with pytest.raises(MacConflict):
+        MacJobs(warehouse).claim(token)
+    with warehouse.transaction() as db:
+        assert db.execute('SELECT posted FROM rm3_receipts').fetchone() == (1,)
+        assert db.execute('SELECT state FROM rm3_jobs').fetchone() == ('queued',)

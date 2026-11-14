@@ -7,6 +7,7 @@ P0–P6 以 v0.7 confirmed 为本地 MVP 基线；post-P6 只采用明确范围�
 | 原始决定 | [产品方案](../source_decisions/product_plan_v0.7_confirmed.md)、[决策日志](../source_decisions/decision_log_v0.7_confirmed.md) |
 | MVP 验收条件 | [范围冻结](../mvp_task_package/01_mvp_scope_freeze.md)、[架构合同](../mvp_task_package/02_architecture_contract.md)、[阶段计划](../mvp_task_package/00_mvp_execution_plan.md)、[阶段索引](../mvp_task_package/checklists/PHASE_ACCEPTANCE.md) |
 | 当前密文中转 | [0005](decisions/0005-railway-ciphertext-relay-mac.md)、[架构差异](relay_mac_architecture.md)、[中转合同](../contracts/post_p6_ciphertext_relay.md)、[RM 工作包](../mvp_task_package/post_p6/relay_mac/README.md) |
+| 手机读取处理结果 | [0006](decisions/0006-relay-phone-results.md)、[回程协议](../contracts/post_p6_ciphertext_relay.md#8-手机处理结果回程) |
 | 原 Railway 全云差异 | [范围补充](decisions/0001-railway-post-p6-scope.md)、[双入口决策](decisions/0002-railway-dual-entry-monolith.md)、[目标设计](railway_technical_design.md)、[RW 工作包](../mvp_task_package/post_p6/railway/README.md)；历史运行合同见[合成合同](../contracts/post_p6_railway_synthetic.md)，当前进度以 STATUS 为准 |
 | 文档维护 | [维护规则](maintenance.md)、[分类与镜像](catalog.yaml) |
 | 原 RW4 云仓库（远端暂停） | [加密合成范围](decisions/0003-railway-encrypted-synthetic-storage.md)、[Trial 私有源码构建例外](decisions/0004-rw4-trial-source-build-exception.md)、[存储合同](../contracts/post_p6_cloud_storage_security.md) |

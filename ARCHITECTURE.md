@@ -34,6 +34,8 @@ flowchart LR
 
 [0005](docs/decisions/0005-railway-ciphertext-relay-mac.md)将后续目标改为 iPhone 加密 Outbox → Railway 密文队列 → Mac 主动拉取并写 SQLCipher → 独立本地 worker。Railway 不持有正文解密/回执签名/仓库密钥，手机须验证 Mac 的 A2 入库回执才释放批次；A1 云端收件不能释放。RM1 已实现独立密码/Keychain 基础库和原生验证；RM2 新增独立 [relay runtime](services/health-server/health_server/relay_runtime.py) 与 [SQLite 密文队列](services/health-server/health_server/relay_queue.py)，以签名回执控制密文逻辑删除。旧上传模式、云端 ingest 与 worker 保持原入口，RM3 新增 [Mac owner](services/health-server/health_server/mac_runtime.py)、[事务与回执](services/health-server/health_server/mac_store.py)、[持久任务](services/health-server/health_server/mac_jobs.py)及[原生沙箱 worker](packages/relay-security/Sources/MacSyntheticWorker/main.swift)，验收范围见 [RM3 记录](docs/evidence/rm3_processor.md)；RM4 新增共用 [RelayPhone](packages/relay-security/Sources/RelayPhone/PhoneOutbox.swift) 与 [App 中转接线](apps/ios-healthbridge/HealthBridge/Persistence/RelayPhoneController.swift)，支持独立 owner、两级确认、容量和过期恢复，当前硬接合成数据源。手机运行与证据限制见 [RM4 runbook](docs/deployment/relay_phone.md)。当前基础库见 [RelaySecurity](packages/relay-security/README.md)，签名宿主已可进行 Keychain 原生存取；基础库验收与运行阶段暂停/恢复的边界见当前状态。
 
+[0006](docs/decisions/0006-relay-phone-results.md)增加单条密文结果回程。[Mac 结果发布](services/health-server/health_server/mac_results.py)从已完成的独立任务和已发布的 A2 生成已签结果，按上行信封 ID 持久写入同一 [relay](services/health-server/health_server/relay_api.py)。[手机结果存储](packages/relay-security/Sources/RelayPhone/PhoneResultStore.swift)保留最小 A2 关联，并在原生验签和解密后提供步数与睡眠时长快照。Mac 仍只监听回环，relay 不持端侧结果私钥，新旧配对用明确能力区分。交付和待验边界见 [STATUS](docs/STATUS.md)。
+
 完整边界、架构差异与源码修改映射见[新架构方案](docs/relay_mac_architecture.md)，密钥/两级确认/期限见[中转协议](contracts/post_p6_ciphertext_relay.md)，后续按 [RM 工作包](mvp_task_package/post_p6/relay_mac/README.md)另行实施。原四服务两卷准备暂停，以下保留已实现的全云路线背景。
 
 ## 原全云路线与实现差距
