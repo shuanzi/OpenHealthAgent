@@ -111,11 +111,14 @@ def warehouse_counts(warehouse):
         }
 
 
-def verify_native(build):
+def verify_native(build, *, include_boundary=False):
     native = json.loads((build / 'build.json').read_text())
     if native.get('source_sha256') != native_source_hashes():
         raise RuntimeError('native build source hash differs from current checkout')
-    for name in ('MacKeychainBridge', 'MacSyntheticWorker'):
+    products = ['MacKeychainBridge', 'MacSyntheticWorker']
+    if include_boundary:
+        products.append('MacWorkerBoundaryProbe')
+    for name in products:
         executable = Path(native['products'][name])
         if hashlib.sha256(executable.read_bytes()).hexdigest() != native['executable_sha256'][name]:
             raise RuntimeError('native executable hash differs from build manifest')
@@ -123,9 +126,10 @@ def verify_native(build):
                        check=True, capture_output=True, timeout=20)
         displayed = subprocess.run(['codesign', '--display', '--entitlements', ':-', str(executable)],
                                    check=True, capture_output=True, timeout=20)
-        role = 'worker' if name == 'MacSyntheticWorker' else 'owner'
+        role = 'owner' if name == 'MacKeychainBridge' else 'worker'
         expected, groups = native_entitlements(plistlib.loads(displayed.stdout), role)
-        if plistlib.loads(displayed.stdout) != expected or groups['owner'] != native['owner_group']:
+        if (plistlib.loads(displayed.stdout) != expected or groups['owner'] != native['owner_group']
+                or groups['worker'] != native['worker_group']):
             raise RuntimeError('native entitlement mismatch')
     return native
 

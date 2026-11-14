@@ -14,9 +14,9 @@
 | C04 A2 与手机释放 | Mac 发布有效签名 A2，保持 worker 尚未启动，手机正常轮询 | 手机核对签名、公钥、归属、批次和信封绑定后清理对应 Outbox；界面显示“Mac 已入库”；此时 job 仍 queued、分析尚未完成，A2 不依赖 worker |
 | C05 独立 worker | 启动独立签名 worker，正常 claim → 聚合 context → 确定性结果 → complete | job=done、结果协议/context hash/processed_days 与预期一致、完成审计存在；记录独立进程证据，不用 owner 内联函数代替 worker |
 | C06 界面与事实一致 | 分别保存实际 App 的待上传、A1 等待、A2 入库界面及同一批次对应后台状态 | UI 计数与 Outbox/回执一致，不把“入库”或队列归零写成“分析完成”；模拟器 fixture 只能验证显示映射，不能代替真机实时一致性 |
-| C07 处理结果入口盘点 | 核对当前 App 是否提供“查看处理结果” | 当前无结果阅读入口、无分析状态回传接线，显示“分析更新时间：暂不可用”。明确记录功能缺口；本轮不新增结果 API/页面，不将后台任务完成等同于用户已能查看结果 |
+| C07 处理结果 | 核对手机读取同一已确认批次的确定性处理结果 | 既有 RM5 真机窗口未覆盖 C07。新合成配对下的结果回程依[手机结果工作包](../../mvp_task_package/post_p6/relay_mac/phone_results_plan.md)独立验收 |
 
-核心结论按范围报告：本地协议客户端、原生 Mac、模拟器 UI、实体 iPhone＋Railway HTTPS 分开。**完整核心闭环 PASS 必须包括实体 iPhone C01–C06**；独立 Swift 客户端通过不能替代。C07 是明确披露的功能缺口：可以报告“采集、同步、入库与后台确定性处理通过”，不能报告“用户可查看分析结果”。设备或远端未运行则完整核心结论为 PARTIAL/NOT_RUN，原因明确，不归因于后置恢复测试。
+核心结论按范围报告：本地协议客户端、原生 Mac、模拟器 UI、实体 iPhone＋Railway HTTPS 分开。**完整核心闭环 PASS 必须包括实体 iPhone C01–C06**；独立 Swift 客户端通过不能替代。C07 的本地实现、模拟器显示、真机离线准备和真实 HTTPS 取件分别报告，不从后台任务完成推断手机已看到结果。设备或远端未运行则完整核心结论为 PARTIAL/NOT_RUN，原因明确，不归因于后置恢复测试。
 
 ## 2. 必要安全门禁
 
@@ -77,7 +77,7 @@ G01/G02 本地适用项在公开监听前完成；G03 私网通过后才启用�
 3. 受控本机配置步骤使用该 enrollment 的 device/signing/upload ID 和公钥，分别生成 Mac `owner.json` 与 relay sealed 配置，另生成一次性 upload HMAC。调用现有 `MacConfig`/`RelayConfig` 验证配置；通过现有 `mac_admin init` 初始化新 SQLCipher，准备 `mac_runtime --config <owner.json>` 启动命令，留到第 5 步才执行。以手机配对、upload 凭据和 consumer 配置替换 relay 预检配置，回读同一仓库、卷身份和两端手机绑定；确认已撤销的探针归属仍被隔离后，手机输入 upload key，并通过合法未知信封查询完成激活。Mac private key 留在本机 Keychain。配对格式与现有入口见[手机 runbook](relay_phone.md#配对与恢复)。
 4. 暂不启动 owner/worker。在手机点正常同步生成合成批次，使用[原生入口](relay_iphone_native.md#待上传与逐条审计取证)暂停首次上传、截图非零待上传并只读核对真实 Outbox；放行后观察 A1。用只读、脱敏的队列元数据检查持久记录已为 queued，Mac 事实仍为 0；截图和计数关联同一个批次。不能用手工构造 A1 或内存协议 peer 替代。
 5. 启动 owner，观察 SQLCipher 的事实、任务及回执材料；用只读审计快照逐条关联 commit/job/ingest/receipt 与上传前散列，再由手机正常轮询验证 A2。快照只证明关联，不代替事实、FULL 同步或 A2 验签。手机 Outbox 对应批次清空，UI 为“Mac 已入库”；此时独立 worker 尚未启动，job 为 queued。设备容器检查只读本轮独立 App 的合成目录，结果仅保存计数/散列，不导出密钥。
-6. 按 [Mac worker 运行说明](relay_mac_processor.md)启动独立签名 worker。核对 job=done、持久确定性结果、context hash 与完成审计；不把手机上“分析更新时间：暂不可用”改成未经实现的状态。手机当前不能查看该结果，C07 缺口如实报告。
+6. 按 [Mac worker 运行说明](relay_mac_processor.md)启动独立签名 worker。核对 job=done、持久确定性结果、context hash 与完成审计；不把手机上“分析更新时间：暂不可用”改成未经实现的状态。此处只核对 C01–C06，手机结果回程依 C07 工作包执行。
 7. 记录 C01–C06、G01–G05 的实际证据，结束时清理本轮手机/本机/云端合成归属；不运行断网、重开、重启、重部署、过期、竞争或睡眠注入。
 
 当前 `rm5_remote_session.py` 自动创建的是 **CLI 身份**，不能直接当作上述真机会话编排器。真机配置必须按第 2–3 步以手机公开 enrollment 组装并校验，继续复用现有 Keychain/config/admin/runtime 接口；实际 ID/origin 在获准新窗口后产生，不预先伪造。不把这份执行清单记为已经完成的真机验收。
@@ -101,7 +101,7 @@ python3 scripts/rm5_remote_session.py --self-test --core-only \
 
 | 类别 | 独立结论要求 |
 | --- | --- |
-| 核心业务功能 | 分列本地/真机远端；逐项 C01–C06，C07 明示结果查看缺口；通过部分直接写 PASS，不被未跑恢复项模糊 |
+| 核心业务功能 | 分列本地/真机远端；逐项 C01–C06，C07 以自身验收记录单列；通过部分直接写 PASS，不被未跑恢复项模糊 |
 | 安全门禁 | G01–G05 的执行/引用证据与平台限制；未满足的必需门禁禁止公开业务运行 |
 | 后置的异常与恢复 | 用户要求后置；保留历史 PASS，新增环境未跑仍 NOT_RUN；不作为核心结论阻断 |
 | 运维与清理 | 本轮资源、费用和密钥/目录清理；pending 单列，不覆盖核心结果 |

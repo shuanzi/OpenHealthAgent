@@ -48,6 +48,10 @@ python3 scripts/rm5_iphone_core.py report --session "$RM5_SESSION" \
 python3 -m pytest -q scripts/test_rm5_iphone_build.py scripts/test_rm5_iphone_core.py
 ```
 
+## v2 结果能力离线准备
+
+按相同签名产物流程运行 `configure --mode prepare --result-prepare`。实体设备另加 `--physical-prepare` 并使用有效 iPhoneOS 签名。使用 `.invalid` origin 核对 v2 配对文件指纹、手机原生生成结果收件身份和导出的公开登记，再清理本轮合成 scope。离线入口只验证 v2 配对及清理，不点击激活，不进行业务请求。结果查看实际联网和实体 HTTPS 仍按[结果工作包](../../mvp_task_package/post_p6/relay_mac/phone_results_plan.md)验收。
+
 ## 恢复远端窗口后的顺序
 
 执行以下步骤前需先满足[部署前最小剩余条件](relay_core_acceptance.md#4-运维清理与最小剩余条件)。先完成固定 SHA、初始化、非 root 和必要公网门禁，再安排手机，不让手机持续等待平台排障。
@@ -56,7 +60,7 @@ python3 -m pytest -q scripts/test_rm5_iphone_build.py scripts/test_rm5_iphone_co
 2. XCTest 核对可信 Mac offer 的指纹后，在手机生成签名身份并停在 `prepared`。`fetch` 从 runner 取回公开 enrollment。按[核心清单第 2–3 步](relay_core_acceptance.md#实体-iphone-正常链路执行清单恢复部署后)校验仓库/代次、公钥和各 ID，并配置 Mac 与 relay；不得使用 `PhoneSyntheticProbe` 的身份。该配置仍使用现有 config/admin 接口，不新增产品登记 API。
 3. 完成双端登记后传递无秘密的 `command --session "$RM5_SESSION" --action activate`，只有 `prepared` 接受。回读到 `awaiting_credential` 后，请用户在 SecureField 完整输入本机一次性文件的值，先不点保存；用户确认输入完成后再发送 `command --action submit`。手机通过正常鉴权请求完成配对；如果正常 UI 保留此前删除后的暂停状态，先点“恢复同步”，再点正常同步。保持 owner/worker 尚未运行，以观察 A1 后 Outbox 保留。
 4. 手机完成真实采集和 checkpoint 提交后，入口记录 `queued_observed`，截图非零“待上传”计数。按下节只读取回实际 Outbox，核对后发送 `upload`；此时 owner/worker 仍未运行。`fetch` 到 `a1_retained` 后，独立检查同批次密文已持久、Mac 尚未入库。启动正常 Mac owner；发 `command --action observe_a2`。命令只是允许观察，不伪造 A2 或 Mac 成功。手机正常轮询并验签，等 UI 显示“Mac 已入库”和未确认计数 0。
-5. 回读 `a2_released`，运行下节 Mac 只读审计快照，与上传前的同批次散列逐项对应；另行核对 SQLCipher 事实/FULL 同步、A2 签名和 job=queued。再启动独立签名 worker，检查确定性结果、任务完成与审计。手机目前没有“查看处理结果”功能，不把入库状态称为分析完成。
+5. 回读 `a2_released`，运行下节 Mac 只读审计快照，与上传前的同批次散列逐项对应；另行核对 SQLCipher 事实/FULL 同步、A2 签名和 job=queued。再启动独立签名 worker，检查确定性结果、任务完成与审计。该 v1 流程只覆盖入库至后台处理。手机结果回程按[结果工作包](../../mvp_task_package/post_p6/relay_mac/phone_results_plan.md)验收。
 6. 证据齐备后发 `command --action finish`，让原生 UI 清理本轮 scope。结束后 `fetch`、`report` 并再次只读确认手机目录为空、一次性命令文件不存在；端侧密钥、Mac scope、云资源与临时 GitHub 授权按本轮 allowlist 分别清理。
 
 runner 控制命令等待有 600 秒上限；App 上传观察点从采集完成起最多等待 300 秒，之后不再放行。需要结束时发 `command --action abort`；中止/超时会让 XCTest 失败，清理另记。点击激活前记录 `https_started`；已经开始 HTTPS 但未观察到 A1 时记为 PARTIAL，而非 NOT_RUN。预演、跳过测试、仅清理成功或退出 0 但缺少业务阶段均不得产出业务 PASS；`phone_steps` 中 `OBSERVED` 仅表示收到阶段记录，未观察步骤保持 `NOT_RUN`。原生手机入口不证明 Mac/worker，因此报告保留整体验收 `PARTIAL`，由实际后端证据补齐 C03/C05。

@@ -26,6 +26,8 @@ class MacJobs:
             if db.execute("SELECT 1 FROM rm3_jobs WHERE state='leased'").fetchone():return None
             row=db.execute("SELECT id,dates FROM rm3_jobs WHERE state='queued' AND available_at<=? ORDER BY available_at,id LIMIT 1",(now,)).fetchone()
             if not row:return None
+            if w.config.results_enabled:
+                w.require_result_source(db,w.config.pairings[0].device_id)
             dates=json.loads(row[1]);daily=[]
             summaries=SummaryRepository(w.db_path,w.config.root/'unused-inbox')
             generated=utc_now_iso()
@@ -53,9 +55,12 @@ class MacJobs:
             expected=deterministic_result(json.loads(row[3]))
             if canonical(result)!=canonical(expected):raise MacConflict()
             if row[0]=='done':return
-            if row[0]!='leased' or row[2]<=int(w.clock()):raise MacConflict()
+            now = int(w.clock())
+            if row[0]!='leased' or row[2]<=now:raise MacConflict()
             db.execute("UPDATE rm3_jobs SET state='done',result=? WHERE id=?",(canonical(result),job_id))
-            audit(db,'worker.task.complete',int(w.clock()))
+            if w.config.results_enabled:
+                db.execute('INSERT INTO rm3_result_completions VALUES (?,?)',(job_id,now))
+            audit(db,'worker.task.complete',now)
 
     def release(self,job_id,lease_id,token):
         valid_uuid(job_id);valid_uuid(lease_id)

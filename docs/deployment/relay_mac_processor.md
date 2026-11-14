@@ -69,6 +69,18 @@ owner/worker 均为 Aqua 登录用户代理，umask 077、异常退出限速重�
 
 入库前和实际 commit 前都检查租约；进程暂停、网络故障或 Keychain 不可用后重新验证。任务/API 故障使用固定错误，不写 payload 或原始异常。GUI 锁屏不是 Keychain 拒绝的保证；进程 SIGSTOP/SIGCONT 只证明进程暂停恢复，不证明整机睡眠。实际睡眠/唤醒证据按验收记录单独列明。
 
+## 本地处理结果复跑
+
+结果能力使用全新的 `relay-mac-results-synthetic` SQLCipher 仓库和一次性原生 Keychain，保持原回环任务接口。owner 只发布已有 A2 且 job 已完成的密文；本地发布使用严格能力配对和联调专用 relay。以同一候选源码构建签名 helper、沙箱 worker 和 Swift 手机协议客户端，再按下列入口运行。
+
+```bash
+PYTHONPATH=services/health-server python3 scripts/phone_results_native_check.py \
+  --native-build <本轮签名构建目录> --phone-binary <Swift手机协议客户端路径> \
+  --report <新的本机结果JSON路径>
+```
+
+本入口分开核对入库、独立 worker 完成、结果签名及手机客户端读取、一次性归属清理。Swift 手机协议客户端提供本地协议证据；实体 iPhone 的离线准备与真实 HTTPS 结果查看按[结果工作包](../../mvp_task_package/post_p6/relay_mac/phone_results_plan.md)另记。
+
 ## 原生验收与清理
 
 ```bash

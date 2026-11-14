@@ -14,8 +14,9 @@ import uuid
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
 from .relay_config import RelayConfigError, pairing_mapping, parse_pairing
-from .relay_crypto import (ProtocolError, RECEIPT_DOMAIN, RECEIPT_FIELDS, b64, canonical,
-                           decode_canonical, unb64, valid_uuid, verify_envelope)
+from .relay_crypto import (MAX_RESULT, RESULT_TTL, ProtocolError, RECEIPT_DOMAIN,
+                           RECEIPT_FIELDS, b64, canonical, decode_canonical, unb64,
+                           valid_uuid, verify_envelope, verify_result)
 
 TTL=72*3600
 RETENTION=30*86400
@@ -24,6 +25,8 @@ MAX_ACTIVE_BYTES=100*1024*1024
 MAX_ACTIVE_COUNT=1000
 MAX_RECORDS=10000
 MIN_FREE=32*1024*1024
+MAX_RESULT_COUNT = 256
+MAX_RESULT_BYTES = 2 * 1024 * 1024
 SCHEMA='''
 CREATE TABLE identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1),version INTEGER NOT NULL,warehouse_id TEXT NOT NULL,volume_id TEXT NOT NULL);
 CREATE TABLE pairings(device_id TEXT,epoch TEXT,body BLOB NOT NULL,revoked INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(device_id,epoch));
@@ -33,6 +36,16 @@ CREATE INDEX nonce_time ON nonces(accepted_at);
 CREATE TABLE envelopes(id TEXT PRIMARY KEY,device_id TEXT NOT NULL,epoch TEXT NOT NULL,header BLOB NOT NULL,hash TEXT NOT NULL,envelope BLOB,state TEXT NOT NULL CHECK(state IN ('queued','leased','quarantined','committed','expired')),accepted_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,terminal_at INTEGER,lease_id TEXT UNIQUE,lease_until INTEGER,attempts INTEGER NOT NULL DEFAULT 0,available_at INTEGER NOT NULL,receipt BLOB);
 CREATE INDEX queue_state ON envelopes(state,available_at,accepted_at);
 CREATE TABLE audit(id INTEGER PRIMARY KEY,action TEXT NOT NULL,principal_id TEXT,key_id TEXT,device_id TEXT,epoch TEXT,at INTEGER NOT NULL);
+'''
+
+RESULT_SCHEMA = '''
+CREATE TABLE results(
+    envelope_id TEXT PRIMARY KEY REFERENCES envelopes(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL,
+    body_sha256 TEXT NOT NULL,
+    body BLOB CHECK(body IS NULL OR length(body) BETWEEN 1 AND 8192)
+);
+CREATE INDEX results_expiry ON results(expires_at);
 '''
 
 
@@ -53,9 +66,14 @@ class RelayQueue:
         with self.transaction() as db:
             if db.execute('PRAGMA quick_check').fetchone()[0]!='ok':raise RelayConfigError('invalid relay database')
             tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if tables!={'identity','pairings','credentials','nonces','envelopes','audit'}:raise RelayConfigError('invalid relay schema')
+            expected_tables = {'identity', 'pairings', 'credentials', 'nonces', 'envelopes', 'audit'}
+            if config.results_enabled:
+                expected_tables.add('results')
+            if tables != expected_tables:
+                raise RelayConfigError('invalid relay schema')
+            version = 2 if config.results_enabled else 1
             identity=db.execute('SELECT version,warehouse_id,volume_id FROM identity WHERE singleton=1').fetchone()
-            if identity is None or tuple(identity)!=(1,config.warehouse_id,config.volume_id):
+            if identity is None or tuple(identity)!=(version,config.warehouse_id,config.volume_id):
                 raise RelayConfigError('relay volume identity mismatch')
             for p in config.pairings:
                 body=canonical(pairing_mapping(p))
@@ -89,7 +107,10 @@ class RelayQueue:
         try:
             db.execute('PRAGMA journal_mode=WAL');db.execute('PRAGMA synchronous=FULL')
             db.executescript(SCHEMA)
-            db.execute('INSERT INTO identity VALUES (1,1,?,?)',(config.warehouse_id,config.volume_id))
+            if config.results_enabled:
+                db.executescript(RESULT_SCHEMA)
+            version = 2 if config.results_enabled else 1
+            db.execute('INSERT INTO identity VALUES (1,?,?,?)',(version,config.warehouse_id,config.volume_id))
             db.commit();db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
         finally:db.close()
         lock_fd=os.open(root/'.runtime.lock',os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
@@ -113,6 +134,7 @@ class RelayQueue:
         db.row_factory=sqlite3.Row
         try:
             if db.execute('PRAGMA journal_mode').fetchone()[0]!='wal':raise RelayConfigError('WAL required')
+            db.execute('PRAGMA foreign_keys=ON')
             db.execute('PRAGMA synchronous=FULL');db.execute('BEGIN IMMEDIATE')
             yield db
             db.commit()
@@ -169,23 +191,30 @@ class RelayQueue:
         with self.transaction() as db:
             updated=db.execute('UPDATE pairings SET revoked=1 WHERE device_id=? AND epoch=?',(device_id,epoch)).rowcount
             if not updated:raise RelayError(404)
+            if self.config.results_enabled:
+                db.execute('UPDATE results SET body=NULL WHERE body IS NOT NULL AND envelope_id IN '
+                           '(SELECT id FROM envelopes WHERE device_id=? AND epoch=?)', (device_id, epoch))
             db.execute('INSERT INTO audit(action,device_id,epoch,at) VALUES (?,?,?,?)',('device_revoked',device_id,epoch,int(self.clock())))
 
     def _sweep(self,db,now):
         db.execute('DELETE FROM nonces WHERE accepted_at<?',(now-600,))
         db.execute("UPDATE envelopes SET state='expired',envelope=NULL,receipt=NULL,header=x'',terminal_at=expires_at,lease_id=NULL,lease_until=NULL WHERE state IN ('queued','leased','quarantined') AND expires_at<=?",(now,))
         db.execute("DELETE FROM envelopes WHERE state IN ('committed','expired') AND terminal_at<=?",(now-RETENTION,))
+        if self.config.results_enabled:
+            db.execute('UPDATE results SET body=NULL WHERE body IS NOT NULL AND expires_at<=?', (now,))
         # A timed-out claim is an unsuccessful delivery, even without a release.
         db.execute("UPDATE envelopes SET state=CASE WHEN attempts>=8 THEN 'quarantined' ELSE 'queued' END,lease_id=NULL,lease_until=NULL WHERE state='leased' AND lease_until<=?",(now,))
 
     def sweep(self):
         with self.transaction() as db:self._sweep(db,int(self.clock()))
 
-    @staticmethod
-    def _status(row):
+    def _status(self, row, *, result_capability=False):
         value=dict(protocol='oha-relay-status-v1',envelope_id=row['id'],envelope_sha256=row['hash'],
                    status=row['state'],first_accepted_at=row['accepted_at'],expires_at=row['expires_at'])
-        if row['state']=='committed':value['receipt']=json.loads(row['receipt'])
+        if row['state']=='committed':
+            value['receipt']=json.loads(row['receipt'])
+            if self.config.results_enabled and result_capability:
+                value['receipt_expires_at'] = row['terminal_at'] + RETENTION
         return value
 
     @staticmethod
@@ -209,7 +238,7 @@ class RelayQueue:
                 self._owned(old,c)
                 if old['hash']!=digest:raise RelayError(409)
                 if old['state']=='expired':raise RelayError(410)
-                return (200 if old['state']=='committed' else 202),self._status(old)
+                return (200 if old['state']=='committed' else 202),self._status(old, result_capability=p.supports_results)
             active,used=db.execute('SELECT count(*),coalesce(sum(length(envelope)),0) FROM envelopes WHERE envelope IS NOT NULL').fetchone()
             total=db.execute('SELECT count(*) FROM envelopes').fetchone()[0]
             if active>=MAX_ACTIVE_COUNT or used+len(raw)>MAX_ACTIVE_BYTES or total>=MAX_RECORDS:raise RelayError(429)
@@ -227,7 +256,8 @@ class RelayQueue:
             self._sweep(db,int(self.clock()))
             row=self._owned(db.execute('SELECT * FROM envelopes WHERE id=?',(eid,)).fetchone(),c)
             if row['state']=='expired':raise RelayError(410)
-            return self._status(row)
+            p = self._pairing(db, c.device_id, c.pairing_epoch)
+            return self._status(row, result_capability=p.supports_results)
 
     def claim(self,c):
         with self.transaction() as db:
@@ -274,12 +304,81 @@ class RelayQueue:
             if row['state']=='committed':
                 old=json.loads(row['receipt'])
                 if {k:v for k,v in old.items() if k!='signature'}!={k:v for k,v in obj.items() if k!='signature'}:raise RelayError(409)
-                return self._status(row)
+                return self._status(row, result_capability=p.supports_results)
             now=int(self.clock())
             if row['expires_at']<=now:raise RelayError(410)
             if row['state']!='leased' or row['lease_id']!=lease_id or row['lease_until']<=now:raise RelayError(409)
             db.execute("UPDATE envelopes SET state='committed',receipt=?,envelope=NULL,terminal_at=?,lease_id=NULL,lease_until=NULL WHERE id=?",(receipt,now,eid))
-            return self._status(db.execute('SELECT * FROM envelopes WHERE id=?',(eid,)).fetchone())
+            return self._status(db.execute('SELECT * FROM envelopes WHERE id=?',(eid,)).fetchone(),
+                                result_capability=p.supports_results)
+
+    def _result_parent(self, db, credential, envelope_id):
+        row = self._owned(db.execute('SELECT * FROM envelopes WHERE id=?', (envelope_id,)).fetchone(), credential)
+        if row['state'] != 'committed':
+            raise RelayError(404)
+        pairing = self._pairing(db, row['device_id'], row['epoch'])
+        if not pairing.supports_results or pairing not in self.config.pairings:
+            raise RelayError(404)
+        self._verify_receipt(row['receipt'], row, pairing)
+        return row, pairing
+
+    def publish_result(self, credential, envelope_id, raw):
+        if not self.config.results_enabled:
+            raise RelayError(404)
+        valid_uuid(envelope_id)
+        self.sweep()
+        with self.transaction() as db:
+            self._authorize(db, credential, 'consumer')
+            parent, pairing = self._result_parent(db, credential, envelope_id)
+            try:
+                envelope = verify_result(raw, pairing)
+            except ProtocolError:
+                raise RelayError(401) from None
+            header = envelope['header']
+            if header['envelope_id'] != envelope_id:
+                raise RelayError(404)
+            expiry = header['expires_at']
+            now = int(self.clock())
+            if not now < expiry <= min(now + RESULT_TTL, parent['terminal_at'] + RETENTION):
+                raise RelayError(404)
+            existing = db.execute('SELECT expires_at,body_sha256,body FROM results WHERE envelope_id=?',
+                                  (envelope_id,)).fetchone()
+            digest = hashlib.sha256(raw).hexdigest()
+            if existing is not None:
+                if (existing['expires_at'] != expiry or existing['body_sha256'] != digest
+                        or existing['body'] != raw):
+                    raise RelayError(409)
+                return
+            count, size = db.execute('SELECT count(body), coalesce(sum(length(body)),0) FROM results').fetchone()
+            if count >= MAX_RESULT_COUNT or size + len(raw) > MAX_RESULT_BYTES:
+                raise RelayError(429)
+            if self.free_bytes() < MIN_FREE + 2 * (MAX_RESULT + len(raw)):
+                raise RelayError(507)
+            db.execute('INSERT INTO results VALUES (?,?,?,?)', (envelope_id, expiry, digest, raw))
+
+    def get_result(self, credential, envelope_id):
+        if not self.config.results_enabled:
+            raise RelayError(404)
+        valid_uuid(envelope_id)
+        self.sweep()
+        with self.transaction() as db:
+            self._authorize(db, credential, 'upload')
+            parent, pairing = self._result_parent(db, credential, envelope_id)
+            row = db.execute('SELECT expires_at,body_sha256,body FROM results WHERE envelope_id=?',
+                             (envelope_id,)).fetchone()
+            if row is None or row['body'] is None:
+                raise RelayError(404)
+            if hashlib.sha256(row['body']).hexdigest() != row['body_sha256']:
+                raise RelayError(401)
+            try:
+                header = verify_result(row['body'], pairing)['header']
+            except ProtocolError:
+                raise RelayError(401) from None
+            now = int(self.clock())
+            if (header['envelope_id'] != envelope_id or header['expires_at'] != row['expires_at']
+                    or not now < row['expires_at'] <= parent['terminal_at'] + RETENTION):
+                raise RelayError(404)
+            return row['body']
 
     def release(self,c,lease_id,reason):
         valid_uuid(lease_id)

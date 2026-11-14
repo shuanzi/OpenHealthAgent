@@ -6,7 +6,7 @@ import sqlite3
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response
 
-from .relay_crypto import ProtocolError, canonical, decode_canonical
+from .relay_crypto import MAX_RESULT, ProtocolError, canonical, decode_canonical
 from .relay_queue import RelayError
 
 BODY_SECONDS=15
@@ -20,6 +20,13 @@ ROUTES=[
     (re.compile(('/relay/v1/claims/('+UUID+')/release').encode()), 'POST','consumer','release'),
 ]
 
+RESULT_PATH = re.compile(('/relay/v1/envelopes/(' + UUID + ')/result').encode())
+RESULT_ROUTES = [
+    (RESULT_PATH, 'POST', 'consumer', 'publish_result'),
+    (RESULT_PATH, 'GET', 'upload', 'get_result'),
+]
+NO_CACHE = {'Cache-Control': 'no-store'}
+
 
 def error_response(status):
     return JSONResponse({'error':'relay_request_rejected'},status_code=status,
@@ -31,6 +38,10 @@ class RelayApp:
         self.queue=queue
         self.in_flight=0
         self.pending=set()
+
+    @property
+    def routes(self):
+        return ROUTES + RESULT_ROUTES if self.queue.config.results_enabled else ROUTES
 
     def _dispatch(self,route,scope,body):
         match,method,role,action=route
@@ -50,6 +61,12 @@ class RelayApp:
                 obj=decode_canonical(body,8192)
                 if set(obj)!={'lease_id','receipt'}:raise RelayError(400)
                 status,value=200,self.queue.submit_receipt(credential,match.group(1).decode(),obj['lease_id'],canonical(obj['receipt']))
+            elif action == 'publish_result':
+                self.queue.publish_result(credential, match.group(1).decode(), body)
+                return Response(status_code=200, headers=NO_CACHE)
+            elif action == 'get_result':
+                raw = self.queue.get_result(credential, match.group(1).decode())
+                return Response(raw, media_type='application/json', headers=NO_CACHE)
             else:
                 obj=decode_canonical(body,8192)
                 if set(obj)!={'reason'} or not isinstance(obj['reason'],str):raise RelayError(400)
@@ -75,20 +92,28 @@ class RelayApp:
         elif path==b'/healthz':
             response=JSONResponse({'status':'ok'}) if method=='GET' else error_response(405)
         else:
-            for expression,allowed,role,action in ROUTES:
-                match=expression.fullmatch(path)
+            known_path = False
+            for expression, allowed, role, action in self.routes:
+                match = expression.fullmatch(path)
                 if match:
-                    route=(match,allowed,role,action)
-                    break
-            response=error_response(404 if route is None else 405)
-        if route is None or method!=route[1]:
+                    known_path = True
+                    if method == allowed:
+                        route = (match, allowed, role, action)
+                        break
+            response = error_response(405 if known_path else 404)
+        if route is None:
+            if RESULT_PATH.fullmatch(path):
+                response.headers.update(NO_CACHE)
             return await response(scope,receive,send)
         if self.in_flight>=4:
-            return await error_response(429)(scope,receive,send)
+            response = error_response(429)
+            if RESULT_PATH.fullmatch(path):
+                response.headers.update(NO_CACHE)
+            return await response(scope, receive, send)
         self.in_flight+=1
         job=None
         try:
-            limit=1024*1024 if route[-1]=='enqueue' else 8192
+            limit=1024*1024 if route[-1]=='enqueue' else MAX_RESULT
             lengths=[v for k,v in scope['headers'] if k.lower()==b'content-length']
             encodings=[v for k,v in scope['headers'] if k.lower()==b'content-encoding']
             if encodings and encodings!=[b'identity']:raise RelayError(415)
@@ -108,8 +133,12 @@ class RelayApp:
             self.pending.add(job);job.add_done_callback(self._finished)
             # A response deadline does not cancel the write or release its slot.
             response=await asyncio.wait_for(asyncio.shield(job),timeout=RESPONSE_SECONDS)
-            await response(scope,receive,send)
-        except RelayError as error:await error_response(error.status)(scope,receive,send)
-        except TimeoutError:await error_response(503 if job else 408)(scope,receive,send)
+        except RelayError as error:
+            response = error_response(error.status)
+        except TimeoutError:
+            response = error_response(503 if job else 408)
         finally:
             if job is None:self.in_flight-=1
+        if RESULT_PATH.fullmatch(path):
+            response.headers.update(NO_CACHE)
+        await response(scope, receive, send)

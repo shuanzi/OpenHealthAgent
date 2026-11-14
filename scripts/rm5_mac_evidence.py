@@ -40,7 +40,7 @@ def readonly(config, keys):
             raise MacConfigError('SQLCipher WAL required')
         db.execute('BEGIN')
         if db.execute('SELECT version,warehouse_id,db_key_id FROM rm3_identity WHERE singleton=1').fetchone() != (
-                1, config.warehouse_id, config.key_ids['warehouse']):
+                2 if config.results_enabled else 1, config.warehouse_id, config.key_ids['warehouse']):
             raise MacConfigError('Warehouse identity mismatch')
         yield db
     finally:
