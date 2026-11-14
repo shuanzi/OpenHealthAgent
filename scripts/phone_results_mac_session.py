@@ -31,6 +31,8 @@ from health_server.mac_store import MacWarehouse
 from health_server.relay_config import RelayConfig
 from health_server.relay_crypto import b64, canonical, valid_uuid
 
+LAN_RELAY_LOOPBACK = 'http://127.0.0.1:8080'
+
 
 def require(condition, message):
     if not condition:
@@ -41,9 +43,20 @@ def read_json(path):
     return json.loads(private_read(Path(path)))
 
 
-def write_offer(path, offer, origin):
+def session_origins(origin, allow_lan_origin, local_relay_origin):
+    public = relay_origin(origin)
+    require(public.startswith('https://'), 'The physical result session requires HTTPS')
+    if allow_lan_origin:
+        require(local_relay_origin==LAN_RELAY_LOOPBACK,
+                'LAN acceptance requires the fixed relay loopback listener on 127.0.0.1:8080')
+    else:
+        require(local_relay_origin is None, 'The relay loopback option requires LAN acceptance')
+    return public, local_relay_origin if allow_lan_origin else public
+
+
+def write_offer(path, offer, origin, *, allow_lan_origin=False):
     raw = canonical(offer)
-    validate_offer(raw.decode('utf-8'),'physical-results',expected_origin=origin)
+    validate_offer(raw.decode('utf-8'),'physical-results',expected_origin=origin,allow_lan_origin=allow_lan_origin)
     fd = os.open(path,os.O_WRONLY | os.O_CREAT | os.O_EXCL,0o600)
     with os.fdopen(fd,'wb') as stream:
         stream.write(raw)
@@ -114,8 +127,7 @@ def host_commands(stream, timeout=6*3600):
 class MacSession:
     def __init__(self, args, scope, report):
         self.args,self.scope,self.report = args,scope,report
-        self.origin = relay_origin(args.origin)
-        require(self.origin.startswith('https://'), 'The physical result session requires HTTPS')
+        self.phone_origin,self.mac_origin = session_origins(args.origin,args.allow_lan_origin,args.local_relay_origin)
         self.native = verify_native(args.native_build,include_boundary=True)
         self.warehouse_id,self.epoch = uid(),uid()
         self.ids = {p:uid() for p in ('warehouse','recipient','receipt','consumer','worker','result_signing')}
@@ -123,7 +135,9 @@ class MacSession:
         self.owner = None
         self.phase = 'register'
         self.batches = []
-        self.report['native_executable_sha256'] = self.native['executable_sha256']
+        self.report.update(native_executable_sha256=self.native['executable_sha256'],
+                           phone_transport='LAN HTTPS' if args.allow_lan_origin else 'HTTPS',
+                           mac_transport='relay loopback HTTP' if args.allow_lan_origin else 'HTTPS')
 
     def prepare(self):
         journal = self.args.output/'local-cleanup.json'
@@ -132,7 +146,7 @@ class MacSession:
         self.scope.callback(check_keys,self.keys,self.ids,journal,self.report)
         self.root = self.scope.enter_context(temporary_scope(self.args.output,self.report))
         self.scope.callback(self.stop_owner)
-        self.offer = dict(protocol='oha-relay-pairing-v2',origin=self.origin,warehouse_id=self.warehouse_id,
+        self.offer = dict(protocol='oha-relay-pairing-v2',origin=self.phone_origin,warehouse_id=self.warehouse_id,
                           pairing_epoch=self.epoch)
         for purpose in self.ids:
             key_id = self.ids[purpose]
@@ -140,7 +154,7 @@ class MacSession:
             if purpose in ('recipient','receipt','result_signing'):
                 self.offer[purpose+'_key_id'] = key_id
                 self.offer[purpose+'_public'] = b64(self.keys.public(purpose,key_id))
-        write_offer(self.args.output/'offer.json',self.offer,self.origin)
+        write_offer(self.args.output/'offer.json',self.offer,self.phone_origin,allow_lan_origin=self.args.allow_lan_origin)
 
     def event(self, path, expected):
         return current_stage(read_json(path),self.session,self.build,expected)
@@ -151,6 +165,9 @@ class MacSession:
         verify_launch(phone_dir,phone)
         require(phone['physical_device'] is True and phone['mode']=='physical-results'
                 and phone['reviewed_sha']==self.args.reviewed_sha, 'Expected the reviewed signed v2 iPhone session')
+        require(phone.get('expected_origin')==self.phone_origin
+                and phone.get('allow_lan_origin',False) is self.args.allow_lan_origin,
+                'The iPhone session origin or LAN opt-in differs from the Mac offer')
         require(json.loads(phone['offer'])==self.offer, 'Registration was prepared from another offer')
         self.session,self.build = valid_uuid(phone['session']),valid_uuid(phone['provenance']['build_id'])
         event = self.event(command['phone_status'],'prepared')
@@ -161,7 +178,7 @@ class MacSession:
             self.port = listener.getsockname()[1]
         config = dict(profile=RESULTS_PROFILE,synthetic_only=True,root=str(self.root/'warehouse'),
                       warehouse_id=self.warehouse_id,key_ids=self.ids,consumer_principal_id=uid(),
-                      relay_origin=self.origin,helper=str(self.keys.helper),port=self.port,pairings=[pairing])
+                      relay_origin=self.mac_origin,helper=str(self.keys.helper),port=self.port,pairings=[pairing])
         self.config = MacConfig.from_mapping(config)
         MacWarehouse.initialize(self.config,self.keys)
         boundary_config = dict(warehouse_id=self.warehouse_id,db_key_id=self.ids['warehouse'],
@@ -190,7 +207,7 @@ class MacSession:
         private_json(self.args.output/'relay-config.json',relay)
         with (self.args.output/'phone-upload-key.txt').open('x') as file:
             file.write(b64(upload)+'\n')
-        self.relay = RelayClient(self.origin,principal,upload_id,lambda:upload)
+        self.relay = RelayClient(self.mac_origin,principal,upload_id,lambda:upload)
         self.phase = 'start_first'
         self.report.update(session=self.session,build_id=self.build,v2_registration_verified=True,
                            signed_worker_isolation=checks)
@@ -261,7 +278,7 @@ class MacSession:
                         'Worker audit count does not match this phase')
         # Relay readback by the host confirms publication; only the iPhone stage proves a fresh phone read.
         path = '/relay/v1/envelopes/'+data['eid']+'/result'
-        http,raw,_ = exchange(self.origin+path,'GET',signed_headers('GET',path,b'',self.upload),b'')
+        http,raw,_ = exchange(self.mac_origin+path,'GET',signed_headers('GET',path,b'',self.upload),b'')
         require(http==200 and hashlib.sha256(raw).hexdigest()==evidence['proof']['ciphertext_sha256'],
                 'Relay result differs from the durable Mac publication')
         data['proof'] = evidence['proof']
@@ -309,6 +326,8 @@ def discard_local_inputs(output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--origin',required=True)
+    parser.add_argument('--allow-lan-origin',action='store_true')
+    parser.add_argument('--local-relay-origin',help='LAN acceptance relay listener, http://127.0.0.1:8080')
     parser.add_argument('--native-build',type=Path,required=True)
     parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--reviewed-sha',required=True)

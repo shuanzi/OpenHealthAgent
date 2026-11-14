@@ -147,6 +147,48 @@ class NativeEntryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             native.validate_offer(raw, 'physical')
 
+    def test_lan_origin_requires_opt_in_and_exact_hostname_and_port(self):
+        _, public_raw, _, _ = self.online_result_fixture()
+        offer = json.loads(public_raw)
+        approved = 'https://oha-acceptance.local:18443'
+        raw = native.canonical(offer | {'origin': approved})
+        value = native.validate_offer(raw, 'physical-results', expected_origin=approved, allow_lan_origin=True)
+        self.assertEqual(value['origin'], approved)
+        target = native.prepare_config({'HealthBridgeUITests': {}}, raw, 'physical-results', self.session,
+                                       self.build_id, expected_origin=approved,
+                                       allow_lan_origin=True)['HealthBridgeUITests']
+        self.assertEqual(target['EnvironmentVariables']['RM5_ACCEPTANCE_LAN'], '1')
+        self.assertEqual(target['EnvironmentVariables']['RM5_NATIVE_OFFER'], raw)
+        for mode in ('prepare', 'physical'):
+            with self.subTest(mode=mode), self.assertRaises(ValueError):
+                native.validate_offer(raw, mode, expected_origin=approved, allow_lan_origin=True)
+        offline = native.rehearsal_offer(True)
+        with self.assertRaises(ValueError):
+            native.validate_offer(offline, 'prepare', True, allow_lan_origin=True)
+        with self.assertRaises(ValueError):
+            native.validate_offer(self.raw, 'prepare', allow_lan_origin=True)
+        with self.assertRaises(ValueError):
+            native.validate_offer(raw, 'physical-results', expected_origin=approved)
+        with self.assertRaises(ValueError):
+            native.validate_offer(raw, 'physical-results', expected_origin=None, allow_lan_origin=True)
+        with self.assertRaises(ValueError):
+            native.validate_offer(raw, 'physical-results', expected_origin='https://other.local:18443',
+                                  allow_lan_origin=True)
+        for rejected in (
+            'https://oha-acceptance.local', 'https://oha-acceptance.local:443', 'https://oha-acceptance.local:18444',
+            'http://oha-acceptance.local:18443', 'https://oha-acceptance.local.example:18443',
+            'https://127.0.0.1:18443', 'https://[::1]:18443', 'https://OHA-ACCEPTANCE.local:18443',
+            'https://@oha-acceptance.local:18443', 'https://oha-acceptance.local:18443/',
+            'https://oha-acceptance.local:18443?unexpected=1', 'https://oha-acceptance.local:18443#fragment',
+        ):
+            new_raw = native.canonical(offer | {'origin': rejected})
+            with self.subTest(rejected=rejected), self.assertRaises(ValueError):
+                native.validate_offer(new_raw, 'physical-results', expected_origin=rejected, allow_lan_origin=True)
+        unapproved_lan = 'https://oha-acceptance.local'
+        with self.assertRaises(ValueError):
+            native.validate_offer(native.canonical(offer | {'origin': unapproved_lan}), 'physical-results',
+                                  expected_origin=unapproved_lan)
+
     def test_online_result_report_requires_every_stage_and_rejects_old_cache_as_result_two(self):
         origin, raw, status, _ = self.online_result_fixture()
         def report(value, exit_code=0):
