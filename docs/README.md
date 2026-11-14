@@ -12,7 +12,7 @@
 | 验证 RM3 Mac 入库与 worker | [运行与复跑](deployment/relay_mac_processor.md)、[原生验收进展](evidence/rm3_processor.md) |
 | 验证 RM4 手机中转与两级确认 | [手机配对与复跑](deployment/relay_phone.md)；合成采集、独立 owner、A1/A2 与恢复边界 |
 | 判断核心业务能否使用 | [实体 iPhone HTTPS 正常闭环结果](evidence/rm5_final_remote_window.md)、[核心流程、安全门禁与后置清单](deployment/relay_core_acceptance.md) |
-| 手机查看处理结果 | [技术方案](deployment/relay_phone_results_proposal.md)、[工作包及验收标准](../mvp_task_package/post_p6/relay_mac/phone_results_plan.md) |
+| 手机查看处理结果 | [技术方案](deployment/relay_phone_results_proposal.md)、[工作包及验收标准](../mvp_task_package/post_p6/relay_mac/phone_results_plan.md)、[本地原生续验](evidence/phone_results_native_local.md) |
 | 核对真机待上传与逐条入库审计 | [实际远端证据](evidence/rm5_final_remote_window.md#原始取证索引)、[取证步骤](deployment/relay_iphone_native.md#待上传与逐条审计取证)、[本地入口验证](evidence/rm5_queued_audit_local.md) |
 | 准备 RM5 远端合成验收 | [远端计划、资源与费用](deployment/relay_remote_synthetic_plan.md)；Trial 私有源码、relay/卷及临时探针；已授权窗口及当前停点见 STATUS，[执行包证据](evidence/rm5_execution_kit.md) |
 | 查询原 Railway 全云设计 | [目标与理由](railway_deployment_plan.md) → [详细设计](railway_technical_design.md) → [实现和 T01–T26](railway_implementation_plan.md) → [RW 工作包](../mvp_task_package/post_p6/railway/README.md) |

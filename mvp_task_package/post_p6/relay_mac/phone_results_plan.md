@@ -2,6 +2,8 @@
 
 **已认可，正在本地实现。** 首轮展示确定性合成步数和睡眠时长摘要。本页维护实施顺序和验收标准，密码、协议、容量和展示边界集中在[技术方案](../../../docs/deployment/relay_phone_results_proposal.md)。当前授权覆盖本地合成实现。后续使用合成数据、一次性测试密钥和确定性处理，模型调用为零。已通过的 [RM5 C01–C06](../../../docs/evidence/rm5_final_remote_window.md)与 RM3/RM4/RM5 整包 PARTIAL 保留；新结果回程单独验收。
 
+运行结论见[本地原生续验](../../../docs/evidence/phone_results_native_local.md)，当前停点以 [STATUS](../../../docs/STATUS.md) 为准。
+
 ## 交付顺序
 
 | 包 | 依赖 | 交付与通过条件 |
