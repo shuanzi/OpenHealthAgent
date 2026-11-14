@@ -1,0 +1,63 @@
+{
+  "entry_status": "PASS",
+  "source_sha": "ea167db88ced230c50ad40f4290cd997c55bcc1a",
+  "build_id": "9f04ea3a-2ab4-4e38-8076-b217305f6cc7",
+  "runtime_build_id_matches": true,
+  "session_matches": true,
+  "native_exit": 0,
+  "events": [
+    "started",
+    "build_observed",
+    "prepared",
+    "credential_input",
+    "preparation_complete",
+    "cleanup"
+  ],
+  "pairing_version": "v2",
+  "public_enrollment_protocol": "oha-relay-device-enrollment-v2",
+  "public_result_recipient_length": 43,
+  "result_recipient_pubkey_distinct": true,
+  "recipient_key_deleted_readback": "PASS",
+  "isolated_scope_empty_readback": "PASS",
+  "cleanup": "PASS",
+  "network_activation": false,
+  "phone_https": "NOT_RUN",
+  "private_evidence_sha256": {
+    "result.json": "7c9a3021b4eb9eae38c12cc6c1e3d23e4ad17a5692f81b1c51a42ff717c19dbf",
+    "xcode.log": "8717694635d581c6f215b3d9427fd8c1a97230588e42c7c339d95999ea3dd9d2",
+    "physical-retry-status.json": "901c1cfa032ef85b7552575c5d634f524216c29587a0776cc109d552803b265f"
+  },
+  "model_calls": 0,
+  "data_class": "synthetic",
+  "mode": "prepare",
+  "physical_target": "iPhone XS Max／iOS 18.7.7",
+  "test_method": "testRM5NativePreparation",
+  "tests_executed": 1,
+  "test_failures": 0,
+  "build_provenance": {
+    "source_inputs_sha256": "0a226b40fafe1f9b8a58932eb01c092bd539b9c20a3a2a96499cfc79f6402c2d",
+    "manifest_sha256": "b9bfcc132a51c02d4360709559a4a9a6e65fbecf7f3b750eccedbedf661126ab",
+    "xctestrun_sha256": "2f6efe5eb007381f13a1bb276b5c94e8ae3df40ce04420333498b415981a19d8",
+    "configured_xctestrun_sha256": "c30b341fc508e600e344984a835bfea3fef8c8af06ed8fb03249f24e03eb188c",
+    "product_sha256": {
+      "TestBundlePath": "f64308b3b5059e4aaab279af78bd8d8b135af126a0e57127b980fe2c0762c909",
+      "TestHostPath": "c4cd4957942ccdff8207305c2b9ec9ada92065926e02b9abb009f3305ecc2b8c",
+      "UITargetAppPath": "0a5aa8ebe90388ca848eb0307451d032b462c128fd2689f2792893e001f3f6f6"
+    }
+  },
+  "checkout_at_run": "03263be8a6fb1ce4ed50ce7ad2634648b4d925c6",
+  "changes_since_signed_source": [
+    "docs/README.md",
+    "docs/STATUS.md",
+    "docs/catalog.yaml",
+    "docs/evidence/phone_results_native_local.md",
+    "docs/evidence/phone_results_native_local_manifest.json",
+    "docs/evidence/phone_results_native_local_results.json",
+    "mvp_task_package/post_p6/relay_mac/phone_results_plan.md"
+  ],
+  "result_fetch_decrypt": "NOT_RUN",
+  "healthkit_access": "NOT_RUN",
+  "railway": "NOT_RUN",
+  "exceptions_recovery": "NOT_RUN",
+  "package": "PARTIAL"
+}

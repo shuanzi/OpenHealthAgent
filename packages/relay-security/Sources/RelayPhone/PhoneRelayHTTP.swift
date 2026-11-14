@@ -25,18 +25,18 @@ struct PhoneRelayHTTP: Sendable {
         session = URLSession(configuration: config, delegate: RejectRedirect(), delegateQueue: nil)
     }
 
-    func send(_ request: URLRequest) async throws -> PhoneHTTPResult {
+    func send(_ request: URLRequest, limit: Int = responseLimit) async throws -> PhoneHTTPResult {
         do {
             let (bytes, response) = try await session.bytes(for: request)
             guard let http = response as? HTTPURLResponse,
                   http.url == request.url,
-                  http.expectedContentLength <= Self.responseLimit else {
+                  http.expectedContentLength <= limit else {
                 bytes.task.cancel()
                 throw PhoneOutboxError.invalidRelayResponse
             }
             var body = Data()
             for try await byte in bytes {
-                guard body.count < Self.responseLimit else {
+                guard body.count < limit else {
                     bytes.task.cancel()
                     throw PhoneOutboxError.invalidRelayResponse
                 }
@@ -54,16 +54,17 @@ struct PhoneRelayHTTP: Sendable {
 
     static func request(
         pairing: PhonePairing, uploadKey: Data, envelopeID: String, envelope: Data?,
-        now: Date, nonce: String = UUID().uuidString.lowercased()
+        now: Date, nonce: String = UUID().uuidString.lowercased(), readResult: Bool = false
     ) throws -> URLRequest {
         let time = now.timeIntervalSince1970
         guard uploadKey.count == 32, RelayEnvelope.validUUID(envelopeID),
+              !readResult || (envelope == nil && pairing.resultKeys != nil),
               RelayEnvelope.validUUID(nonce), (0..<9_007_199_254_740_992).contains(time),
               var parts = URLComponents(url: pairing.origin, resolvingAgainstBaseURL: false) else {
             throw PhoneOutboxError.invalidPairing
         }
         let method = envelope == nil ? "GET" : "POST"
-        let path = "/relay/v1/envelopes" + (envelope == nil ? "/" + envelopeID : "")
+        let path = "/relay/v1/envelopes" + (envelope == nil ? "/" + envelopeID : "") + (readResult ? "/result" : "")
         parts.path = path
         guard let url = parts.url else { throw PhoneOutboxError.invalidPairing }
         let timestamp = String(Int64(time))
@@ -118,7 +119,9 @@ enum PhoneRelayStatus {
     case quarantined
     case committed(Data)
 
-    static func decode(_ response: PhoneHTTPResult, envelopeID: String, envelope: Data, polling: Bool) throws -> Self {
+    static func decode(
+        _ response: PhoneHTTPResult, envelopeID: String, envelope: Data, polling: Bool, resultEnabled: Bool = false
+    ) throws -> Self {
         var reader = try StatusJSON(response.body)
         let object = try reader.parse()
         let baseFields = Set(["protocol", "envelope_id", "envelope_sha256", "status", "first_accepted_at", "expires_at"])
@@ -132,7 +135,15 @@ enum PhoneRelayStatus {
             throw PhoneOutboxError.invalidRelayResponse
         }
         if state == "committed" {
-            guard response.status == 200, Set(object.keys) == baseFields.union(["receipt"]),
+            var fields = baseFields.union(["receipt"])
+            if resultEnabled, let receiptExpiry = object["receipt_expires_at"] {
+                guard let cutoff = receiptExpiry.integer,
+                      cutoff >= accepted, cutoff <= 9_007_199_254_740_991 else {
+                    throw PhoneOutboxError.invalidRelayResponse
+                }
+                fields.insert("receipt_expires_at")
+            }
+            guard response.status == 200, Set(object.keys) == fields,
                   let receiptObject = object["receipt"]?.object else {
                 throw PhoneOutboxError.invalidRelayResponse
             }

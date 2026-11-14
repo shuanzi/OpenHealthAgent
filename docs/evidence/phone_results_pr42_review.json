@@ -1,0 +1,143 @@
+{
+  "reviewed_base": "dfee1eac6af80b4661eb5c59774595e13f6ad1cc",
+  "data_class": "synthetic",
+  "model_calls": 0,
+  "files": [
+    {
+      "sha256": "068843026d007593d928fb9cd64e0e67d6501fac775f42d072cf0ffca4b2a41f",
+      "path": "deployment/railway/relay/Dockerfile"
+    },
+    {
+      "sha256": "55098e6773e591f4478988b2442ac561c1e683a41915e2ea0cc4f4ecfb763a96",
+      "path": "deployment/railway/relay/Dockerfile.dockerignore"
+    },
+    {
+      "sha256": "d327714290d908943ef8b46af7138a9759779ffad0b81b1abb4421ee88645a15",
+      "path": "deployment/railway/relay/requirements-runtime.lock"
+    },
+    {
+      "sha256": "649250f2cbdf168f51a0cf8acfe54a10628ef0d2cc7782b804359c0a4e13ea64",
+      "path": "deployment/railway/relay/requirements-test.lock"
+    },
+    {
+      "sha256": "8c70f24db14c4605e89e09c09a7075c14104a278afa8137291aab1738c881d12",
+      "path": "deployment/railway/relay/init_volume.py"
+    },
+    {
+      "sha256": "d3f35eb57867deca8495da17a864d70624d3923c639e9e5e01a2cd016899f013",
+      "path": "scripts/rm2_local_check.py"
+    },
+    {
+      "sha256": "25dc10fa8f3fee276a803f02ec64bc1b28bcfb1300c0fe3f023dbc3434526bb5",
+      "path": "scripts/relay_queue_tests/test_results.py"
+    },
+    {
+      "sha256": "59f618edfa709688bccaabdeb50c02560503f6a344a98f3b6ecd737827236ccb",
+      "path": "fixtures/relay_result_v1_vectors.json"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/App/AppModel.swift",
+      "sha256": "17c47c7594de76b22a3810a1b2d9f50c790f2f4171160a45dca219a83a208075"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/App/HealthBridgeApp.swift",
+      "sha256": "42d84e0257c7d1221d0217146d9534b5583054d68617cc4e2fbdc71f66db8754"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/Persistence/RelayPhoneController.swift",
+      "sha256": "58f720eba6ce57824dc183a1c6b9199eda399a50cbf95839d13e4d0edc48d485"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeTests/RelayAppTests.swift",
+      "sha256": "6516cb7351ad3b11cf3d972f1abef27363fffc6b308376be1967f6b93e9e8c20"
+    },
+    {
+      "path": "packages/relay-security/Sources/RelayPhone/PhoneFiles.swift",
+      "sha256": "a398a10b4408f4c7f3ad60745e6f24072f4c7f0bb0525abfcb6391674220d210"
+    },
+    {
+      "path": "packages/relay-security/Sources/RelayPhone/PhoneOutbox.swift",
+      "sha256": "3a42e8940b4af13fecf3db3c63e739d694a98a5a37f883814626c009d6a525ec"
+    }
+  ],
+  "relay_validation_container": {
+    "docker_engine_server_version": "29.8.2",
+    "container_network": "none",
+    "before": {
+      "image_id": "sha256:ac50a14a4e33a5eaa45f5a5baa4c4e9fdc05e0f01a0a2e32c65ceda2a79459f8",
+      "passed": 4,
+      "missing_fixture_failed": 6,
+      "exit_code": 1,
+      "log_sha256": "86327d59d550fda61887666a31c8093049a6ee1e05f3e79350c89a8b52126349"
+    },
+    "after": {
+      "image_id": "sha256:956cf42e451719526f76b9153ce0e3cdf8bb7481d144b71ca59034af8c30f0cc",
+      "passed": 10,
+      "exit_code": 0,
+      "log_sha256": "a8a3cf23db81eec51f6fbea169ec6148b0c67ee3c794c720709ecbc62af83f5b"
+    },
+    "runtime": {
+      "image_id": "sha256:bae8dd734d786c494b0c3254776aca57851b3044f549d6bbb5c8ec83dc59e977",
+      "uid": 10001,
+      "gid": 10001,
+      "cmd": [
+        "python",
+        "-m",
+        "health_server.relay_runtime"
+      ],
+      "validation_files_or_pytest_present": false,
+      "test_fixtures_present": false,
+      "exit_code": 0,
+      "log_sha256": "92fa05c79ecaa80d2fed40fa58d53cefcf2485788fd08c4bde2970113e112b9c"
+    },
+    "cleanup": {
+      "temporary_tags_removed": 3,
+      "temporary_containers_absent": true,
+      "log_sha256": "eced5ec37df45c9e86924ae3bc0e868e363b7d2a7ff5b53fd7c2f7a815b54685"
+    },
+    "source_commit": "330bf9b6acd1e94ea08fea62818d2296a08c9b52"
+  },
+  "physical_iphone": "NOT_RUN",
+  "railway": "NOT_RUN",
+  "anomaly_and_recovery": "NOT_RUN",
+  "ios_result_cache": {
+    "source_sha": "bcab71c87cb9df6f27fa0be070a1b04ce1322af9",
+    "source_inputs": {
+      "apps/ios-healthbridge/HealthBridge/App/AppModel.swift": "17c47c7594de76b22a3810a1b2d9f50c790f2f4171160a45dca219a83a208075",
+      "apps/ios-healthbridge/HealthBridge/App/HealthBridgeApp.swift": "42d84e0257c7d1221d0217146d9534b5583054d68617cc4e2fbdc71f66db8754",
+      "apps/ios-healthbridge/HealthBridge/Persistence/RelayPhoneController.swift": "58f720eba6ce57824dc183a1c6b9199eda399a50cbf95839d13e4d0edc48d485",
+      "apps/ios-healthbridge/HealthBridgeTests/RelayAppTests.swift": "6516cb7351ad3b11cf3d972f1abef27363fffc6b308376be1967f6b93e9e8c20",
+      "packages/relay-security/Sources/RelayPhone/PhoneFiles.swift": "a398a10b4408f4c7f3ad60745e6f24072f4c7f0bb0525abfcb6391674220d210",
+      "packages/relay-security/Sources/RelayPhone/PhoneOutbox.swift": "3a42e8940b4af13fecf3db3c63e739d694a98a5a37f883814626c009d6a525ec"
+    },
+    "red": {
+      "exit_code": 65,
+      "cache_bytes_still_present": 1240,
+      "sha256": "82b754c2801ba280c1ec6aa01013fd01ba3925ef7e2de591bb453a1f3bd95410"
+    },
+    "simulator": {
+      "exit_code": 0,
+      "tests_passed": 8,
+      "sha256": "cc26551276d44e83fc218ad240718f67cfab6b32682b19062d88f689669844c6",
+      "actual_protected_cache_lifecycle_with_simulator_metadata_hook": true,
+      "http_delta": 0
+    },
+    "swift_package": {
+      "exit_code": 0,
+      "tests_passed": 2,
+      "sha256": "14947803f44bbb21e40b5e1ab98f7904680ea9e798ac3fb668b2a246870e6bc6"
+    },
+    "release": {
+      "exit_code": 0,
+      "sha256": "3c4ea7ab9cd977c8bd08631247dea1ffbdc3de1cd842d8b26b25c93cfe5a7e72",
+      "binary_sha256": "4cbdd9e6536634b1f6e8316d460d526a7c7e192bdf3dcaa7f5c7ad4dd7b2e2ae",
+      "debug_control_symbol_found": true,
+      "release_hook_symbol_excluded": true,
+      "usb_debug_marker_excluded": true
+    },
+    "summary_sha256": "6e13fd89f850df09727195e0e8925d305c95dad217e6e92f255ff76e891b50b8",
+    "protective_metadata_hook_scope": "Debug simulator only, off by default",
+    "hardware_file_protection": "NOT_RUN"
+  },
+  "result": "PASS"
+}

@@ -68,6 +68,175 @@ class NativeEntryTests(unittest.TestCase):
             self.assertEqual(report[name], 'NOT_RUN')
         self.assertEqual(report['rm5'], 'PARTIAL')
 
+    def test_result_preparation_validates_v2_and_cannot_enter_physical_business_mode(self):
+        raw = native.rehearsal_offer(True)
+        offer = native.validate_offer(raw, 'prepare', True)
+        with self.assertRaises(ValueError):
+            native.validate_offer(raw, 'prepare')
+        with self.assertRaises(ValueError):
+            native.validate_offer(raw, 'physical', True)
+        with self.assertRaises(ValueError):
+            native.validate_offer(self.raw, 'prepare', True)
+        status = copy.deepcopy(self.status)
+        prepared = status['events'][2]
+        prepared['fingerprint'] = hashlib.sha256(raw.encode()).hexdigest()
+        enrollment = prepared['enrollment']
+        fixture = Path(native.__file__).resolve().parents[1] / 'fixtures/relay_result_v1_vectors.json'
+        signing_example = json.loads(fixture.read_text())['pairing']
+        enrollment.update(protocol='oha-relay-device-enrollment-v2', warehouse_id=offer['warehouse_id'],
+                          pairing_epoch=offer['pairing_epoch'], device_public=signing_example['device_public'],
+                          result_recipient_key_id=str(uuid.uuid4()),
+                          result_recipient_public=signing_example['result_recipient_public'])
+        self.assertEqual(native.result(status, self.session, raw, 0, self.build_id, True)['entry_status'], 'PASS')
+        for name in ('result_signing_public', 'receipt_public', 'recipient_public'):
+            enrollment['result_recipient_public'] = offer[name]
+            self.assertEqual(native.result(status, self.session, raw, 0, self.build_id, True)['entry_status'], 'FAIL')
+        config = native.prepare_config({'HealthBridgeUITests': {}}, raw, 'prepare', self.session, self.build_id, True)
+        self.assertEqual(config['HealthBridgeUITests']['EnvironmentVariables']['RM5_RESULT_PREPARE'], '1')
+
+    def online_result_fixture(self):
+        origin = 'https://synthetic.test.ts.net'
+        offer = json.loads(native.rehearsal_offer(True))
+        raw = native.canonical(offer | {'origin': origin})
+        fixture = Path(native.__file__).resolve().parents[1] / 'fixtures/relay_result_v1_vectors.json'
+        pairing = json.loads(fixture.read_text())['pairing']
+        self.physical()
+        status = copy.deepcopy(self.status)
+        status['mode'] = 'physical-results'
+        events = status['events']
+        prepared = events[2]
+        prepared['fingerprint'] = hashlib.sha256(raw.encode()).hexdigest()
+        prepared['enrollment'].update(protocol='oha-relay-device-enrollment-v2', warehouse_id=offer['warehouse_id'],
+            pairing_epoch=offer['pairing_epoch'], device_public=pairing['device_public'],
+            result_recipient_key_id=str(uuid.uuid4()), result_recipient_public=pairing['result_recipient_public'])
+        links = [dict(commit_sha256=hexchar * 64, envelope_sha256=hexchar * 64,
+                      envelope_id_sha256=hexchar * 64, order=order) for order, hexchar in [(1, 'a'), (2, 'b')]]
+        proofs = [links[index] | dict(ciphertext_sha256=hexchar * 64, completed_at=1_900_000_000 + index,
+            daily_metrics=[dict(date='2030-03-17', steps_x100=123_400, sleep_centi_hours=None)])
+                  for index, hexchar in enumerate(('c', 'd'))]
+        events[6]['pending'] = 1
+        events[7].update(pending=1, awaiting=1)
+        events[8]['anchors'] = links[:1]
+        second_sync = [copy.deepcopy(events[i]) for i in (6, 7, 8)]
+        for event in second_sync:
+            event['stage'] += '_second'
+        second_sync[-1]['anchors'] = links
+        events[9:9] = [
+            dict(stage='result_waiting', anchors=links[:1], waiting_for_more_recent=True),
+            dict(stage='result_first', anchors=links[:1], proof=proofs[0], waiting_for_more_recent=False),
+            *second_sync,
+            dict(stage='result_before_offline', anchors=links, proof=proofs[0], waiting_for_more_recent=True),
+            dict(stage='result_second_offline', anchors=links, proof=proofs[1], waiting_for_more_recent=False, prefetch_order=1),
+        ]
+        status['consumed_commands'] = ['activate', 'submit', 'upload', 'observe_a2', 'read_first', 'collect_second',
+                                       'upload_second', 'observe_a2_second', 'read_second', 'finish']
+        witness = dict(protocol='oha-mac-result-offline-evidence-v1', session=self.session, build_id=self.build_id,
+                       owner_stopped=True, worker_stopped=True, checked_at_unix_ms=1_900_000_000_000,
+                       first=proofs[0], second=proofs[1])
+        return origin, raw, status, witness
+
+    def test_online_result_mode_needs_exact_https_origin_v2_and_isolated_method(self):
+        origin, raw, _, _ = self.online_result_fixture()
+        target = native.prepare_config({'HealthBridgeUITests': {}}, raw, 'physical-results', self.session,
+                                       self.build_id, expected_origin=origin)['HealthBridgeUITests']
+        self.assertEqual(target['OnlyTestIdentifiers'], ['HealthBridgeUITests/testRM5PhysicalResults'])
+        self.assertEqual(target['EnvironmentVariables']['RM5_NATIVE_MODE'], 'physical-results')
+        for text in (None, 'https://elsewhere.ts.net', 'https://synthetic.test.ts.net:443'):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                native.validate_offer(raw, 'physical-results', expected_origin=text)
+        with self.assertRaises(ValueError):
+            native.validate_offer(raw, 'physical')
+
+    def test_lan_origin_requires_opt_in_and_exact_hostname_and_port(self):
+        _, public_raw, _, _ = self.online_result_fixture()
+        offer = json.loads(public_raw)
+        approved = 'https://oha-acceptance.local:18443'
+        raw = native.canonical(offer | {'origin': approved})
+        value = native.validate_offer(raw, 'physical-results', expected_origin=approved, allow_lan_origin=True)
+        self.assertEqual(value['origin'], approved)
+        target = native.prepare_config({'HealthBridgeUITests': {}}, raw, 'physical-results', self.session,
+                                       self.build_id, expected_origin=approved,
+                                       allow_lan_origin=True)['HealthBridgeUITests']
+        self.assertEqual(target['EnvironmentVariables']['RM5_ACCEPTANCE_LAN'], '1')
+        self.assertEqual(target['EnvironmentVariables']['RM5_NATIVE_OFFER'], raw)
+        for mode in ('prepare', 'physical'):
+            with self.subTest(mode=mode), self.assertRaises(ValueError):
+                native.validate_offer(raw, mode, expected_origin=approved, allow_lan_origin=True)
+        offline = native.rehearsal_offer(True)
+        with self.assertRaises(ValueError):
+            native.validate_offer(offline, 'prepare', True, allow_lan_origin=True)
+        with self.assertRaises(ValueError):
+            native.validate_offer(self.raw, 'prepare', allow_lan_origin=True)
+        with self.assertRaises(ValueError):
+            native.validate_offer(raw, 'physical-results', expected_origin=approved)
+        with self.assertRaises(ValueError):
+            native.validate_offer(raw, 'physical-results', expected_origin=None, allow_lan_origin=True)
+        with self.assertRaises(ValueError):
+            native.validate_offer(raw, 'physical-results', expected_origin='https://other.local:18443',
+                                  allow_lan_origin=True)
+        for rejected in (
+            'https://oha-acceptance.local', 'https://oha-acceptance.local:443', 'https://oha-acceptance.local:18444',
+            'http://oha-acceptance.local:18443', 'https://oha-acceptance.local.example:18443',
+            'https://127.0.0.1:18443', 'https://[::1]:18443', 'https://OHA-ACCEPTANCE.local:18443',
+            'https://@oha-acceptance.local:18443', 'https://oha-acceptance.local:18443/',
+            'https://oha-acceptance.local:18443?unexpected=1', 'https://oha-acceptance.local:18443#fragment',
+        ):
+            new_raw = native.canonical(offer | {'origin': rejected})
+            with self.subTest(rejected=rejected), self.assertRaises(ValueError):
+                native.validate_offer(new_raw, 'physical-results', expected_origin=rejected, allow_lan_origin=True)
+        unapproved_lan = 'https://oha-acceptance.local'
+        with self.assertRaises(ValueError):
+            native.validate_offer(native.canonical(offer | {'origin': unapproved_lan}), 'physical-results',
+                                  expected_origin=unapproved_lan)
+
+    def test_online_result_report_requires_every_stage_and_rejects_old_cache_as_result_two(self):
+        origin, raw, status, _ = self.online_result_fixture()
+        def report(value, exit_code=0):
+            return native.result(value, self.session, raw, exit_code, self.build_id, expected_origin=origin)
+        self.assertEqual(report(status)['phone_result_evidence'], 'PASS')
+        self.assertEqual(report(status)['mac_sqlcipher_and_worker'], 'NOT_RUN')
+        self.assertEqual(report(status, 65)['phone_result_evidence'], 'PARTIAL')
+        for index, event in enumerate(status['events']):
+            with self.subTest(event=event['stage']):
+                changed = copy.deepcopy(status)
+                del changed['events'][index]
+                self.assertNotEqual(report(changed)['phone_result_evidence'], 'PASS')
+        for field, value in (('proof', status['events'][10]['proof']), ('waiting_for_more_recent', True), ('prefetch_order', 2)):
+            changed = copy.deepcopy(status)
+            next(e for e in changed['events'] if e['stage'] == 'result_second_offline')[field] = value
+            self.assertEqual(report(changed)['phone_result_evidence'], 'PARTIAL')
+
+    def test_read_second_requires_scoped_relay_publication_and_both_mac_roles_stopped(self):
+        _, _, status, witness = self.online_result_fixture()
+        status['events'] = status['events'][:-3]
+        status['consumed_commands'] = status['consumed_commands'][:-2]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            context = dict(mode='physical-results', device='test', session=self.session,
+                           provenance={'build_id':self.build_id})
+            native.private_json(root / 'session.json', context)
+            source = root / 'offline.json'
+            call = argparse.Namespace(session=root, action='read_second', result_evidence=source)
+            for invalid in (dict(session=str(uuid.uuid4())), dict(owner_stopped=False), dict(worker_stopped=False),
+                            dict(second=witness['first'])):
+                source.unlink(missing_ok=True)
+                native.private_json(source, witness | invalid)
+                with patch.object(native, 'verify_launch'), patch.object(native, 'read_status', return_value=status), \
+                     patch.object(native, 'device_json') as contact, self.assertRaises(ValueError):
+                    native.command(call)
+                contact.assert_not_called()
+            source.unlink()
+            native.private_json(source, witness)
+            def inspect(*values):
+                payload = json.loads(Path(values[values.index('--source') + 1]).read_text())
+                self.assertEqual(payload, {'session': self.session, 'command': 'read_second'})
+            with patch.object(native, 'verify_launch'), patch.object(native, 'read_status', return_value=status), \
+                 patch.object(native, 'device_json', side_effect=inspect) as contact:
+                native.command(call)
+            contact.assert_called_once()
+            self.assertEqual(json.loads((root / 'offline-release.json').read_text())['evidence_sha256'],
+                             native.sha256(source.read_bytes()))
+
     def test_phone_success_does_not_imply_worker_or_whole_core(self):
         self.physical()
         report = self.report()
@@ -157,10 +326,11 @@ class NativeEntryTests(unittest.TestCase):
 
     def test_device_scope_allows_only_known_empty_real_directories(self):
         entries = [{'relativePath': name, 'resources': {'isDirectory': True, 'isSymbolicLink': False}}
-                   for name in ('outbox', 'relay-outbox', 'relay-checkpoints')]
+                   for name in ('outbox', 'relay-outbox', 'relay-checkpoints', 'relay-outbox.results')]
         self.assertTrue(native.clean_device_scope({'files': entries}))
         self.assertTrue(native.clean_device_scope({'files': []}))
         for extra in ({'relativePath': 'relay-outbox/batch.json', 'resources': {'isDirectory': False, 'isSymbolicLink': False}},
+                      {'relativePath': 'relay-outbox.results/protected.plist', 'resources': {'isDirectory': False, 'isSymbolicLink': False}},
                       {'relativePath': 'unknown', 'resources': {'isDirectory': True, 'isSymbolicLink': False}},
                       {'relativePath': 'outbox', 'resources': {'isDirectory': True, 'isSymbolicLink': True}},
                       {'relativePath': 'outbox', 'resources': {'isDirectory': True}}):
@@ -310,6 +480,136 @@ class NativeEntryTests(unittest.TestCase):
                  patch.object(native, 'device_json') as contact, self.assertRaises(ValueError):
                 native.command(args)
             contact.assert_not_called()
+
+    def test_usb_config_explicit_and_reserved_to_lan_or_offline_v2(self):
+        raw = native.rehearsal_offer(True)
+        config = native.prepare_config({'HealthBridgeUITests': {}}, raw, 'prepare', self.session, self.build_id,
+                                       True, usb_mode='offline')
+        self.assertEqual(config['HealthBridgeUITests']['EnvironmentVariables']['RM5_USB_CREDENTIAL'], 'offline')
+        for mode, usb, result, lan in [
+            ('prepare', 'offline', False, False),
+            ('physical', 'online', False, False),
+            ('physical-results', 'online', False, False),
+            ('prepare', 'online', True, False),
+        ]:
+            with self.subTest(mode=mode, usb=usb, result=result, lan=lan), self.assertRaises(ValueError):
+                native.validate_usb_mode(mode, usb, result, lan)
+
+    def test_usb_report_drills_down_after_a_later_result_assertion_failure(self):
+        _, original, status, _ = self.online_result_fixture()
+        offer = json.loads(original) | {'origin': 'https://oha-test.local:18443'}
+        raw = native.canonical(offer)
+        vector = json.loads((Path(native.__file__).resolve().parents[1] / 'fixtures/rm5_usb_credential_v1.json').read_text())
+        events = status['events']
+        events[2]['fingerprint'] = hashlib.sha256(raw.encode()).hexdigest()
+        events[3]['credential_recipient_public'] = vector['recipient_public']
+        events[4], events[5] = events[5], events[4]
+        events[5]['method'] = 'usb'
+        self.assertEqual(events[5]['stage'], 'credential_input')
+        status['events'] = events[:10] + [events[-1]]
+        status['consumed_commands'] = ['activate', 'submit', 'upload', 'observe_a2', 'read_first']
+        def report(value):
+            return native.result(value, self.session, raw, 65, self.build_id,
+                                 expected_origin=offer['origin'], allow_lan_origin=True, usb_mode='online')
+        result = report(status)
+        self.assertEqual(
+            [result['synthetic_usb_credential'], result['entry_status'], result['phone_https'], result['phone_result_evidence']],
+            ['PASS', 'FAIL', 'PARTIAL', 'PARTIAL'],
+        )
+        for update in (
+            {'consumed_commands': ['activate']},
+            {'build_id': str(uuid.uuid4())},
+            {'events': status['events'][:5] + [{'stage': 'credential_input', 'status': 'PASS'}] + status['events'][6:]},
+        ):
+            self.assertEqual(report(status | update)['synthetic_usb_credential'], 'FAIL')
+
+    def test_usb_online_submit_delivers_only_ciphertext_to_app_and_public_control_to_runner(self):
+        import base64
+        from phone_results_mac_session import setup_pairing
+
+        _, raw, status, _ = self.online_result_fixture()
+        offer = json.loads(raw) | {'origin': 'https://oha-test.local:18443'}
+        raw = native.canonical(offer)
+        enrollment = status['events'][2]['enrollment']
+        status['events'] = status['events'][:4]
+        status['events'][2]['fingerprint'] = hashlib.sha256(raw.encode()).hexdigest()
+        status['consumed_commands'] = ['activate']
+        vector = json.loads((Path(native.__file__).resolve().parents[1] / 'fixtures/rm5_usb_credential_v1.json').read_text())
+        status['events'][3]['credential_recipient_public'] = vector['recipient_public']
+        context = dict(mode='physical-results', usb_credential='online', physical_device=True,
+                       allow_lan_origin=True, expected_origin=offer['origin'], device='device',
+                       session=self.session, provenance={'build_id': self.build_id}, offer=raw)
+        registered = dict(role='upload', secret=vector['credential'],
+                          warehouse_id=enrollment['warehouse_id'], device_id=enrollment['device_id'],
+                          pairing_epoch=enrollment['pairing_epoch'], principal_id=enrollment['upload_principal_id'],
+                          key_id=enrollment['upload_key_id'])
+        consumer_secret = base64.urlsafe_b64encode(b'c' * 32).decode().rstrip('=')
+        relay = dict(profile='relay-results-synthetic', synthetic_only=True, warehouse_id=enrollment['warehouse_id'],
+                     volume_id=str(uuid.uuid4()), pairings=[setup_pairing(offer, enrollment)],
+                     credentials=[registered, dict(role='consumer', secret=consumer_secret,
+                         warehouse_id=enrollment['warehouse_id'], principal_id=str(uuid.uuid4()), key_id=str(uuid.uuid4()))])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            session = root / 'session'; session.mkdir(mode=0o700)
+            mac = root / 'mac'; mac.mkdir(mode=0o700)
+            native.private_json(session / 'session.json', context)
+            key_file = mac / 'phone-upload-key.txt'
+            native.private_write(key_file, vector['credential'].encode() + b'\n')
+            native.private_json(mac / 'relay-config.json', relay)
+            args = argparse.Namespace(session=session, action='submit', credential_file=key_file)
+            app_delivery = []
+            def inspect_device(*values):
+                if values[2:] == ('info', 'details'):
+                    return {'connectionProperties': {'transportType': 'wired'}}
+                source = Path(values[values.index('--source') + 1])
+                self.assertNotEqual(source, key_file)
+                self.assertEqual(json.loads(source.read_bytes()), {'session': self.session, 'command': 'submit'})
+                self.assertEqual(values[-1], native.RUNNER)
+            def inspect_attachment(checked_context, path, destination, bundle):
+                self.assertEqual(checked_context, context)
+                self.assertEqual(destination, f'Documents/rm5-{self.session}-credential.json')
+                self.assertEqual(bundle, native.BUNDLE)
+                raw_cipher = path.read_bytes()
+                self.assertNotIn(vector['credential'].encode(), raw_cipher)
+                self.assertNotIn(native.key32(vector['credential']), raw_cipher)
+                packet = json.loads(raw_cipher)
+                self.assertEqual(set(packet), {'header', 'enc', 'ciphertext'})
+                self.assertEqual(packet['header']['enrollment_sha256'],
+                                 hashlib.sha256(native.canonical(enrollment).encode()).hexdigest())
+                app_delivery.append(packet)
+            with patch.object(native, 'verify_launch') as verify, patch.object(native, 'read_status', return_value=status), \
+                 patch.object(native, 'verify_credential_file_removed'), \
+                 patch.object(native, 'copy_to_container', side_effect=inspect_attachment), \
+                 patch.object(native, 'device_json', side_effect=inspect_device) as send:
+                native.command(args)
+                verify.assert_called_once()
+                self.assertEqual(send.call_count, 2)
+            self.assertEqual(len(app_delivery), 1)
+            with patch.object(native, 'verify_launch'), patch.object(native, 'read_status', return_value=status), \
+                 patch.object(native, 'verify_credential_file_removed'), \
+                 patch.object(native, 'copy_to_container') as app_write, \
+                 patch.object(native, 'device_json', return_value={'connectionProperties': {'transportType': 'wireless'}}) as probe, \
+                 self.assertRaises(ValueError):
+                native.command(args)
+            probe.assert_called_once()
+            app_write.assert_not_called()
+            for altered_status, mode, token in (
+                (status, 0o644, vector['credential']),
+                (status, 0o600, consumer_secret),
+                (copy.deepcopy(status), 0o600, vector['credential']),
+            ):
+                key_file.write_text(token + '\n')
+                key_file.chmod(mode)
+                if altered_status is not status:
+                    altered_status['events'][3]['credential_recipient_public'] = enrollment['result_recipient_public']
+                with patch.object(native, 'verify_launch'), patch.object(native, 'read_status', return_value=altered_status), \
+                     patch.object(native, 'verify_credential_file_removed') as device_read, \
+                     patch.object(native, 'copy_to_container') as app_write, patch.object(native, 'device_json') as runner_write, \
+                     self.assertRaises(ValueError):
+                    native.command(args)
+                device_read.assert_not_called()
+                app_write.assert_not_called()
+                runner_write.assert_not_called()
 
     def test_physical_preparation_requires_device_profile_gate(self):
         import plistlib

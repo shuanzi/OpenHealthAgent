@@ -1,0 +1,180 @@
+{
+  "runtime_candidate_sha": "8ddf14eeeb729a3db02848b822a72558b2a6716d",
+  "data_class": "synthetic",
+  "model_calls": 0,
+  "iphone_preparation": {
+    "host_python_passed": 33,
+    "swift_passed": 30,
+    "simulator_passed": 11,
+    "simulator_detail": {
+      "application_and_observation": 10,
+      "ui": 1
+    },
+    "signed_ios_build": {
+      "source_sha": "8ddf14eeeb729a3db02848b822a72558b2a6716d",
+      "inputs": 78,
+      "platform": "iphoneos",
+      "build_id": "bbaa4ac0-bcde-48ed-b91c-988eb66895ee",
+      "signed_products": 3,
+      "manifest_sha256": "eb890b295b952176f367bcdda51819531a57fb81cc20ae81a5d2511636a94a44",
+      "has_debug_result_observation": true
+    },
+    "signed_simulator_offline": {
+      "source_sha": "8ddf14eeeb729a3db02848b822a72558b2a6716d",
+      "build_id": "a1354057-8170-4967-aebd-572c7e772818",
+      "entry_status": "PASS",
+      "native_exit": 0,
+      "stages": [
+        "started",
+        "build_observed",
+        "prepared",
+        "credential_input",
+        "preparation_complete",
+        "cleanup"
+      ],
+      "pairing_version": "v2",
+      "phone_https": "NOT_RUN",
+      "cleanup": "PASS",
+      "model_calls": 0,
+      "result_sha256": "74b92f6294b93336a3d7165e91d47d3532880c137e6f35d8029c0addfdd329df"
+    },
+    "release_observation": {
+      "debug_markers_present": {
+        "RM5_RESULT_OBSERVATION": false,
+        "RM5_QUEUE_OBSERVATION": false,
+        "resultAcceptanceEvidence": false,
+        "rm5ResultEvidence": false,
+        "prefetch_order": false
+      },
+      "normal_result_view_present": true
+    },
+    "raw_log_sha256": {
+      "harness.log": "59ff9863577c7af59137c6c70506b7c553fb25226bac123c20ad8ed1055f3ce7",
+      "swift-final.log": "8c304b9659619abdc97e421c8bd0b229fde78375b342aa522ca15a03bb8405f2",
+      "sim-tests-final.log": "6ba01618391bdb43407d5939b74a7201770b8e6692450413b16d09d3c15775da"
+    }
+  },
+  "canonical_offer_followup": {
+    "status": "PASS",
+    "focused_tests": 1,
+    "exit_code": 0,
+    "test_log_sha256": "e596cce97643441f2f2c7ef01ee068b6705ce1e028a07a32ba3bd3b3d35d7353",
+    "changed_files_sha256": {
+      "scripts/phone_results_mac_session.py": "aa8d3f29a38daca501db23cca98c596fe8863e18b37afe6e59c12343ee579642",
+      "scripts/mac_processor_tests/test_results.py": "64ac7631d9120a92a3f2bae22a8552bbacb4af2416fefb02e8e9f459bcb45751"
+    }
+  },
+  "native_mac_loopback": {
+    "status": "PASS",
+    "exit_code": 0,
+    "source_file_count_verified": 49,
+    "loopback_scope": "loopback HTTP / Swift protocol client",
+    "phone_keys": "Swift CLI MemoryKeys",
+    "physical_iphone_https": "NOT_RUN",
+    "completed_batches": 2,
+    "checks": {
+      "native_result_private_export_denied": true,
+      "signed_worker_isolation": {
+        "owner_key_denied": true,
+        "database_read_denied": true,
+        "owner_helper_denied": true,
+        "result_signing_key_denied": true,
+        "launch_services_channel_denied": true,
+        "own_worker_key_available": true
+      },
+      "a1_retained": true,
+      "a2_released_before_worker": true,
+      "old_result_while_waiting": true,
+      "native_worker_completed": true,
+      "result_ciphertext_matches_relay": true,
+      "completed_at_matches_mac": true,
+      "latest_result_verified_by_swift": true,
+      "sqlcipher": "4.20.0 community",
+      "second_first_successful_swift_read_after_owner_worker_stop": true,
+      "unkeyed_sqlite_rejected": true,
+      "phone_ciphertext_cache_and_a2_anchor_matched": true,
+      "local_scope_files_sentinel_scan_passed": true
+    },
+    "batches": [
+      {
+        "batch_number": 1,
+        "commit_sha256": "0000073c7faa9674e9cd9bf56b6284d2e6da76c78022e0e35a73883faa1a6be3",
+        "envelope_id_sha256": "59c4417bd14d77e4374f5b967a685c8cbe196256d1789853f451a96a9350ae0c",
+        "result_sha256": "0ffd5fd6fa7f0e6a4956e96e5b3e1ffa86b94c226db6f594c9cd5f2fcf471a9f",
+        "received_metrics": [
+          {
+            "date": "2026-11-08",
+            "steps_x100": 123400,
+            "sleep_centi_hours": 100
+          }
+        ],
+        "completion_and_audits_matched": true
+      },
+      {
+        "batch_number": 2,
+        "commit_sha256": "7207552bf94161bb4f0e078e6a8069758e12cbf83c9c8b2f265e136ee553a889",
+        "envelope_id_sha256": "916c598ef00a70d5a749808cb478dc82325c383746927d5b1b6108c558b6d1d1",
+        "result_sha256": "8310cd24c72698bb33bb23e9b54cd3033f61bd572a19c34505c8033ab3916ca5",
+        "received_metrics": [
+          {
+            "date": "2026-11-10",
+            "steps_x100": 0,
+            "sleep_centi_hours": null
+          },
+          {
+            "date": "2026-11-12",
+            "steps_x100": null,
+            "sleep_centi_hours": 0
+          }
+        ],
+        "completion_and_audits_matched": true
+      }
+    ],
+    "cleanup": {
+      "native_keys_absence_rechecked_by_runner": true,
+      "temporary_scope_absent": true,
+      "cleanup_journal_absent": true,
+      "scoped_native_and_swift_processes_absent": true
+    },
+    "report_sha256": "52548009dca5b0d628e9884c9b0df0c30af44b68b74c6fb753ba0238538fc96a",
+    "manifest_sha256": "44a62d4af6abc546a27f59bc712c4680ef539821f0db24786b5bf1ef3d39d969"
+  },
+  "local_result_ingress": {
+    "status": "PASS",
+    "data_class": "synthetic",
+    "model_calls": 0,
+    "direct_8080": "PASS",
+    "local_https": "PASS",
+    "same_app_queue_and_results": true,
+    "https_same_bytes_post": "PASS",
+    "https_post_preserved_expiry_and_identity": true,
+    "https_trust": "disposable CA, test client only",
+    "controls_revoked": 3,
+    "ciphertext_rows_remaining": 0,
+    "temporary_scope_removed": true,
+    "controls": {
+      "owner": {
+        "envelope_id_sha256": "46083acdcd9c8dd71bb841285a991edaff7fe9abd5a14887699a3c287e1f560f",
+        "result_sha256": "44bf4bb7dda20798d8a232b87a40ec8a2de3671c1d476235204523a5d9b0f14d"
+      },
+      "other_device": {
+        "envelope_id_sha256": "aa58b1d7cdc21babfdf9dfe05b40d074e2ae389209cd3a1eb8cef0661f86ed89",
+        "result_sha256": "24145b0a0c15d2f040038802f94f5d986a16d83615aba0251e26c615a1eb875f"
+      },
+      "other_epoch": {
+        "envelope_id_sha256": "9c775175ce8acf432e3dcf1b4e2333a957b5ad5b0e583edaa75fffd8f8ab63f9",
+        "result_sha256": "7caa31c2cc8127d007f8c2b6449f6715203aa5891cbd9b1edca17c4f804ac6b5"
+      }
+    },
+    "railway": "NOT_RUN",
+    "report_sha256": "4cedfb5389fda3bb2d98302540dc1ddf4af81a6a70c2a7331ca2e4ec0b0131d6"
+  },
+  "physical_result_https": {
+    "status": "NOT_RUN",
+    "transport_choice": "PENDING",
+    "real_device_result_display": "NOT_RUN"
+  },
+  "railway": "NOT_RUN",
+  "anomaly_and_recovery": "NOT_RUN",
+  "package": "PARTIAL"
+}

@@ -1,4 +1,6 @@
 import SwiftUI
+import RelayPhone
+import RelaySecurity
 
 /// Only observed state determines the result. A status fetch or an empty queue alone is not an upload.
 enum SyncPresentation: Equatable {
@@ -51,6 +53,7 @@ struct SyncStatusView: View {
     @ObservedObject var model: AppModel
     var showData: () -> Void = {}
     @State private var selectionPresented = false
+    @State private var resultsPresented = false
     @Environment(\.dynamicTypeSize) private var typeSize
     private var phase: SyncPresentation { SyncPresentation(state: model.syncState) }
     private var displayedTitle: String {
@@ -83,7 +86,7 @@ struct SyncStatusView: View {
                     } else if let date = model.syncState.lastSuccessAt {
                         Text(date.formatted(date: .abbreviated, time: .shortened))
                             .font(.subheadline).foregroundStyle(BridgeStyle.secondary)
-                            .accessibilityLabel("上次上传成功：\(date.formatted())")
+                            .accessibilityLabel(model.syncState.isRelay ? "上次入库确认：\(date.formatted())" : "上次上传成功：\(date.formatted())")
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).padding(24)
@@ -96,11 +99,25 @@ struct SyncStatusView: View {
                         Text("待上传：\(model.syncState.relayPendingUpload)").accessibilityIdentifier("relay-pending-count")
                         Text("云端已收件，等待 Mac：\(model.syncState.relayAwaitingMac)").accessibilityIdentifier("relay-awaiting-count")
                         Text("需处理：\(model.syncState.relayNeedsAttention)").accessibilityIdentifier("relay-attention-count")
-                        Text("分析更新时间：暂不可用").foregroundStyle(BridgeStyle.secondary)
+                        if !model.canViewResults {
+                            Text("分析更新时间：暂不可用").foregroundStyle(BridgeStyle.secondary)
+                        }
                         Text("Mac 入库回执不代表分析已完成。未确认批次保留在本机。")
                             .font(.caption).foregroundStyle(BridgeStyle.secondary)
                     }.accessibilityElement(children: .contain).accessibilityIdentifier("relay-queue-state")
                 } else { queueSummary }
+                if model.canViewResults {
+                    Button { resultsPresented = true } label: {
+                        HStack {
+                            Text("查看处理结果").font(.headline)
+                            Spacer()
+                            Image(systemName: "chevron.right").foregroundStyle(BridgeStyle.secondary)
+                        }
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("relay-results-entry")
+                }
                 if let issue = model.syncState.relayLocalIssue {
                     BridgeError(message: issue, identifier: "relay-local-issue")
                 }
@@ -132,6 +149,9 @@ struct SyncStatusView: View {
         .safeAreaInset(edge: .bottom) { primaryAction.padding(20).background(BridgeStyle.background) }
         .sheet(isPresented: $selectionPresented) {
             NavigationStack { HealthSelectionView(model: model) }
+        }
+        .sheet(isPresented: $resultsPresented, onDismiss: model.hideProcessingResults) {
+            NavigationStack { RelayResultsView(model: model) }
         }
     }
 
@@ -178,5 +198,84 @@ struct SyncStatusView: View {
                 }
             }
         }
+    }
+}
+
+private struct RelayResultsView: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+
+    private var status: String {
+        if model.resultLoadFailed { return "暂时无法获取处理结果" }
+        switch model.resultSnapshot?.availability {
+        case .authorizationDenied: return "无法验证当前配对授权"
+        case .unavailable: return "暂时无法获取新结果"
+        case .waiting: return "已入库，尚未收到处理结果"
+        case .ready:
+            return model.resultSnapshot?.waitingForMoreRecent == true
+                ? "较近批次已入库，尚未收到结果" : "处理结果可查看"
+        case .noResult: return "暂无可显示的处理结果"
+        case nil: return model.resultRefreshing ? "正在读取处理结果" : "刷新以查看处理结果"
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                Text(status).font(.headline).accessibilityIdentifier("relay-results-status")
+                    #if DEBUG
+                    .accessibilityValue(model.rm5ResultEvidence)
+                    #endif
+                if model.resultRefreshing { ProgressView() }
+                if let snapshot = model.resultSnapshot, let result = snapshot.latest {
+                    resultDetail(result, isPrevious: snapshot.waitingForMoreRecent || snapshot.availability == .unavailable)
+                }
+                Button("刷新处理结果", action: model.refreshProcessingResults)
+                    .buttonStyle(BridgeButtonStyle())
+                    .disabled(model.resultRefreshing || !model.canViewResults)
+                    .accessibilityIdentifier("relay-results-refresh")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(20)
+        }
+        .background(BridgeStyle.background)
+        .navigationTitle("处理结果")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        .onAppear(perform: model.refreshProcessingResults)
+    }
+
+    private func resultDetail(_ result: RelayResultBody, isPrevious: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(isPrevious ? "上次验证的结果" : "最近有结果的已确认批次")
+                .font(.headline)
+            Text("Mac 处理完成时间：\(Date(timeIntervalSince1970: Double(result.completedAt)).formatted())")
+                .font(.subheadline).foregroundStyle(BridgeStyle.secondary)
+                .accessibilityIdentifier("relay-results-completed-at")
+            Text("合成日汇总快照").font(.subheadline).foregroundStyle(BridgeStyle.secondary)
+            if result.dailyMetrics.isEmpty {
+                Text("本次未生成步数或睡眠摘要")
+            } else {
+                Text("覆盖日期").font(.headline)
+                ForEach(result.dailyMetrics) { day in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(day.date).font(.headline)
+                        Text("步数：\(format(day.stepsX100, unit: "步"))")
+                            .accessibilityIdentifier("relay-results-steps-\(day.date)")
+                        Text("睡眠时长：\(format(day.sleepCentiHours, unit: "小时"))")
+                            .accessibilityIdentifier("relay-results-sleep-\(day.date)")
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(BridgeStyle.surface, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func format(_ value: Int64?, unit: String) -> String {
+        guard let value else { return "暂无数据" }
+        let count = Decimal(value) / 100
+        return "\(count.formatted(.number.precision(.fractionLength(0...2)))) \(unit)"
     }
 }

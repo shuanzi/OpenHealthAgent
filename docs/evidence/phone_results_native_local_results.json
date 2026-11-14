@@ -1,0 +1,117 @@
+{
+  "candidate_sha": "ea167db88ced230c50ad40f4290cd997c55bcc1a",
+  "data_class": "synthetic",
+  "model_calls": 0,
+  "mac_native": {
+    "status": "PASS",
+    "exit_code": 0,
+    "scope": "本机 Mac 原生 Keychain／SQLCipher、loopback HTTP 及 Swift 协议客户端",
+    "phone_key_scope": "Swift CLI 内存密钥",
+    "native_binary_sha256": {
+      "MacKeychainBridge": "aafb1f3dc25cf2125b843b94987d097367ee739698f9cdf2944dbb99d039da6e",
+      "MacSyntheticWorker": "784d9d0cb40d4615816df5554874fed130952814ecf647f88359b440199562d2",
+      "MacWorkerBoundaryProbe": "f4e37b35246f61abf6f3ef32685f086f747571e8e0d26180f504590aadaf9484"
+    },
+    "phone_binary_sha256": "a208b1ebe29598b1f1290bab381aab69b0378c1b4180f8de70be05ee94532a50",
+    "source_manifest_sha256": "ff070ff5ec1890bf387b7f57f79da53492b6853d1af6bbe0a4c7dff85789ff79",
+    "raw_report_sha256": "70f5a77de2d772e6650fe053e026f4cd712b9b5aa0114cd993840816a0d08ad0",
+    "checks": {
+      "native_result_private_export_denied": true,
+      "signed_worker_isolation": {
+        "result_signing_key_denied": true,
+        "launch_services_channel_denied": true,
+        "own_worker_key_available": true,
+        "database_read_denied": true,
+        "owner_helper_denied": true,
+        "owner_key_denied": true
+      },
+      "a1_retained": true,
+      "a2_released_before_worker": true,
+      "old_result_while_waiting": true,
+      "native_worker_completed": true,
+      "result_ciphertext_matches_relay": true,
+      "completed_at_matches_mac": true,
+      "latest_result_verified_by_swift": true,
+      "sqlcipher": "4.20.0 community",
+      "unkeyed_sqlite_rejected": true,
+      "phone_ciphertext_cache_and_a2_anchor_matched": true,
+      "local_scope_files_sentinel_scan_passed": true
+    },
+    "batches": [
+      {
+        "batch_number": 1,
+        "commit_sha256": "b32718ebc75329f28efc9b1e7294d7ef3b3d64932c033ba812126977ac3be9a7",
+        "envelope_id_sha256": "552655f0b451588d8f1241c505236758f6855202cb51901d2d06988799ade034",
+        "result_sha256": "49f511c05d6ab29b1f9d0e7e2c103f74fc6a9506f6135b3f68d03486e21c2f62",
+        "received_metrics": [
+          {
+            "date": "2026-11-08",
+            "steps_x100": 123400,
+            "sleep_centi_hours": 100
+          }
+        ],
+        "completion_and_audits_matched": true
+      },
+      {
+        "batch_number": 2,
+        "commit_sha256": "a60d83e06f377e30c9f405a1881d51beddbcce5ff9cc982e649aeff3e118807d",
+        "envelope_id_sha256": "4566d7d57ea78423fd2147e7315a0c1b839933468e2cda26a8b408a8137abf34",
+        "result_sha256": "4d7a77b9ee7c7054110b5d20d1774f28af0af0a8c499283fa02accafc5c5b606",
+        "received_metrics": [
+          {
+            "date": "2026-11-10",
+            "steps_x100": 0,
+            "sleep_centi_hours": null
+          },
+          {
+            "date": "2026-11-12",
+            "steps_x100": null,
+            "sleep_centi_hours": 0
+          }
+        ],
+        "completion_and_audits_matched": true
+      }
+    ],
+    "cleanup": {
+      "native_keys_absence_rechecked_by_runner": true,
+      "temporary_scope_absent": true,
+      "cleanup_journal_absent": true,
+      "scoped_native_and_swift_processes_absent": true
+    }
+  },
+  "simulator_result_prepare": {
+    "status": "PASS",
+    "mode": "prepare",
+    "pairing_version": "v2",
+    "build_id": "d5b032bf-932a-48bf-b80c-7c25275f9f33",
+    "source_inputs_sha256": "0a226b40fafe1f9b8a58932eb01c092bd539b9c20a3a2a96499cfc79f6402c2d",
+    "result_sha256": "9450eeaa969264a0c45da55695faeec20e938276bb3afd33595279b2ae48ff45",
+    "observed_stages": [
+      "started",
+      "build_observed",
+      "prepared",
+      "credential_input",
+      "preparation_complete",
+      "cleanup"
+    ],
+    "cleanup": "PASS",
+    "https": "NOT_RUN"
+  },
+  "physical_result_prepare": {
+    "status": "NOT_RUN",
+    "device_class": "iPhone XS Max／iOS 18.7.7",
+    "attempts": [
+      {
+        "xcode_exit_code": 65,
+        "last_observation": "启用 UI Automation 超时，未进入 XCTest 方法",
+        "xcode_log_sha256": "6a187b20467188bb0dcb684fc40700f9c9dbfb156558e13e016cb396c0da5bc5",
+        "app_scope_readback": "empty",
+        "public_enrollment": "NOT_RUN"
+      }
+    ],
+    "https": "NOT_RUN"
+  },
+  "railway": "NOT_RUN",
+  "exceptions_recovery": "NOT_RUN",
+  "package": "PARTIAL"
+}

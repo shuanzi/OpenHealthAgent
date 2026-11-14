@@ -63,20 +63,30 @@ public actor PhoneOutbox {
     private let keys: any PhoneKeyAccess
     private let allowLoopbackHTTP: Bool
     private let send: @Sendable (URLRequest) async throws -> PhoneHTTPResult
+    private let sendResult: @Sendable (URLRequest) async throws -> PhoneHTTPResult
+    private let results: PhoneResultStore
     private let countLimit: Int
     private let bytesLimit: Int
     private var syncing = false
     private var erasing = false
+    private var checkingResults = false
+    private var resultGeneration = UUID()
+    private var resultAuthorizationDenied = false
 
     public init(root: URL, keys: any PhoneKeyAccess = PhoneKeychain(), allowLoopbackHTTP: Bool = false) {
         let http = PhoneRelayHTTP()
-        self.init(root: root, keys: keys, allowLoopbackHTTP: allowLoopbackHTTP, send: { try await http.send($0) })
+        let resultHTTP = PhoneRelayHTTP(resourceTimeout: 6)
+        self.init(root: root, keys: keys, allowLoopbackHTTP: allowLoopbackHTTP,
+                  sendResult: { try await resultHTTP.send($0, limit: RelayResultEnvelope.maxBytes) },
+                  send: { try await http.send($0) })
     }
 
     init(
         root: URL, keys: any PhoneKeyAccess, allowLoopbackHTTP: Bool = false,
         countLimit: Int = 1000, bytesLimit: Int = 200 * 1024 * 1024,
         fileHooks: PhoneFiles.Hooks = PhoneFiles.Hooks(),
+        resultHooks: PhoneFiles.Hooks = PhoneFiles.Hooks(),
+        sendResult: (@Sendable (URLRequest) async throws -> PhoneHTTPResult)? = nil,
         send: @escaping @Sendable (URLRequest) async throws -> PhoneHTTPResult
     ) {
         let files = PhoneFiles(root: root, hooks: fileHooks)
@@ -86,6 +96,8 @@ public actor PhoneOutbox {
         self.countLimit = countLimit
         self.bytesLimit = bytesLimit
         self.send = send
+        self.sendResult = sendResult ?? send
+        results = PhoneResultStore(root: root.appendingPathExtension("results"), hooks: resultHooks)
         let saved = try? Self.readControl(files, allowLoopbackHTTP: allowLoopbackHTTP)
         initialOwner = saved?.pairing
         initialIsActive = saved?.phase == .active
@@ -112,6 +124,8 @@ public actor PhoneOutbox {
 
     public func disconnectPending() throws -> Bool { try control()?.phase == .disconnecting }
 
+    public func processingResultsAuthorizationDenied() -> Bool { resultAuthorizationDenied }
+
     public func activate(_ pairing: PhonePairing, uploadKey: Data, now: Date = Date()) async throws {
         try requireIdle()
         try pairing.validate(allowLoopbackHTTP: allowLoopbackHTTP)
@@ -128,6 +142,12 @@ public actor PhoneOutbox {
         }
         let deviceKey = try signingKey(for: pairing)
         guard deviceKey.rawRepresentation != uploadKey else { throw PhoneOutboxError.credentialUnavailable }
+        if let resultKeys = pairing.resultKeys {
+            let local = try resultRecipientKey(for: pairing, resultKeys: resultKeys)
+            guard local.rawRepresentation != uploadKey, local.rawRepresentation != deviceKey.rawRepresentation else {
+                throw PhoneOutboxError.credentialUnavailable
+            }
+        }
         if saved?.phase == .active {
             guard try loadUploadKey(for: pairing) == uploadKey else { throw PhoneOutboxError.credentialUnavailable }
             return
@@ -158,8 +178,13 @@ public actor PhoneOutbox {
         } catch {
             throw PhoneOutboxError.credentialUnavailable
         }
+        if pairing.resultKeys != nil, try resultsDenied(for: pairing) {
+            try results.clearCache(for: pairing, now: now)
+            try results.clearDenial(for: pairing)
+        }
         candidate.phase = .active
         try writeControl(candidate)
+        resultAuthorizationDenied = false
     }
 
     public func disconnect() throws {
@@ -169,6 +194,8 @@ public actor PhoneOutbox {
         try files.discardInterruptedWrites()
         saved.phase = .disconnecting
         try writeControl(saved)
+        resultGeneration = UUID()
+        if saved.pairing.resultKeys != nil { try results.clearCache(for: saved.pairing, now: Date()) }
         try deleteKey(.upload, pairing: saved.pairing, keyID: saved.pairing.uploadKeyID)
         saved.phase = .inactive
         try writeControl(saved)
@@ -188,6 +215,7 @@ public actor PhoneOutbox {
             saved.phase = .deleting
             try writeControl(saved)
         }
+        resultGeneration = UUID()
         for id in ids { try files.remove(Self.fileName(id)) }
         do {
             try await clearCheckpoint()
@@ -195,6 +223,10 @@ public actor PhoneOutbox {
             throw PhoneOutboxError.storageUnavailable
         }
         if let pairing = saved?.pairing {
+            if let resultKeys = pairing.resultKeys {
+                try results.delete(for: pairing)
+                try deleteKey(.resultRecipient, pairing: pairing, keyID: resultKeys.recipientKeyID)
+            }
             try deleteKey(.upload, pairing: pairing, keyID: pairing.uploadKeyID)
             try deleteKey(.deviceSignature, pairing: pairing, keyID: pairing.deviceSigningKeyID)
             try files.remove(Self.controlName)
@@ -258,7 +290,7 @@ public actor PhoneOutbox {
             pending.checkpoint = nil
             try writeEntry(pending)
         }
-        if pending.verifiedReceipt != nil { try finishAcknowledged(pending, control: &saved) }
+        if pending.verifiedReceipt != nil { try finishAcknowledged(pending, control: &saved, now: Date()) }
     }
 
     public func snapshot() throws -> PhoneOutboxSnapshot {
@@ -324,7 +356,7 @@ public actor PhoneOutbox {
             guard shouldContinue() else { break }
             var pending = try entry(item.id)
             if pending.verifiedReceipt != nil {
-                try finishAcknowledged(pending, control: &saved, shouldContinue: shouldContinue)
+                try finishAcknowledged(pending, control: &saved, now: now, shouldContinue: shouldContinue)
                 continue
             }
             let elapsed = start.duration(to: clock.now).components
@@ -363,7 +395,8 @@ public actor PhoneOutbox {
             let status: PhoneRelayStatus
             do {
                 status = try PhoneRelayStatus.decode(response, envelopeID: pending.envelopeID,
-                                                     envelope: pending.envelope, polling: pending.accepted)
+                                                     envelope: pending.envelope, polling: pending.accepted,
+                                                     resultEnabled: saved.pairing.resultKeys != nil)
                 if case .committed(let receipt) = status {
                     try verifyReceipt(receipt, entry: pending, pairing: saved.pairing)
                 }
@@ -389,7 +422,7 @@ public actor PhoneOutbox {
                 pending.verifiedReceipt = receipt
                 pending.committedAt = now
                 try writeEntry(pending)
-                try finishAcknowledged(pending, control: &saved, shouldContinue: shouldContinue)
+                try finishAcknowledged(pending, control: &saved, now: now, shouldContinue: shouldContinue)
             }
             return
         }
@@ -409,6 +442,11 @@ public actor PhoneOutbox {
         if [408, 429, 507].contains(response.status) || (500...599).contains(response.status) {
             try postpone(&pending, now: now, retryAfter: response.retryAfter)
             throw PhoneOutboxError.transportUnavailable
+        }
+        let denied = response.status == 401 && saved.pairing.resultKeys != nil
+        if denied {
+            // Hide results as soon as revocation/authorization denial is known.
+            try denyResults(for: saved.pairing, now: now)
         }
         pending.attention = .rejected
         try writeEntry(pending)
@@ -446,11 +484,22 @@ public actor PhoneOutbox {
     }
 
     private func finishAcknowledged(
-        _ pending: Entry, control saved: inout Control, shouldContinue: @Sendable () -> Bool = { true }
+        _ pending: Entry, control saved: inout Control, now: Date,
+        shouldContinue: @Sendable () -> Bool = { true }
     ) throws {
         guard shouldContinue(), pending.checkpoint == nil,
               let receipt = pending.verifiedReceipt, let at = pending.committedAt else { return }
-        try verifyReceipt(receipt, entry: pending, pairing: saved.pairing)
+        let fields = try verifyReceipt(receipt, entry: pending, pairing: saved.pairing)
+        if saved.pairing.resultKeys != nil {
+            guard let commitID = fields["commit_id"], let hash = fields["envelope_sha256"] else {
+                throw PhoneOutboxError.invalidRelayResponse
+            }
+            try results.record(RelayResultBinding(warehouseID: saved.pairing.warehouseID,
+                                                  deviceID: saved.pairing.deviceID, epoch: saved.pairing.epoch,
+                                                  envelopeID: pending.envelopeID, batchID: pending.id,
+                                                  commitID: commitID, envelopeSHA256: hash),
+                               confirmedAt: at, for: saved.pairing, now: max(now, at))
+        }
         guard shouldContinue() else { return }
         if saved.lastCommittedAt.map({ $0 < at }) ?? true {
             saved.lastCommittedAt = at
@@ -460,10 +509,11 @@ public actor PhoneOutbox {
         try files.remove(Self.fileName(pending.id))
     }
 
-    private func verifyReceipt(_ receipt: Data, entry: Entry, pairing: PhonePairing) throws {
+    @discardableResult
+    private func verifyReceipt(_ receipt: Data, entry: Entry, pairing: PhonePairing) throws -> [String: String] {
         let crypto = try pairing.cryptoPairing()
         try verifyEnvelopeBinding(entry, pairing: crypto)
-        try RelayEnvelope.verifyReceipt(receipt, envelope: entry.envelope, pairing: crypto)
+        return try RelayEnvelope.verifyReceipt(receipt, envelope: entry.envelope, pairing: crypto)
     }
 
     private func verifyEnvelopeBinding(_ entry: Entry, pairing: RelayPairing) throws {
@@ -541,6 +591,188 @@ public actor PhoneOutbox {
             throw PhoneOutboxError.credentialUnavailable
         }
     }
+
+    private func resultRecipientKey(
+        for pairing: PhonePairing, resultKeys: PhoneResultKeys
+    ) throws -> Curve25519.KeyAgreement.PrivateKey {
+        do {
+            let raw = try keys.load(warehouseID: pairing.warehouseID, purpose: .resultRecipient,
+                                    keyID: resultKeys.recipientKeyID)
+            let key = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: raw)
+            guard key.publicKey.rawRepresentation == resultKeys.recipientPublic else {
+                throw PhoneOutboxError.credentialUnavailable
+            }
+            return key
+        } catch {
+            throw PhoneOutboxError.credentialUnavailable
+        }
+    }
+
+    private func denyResults(for pairing: PhonePairing, now: Date) throws {
+        resultAuthorizationDenied = true
+        resultGeneration = UUID()
+        try results.markDenied(for: pairing)
+        try results.clearCache(for: pairing, now: now)
+    }
+
+    /// Reap expired protected ciphertext and report the next local cache deadline.
+    public func pruneResultCache(for owner: PhonePairing, now: Date = Date()) throws -> Date? {
+        try Task.checkCancellation()
+        guard !erasing, owner.resultKeys != nil,
+              try activePairing()?.hasSameOwner(as: owner) == true else { return nil }
+        let cache = try results.load(for: owner, now: now).cache
+        return cache.map { min($0.expiresAt, $0.anchor.validUntil) }
+    }
+
+    /// Without an explicit refresh this only reads the current protected local state.
+    public func processingResults(
+        refresh: Bool = false, now: @Sendable () -> Date = { Date() }
+    ) async throws -> PhoneResultSnapshot? {
+        try Task.checkCancellation()
+        guard let pairing = try activePairing(), let keys = pairing.resultKeys else { return nil }
+        if try resultsDenied(for: pairing) {
+            return PhoneResultSnapshot(availability: .authorizationDenied, latest: nil,
+                                       expiresAt: nil, waitingForMoreRecent: false)
+        }
+        let state = try results.load(for: pairing, now: now())
+        guard refresh else { return try resultSnapshot(state, pairing: pairing, keys: keys, now: now()) }
+        guard !checkingResults else { throw PhoneOutboxError.busy }
+        checkingResults = true
+        defer { checkingResults = false }
+
+        let generation = resultGeneration
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(30)
+        var unavailable = false
+        _ = try resultRecipientKey(for: pairing, resultKeys: keys)
+        for anchor in state.anchors where anchor.order >= state.displayedOrder && anchor.isCurrent(at: now()) {
+            try Task.checkCancellation()
+            guard clock.now < deadline else {
+                unavailable = true
+                break
+            }
+            guard resultGeneration == generation, try activePairing() == pairing else { return nil }
+            let request = try PhoneRelayHTTP.request(pairing: pairing, uploadKey: loadUploadKey(for: pairing),
+                                                    envelopeID: anchor.binding.envelopeID, envelope: nil,
+                                                    now: now(), readResult: true)
+            let response: PhoneHTTPResult
+            do {
+                response = try await sendResult(request)
+            } catch {
+                try Task.checkCancellation()
+                unavailable = true
+                break
+            }
+            try Task.checkCancellation()
+            guard resultGeneration == generation, try activePairing() == pairing else { return nil }
+            if response.status == 401 {
+                try denyResults(for: pairing, now: now())
+                return PhoneResultSnapshot(availability: .authorizationDenied, latest: nil,
+                                           expiresAt: nil, waitingForMoreRecent: false)
+            }
+            if response.status == 404, PhoneRelayStatus.isRelayRejection(response.body) { continue }
+            guard response.status == 200 else {
+                unavailable = true
+                break
+            }
+
+            let instant = now()
+            var current = try results.load(for: pairing, now: instant)
+            guard anchor.isCurrent(at: instant), current.anchors.contains(anchor),
+                  anchor.order >= current.displayedOrder else { continue }
+            do {
+                let verified = try RelayResultEnvelope.open(response.body, pairing: pairing.resultPairing(keys),
+                                                            key: resultRecipientKey(for: pairing, resultKeys: keys),
+                                                            binding: anchor.binding, now: instant)
+                if let cache = current.cache, anchor.order == current.displayedOrder {
+                    guard cache.anchor == anchor, cache.bytes == response.body else {
+                        unavailable = true
+                        break
+                    }
+                    break
+                }
+                current.displayedOrder = anchor.order
+                current.displayedCommitID = anchor.binding.commitID
+                current.cache = PhoneResultStore.Cache(anchor: anchor, bytes: response.body, expiresAt: verified.expiresAt)
+                try results.save(current, for: pairing)
+                break
+            } catch {
+                // A malformed response never replaces a verified result or advances its order.
+                unavailable = true
+                break
+            }
+        }
+        try Task.checkCancellation()
+        guard resultGeneration == generation, try activePairing() == pairing else { return nil }
+        let current = try results.load(for: pairing, now: now())
+        return try resultSnapshot(current, pairing: pairing, keys: keys, now: now(), unavailable: unavailable)
+    }
+
+    private func resultsDenied(for pairing: PhonePairing) throws -> Bool {
+        if resultAuthorizationDenied { return true }
+        return try results.isDenied(for: pairing)
+    }
+
+    private func resultSnapshot(
+        _ state: PhoneResultStore.State, pairing: PhonePairing, keys: PhoneResultKeys,
+        now: Date, unavailable: Bool = false
+    ) throws -> PhoneResultSnapshot {
+        if try resultsDenied(for: pairing) {
+            return PhoneResultSnapshot(availability: .authorizationDenied, latest: nil,
+                                       expiresAt: nil, waitingForMoreRecent: false)
+        }
+        var verified: VerifiedRelayResult?
+        if let cache = state.cache, cache.anchor.confirmedAt <= now, now < cache.expiresAt {
+            let candidate = try RelayResultEnvelope.open(cache.bytes, pairing: pairing.resultPairing(keys),
+                                                         key: resultRecipientKey(for: pairing, resultKeys: keys),
+                                                         binding: cache.anchor.binding, now: now)
+            guard candidate.expiresAt == cache.expiresAt else { throw PhoneOutboxError.storageUnavailable }
+            verified = candidate
+        }
+        let waiting = state.anchors.contains { $0.order > state.displayedOrder && $0.isCurrent(at: now) }
+        let availability: PhoneResultSnapshot.Availability
+        if unavailable { availability = .unavailable }
+        else if verified != nil { availability = .ready }
+        else { availability = waiting ? .waiting : .noResult }
+        let displayUntil = verified.flatMap { result in state.cache.map { min(result.expiresAt, $0.anchor.validUntil) } }
+        return PhoneResultSnapshot(availability: availability, latest: verified?.body, expiresAt: displayUntil,
+                                   waitingForMoreRecent: waiting)
+    }
+
+    #if DEBUG
+    /// Evidence for the isolated XCTest runner. The selected plaintext is
+    /// re-opened from the real cache before its binding or digest is reported.
+    public func resultAcceptanceEvidence(for body: RelayResultBody?, now: Date = Date()) throws -> Data? {
+        guard let pairing = try activePairing(), let resultKeys = pairing.resultKeys,
+              try !resultsDenied(for: pairing) else { return nil }
+        let state = try results.load(for: pairing, now: now)
+        func link(_ anchor: PhoneResultStore.Anchor) -> [String: Any] {
+            [
+                "commit_sha256": PhoneRelayHTTP.digest(Data(anchor.binding.commitID.utf8)),
+                "envelope_id_sha256": PhoneRelayHTTP.digest(Data(anchor.binding.envelopeID.utf8)),
+                "envelope_sha256": anchor.binding.envelopeSHA256,
+                "order": anchor.order
+            ]
+        }
+        let anchors = state.anchors.filter { $0.isCurrent(at: now) }.sorted { $0.order < $1.order }
+        var evidence: [String: Any] = ["anchors": anchors.map(link)]
+        if let body {
+            let cached = try resultSnapshot(state, pairing: pairing, keys: resultKeys, now: now).latest
+            guard cached == body, let cache = state.cache, anchors.contains(cache.anchor) else { return nil }
+            var proof = link(cache.anchor)
+            proof["ciphertext_sha256"] = PhoneRelayHTTP.digest(cache.bytes)
+            proof["completed_at"] = body.completedAt
+            proof["daily_metrics"] = body.dailyMetrics.map { day -> [String: Any] in
+                ["date": day.date, "steps_x100": day.stepsX100 as Any? ?? NSNull(),
+                 "sleep_centi_hours": day.sleepCentiHours as Any? ?? NSNull()]
+            }
+            evidence["proof"] = proof
+        } else if state.cache != nil {
+            return nil
+        }
+        return try CanonicalJSON.encode(evidence)
+    }
+    #endif
 
     private func deleteKey(_ purpose: RelayKeyPurpose, pairing: PhonePairing, keyID: String) throws {
         do {

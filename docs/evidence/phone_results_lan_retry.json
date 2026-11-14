@@ -1,0 +1,62 @@
+{
+  "source_sha": "c04ff378f43d7081d472b83b08a2452c3f9deba4",
+  "data_class": "synthetic",
+  "model_calls": 0,
+  "package": "PARTIAL",
+  "preflight": {
+    "mac_keychain": "PASS",
+    "mac_preflight_sha256": "d87e80ad8991582c06e31514a1db25950b60e4eac5fd7cab8fab03d4984c33c5",
+    "new_root_sha256": "1ba5e76cc1944d28af03208fdd8e70cdd9573c6826f7233041f1c1c46c52953b",
+    "single_root_delivered_sha256": "15a21a541cbf8736792290f6b6876d26a3cac4be40c8e3b2390cc01f5583ae2f",
+    "profile_delivery_log_sha256": "9b1a9dc76aa6f3eb01c81b705aebebe221177d9c5b9c013926f8b5df765eb05c",
+    "profile_delivery_exit": 0,
+    "iphone_default_safari_https": "PASS",
+    "safari_log_sha256": "3509b942d2cb119f8547074399c4dcd985a512345011df653cad3be041ddef62",
+    "safari_screenshot_sha256": "8a74a27fbb55f8c48498aecf65ce6af4444ac5784987519d15456e7233f2f569",
+    "safari_probe_exit": 0
+  },
+  "scope_attempts": [
+    {
+      "attempt": "first app local-network permission prompt",
+      "xctest_exit": 65,
+      "https_started_marker": true,
+      "accepted_business_rows": 0,
+      "authenticated_nonce_records": 0,
+      "owner_worker_started": false,
+      "iphone_cleanup": "PASS",
+      "iphone_report_sha256": "a1b6ccf10e8602192d57a7a3092e35968d18a08f4ea23760224b8c99eb8e3a08",
+      "relay_readback_sha256": "39ca1745223ff19140bedbd788c0b3b6886520a77679fae788d84e83e547056c",
+      "relay_cleanup_sha256": "eda14f7b37e87c43bb7d10218ab9235fed4e85f63963e896d0071e370a322a33",
+      "mac_cleanup_sha256": "caf4f931b047255b83556bf74cb31d7953ae4c2b027853649652bc44a4bbcb40"
+    },
+    {
+      "attempt": "verified permission, awaiting credential submission",
+      "xctest_exit": 65,
+      "https_started_marker": false,
+      "accepted_business_rows": 0,
+      "authenticated_nonce_records": 0,
+      "owner_worker_started": false,
+      "iphone_cleanup": "PASS",
+      "iphone_report_sha256": "09bb4163585cb504c316d4d0f79921916bf3080059b768c7855fe1a6e24e82f4",
+      "relay_readback_sha256": "fa80d385c717c790087423bbeed81678767dd85b6478c38b9a4d343471892b72",
+      "relay_cleanup_sha256": "42a0cbfb9c62a01829d17d009722fe58952c430331c7f2dc2b36dfdc3b5536c5",
+      "mac_cleanup_sha256": "5d6e5ff2f95398c3874b9c492dc5929cffd57649ec3c35645faffaba5f4d9b25"
+    }
+  ],
+  "permission_readback_between_attempts": {
+    "before": 1,
+    "after": 1,
+    "test_changed_permission": false,
+    "summary_sha256": "f1c476ca0040ee983e79eea12972a19ae9856abe8ba356ca9a0543b15dac3d4e"
+  },
+  "window_state_at_recording": {
+    "scoped_business_queues_and_listeners_absent": true,
+    "certificate_cleanup": "PENDING",
+    "certificate_expires_at": "2026-11-15T02:05:46+08:00"
+  },
+  "actual_iphone_result_fetch": "NOT_RUN",
+  "actual_iphone_result_display": "NOT_RUN",
+  "actual_iphone_first_fetch_after_mac_stop": "NOT_RUN",
+  "railway": "NOT_RUN",
+  "anomaly_and_recovery": "NOT_RUN"
+}

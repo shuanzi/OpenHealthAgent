@@ -185,3 +185,47 @@ UI 至少区分“待上传”“云端已收件，等待 Mac”“Mac 已入库
 配对仅接受可信本地登记、分别随机生成的手机签名和 Mac 回执签名公钥，拒绝两种用途共用同一公钥。签名前检查 Ed25519 公钥的规范编码与全部小阶点；实际 HPKE/Ed25519 运算仍交给维护中的库，不自制曲线或签名算法。对任意不受信公钥开放注册不在本轮范围。
 
 JCS 使用 binary64 数字语义。原生精确整数超出安全整数范围或 Decimal 会因转换而舍入时，编码入口拒绝，不静默修改健康事实；调用方必须先按实际 schema 提供明确数值类型。合规 wire 数字经过 JCS 字节核对后按 binary64 解析。两端固定向量和交叉验证是接入前置。
+
+## 8. 手机处理结果回程
+
+本节仅适用于 [0006](/docs/decisions/0006-relay-phone-results.md)批准的合成结果能力。原 A1、A2、上行信封和旧配对不变。真实数据、历史回填和多设备仓库未获本轮授权。
+
+### 配对、用途与能力
+
+- 新可信 Mac offer 使用 `oha-relay-pairing-v2`，保留 v1 字段并新增 `result_signing_key_id`、`result_signing_public`。新手机公开登记使用 `oha-relay-device-enrollment-v2`，保留原登记字段并新增 `result_recipient_key_id`、`result_recipient_public`。双方均要求完整严格字段；新公钥以可信本机交接及 offer 指纹核对钉住，禁止联网取钥后自动信任。新增 key ID 使用标准小写 UUID，公钥使用固定 32 字节无填充 base64url。
+- Mac 专用 Ed25519 结果签名私钥为 `result_signing`，手机专用 X25519 结果解密私钥为 `result_recipient`。与既有密钥及其用途分离，各自只存在端侧原生 Keychain，禁同步、迁移和文件回退。worker 仍只持有本机 token。relay 只持公开绑定及原角色的 HMAC 凭据。
+- 可信配对配置四个结果公钥字段必须齐备或全部省略。新 relay profile 为 `relay-results-synthetic`，用新卷初始化，允许未启用能力的控制配对，但结果路由限完成能力登记的归属。旧 `relay-synthetic` 保留旧存储和权限。Mac 新 profile 为 `relay-mac-results-synthetic`，独立新 SQLCipher 库，只允许一个 v2 配对，需核查库中业务数据仅来自该合成手机。旧库保留 `relay-mac-synthetic` 和原任务事务，本轮不自动迁移。
+
+### 信封字节与投影
+
+沿用 §3 的 JCS、UUID、编码及 HPKE 算法参数，使用独立结果协议域。固定字段如下。
+
+| 结构 | 固定字段和限制 |
+| --- | --- |
+| header | `protocol=oha-relay-result-v1`、`suite=x25519-hkdf-sha256-chacha20poly1305`、`warehouse_id`、`device_id`、`pairing_epoch`、`envelope_id`（既有上行信封 ID）、`result_recipient_key_id`、`result_signing_key_id`、`expires_at`（Unix 秒正安全整数） |
+| unsigned_envelope | `header`、`enc`（32 字节 HPKE 封装值）、`ciphertext`（含 AEAD tag） |
+| envelope | unsigned_envelope 的三项加 `signature`（64 字节 Ed25519） |
+| plaintext | `warehouse_id`、`device_id`、`pairing_epoch`、`envelope_id`、`batch_id`、`commit_id`、`envelope_sha256`（原 A2 绑定的上行信封散列）、`completed_at`、`daily_metrics` |
+
+HPKE info = UTF8("OHA-RELAY-RESULT-HPKE-v1\n") || JCS(header)，AAD = JCS(header)。签名输入 = UTF8("OHA-RELAY-RESULT-ENVELOPE-v1\n") || JCS(unsigned_envelope)。完整 HTTP body 最多 8192 字节。拒绝未知或重复字段、非规范编码、非整数期限及篡改。每次新密文使用新的 HPKE 上下文。
+
+`completed_at` 来自 Mac 成功完成任务的 SQLCipher 事务，为不晚于 `expires_at` 的 Unix 秒正安全整数。`daily_metrics` 为 0–7 个按 `date` 严格升序的对象。每行仅 `date`（真实公历 YYYY-MM-DD）、`steps_x100`（步数乘 100）和 `sleep_centi_hours`（睡眠小时乘 100）。两项指标均须有字段，值为 null 或非负安全整数。量化沿用原聚合两位小数，缺项为 null，零值沿用实际结果。owner 核对已完成 job 的原验收结果并投影 worker 领取时固化的上下文。覆盖日期可以不连续。原始样本、完整 context、自定义报告文本和内部散列不外发。
+
+relay 能核对外层签名、已存 A2 对应信封归属和期限。手机验证外层签名、解密、校验 schema，再核对已验 A2 的仓库、设备、代次、信封 ID/散列、批次与 commit。平台可关联既有随机信封 ID、结果对象是否存在、通信时序和密文长度，属于 [0006](/docs/decisions/0006-relay-phone-results.md) 明确的有限例外。业务数据、完成时间和结果内容留在密文内。
+
+### 写入、读取与清理
+
+| 方法与精确路径 | 鉴权与成功含义 |
+| --- | --- |
+| `POST /relay/v1/envelopes/{envelope_id}/result` | 当前仓库 consumer，目标为具备结果能力的活动配对及已提交 A2。body 是原始 JCS 信封。持久保存或同字节重送成功为 `200` 空 body |
+| `GET /relay/v1/envelopes/{envelope_id}/result` | upload 限其仓库、设备和代次，且具备结果能力。成功为 `200`，body 是持久保存的原 JCS 字节 |
+
+结果路由仅新 profile 注册。沿用 §4 原始路径和 HMAC、防重放、额度及公开 HTTPS 和私网直连鉴权。结果响应返回 `Cache-Control: no-store`，GET 请求必须空 body。无有效凭据、撤销或坏签名返回 401；未知、无 A2、无能力、不属于调用端或过期返回统一 404；同信封不同已签字节返回 409；有效对象数量、总字节或请求频率满额为 429，卷余量不足为 507。仅匿名 GET /healthz 可直达。没有列表、健康正文读取或公网 worker 入口。
+
+结果能力归属的 committed A2 状态响应可另带顶层整数 `receipt_expires_at`，等于原 A2 事务落盘时间加 30 天。原状态 `expires_at` 与签名 A2 不变。Mac 缺少此字段仍可记 A2 发布，但暂停发布该批结果。手机仅信签名结果的截止时间。
+
+Mac 只对完成 job 且已可靠发布有效 A2 的逻辑批次准备一个结果，选择首个符合条件的已发布信封并固定，以 `commit_id` 去重。签名绝对截止时间最晚为首次生成密文后 72 小时且不晚于 `receipt_expires_at`。签名、密文、截止时间和投递身份先在 SQLCipher 持久保存，再向 relay 发布。重试使用原字节，期限不变。relay 在同一写事务重验作用域、A2、签名和 `now < expires_at <= min(now + 72h, A2 保留截止)`，持久保存之后才回复。GET 在事务内重验同一边界。结果最多 256 份及总计 2 MiB；共用卷预算时保留已有 A2、WAL 开销和原最小余量。结果到期或对应设备撤销时移除密文。原截止时间与密文 SHA-256 槽标记随 A2 保留及级联清除，防止再次占用；其数量受原信封记录上限约束。结果数和字节额度只计活跃密文。Mac 不重新签发过期结果。逻辑删除不证明平台物理擦除。
+
+手机在原 A2 独立验签后，先在独立受保护的有界结果存储持久记录最小关联，再完成原 Outbox 释放。结果存储不放入 Outbox 严格枚举目录或原 Control，记录不含原信封、健康正文或完整 A2。最多 16 个近期锚点，每个最长七天。最多持久保存一个已验签的加密结果及关联，签名期限内可在受保护数据可用且当前配对有效时打开。保留已显示的最小确认序标记，拒绝旧批次回滚。断开隐藏并移除展示缓存，原归属依赖的钥匙和锚点依照同归属重连规则保留。清除本机数据时一并删除本机对应结果密钥、锚点、缓存和顺序。已知撤销或认证拒绝时隐藏并停止取件。结果缺失不改变 A2 或要求第三次业务确认。
+
+Swift 与 Python 使用 [共用结果向量](/fixtures/relay_result_v1_vectors.json)。包含固定合成公钥绑定、A2、双方可用的测试密钥、期限、投影和规范信封；此向量密钥仅用于离线测试。

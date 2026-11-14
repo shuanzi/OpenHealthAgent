@@ -23,3 +23,6 @@ scripts/*
 scripts/relay_queue_tests/*
 !scripts/relay_queue_tests/*.py
 !scripts/relay_runtime_probe.py
+!fixtures/
+fixtures/*
+!fixtures/relay_result_v1_vectors.json

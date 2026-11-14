@@ -28,6 +28,17 @@ struct HealthBridgeApp: App {
                 .onDisappear { host.model.stopNetworkMonitoring() }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
                     host.reopenProtectedStores()
+                    host.model.scheduleResultCacheExpiry()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
+                    host.model.hideProcessingResults()
+                    #if DEBUG
+                    host.model.invalidateRM5USBCredential()
+                    #endif
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+                    host.model.hideProcessingResults()
+                    host.model.scheduleResultCacheExpiry()
                 }
                 .task(id: scenePhase) {
                     guard scenePhase == .active, !host.isFixture else { return }
@@ -39,6 +50,7 @@ struct HealthBridgeApp: App {
                 }
         }
         .onChange(of: scenePhase, initial: true) { _, newPhase in
+            if newPhase != .active { host.model.hideProcessingResults() }
             guard newPhase == .active,
                   ProcessInfo.processInfo.arguments.contains("--ui-test-state") == false else {
                 return

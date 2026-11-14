@@ -8,6 +8,138 @@ import XCTest
 final class PhoneOutboxTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_900_000_000)
 
+    func testResultsAnchorPrecedesA2ReleaseAndRejectsKnownDenialEvenIfCleanupFails() async throws {
+        let fixture = try makeFixture(resultEnabled: true)
+        let fail = LockedFlag()
+        let box = fixture.outbox(resultHooks: .init(beforePublishing: { _, target in
+            if fail.value && target.pathExtension == "plist" {
+                throw PhoneOutboxError.storageUnavailable
+            }
+        }))
+        try await box.activate(fixture.pairing, uploadKey: fixture.upload, now: now)
+        let before = try await box.processingResults(refresh: true, now: { self.now })
+        XCTAssertEqual(before?.availability, .noResult)
+        let id = uuid()
+        try await box.enqueue(batch: fixture.batch(id), checkpoint: nil, now: now)
+        let a1 = try await box.synchronize(now: now)
+        XCTAssertEqual(a1.unconfirmedCount, 1)
+        let afterA1 = try await box.processingResults(refresh: true, now: { self.now })
+        XCTAssertEqual(afterA1?.availability, .noResult)
+        let resultRequests = await fixture.relay.resultRequests
+        XCTAssertTrue(resultRequests.isEmpty)
+
+        let envelope = try await fixture.firstEnvelope()
+        let receipt = try fixture.receipt(for: envelope)
+        await fixture.relay.set(.committed(receipt))
+        fail.value = true
+        await expect(.storageUnavailable) { try await box.synchronize(now: self.now + 61) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.entry(id).path))
+        fail.value = false
+        let a2 = try await box.synchronize(now: now + 62)
+        XCTAssertEqual(a2.unconfirmedCount, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.entry(id).path))
+        let instant = now + 65
+        let waiting = try await box.processingResults(refresh: true, now: { instant })
+        XCTAssertEqual(waiting?.availability, .waiting)
+        XCTAssertNil(waiting?.latest)
+
+        let (binding, wire) = try fixture.result(for: receipt, readyAt: now + 63, steps: 123_400)
+        await fixture.relay.setResult(envelopeID: binding.envelopeID, body: wire)
+        let retrieved = try await box.processingResults(refresh: true, now: { instant })
+        XCTAssertEqual(retrieved?.latest?.binding, binding)
+        XCTAssertEqual(retrieved?.latest?.dailyMetrics.first?.stepsX100, 123_400)
+        #if DEBUG
+        let nativeEvidence = try await box.resultAcceptanceEvidence(for: retrieved?.latest, now: instant)
+        let object = try CanonicalJSON.object(XCTUnwrap(nativeEvidence))
+        let proof = try XCTUnwrap(object["proof"] as? [String: Any])
+        XCTAssertEqual(proof["ciphertext_sha256"] as? String, PhoneRelayHTTP.digest(wire))
+        XCTAssertEqual(proof["order"] as? Int, 1)
+        XCTAssertEqual(proof["commit_sha256"] as? String, PhoneRelayHTTP.digest(Data(binding.commitID.utf8)))
+        let mismatched = RelayResultBody(binding: binding, completedAt: 1, dailyMetrics: [])
+        let unverified = try await box.resultAcceptanceEvidence(for: mismatched, now: instant)
+        XCTAssertNil(unverified)
+        #endif
+        let resultFile = try XCTUnwrap(FileManager.default.contentsOfDirectory(
+            at: fixture.root.appendingPathExtension("results"), includingPropertiesForKeys: [.isExcludedFromBackupKey]
+        ).first)
+        let raw = try Data(contentsOf: resultFile)
+        XCTAssertNotNil(raw.range(of: wire))
+        XCTAssertNil(raw.range(of: receipt))
+        XCTAssertNil(raw.range(of: Data("steps_x100".utf8)))
+        XCTAssertEqual(try resultFile.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+
+        // Receive an actual sync 401 while the result cache is present, then fail only its purge write.
+        try await box.enqueue(batch: fixture.batch(uuid()), checkpoint: nil, now: now + 66)
+        await fixture.relay.set(.rejected(401))
+        fail.value = true
+        await expect(.storageUnavailable) { try await box.synchronize(now: self.now + 66) }
+        let denied = await box.processingResultsAuthorizationDenied()
+        XCTAssertTrue(denied)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: resultFile.path))
+        let reopened = fixture.outbox()
+        for actor in [box, reopened] {
+            let reply = try await actor.processingResults(refresh: true, now: { instant })
+            XCTAssertEqual(reply?.availability, .authorizationDenied)
+            XCTAssertNil(reply?.latest)
+        }
+        fail.value = false
+        try await box.disconnect()
+        try await box.deleteLocalData(clearCheckpoint: {})
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: resultFile.deletingLastPathComponent().path), [])
+        let resultKey = try XCTUnwrap(fixture.pairing.resultKeys?.recipientKeyID)
+        XCTAssertThrowsError(try fixture.keys.load(warehouseID: fixture.pairing.warehouseID,
+                                                  purpose: .resultRecipient, keyID: resultKey))
+    }
+
+    func testResultsRefreshUsesA2OrderAndDisconnectRetainsOnlyBindingAndIdentity() async throws {
+        let fixture = try makeFixture(resultEnabled: true)
+        let box = fixture.outbox()
+        try await box.activate(fixture.pairing, uploadKey: fixture.upload, now: now)
+        var bindings: [RelayResultBinding] = []
+        var wires: [Data] = []
+        for offset in [0.0, 120.0] {
+            let start = now + offset
+            await fixture.relay.set(.accepted)
+            try await box.enqueue(batch: fixture.batch(uuid()), checkpoint: nil, now: start)
+            _ = try await box.synchronize(now: start)
+            let requests = await fixture.relay.requests
+            let envelope = try XCTUnwrap(requests.last?.httpBody)
+            let receipt = try fixture.receipt(for: envelope)
+            await fixture.relay.set(.committed(receipt))
+            _ = try await box.synchronize(now: start + 61)
+            // The older A2 has a later processing time. It must not win the display order.
+            let (binding, wire) = try fixture.result(for: receipt, readyAt: start + (offset == 0 ? 500 : 63), steps: Int64(offset))
+            bindings.append(binding)
+            wires.append(wire)
+        }
+        let clock = now + 600
+        await fixture.relay.setResult(envelopeID: bindings[0].envelopeID, body: wires[0])
+        let older = try await box.processingResults(refresh: true, now: { clock })
+        XCTAssertTrue(older?.waitingForMoreRecent == true)
+        XCTAssertEqual(older?.latest?.binding, bindings[0])
+        await fixture.relay.setResult(envelopeID: bindings[1].envelopeID, body: wires[1])
+        let newer = try await box.processingResults(refresh: true, now: { clock })
+        XCTAssertEqual(newer?.latest?.binding, bindings[1])
+        XCTAssertLessThan(try XCTUnwrap(newer?.latest?.completedAt), try XCTUnwrap(older?.latest?.completedAt))
+        try await box.disconnect()
+        let detached = try await box.processingResults()
+        XCTAssertNil(detached)
+        let keyID = try XCTUnwrap(fixture.pairing.resultKeys?.recipientKeyID)
+        XCTAssertNoThrow(try fixture.keys.load(warehouseID: fixture.pairing.warehouseID, purpose: .resultRecipient, keyID: keyID))
+        try await box.activate(fixture.pairing, uploadKey: fixture.upload, now: clock)
+        await fixture.relay.setResult(envelopeID: bindings[1].envelopeID, body: nil)
+        let requestCountBeforeReconnectRead = await fixture.relay.resultRequests.count
+        let stale = try await box.processingResults(refresh: true, now: { clock })
+        XCTAssertNil(stale?.latest)
+        XCTAssertEqual(stale?.availability, .noResult)
+        let requests = await fixture.relay.resultRequests
+        XCTAssertEqual(requests.count, requestCountBeforeReconnectRead + 1)
+        XCTAssertEqual(requests.last?.url?.path, "/relay/v1/envelopes/\(bindings[1].envelopeID)/result")
+        XCTAssertTrue(requests.allSatisfy { $0.httpMethod == "GET" && $0.httpBody == nil })
+        XCTAssertEqual(Set(requests.compactMap { $0.value(forHTTPHeaderField: "X-Relay-Nonce") }).count, requests.count)
+        try await box.deleteLocalData(clearCheckpoint: {})
+    }
+
     func testQuarantineKeepsPollingForA2AndExpiryWithoutPhoneReset() async throws {
         for expires in [false, true] {
             let fixture = try makeFixture()
@@ -395,9 +527,12 @@ final class PhoneOutboxTests: XCTestCase {
         XCTAssertEqual(oldRequests[0].httpBody, resumedRequests[1].httpBody)
     }
 
-    private func makeFixture() throws -> Fixture {
-        let fixture = try Fixture()
-        addTeardownBlock { try? FileManager.default.removeItem(at: fixture.root) }
+    private func makeFixture(resultEnabled: Bool = false) throws -> Fixture {
+        let fixture = try Fixture(resultEnabled: resultEnabled)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: fixture.root)
+            try? FileManager.default.removeItem(at: fixture.root.appendingPathExtension("results"))
+        }
         return fixture
     }
 
@@ -421,18 +556,29 @@ private struct Fixture: Sendable {
     let device = Curve25519.Signing.PrivateKey()
     let recipient = Curve25519.KeyAgreement.PrivateKey()
     let receiptKey = Curve25519.Signing.PrivateKey()
+    let resultRecipient = Curve25519.KeyAgreement.PrivateKey()
+    let resultSigner = Curve25519.Signing.PrivateKey()
     let upload = Data(repeating: 65, count: 32)
     let pairing: PhonePairing
 
-    init() throws {
+    init(resultEnabled: Bool = false) throws {
+        let resultKeys = resultEnabled ? PhoneResultKeys(
+            recipientKeyID: uuid(), recipientPublic: resultRecipient.publicKey.rawRepresentation,
+            signingKeyID: uuid(), signingPublic: resultSigner.publicKey.rawRepresentation
+        ) : nil
         pairing = try PhonePairing(
             origin: XCTUnwrap(URL(string: "https://relay.example")), warehouseID: uuid(), deviceID: uuid(), epoch: uuid(),
             recipientKeyID: uuid(), deviceSigningKeyID: uuid(), receiptKeyID: uuid(), uploadPrincipalID: uuid(),
             uploadKeyID: uuid(), recipientPublic: recipient.publicKey.rawRepresentation,
-            devicePublic: device.publicKey.rawRepresentation, receiptPublic: receiptKey.publicKey.rawRepresentation
+            devicePublic: device.publicKey.rawRepresentation, receiptPublic: receiptKey.publicKey.rawRepresentation,
+            resultKeys: resultKeys
         )
         try keys.saveNew(device.rawRepresentation, warehouseID: pairing.warehouseID, purpose: .deviceSignature,
                          keyID: pairing.deviceSigningKeyID)
+        if let resultKeys {
+            try keys.saveNew(resultRecipient.rawRepresentation, warehouseID: pairing.warehouseID,
+                             purpose: .resultRecipient, keyID: resultKeys.recipientKeyID)
+        }
     }
 
     func batch(_ id: String, padding: Int = 4) -> Data {
@@ -442,10 +588,11 @@ private struct Fixture: Sendable {
     func entry(_ id: String) -> URL { root.appendingPathComponent(id + ".plist") }
 
     func outbox(
-        countLimit: Int = 1000, bytesLimit: Int = 200 * 1024 * 1024, hooks: PhoneFiles.Hooks = .init()
+        countLimit: Int = 1000, bytesLimit: Int = 200 * 1024 * 1024, hooks: PhoneFiles.Hooks = .init(),
+        resultHooks: PhoneFiles.Hooks = .init()
     ) -> PhoneOutbox {
         PhoneOutbox(root: root, keys: keys, countLimit: countLimit, bytesLimit: bytesLimit, fileHooks: hooks,
-                    send: { try await relay.send($0) })
+                    resultHooks: resultHooks, send: { try await relay.send($0) })
     }
 
     func replacement(origin: URL? = nil, uploadKeyID: String? = nil) throws -> PhonePairing {
@@ -466,6 +613,18 @@ private struct Fixture: Sendable {
     func receipt(for envelope: Data) throws -> Data {
         try RelayEnvelope.signReceipt(envelope, pairing: pairing.cryptoPairing(), key: receiptKey, commitID: uuid())
     }
+
+    func result(for receipt: Data, readyAt: Date, steps: Int64) throws -> (RelayResultBinding, Data) {
+        let fields = try XCTUnwrap(CanonicalJSON.object(receipt) as? [String: String])
+        let binding = try RelayResultBinding(warehouseID: pairing.warehouseID, deviceID: pairing.deviceID, epoch: pairing.epoch,
+            envelopeID: XCTUnwrap(fields["envelope_id"]), batchID: XCTUnwrap(fields["batch_id"]),
+            commitID: XCTUnwrap(fields["commit_id"]), envelopeSHA256: XCTUnwrap(fields["envelope_sha256"]))
+        let seconds = Int64(readyAt.timeIntervalSince1970)
+        let body = RelayResultBody(binding: binding, completedAt: seconds,
+            dailyMetrics: [RelayResultDay(date: "2030-03-17", stepsX100: steps, sleepCentiHours: nil)])
+        let resultPairing = try pairing.resultPairing(XCTUnwrap(pairing.resultKeys))
+        return (binding, try RelayResultEnvelope.seal(body, pairing: resultPairing, signingKey: resultSigner, expiresAt: seconds + 600))
+    }
 }
 
 private actor ScriptedRelay {
@@ -478,11 +637,20 @@ private actor ScriptedRelay {
     private var activationStatus = 404
     private(set) var requests: [URLRequest] = []
     private(set) var activationRequests: [URLRequest] = []
+    private(set) var resultRequests: [URLRequest] = []
+    private var results: [String: Data] = [:]
 
     func set(_ reply: Reply) { self.reply = reply }
     func setActivationStatus(_ code: Int) { activationStatus = code }
+    func setResult(envelopeID: String, body: Data?) { results[envelopeID] = body }
 
     func send(_ request: URLRequest) throws -> PhoneHTTPResult {
+        if request.url?.lastPathComponent == "result" {
+            resultRequests.append(request)
+            let envelopeID = try XCTUnwrap(request.url?.deletingLastPathComponent().lastPathComponent)
+            if let result = results[envelopeID] { return PhoneHTTPResult(status: 200, body: result) }
+            return PhoneHTTPResult(status: 404, body: Data(#"{"error":"relay_request_rejected"}"#.utf8))
+        }
         let id: String
         if let body = request.httpBody {
             id = try envelopeID(body)

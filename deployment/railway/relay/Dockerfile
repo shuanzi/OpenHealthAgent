@@ -15,6 +15,7 @@ COPY deployment/railway/relay/requirements-test.lock /tmp/test.lock
 RUN pip install --disable-pip-version-check --no-cache-dir --require-hashes -r /tmp/test.lock
 COPY scripts/relay_queue_tests /validation/tests
 COPY scripts/relay_runtime_probe.py /validation/runtime_probe.py
+COPY fixtures/relay_result_v1_vectors.json /fixtures/relay_result_v1_vectors.json
 USER 10001:10001
 CMD ["python", "-m", "pytest", "-q", "-c", "/dev/null", "--noconftest", "-p", "no:cacheprovider", "/validation/tests"]
 

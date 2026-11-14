@@ -11,7 +11,7 @@
 
 仅使用 `local.openhealthagent.rm4synthetic.HealthBridge` 及对应 UITests runner。配置入口核对签名产品、真机 profile/有效期/目标设备和独立 Keychain group，递归检查已有合成目录，仅接受无文件或已知的空 outbox/relay-outbox/relay-checkpoints 目录；含文件、未知项或无法确认时拒绝，不自动删除旧数据。模拟器也必须签名，不能沿用仅适合 fixture UI 的 `CODE_SIGNING_ALLOWED=NO`。
 
-测试的配对 offer 通过 runner 环境传入，仅含公开信息。实际上传 HMAC 由用户从本机权限为 `0600` 的一次性文件读取，直接输入手机原生 SecureField；不发到聊天，不通过 XCTest `typeText`、runner、argv、环境或剪贴板传递。真机 XCTest runner 的后台剪贴板不可用，SecureField 的键入活动也可能记录字符前缀，因此不能由模拟器预演推断自动秘密输入安全。私钥仍由手机原生 Keychain 生成并保存；不自动批准系统隐私、Face ID 或开发者弹窗。
+测试的配对 offer 通过 runner 环境传入，仅含公开信息。常规路径由用户从本机 `0600` 的一次性文件读取上传 HMAC，直接输入手机原生 SecureField。独立合成 App 在本地局域网验收还可选择[USB 密文导入](#局域网合成验收的-usb-密文导入)。真实上传密钥明文不进入聊天、XCTest `typeText`、runner、argv、环境、日志或剪贴板。真机 SecureField 的键入活动可能记录字符前缀；指定的 USB 入口仅由 App 解密。配对身份私钥继续由手机原生 Keychain 保存；系统隐私、Face ID 或开发者弹窗需按本轮设备授权处理。
 
 用户输入完整值后通知操作员，操作员才发送无秘密的 `submit` 命令。保存按钮在第一个字符输入后就可能启用，不能将 `enabled` 当作输入完成信号。所有 runner 命令只含 session 与动作；runner 原子记录 `consumed_commands` 后移除文件。若 `devicectl copy` 在文件已被消费删除后报告失败，主机必须回读同 session、同动作的消费回执，才认定已投递；不自动重发。
 
@@ -48,6 +48,38 @@ python3 scripts/rm5_iphone_core.py report --session "$RM5_SESSION" \
 python3 -m pytest -q scripts/test_rm5_iphone_build.py scripts/test_rm5_iphone_core.py
 ```
 
+## v2 结果能力离线准备
+
+按相同签名产物流程运行 `configure --mode prepare --result-prepare`。实体设备另加 `--physical-prepare` 并使用有效 iPhoneOS 签名。使用 `.invalid` origin 核对 v2 配对文件指纹、手机原生生成结果收件身份和导出的公开登记，再清理本轮合成 scope。离线入口只验证 v2 配对及清理，不点击激活，不进行业务请求。结果查看实际联网和实体 HTTPS 仍按[结果工作包](../../mvp_task_package/post_p6/relay_mac/phone_results_plan.md)验收。
+
+## v2 结果在线取证入口
+
+实体 HTTPS 进入 `configure --mode physical-results --offer "$RM5_MAC_OFFER" --expected-origin "$RM5_ORIGIN"`，另按原生入口传入同一审核 SHA 的签名产物和目标设备。要求经确认的 DNS HTTPS origin 对实体设备可达，使用系统默认信任。Mac 协调器使用 RFC 8785 规范字节生成 offer，host 配置拒绝普通 JSON 序列化的 offer。配对后按测试阶段分别运行两次 `snapshot-queued --output <本轮批次摘要> --local-locator <本机受限定位文件>`。Mac 协调入口 `scripts/phone_results_mac_session.py` 将每批关联到真实入库和持久结果，在第二份结果发布后验证 owner 与 worker 已停止，生成 `offline-result.json`。手机第二次主动取件先使用 `command --action read_second --result-evidence <该文件>`，结束时 `report --result-evidence <同一文件>` 核对结果投影与散列、手机未提前缓存第二份结果以及清理。运行范围与设备授权以 [STATUS](../STATUS.md) 为准。
+
+### 局域网临时 HTTPS 验收
+
+Mac 与 iPhone 使用同一受控局域网。手机只使用明确批准的 `https://<mac-host>.local:18443`。配置手机时同时传入 `--allow-lan-origin` 与精确的 `--expected-origin`，Mac 协调器使用 `--allow-lan-origin --local-relay-origin http://127.0.0.1:8080`。Mac 协调器发给手机的配对文件仍记录 HTTPS 地址。`scripts/phone_results_lan.py` 将同一个 relay 应用和队列分别绑定在 Mac 指定的局域网 IPv4 `18443` 与回环 `8080`。设备继续使用 URLSession 默认 TLS 校验。全程只使用合成数据和一次性测试密钥，零模型调用。
+
+1. 使用 `phone_results_lan.py probe` 准备五分钟匿名连通性探针。iPhone Safari 必须在窗口内读取指定地址并显示本轮随机标记。探针仅响应单一路径，不包含证书、凭据或业务数据。结束后确认端口释放。探针只证明该次手机到 Mac 的局域网连通。
+2. 手机连通性与 Mac Keychain 预检通过后，用 `prepare` 生成本轮约四小时的证书与仅含公根的描述文件。一次性 CA 只签发一张带指定 `.local` DNS SAN 的服务端证书，其私钥留在生成进程内。通过可信本地渠道交接描述文件，iPhone 用户核对本轮名称及证书指纹，手动安装并在「设置 → 通用 → 关于本机 → 证书信任设置」开启对应证书完全信任。首次本地网络访问提示和证书信任分别处理。Mac 测试客户端在进程内加载测试 CA。[Apple 证书信任说明](https://support.apple.com/en-us/102390)
+3. 使用 `gate` 核对同一 relay 在两个入口对三组独立合成控制对象的读写、作用域和撤销。完成后关闭控制实例，再使用 `serve --relay-config <本轮私有配置>` 启动单手机业务队列。按本节的双批次流程取证，并以实体 App 实际通过默认 TLS 上传与取回结果为准。Mac、模拟器或探针成功各自单列。Railway 验收及业务异常与恢复测试仍保留原停点。
+4. 收尾核对两侧监听停止、控制对象及单手机合成队列清理、临时服务端私钥和 Mac 描述文件已删除。请用户在 iPhone 手动移除本轮描述文件，并回读对应信任项已消失。证书到期时间和人工移除结果分别记录。[Apple 描述文件说明](https://support.apple.com/en-euro/guide/iphone/iph6c493b19/ios)
+
+### 局域网合成验收的 USB 密文导入
+
+此入口仅用于独立签名 Debug 合成 App。实体结果验收在 `configure --mode physical-results --allow-lan-origin --expected-origin "$RM5_ORIGIN"` 增加 `--usb-credential online`，其余签名、设备及 offer 参数沿用原生入口。传输前由 `devicectl` 确认真机使用有线连接。普通配对、远端流程及手工输入仍使用各自原入口。
+
+Mac 核对真机 `prepared` 的公开登记并将同一身份登记到 relay 后，发送原有 `activate`。回读 `awaiting_credential`，确认同一签名 build、session、登记及一次性接收公钥，再通过本机命令提交。`$RM5_USB_KEY_FILE` 指向本轮 Mac 协调器生成的 `phone-upload-key.txt`。它与 `relay-config.json` 同在 `0700` 目录，两文件均为 `0600`。工具核对配置中的唯一合成配对和上传身份，并比对同一凭据。
+
+```bash
+python3 scripts/rm5_iphone_core.py command --session "$RM5_SESSION" \
+  --action submit --credential-file "$RM5_USB_KEY_FILE"
+```
+
+Mac 将密钥加密到手机本轮独立的内存 X25519 接收公钥，USB 只复制绑定 session、build、登记指纹和绝对到期时间的 HPKE 密文到 App 容器。runner 仅收到原有公开 `submit` 控制消息。App 在解密前移除密文文件，核对绑定与期限后将结果交给原生激活与 Keychain 路径。取消登记确认、离开配对页、受保护数据不可用或等待到期会废弃临时接收身份。结束时分别核对手机密文文件和本机密钥文件已移除。
+
+模拟器离线预演使用 `configure --mode prepare --result-prepare --usb-credential offline`，在 `awaiting_credential` 后运行 `command --action submit`，不传凭据文件。该入口只使用公开哨兵，不激活配对或进行业务网络请求。
+
 ## 恢复远端窗口后的顺序
 
 执行以下步骤前需先满足[部署前最小剩余条件](relay_core_acceptance.md#4-运维清理与最小剩余条件)。先完成固定 SHA、初始化、非 root 和必要公网门禁，再安排手机，不让手机持续等待平台排障。
@@ -56,7 +88,7 @@ python3 -m pytest -q scripts/test_rm5_iphone_build.py scripts/test_rm5_iphone_co
 2. XCTest 核对可信 Mac offer 的指纹后，在手机生成签名身份并停在 `prepared`。`fetch` 从 runner 取回公开 enrollment。按[核心清单第 2–3 步](relay_core_acceptance.md#实体-iphone-正常链路执行清单恢复部署后)校验仓库/代次、公钥和各 ID，并配置 Mac 与 relay；不得使用 `PhoneSyntheticProbe` 的身份。该配置仍使用现有 config/admin 接口，不新增产品登记 API。
 3. 完成双端登记后传递无秘密的 `command --session "$RM5_SESSION" --action activate`，只有 `prepared` 接受。回读到 `awaiting_credential` 后，请用户在 SecureField 完整输入本机一次性文件的值，先不点保存；用户确认输入完成后再发送 `command --action submit`。手机通过正常鉴权请求完成配对；如果正常 UI 保留此前删除后的暂停状态，先点“恢复同步”，再点正常同步。保持 owner/worker 尚未运行，以观察 A1 后 Outbox 保留。
 4. 手机完成真实采集和 checkpoint 提交后，入口记录 `queued_observed`，截图非零“待上传”计数。按下节只读取回实际 Outbox，核对后发送 `upload`；此时 owner/worker 仍未运行。`fetch` 到 `a1_retained` 后，独立检查同批次密文已持久、Mac 尚未入库。启动正常 Mac owner；发 `command --action observe_a2`。命令只是允许观察，不伪造 A2 或 Mac 成功。手机正常轮询并验签，等 UI 显示“Mac 已入库”和未确认计数 0。
-5. 回读 `a2_released`，运行下节 Mac 只读审计快照，与上传前的同批次散列逐项对应；另行核对 SQLCipher 事实/FULL 同步、A2 签名和 job=queued。再启动独立签名 worker，检查确定性结果、任务完成与审计。手机目前没有“查看处理结果”功能，不把入库状态称为分析完成。
+5. 回读 `a2_released`，运行下节 Mac 只读审计快照，与上传前的同批次散列逐项对应；另行核对 SQLCipher 事实/FULL 同步、A2 签名和 job=queued。再启动独立签名 worker，检查确定性结果、任务完成与审计。该 v1 流程只覆盖入库至后台处理。手机结果回程按[结果工作包](../../mvp_task_package/post_p6/relay_mac/phone_results_plan.md)验收。
 6. 证据齐备后发 `command --action finish`，让原生 UI 清理本轮 scope。结束后 `fetch`、`report` 并再次只读确认手机目录为空、一次性命令文件不存在；端侧密钥、Mac scope、云资源与临时 GitHub 授权按本轮 allowlist 分别清理。
 
 runner 控制命令等待有 600 秒上限；App 上传观察点从采集完成起最多等待 300 秒，之后不再放行。需要结束时发 `command --action abort`；中止/超时会让 XCTest 失败，清理另记。点击激活前记录 `https_started`；已经开始 HTTPS 但未观察到 A1 时记为 PARTIAL，而非 NOT_RUN。预演、跳过测试、仅清理成功或退出 0 但缺少业务阶段均不得产出业务 PASS；`phone_steps` 中 `OBSERVED` 仅表示收到阶段记录，未观察步骤保持 `NOT_RUN`。原生手机入口不证明 Mac/worker，因此报告保留整体验收 `PARTIAL`，由实际后端证据补齐 C03/C05。
