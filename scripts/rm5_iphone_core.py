@@ -293,14 +293,15 @@ def result(status: dict, session: str, raw: str, exit_code: int, build_id: str,
     else:
         expected += ['preparation_complete']
     expected += ['cleanup']
-    valid = stages == expected and exit_code == 0 and status.get('build_id') == require_build_id(build_id)
+    valid = stages == expected and exit_code == 0
+    enrollment_valid = status.get('build_id') == require_build_id(build_id)
     by_stage = {item['stage']: item for item in events}
     prepared = by_stage.get('prepared', {})
     enrollment = prepared.get('enrollment', {})
-    valid &= prepared.get('fingerprint') == hashlib.sha256(raw.encode()).hexdigest()
+    enrollment_valid &= prepared.get('fingerprint') == hashlib.sha256(raw.encode()).hexdigest()
     protocol = 'oha-relay-device-enrollment-v2' if result_mode else 'oha-relay-device-enrollment-v1'
-    valid &= enrollment.get('protocol') == protocol
-    valid &= all(enrollment.get(k) == offer[k] for k in ('warehouse_id', 'pairing_epoch'))
+    enrollment_valid &= enrollment.get('protocol') == protocol
+    enrollment_valid &= all(enrollment.get(k) == offer[k] for k in ('warehouse_id', 'pairing_epoch'))
     try:
         fields = {'protocol', 'warehouse_id', 'pairing_epoch', 'device_id',
                   'device_signing_key_id', 'device_public', 'upload_principal_id', 'upload_key_id'}
@@ -323,7 +324,8 @@ def result(status: dict, session: str, raw: str, exit_code: int, build_id: str,
             if str(uuid.UUID(enrollment[name])) != enrollment[name]:
                 raise ValueError('Invalid enrollment UUID')
     except (ValueError, KeyError, TypeError):
-        valid = False
+        enrollment_valid = False
+    valid &= enrollment_valid
     if mode in ONLINE:
         queued = by_stage.get('queued_observed', {})
         valid &= (type(queued.get('pending')) is int and queued['pending'] > 0
@@ -340,11 +342,18 @@ def result(status: dict, session: str, raw: str, exit_code: int, build_id: str,
     credential_input = by_stage.get('credential_input', {})
     valid &= cleanup == 'PASS' and credential_input.get('status') == 'PASS'
     if usb_mode:
-        valid &= credential_input.get('method') == 'usb'
+        through_import = expected[:expected.index('credential_input') + 1]
+        usb_valid = (enrollment_valid and stages[:len(through_import)] == through_import
+                     and stages.count('credential_input') == 1 and stages.count('awaiting_credential') == 1
+                     and credential_input.get('status') == 'PASS' and credential_input.get('method') == 'usb')
+        commands = status.get('consumed_commands', [])
+        command_prefix = ['activate', 'submit'] if usb_mode == 'online' else ['submit']
+        usb_valid &= commands[:len(command_prefix)] == command_prefix and commands.count('submit') == 1
         try:
             parse_ephemeral_recipient(by_stage.get('awaiting_credential', {}), enrollment, offer)
         except ValueError:
-            valid = False
+            usb_valid = False
+        valid &= usb_valid
     if mode == 'prepare':
         valid &= by_stage.get('preparation_complete', {}).get('network_activation') is False
     names = ('prepared', 'https_started', 'queued_observed', 'a1_retained', 'a2_released', 'phone_complete')
@@ -359,7 +368,7 @@ def result(status: dict, session: str, raw: str, exit_code: int, build_id: str,
             'deferred': '用户要求后置：业务异常与恢复、睡眠、首次解锁前',
             'scope': 'Native UI evidence only; backend records and safety gates must be checked separately'}
     if usb_mode:
-        report['synthetic_usb_credential'] = 'PASS' if valid else 'FAIL'
+        report['synthetic_usb_credential'] = 'PASS' if usb_valid else 'FAIL'
     if online_results:
         report['phone_result_evidence'] = 'PASS' if valid else ('PARTIAL' if 'https_started' in stages else 'NOT_RUN')
         report['pairing_version'] = 'v2'

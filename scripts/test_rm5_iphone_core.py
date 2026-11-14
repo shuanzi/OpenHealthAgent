@@ -495,6 +495,34 @@ class NativeEntryTests(unittest.TestCase):
             with self.subTest(mode=mode, usb=usb, result=result, lan=lan), self.assertRaises(ValueError):
                 native.validate_usb_mode(mode, usb, result, lan)
 
+    def test_usb_report_drills_down_after_a_later_result_assertion_failure(self):
+        _, original, status, _ = self.online_result_fixture()
+        offer = json.loads(original) | {'origin': 'https://oha-test.local:18443'}
+        raw = native.canonical(offer)
+        vector = json.loads((Path(native.__file__).resolve().parents[1] / 'fixtures/rm5_usb_credential_v1.json').read_text())
+        events = status['events']
+        events[2]['fingerprint'] = hashlib.sha256(raw.encode()).hexdigest()
+        events[3]['credential_recipient_public'] = vector['recipient_public']
+        events[4], events[5] = events[5], events[4]
+        events[5]['method'] = 'usb'
+        self.assertEqual(events[5]['stage'], 'credential_input')
+        status['events'] = events[:10] + [events[-1]]
+        status['consumed_commands'] = ['activate', 'submit', 'upload', 'observe_a2', 'read_first']
+        def report(value):
+            return native.result(value, self.session, raw, 65, self.build_id,
+                                 expected_origin=offer['origin'], allow_lan_origin=True, usb_mode='online')
+        result = report(status)
+        self.assertEqual(
+            [result['synthetic_usb_credential'], result['entry_status'], result['phone_https'], result['phone_result_evidence']],
+            ['PASS', 'FAIL', 'PARTIAL', 'PARTIAL'],
+        )
+        for update in (
+            {'consumed_commands': ['activate']},
+            {'build_id': str(uuid.uuid4())},
+            {'events': status['events'][:5] + [{'stage': 'credential_input', 'status': 'PASS'}] + status['events'][6:]},
+        ):
+            self.assertEqual(report(status | update)['synthetic_usb_credential'], 'FAIL')
+
     def test_usb_online_submit_delivers_only_ciphertext_to_app_and_public_control_to_runner(self):
         import base64
         from phone_results_mac_session import setup_pairing
