@@ -11,7 +11,7 @@
 
 仅使用 `local.openhealthagent.rm4synthetic.HealthBridge` 及对应 UITests runner。配置入口核对签名产品、真机 profile/有效期/目标设备和独立 Keychain group，递归检查已有合成目录，仅接受无文件或已知的空 outbox/relay-outbox/relay-checkpoints 目录；含文件、未知项或无法确认时拒绝，不自动删除旧数据。模拟器也必须签名，不能沿用仅适合 fixture UI 的 `CODE_SIGNING_ALLOWED=NO`。
 
-测试的配对 offer 通过 runner 环境传入，仅含公开信息。实际上传 HMAC 由用户从本机权限为 `0600` 的一次性文件读取，直接输入手机原生 SecureField；不发到聊天，不通过 XCTest `typeText`、runner、argv、环境或剪贴板传递。真机 XCTest runner 的后台剪贴板不可用，SecureField 的键入活动也可能记录字符前缀，因此不能由模拟器预演推断自动秘密输入安全。私钥仍由手机原生 Keychain 生成并保存；不自动批准系统隐私、Face ID 或开发者弹窗。
+测试的配对 offer 通过 runner 环境传入，仅含公开信息。常规路径由用户从本机 `0600` 的一次性文件读取上传 HMAC，直接输入手机原生 SecureField。独立合成 App 在本地局域网验收还可选择[USB 密文导入](#局域网合成验收的-usb-密文导入)。真实上传密钥明文不进入聊天、XCTest `typeText`、runner、argv、环境、日志或剪贴板。真机 SecureField 的键入活动可能记录字符前缀；指定的 USB 入口仅由 App 解密。配对身份私钥继续由手机原生 Keychain 保存；系统隐私、Face ID 或开发者弹窗需按本轮设备授权处理。
 
 用户输入完整值后通知操作员，操作员才发送无秘密的 `submit` 命令。保存按钮在第一个字符输入后就可能启用，不能将 `enabled` 当作输入完成信号。所有 runner 命令只含 session 与动作；runner 原子记录 `consumed_commands` 后移除文件。若 `devicectl copy` 在文件已被消费删除后报告失败，主机必须回读同 session、同动作的消费回执，才认定已投递；不自动重发。
 
@@ -64,6 +64,21 @@ Mac 与 iPhone 使用同一受控局域网。手机只使用明确批准的 `htt
 2. 手机连通性与 Mac Keychain 预检通过后，用 `prepare` 生成本轮约四小时的证书与仅含公根的描述文件。一次性 CA 只签发一张带指定 `.local` DNS SAN 的服务端证书，其私钥留在生成进程内。通过可信本地渠道交接描述文件，iPhone 用户核对本轮名称及证书指纹，手动安装并在「设置 → 通用 → 关于本机 → 证书信任设置」开启对应证书完全信任。首次本地网络访问提示和证书信任分别处理。Mac 测试客户端在进程内加载测试 CA。[Apple 证书信任说明](https://support.apple.com/en-us/102390)
 3. 使用 `gate` 核对同一 relay 在两个入口对三组独立合成控制对象的读写、作用域和撤销。完成后关闭控制实例，再使用 `serve --relay-config <本轮私有配置>` 启动单手机业务队列。按本节的双批次流程取证，并以实体 App 实际通过默认 TLS 上传与取回结果为准。Mac、模拟器或探针成功各自单列。Railway 验收及业务异常与恢复测试仍保留原停点。
 4. 收尾核对两侧监听停止、控制对象及单手机合成队列清理、临时服务端私钥和 Mac 描述文件已删除。请用户在 iPhone 手动移除本轮描述文件，并回读对应信任项已消失。证书到期时间和人工移除结果分别记录。[Apple 描述文件说明](https://support.apple.com/en-euro/guide/iphone/iph6c493b19/ios)
+
+### 局域网合成验收的 USB 密文导入
+
+此入口仅用于独立签名 Debug 合成 App。实体结果验收在 `configure --mode physical-results --allow-lan-origin --expected-origin "$RM5_ORIGIN"` 增加 `--usb-credential online`，其余签名、设备及 offer 参数沿用原生入口。传输前由 `devicectl` 确认真机使用有线连接。普通配对、远端流程及手工输入仍使用各自原入口。
+
+Mac 核对真机 `prepared` 的公开登记并将同一身份登记到 relay 后，发送原有 `activate`。回读 `awaiting_credential`，确认同一签名 build、session、登记及一次性接收公钥，再通过本机命令提交。`$RM5_USB_KEY_FILE` 指向本轮 Mac 协调器生成的 `phone-upload-key.txt`。它与 `relay-config.json` 同在 `0700` 目录，两文件均为 `0600`。工具核对配置中的唯一合成配对和上传身份，并比对同一凭据。
+
+```bash
+python3 scripts/rm5_iphone_core.py command --session "$RM5_SESSION" \
+  --action submit --credential-file "$RM5_USB_KEY_FILE"
+```
+
+Mac 将密钥加密到手机本轮独立的内存 X25519 接收公钥，USB 只复制绑定 session、build、登记指纹和绝对到期时间的 HPKE 密文到 App 容器。runner 仅收到原有公开 `submit` 控制消息。App 在解密前移除密文文件，核对绑定与期限后将结果交给原生激活与 Keychain 路径。取消登记确认、离开配对页、受保护数据不可用或等待到期会废弃临时接收身份。结束时分别核对手机密文文件和本机密钥文件已移除。
+
+模拟器离线预演使用 `configure --mode prepare --result-prepare --usb-credential offline`，在 `awaiting_credential` 后运行 `command --action submit`，不传凭据文件。该入口只使用公开哨兵，不激活配对或进行业务网络请求。
 
 ## 恢复远端窗口后的顺序
 
