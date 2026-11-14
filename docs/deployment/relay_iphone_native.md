@@ -54,7 +54,7 @@ python3 -m pytest -q scripts/test_rm5_iphone_build.py scripts/test_rm5_iphone_co
 
 ## v2 结果在线取证入口
 
-实体 HTTPS 进入 `configure --mode physical-results --offer "$RM5_MAC_OFFER" --expected-origin "$RM5_ORIGIN"`，另按原生入口传入同一审核 SHA 的签名产物和目标设备。要求现有受信 HTTPS origin 对实体设备可达，使用系统默认信任。配对后按测试阶段分别运行两次 `snapshot-queued --output <本轮批次摘要> --local-locator <本机受限定位文件>`。Mac 协调入口 `scripts/phone_results_mac_session.py` 将每批关联到真实入库和持久结果，在第二份结果发布后验证 owner 与 worker 已停止，生成 `offline-result.json`。手机第二次主动取件先使用 `command --action read_second --result-evidence <该文件>`，结束时 `report --result-evidence <同一文件>` 核对结果投影与散列、手机未提前缓存第二份结果以及清理。运行范围与设备授权以 [STATUS](../STATUS.md) 为准。
+实体 HTTPS 进入 `configure --mode physical-results --offer "$RM5_MAC_OFFER" --expected-origin "$RM5_ORIGIN"`，另按原生入口传入同一审核 SHA 的签名产物和目标设备。要求经确认的 DNS HTTPS origin 对实体设备可达，使用系统默认信任。Mac 协调器使用 RFC 8785 规范字节生成 offer，host 配置拒绝普通 JSON 序列化的 offer。配对后按测试阶段分别运行两次 `snapshot-queued --output <本轮批次摘要> --local-locator <本机受限定位文件>`。Mac 协调入口 `scripts/phone_results_mac_session.py` 将每批关联到真实入库和持久结果，在第二份结果发布后验证 owner 与 worker 已停止，生成 `offline-result.json`。手机第二次主动取件先使用 `command --action read_second --result-evidence <该文件>`，结束时 `report --result-evidence <同一文件>` 核对结果投影与散列、手机未提前缓存第二份结果以及清理。运行范围与设备授权以 [STATUS](../STATUS.md) 为准。
 
 ## 恢复远端窗口后的顺序
 

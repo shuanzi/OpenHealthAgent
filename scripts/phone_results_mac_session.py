@@ -21,7 +21,7 @@ from rm3_native_pipeline import wait_for
 from rm4_local_pipeline import verify_native
 from rm5_boundary_probe import signed_headers
 from rm5_iphone_build import private_read, require_reviewed_sha
-from rm5_iphone_core import load_session, validate_queued_proof, verify_launch
+from rm5_iphone_core import load_session, validate_offer, validate_queued_proof, verify_launch
 from rm5_mac_evidence import readonly, result_snapshot
 from health_server.mac_config import MacConfig, RESULTS_PROFILE, relay_origin
 from health_server.mac_http import exchange
@@ -39,6 +39,16 @@ def require(condition, message):
 
 def read_json(path):
     return json.loads(private_read(Path(path)))
+
+
+def write_offer(path, offer, origin):
+    raw = canonical(offer)
+    validate_offer(raw.decode('utf-8'),'physical-results',expected_origin=origin)
+    fd = os.open(path,os.O_WRONLY | os.O_CREAT | os.O_EXCL,0o600)
+    with os.fdopen(fd,'wb') as stream:
+        stream.write(raw)
+        stream.flush()
+        os.fsync(stream.fileno())
 
 
 def setup_pairing(offer, enrollment):
@@ -130,7 +140,7 @@ class MacSession:
             if purpose in ('recipient','receipt','result_signing'):
                 self.offer[purpose+'_key_id'] = key_id
                 self.offer[purpose+'_public'] = b64(self.keys.public(purpose,key_id))
-        private_json(self.args.output/'offer.json',self.offer)
+        write_offer(self.args.output/'offer.json',self.offer,self.origin)
 
     def event(self, path, expected):
         return current_stage(read_json(path),self.session,self.build,expected)

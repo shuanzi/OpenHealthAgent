@@ -2,6 +2,7 @@ from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
+import stat
 import sys
 
 from cryptography.hazmat.primitives.asymmetric import ed25519, x25519
@@ -16,7 +17,8 @@ from health_server.relay_crypto import b64, canonical, open_result, seal_batch
 from test_store import store, uid
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from phone_results_mac_session import current_stage, expect_phone_result
+from phone_results_mac_session import current_stage, expect_phone_result, write_offer
+from rm5_iphone_core import validate_offer
 from rm5_mac_evidence import digest, result_snapshot
 
 
@@ -194,3 +196,19 @@ def test_stale_or_mismatched_phone_evidence_cannot_advance():
         current_stage(status,session,build,'result_second_offline')
     with pytest.raises(ValueError,match='durable Mac'):
         expect_phone_result(evidence,stage['anchors'],{'order':True},waiting=True)
+
+
+def test_mac_offer_bytes_are_accepted_by_the_native_iphone_prepare(result_store,tmp_path):
+    _,warehouse,_,_,_,_,_,_ = result_store
+    pairing = pairing_mapping(warehouse.config.pairings[0])
+    origin = 'https://relay.synthetic.test'
+    offer = dict(protocol='oha-relay-pairing-v2',origin=origin) | {field:pairing[field] for field in (
+        'warehouse_id','pairing_epoch','recipient_key_id','recipient_public','receipt_key_id','receipt_public',
+        'result_signing_key_id','result_signing_public',
+    )}
+    path = tmp_path/'offer.json'
+    write_offer(path,offer,origin)
+    assert stat.S_IMODE(path.stat().st_mode)==0o600
+    assert validate_offer(path.read_text(),'physical-results',expected_origin=origin)==offer
+    with pytest.raises(ValueError,match='schema'):
+        validate_offer(json.dumps(offer),'physical-results',expected_origin=origin)
