@@ -1,0 +1,38 @@
+{
+  "source_sha": "63bab082434afb1662cdcbca346e6500ad166265",
+  "data_class": "synthetic",
+  "model_calls": 0,
+  "package": "PARTIAL",
+  "physical_session": "9beb7349-3607-4ba1-8f8d-fa0e91fa3659",
+  "build_id": "f0347023-0887-43ad-9bba-ddb1ecbd6bbe",
+  "phone_xctest_exit": 65,
+  "phone_original_report_sha256": "177fb13bd795aabdeab4152a2c6f849b3a50e9fc704c31d4e00096a2b3e9d28e",
+  "phone_final_status_sha256": "1eb1da6e25bee48dcba510f1bc057b7a816f76d1687dd2fe310739fdfaca6b85",
+  "first_batch": {
+    "a1_retained": true,
+    "phone_a1_outbox_sha256": "51a78d5cfd0aa56a7ebe3b47e36c9d686ffaad541bcf5de602a47afdec0adcc1",
+    "relay_a1_readback_sha256": "50f027be5d60b7413b0f8d1078461b740a1f21536e9aad2f986c082813238440",
+    "phone_a2_waiting_ui_sha256": "03ccf5f38bfe3c8776becfed7de80642bffc5ad43ce6a7654db0c00c9055e2f8",
+    "a2_released": true,
+    "worker_done": true,
+    "phone_result_detail_opened": true,
+    "display_assertion": "FAIL",
+    "display_assertion_issue": "completion time separator",
+    "steps": 1234,
+    "sleep_centi_hours": null,
+    "commit_sha256": "3974e85c14637d4a03bf7343ffb963e7d9aa2d32ab6af2de822a759b49c48a06",
+    "result_ciphertext_sha256": "24a7a99bea88397f45f7ac9eb2fbe34b1f3a3915563a254263dbe03981d80a3b",
+    "relay_result_readback_sha256": "962472b9113a93e02c8885d3d3a306bea0afb61d1d7be2aba97f2fdc0ee1af1d",
+    "mac_result_readback_sha256": "3a8ffa3efc1d76740975e5d8457e980923ce4305c0ca7737ad86755969762406"
+  },
+  "second_batch": "NOT_RUN",
+  "physical_first_read_after_mac_stop": "NOT_RUN",
+  "cleanup": {
+    "phone_scope": "PASS",
+    "mac_scope_sha256": "4c1f18a7bb5fcbeb670e801f1add2507e89a58a90e106ab8c165efd39cc19841",
+    "relay_scope_sha256": "532fbab13c4bf039272328d9acb08bc5239165439bd8a99a8d188d9eca5d1791",
+    "window_certificate_cleanup": "PENDING"
+  },
+  "railway": "NOT_RUN",
+  "anomaly_and_recovery": "NOT_RUN"
+}
