@@ -436,6 +436,31 @@ class NativeEntryTests(unittest.TestCase):
             (app/'HealthBridge.debug.dylib').write_bytes(b'signed debug code RM5_QUEUE_OBSERVATION')
             native.validate_observation_product(root, config)
 
+    def test_railway_usb_requires_current_debug_app_before_device_contact(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            app = root / 'HealthBridge.app'
+            app.mkdir()
+            (app / 'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier=native.BUNDLE,
+                                                                CFBundleExecutable='HealthBridge')))
+            old_markers = b'RM5_QUEUE_OBSERVATION RM5_RESULT_OBSERVATION RM5_USB_CREDENTIAL'
+            (app / 'HealthBridge.debug.dylib').write_bytes(old_markers)
+            config = {'HealthBridgeUITests': {'UITargetAppPath': '__TESTROOT__/HealthBridge.app'}}
+            run = root / 'input.xctestrun'
+            approved = 'https://oha-acceptance.up.railway.app'
+            offer = root / 'offer.json'
+            offer.write_text(native.canonical(json.loads(native.rehearsal_offer(True)) | {'origin': approved}))
+            args = argparse.Namespace(offer=offer, build=root, reviewed_sha='a' * 40, mode='physical-results',
+                                      device='test', output=root / 'output', expected_origin=approved,
+                                      usb_credential='railway')
+            manifest = {'platform': 'iphoneos', 'build_id': self.build_id}
+            with patch.object(native, 'verify_build', return_value=(manifest, 'hash', run, config)), \
+                 patch.object(native, 'validate_products', return_value=[{'ProvisionedDevices': ['test']}]), \
+                 patch.object(native, 'empty_scope') as contact, self.assertRaisesRegex(ValueError, 'Railway'):
+                native.configure(args)
+            contact.assert_not_called()
+            self.assertFalse(args.output.exists())
+
     def test_transfer_error_requires_scoped_consumption_ack(self):
         for acknowledged in ([], ['finish'], ['activate']):
             with self.subTest(acknowledged=acknowledged), tempfile.TemporaryDirectory() as folder:
@@ -495,6 +520,66 @@ class NativeEntryTests(unittest.TestCase):
             with self.subTest(mode=mode, usb=usb, result=result, lan=lan), self.assertRaises(ValueError):
                 native.validate_usb_mode(mode, usb, result, lan)
 
+    def test_railway_usb_requires_an_exact_generated_https_origin(self):
+        original = native.rehearsal_offer(True)
+        offer = json.loads(original)
+        approved = 'https://oha-result-acceptance.up.railway.app'
+        raw = native.canonical(offer | {'origin': approved})
+        original_config = {'HealthBridgeUITests': {'EnvironmentVariables': {
+            'RM5_ACCEPTANCE_LAN': '1', 'RM5_USB_EXPECTED_RAILWAY_ORIGIN': 'old',
+        }}}
+
+        def configure(text=raw, origin=approved, **kwargs):
+            return native.prepare_config(original_config, text, 'physical-results', self.session, self.build_id,
+                                         expected_origin=origin, usb_mode='railway', **kwargs)
+
+        env = configure()['HealthBridgeUITests']['EnvironmentVariables']
+        self.assertEqual(env['RM5_USB_CREDENTIAL'], 'railway')
+        self.assertEqual(env['RM5_USB_EXPECTED_RAILWAY_ORIGIN'], approved)
+        self.assertNotIn('RM5_ACCEPTANCE_LAN', env)
+        for origin in (None, 'https://other.up.railway.app'):
+            with self.subTest(origin=origin), self.assertRaises(ValueError):
+                configure(origin=origin)
+        for origin in (
+            'http://oha-result-acceptance.up.railway.app', 'https://up.railway.app',
+            'https://oha-result-acceptance.up.railway.app.evil.example',
+            'https://fake.oha-result-acceptance.up.railway.app',
+            'https://OHA-result-acceptance.up.railway.app', 'https://oha-result-acceptance.up.railway.app:443',
+            'https://oha-result-acceptance.up.railway.app/', 'https://@oha-result-acceptance.up.railway.app',
+            'https://oha-result-acceptance.up.railway.app?param=value',
+            'https://oha-result-acceptance.up.railway.app#fragment',
+            'https://oha-result-acceptance.local:18443',
+        ):
+            with self.subTest(origin=origin), self.assertRaises(ValueError):
+                configure(native.canonical(offer | {'origin': origin}), origin)
+        with self.assertRaises(ValueError):
+            configure(allow_lan_origin=True)
+        with self.assertRaises(ValueError):
+            native.prepare_config(original_config, original, 'prepare', self.session, self.build_id,
+                                  True, usb_mode='railway')
+        with self.assertRaises(ValueError):
+            native.prepare_config(original_config, raw, 'physical-results', self.session, self.build_id,
+                                  expected_origin=approved, usb_mode='online')
+
+    def test_railway_usb_report_keeps_credential_import_and_https_evidence_distinct(self):
+        _, original, status, _ = self.online_result_fixture()
+        origin = 'https://oha-report.up.railway.app'
+        raw = native.canonical(json.loads(original) | {'origin': origin})
+        build = status['build_id']
+        vector = json.loads((Path(native.__file__).resolve().parents[1] / 'fixtures/rm5_usb_credential_v1.json').read_text())
+        events = status['events']
+        events[2]['fingerprint'] = native.sha256(raw.encode())
+        events[3]['credential_recipient_public'] = vector['recipient_public']
+        events[4], events[5] = events[5], events[4]
+        events[5]['method'] = 'usb'
+        report = native.result(status, self.session, raw, 0, build, expected_origin=origin, usb_mode='railway')
+        self.assertEqual(report['synthetic_usb_credential'], 'PASS')
+        self.assertEqual(report['phone_result_evidence'], 'PASS')
+        self.assertEqual(report['endpoint_scope'], 'railway-https')
+        report = native.result(status, self.session, raw, 65, build, expected_origin=origin, usb_mode='railway')
+        self.assertEqual(report['synthetic_usb_credential'], 'PASS')
+        self.assertEqual(report['phone_result_evidence'], 'PARTIAL')
+
     def test_usb_report_drills_down_after_a_later_result_assertion_failure(self):
         _, original, status, _ = self.online_result_fixture()
         offer = json.loads(original) | {'origin': 'https://oha-test.local:18443'}
@@ -523,12 +608,18 @@ class NativeEntryTests(unittest.TestCase):
         ):
             self.assertEqual(report(status | update)['synthetic_usb_credential'], 'FAIL')
 
-    def test_usb_online_submit_delivers_only_ciphertext_to_app_and_public_control_to_runner(self):
+    def test_usb_lan_and_railway_submit_deliver_only_ciphertext_and_public_control(self):
+        for mode, origin in (('online', 'https://oha-test.local:18443'),
+                             ('railway', 'https://oha-test.up.railway.app')):
+            with self.subTest(mode=mode):
+                self.check_usb_submit(mode, origin)
+
+    def check_usb_submit(self, mode, origin):
         import base64
         from phone_results_mac_session import setup_pairing
 
         _, raw, status, _ = self.online_result_fixture()
-        offer = json.loads(raw) | {'origin': 'https://oha-test.local:18443'}
+        offer = json.loads(raw) | {'origin': origin}
         raw = native.canonical(offer)
         enrollment = status['events'][2]['enrollment']
         status['events'] = status['events'][:4]
@@ -536,8 +627,8 @@ class NativeEntryTests(unittest.TestCase):
         status['consumed_commands'] = ['activate']
         vector = json.loads((Path(native.__file__).resolve().parents[1] / 'fixtures/rm5_usb_credential_v1.json').read_text())
         status['events'][3]['credential_recipient_public'] = vector['recipient_public']
-        context = dict(mode='physical-results', usb_credential='online', physical_device=True,
-                       allow_lan_origin=True, expected_origin=offer['origin'], device='device',
+        context = dict(mode='physical-results', usb_credential=mode, physical_device=True,
+                       allow_lan_origin=mode == 'online', expected_origin=offer['origin'], device='device',
                        session=self.session, provenance={'build_id': self.build_id}, offer=raw)
         registered = dict(role='upload', secret=vector['credential'],
                           warehouse_id=enrollment['warehouse_id'], device_id=enrollment['device_id'],
@@ -556,6 +647,8 @@ class NativeEntryTests(unittest.TestCase):
             key_file = mac / 'phone-upload-key.txt'
             native.private_write(key_file, vector['credential'].encode() + b'\n')
             native.private_json(mac / 'relay-config.json', relay)
+            if mode == 'railway':
+                native.private_write(mac / 'offer.json', raw.encode())
             args = argparse.Namespace(session=session, action='submit', credential_file=key_file)
             app_delivery = []
             def inspect_device(*values):
@@ -593,13 +686,25 @@ class NativeEntryTests(unittest.TestCase):
                 native.command(args)
             probe.assert_called_once()
             app_write.assert_not_called()
-            for altered_status, mode, token in (
+            if mode == 'railway':
+                mac_offer = mac / 'offer.json'
+                mac_offer.write_text(native.canonical(offer | {'origin': 'https://other.up.railway.app'}))
+                with patch.object(native, 'verify_launch'), patch.object(native, 'read_status', return_value=status), \
+                     patch.object(native, 'verify_credential_file_removed') as device_read, \
+                     patch.object(native, 'copy_to_container') as app_write, patch.object(native, 'device_json') as runner_write, \
+                     self.assertRaises(ValueError):
+                    native.command(args)
+                device_read.assert_not_called()
+                app_write.assert_not_called()
+                runner_write.assert_not_called()
+                mac_offer.write_text(raw)
+            for altered_status, file_mode, token in (
                 (status, 0o644, vector['credential']),
                 (status, 0o600, consumer_secret),
                 (copy.deepcopy(status), 0o600, vector['credential']),
             ):
                 key_file.write_text(token + '\n')
-                key_file.chmod(mode)
+                key_file.chmod(file_mode)
                 if altered_status is not status:
                     altered_status['events'][3]['credential_recipient_public'] = enrollment['result_recipient_public']
                 with patch.object(native, 'verify_launch'), patch.object(native, 'read_status', return_value=altered_status), \

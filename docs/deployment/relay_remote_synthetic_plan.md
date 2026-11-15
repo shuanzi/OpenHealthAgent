@@ -2,6 +2,8 @@
 
 更新于 2026-11-11。2026-11-10 的独立合成窗口已结束，下面账号/费用读回保留原日期。本轮先按[核心业务优先计划](relay_core_acceptance.md)重排和本地验证，**暂不重新创建资源或部署 Railway**；恢复执行须用户确认新的窗口。本文件是执行计划，不是远端验收结果。当前状态见 [STATUS](../STATUS.md)，协议及期限只以[中转合同](../../contracts/post_p6_ciphertext_relay.md)为准，验收范围见 [RM5](../../mvp_task_package/post_p6/relay_mac/README.md#rm5-railway-远端合成验收)。
 
+实体 iPhone C07 结果回程的新窗口使用[结果回程远端计划](relay_phone_results_remote_plan.md)。本文保留基础资源、初始化和原 C01–C06 的流程。
+
 建议保留 Trial 和私有源码构建：新建一个独立项目，一个常驻 relay、一个新卷；同环境直连验收时增加一个临时探针服务，无公网、无卷，结束即回收。Mac health-server、SQLCipher、解密/回执私钥和独立 worker 继续在本机。全部使用新合成归属、一次性凭据和确定性 worker，模型调用为零。
 
 ## 1. 进入条件与明确后置项

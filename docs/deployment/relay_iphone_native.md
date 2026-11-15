@@ -65,9 +65,15 @@ Mac 与 iPhone 使用同一受控局域网。手机只使用明确批准的 `htt
 3. 使用 `gate` 核对同一 relay 在两个入口对三组独立合成控制对象的读写、作用域和撤销。完成后关闭控制实例，再使用 `serve --relay-config <本轮私有配置>` 启动单手机业务队列。按本节的双批次流程取证，并以实体 App 实际通过默认 TLS 上传与取回结果为准。Mac、模拟器或探针成功各自单列。Railway 验收及业务异常与恢复测试仍保留原停点。
 4. 收尾核对两侧监听停止、控制对象及单手机合成队列清理、临时服务端私钥和 Mac 描述文件已删除。请用户在 iPhone 手动移除本轮描述文件，并回读对应信任项已消失。证书到期时间和人工移除结果分别记录。[Apple 描述文件说明](https://support.apple.com/en-euro/guide/iphone/iph6c493b19/ios)
 
+### Railway 合成验收的 USB 密文导入
+
+适用于独立签名 Debug App、有线实体 iPhone 和本轮核对的精确 Railway 生成域名。使用 `configure --mode physical-results --expected-origin "$RM5_ORIGIN" --usb-credential railway`，沿用同一审核 SHA 的签名产物、设备及 offer 参数。远端入口拒绝 LAN 标志、显式端口、额外路径和其他域名。Mac 协调器使用预分配的仓库/逻辑卷 UUID 和同一 origin 生成规范 offer。在 relay 端完成运行身份、持久撤销和单手机绑定读回后，发原有 `activate`。
+
+回读 `awaiting_credential` 后，执行 `command --session "$RM5_IOS_SESSION" --action submit --credential-file "$RM5_USB_KEY_FILE"`。凭据文件和 `relay-config.json`、`offer.json` 必须同在本轮 `0700` 目录，三个文件为 `0600`。宿主另外核对规范 offer 的原字节、精确 origin、已验签构建和唯一合成登记。Debug App 在准备临时接收身份与解密时都复核当前 offer 散列。输出仅包含有界状态，成功时报告 `synthetic_usb_credential=PASS`、`endpoint_scope=railway-https`。清理时读回手机交接密文文件、本机受限输入及本轮配对数据已移除。[执行顺序](relay_phone_results_remote_plan.md#已准备的执行入口)
+
 ### 局域网合成验收的 USB 密文导入
 
-此入口仅用于独立签名 Debug 合成 App。实体结果验收在 `configure --mode physical-results --allow-lan-origin --expected-origin "$RM5_ORIGIN"` 增加 `--usb-credential online`，其余签名、设备及 offer 参数沿用原生入口。传输前由 `devicectl` 确认真机使用有线连接。普通配对、远端流程及手工输入仍使用各自原入口。
+此入口仅用于独立签名 Debug 合成 App。实体结果验收在 `configure --mode physical-results --allow-lan-origin --expected-origin "$RM5_ORIGIN"` 增加 `--usb-credential online`，其余签名、设备及 offer 参数沿用原生入口。传输前由 `devicectl` 确认真机使用有线连接。普通配对、手工输入和 [Railway 独立合成验收](#railway-合成验收的-usb-密文导入)使用各自入口。
 
 Mac 核对真机 `prepared` 的公开登记并将同一身份登记到 relay 后，发送原有 `activate`。回读 `awaiting_credential`，确认同一签名 build、session、登记及一次性接收公钥，再通过本机命令提交。`$RM5_USB_KEY_FILE` 指向本轮 Mac 协调器生成的 `phone-upload-key.txt`。它与 `relay-config.json` 同在 `0700` 目录，两文件均为 `0600`。工具核对配置中的唯一合成配对和上传身份，并比对同一凭据。
 
