@@ -28,18 +28,31 @@ final class AppModelTests: XCTestCase {
         func run(_ caseSession: String = session, _ caseBuild: String = build, prepared: String = enrollment,
                  usedEnrollment: String = enrollment, when: Date = now, raw: Data = envelope,
                  receivingKey: Curve25519.KeyAgreement.PrivateKey = key, invalidate: Bool = false,
+                 expectedOfferFingerprint: String? = nil, suppliedOfferFingerprint: String? = nil,
                  passes: Bool = false) throws {
             let url = directory.appendingPathComponent("rm5-\(caseSession)-credential.json")
-            let challenge = RM5USBCredential(session: caseSession, build: caseBuild, directory: directory)
-            XCTAssertNotNil(challenge.prepare(enrollment: prepared, key: receivingKey))
+            let challenge = RM5USBCredential(session: caseSession, build: caseBuild, directory: directory,
+                                             expectedOfferFingerprint: expectedOfferFingerprint)
+            if expectedOfferFingerprint != nil {
+                XCTAssertNil(challenge.prepare(enrollment: prepared, offerFingerprint: nil, key: receivingKey))
+                XCTAssertNil(challenge.prepare(enrollment: prepared, offerFingerprint: "different", key: receivingKey))
+            }
+            XCTAssertNotNil(challenge.prepare(enrollment: prepared, offerFingerprint: expectedOfferFingerprint,
+                                              key: receivingKey))
             if invalidate { challenge.invalidate() }
             try raw.write(to: url)
-            if passes { XCTAssertEqual(try challenge.consume(enrollment: usedEnrollment, now: when), secret) }
-            else { XCTAssertThrowsError(try challenge.consume(enrollment: usedEnrollment, now: when)) }
+            if passes {
+                XCTAssertEqual(try challenge.consume(enrollment: usedEnrollment, offerFingerprint: suppliedOfferFingerprint,
+                                                     now: when), secret)
+            } else {
+                XCTAssertThrowsError(try challenge.consume(enrollment: usedEnrollment,
+                                                           offerFingerprint: suppliedOfferFingerprint, now: when))
+            }
             XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
-            XCTAssertNil(challenge.prepare(enrollment: prepared))
+            XCTAssertNil(challenge.prepare(enrollment: prepared, offerFingerprint: expectedOfferFingerprint))
             try raw.write(to: url)
-            XCTAssertThrowsError(try challenge.consume(enrollment: usedEnrollment, now: when))
+            XCTAssertThrowsError(try challenge.consume(enrollment: usedEnrollment,
+                                                       offerFingerprint: expectedOfferFingerprint, now: when))
             XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         }
         try run(passes: true)
@@ -52,6 +65,10 @@ final class AppModelTests: XCTestCase {
         try run(raw: envelope + Data([10]))
         try run(receivingKey: .init())
         try run(invalidate: true)
+        let fingerprint = String(repeating: "a", count: 64)
+        try run(expectedOfferFingerprint: fingerprint, suppliedOfferFingerprint: fingerprint, passes: true)
+        try run(expectedOfferFingerprint: fingerprint, suppliedOfferFingerprint: nil)
+        try run(expectedOfferFingerprint: fingerprint, suppliedOfferFingerprint: String(repeating: "b", count: 64))
     }
     #endif
 

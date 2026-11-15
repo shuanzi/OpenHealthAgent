@@ -19,3 +19,4 @@ services/health-server/health_server/*
 scripts/*
 !scripts/rm5_boundary_probe.py
 !scripts/rm5_execution_slots.py
+!scripts/phone_results_remote_probe.py

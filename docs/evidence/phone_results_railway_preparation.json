@@ -1,0 +1,496 @@
+{
+  "files": [
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/App/AppModel.swift",
+      "sha256": "c3abe4d4ea35101412120a31a3a90de636dae8d5ef6993471f159941bef2806c"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeTests/AppModelTests.swift",
+      "sha256": "af59226fd5943fb31f1acacd178cf228a72e228e82c18c5263b0d093e10c9b2e"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeUITests/RM5NativeCoreTests.swift",
+      "sha256": "f4ab75602fcd3848e5cdbd29b58a3d73be827ebe9ada7c4125a3ae50cfdea463"
+    },
+    {
+      "path": "deployment/railway/rm5-probe/Dockerfile",
+      "sha256": "1f6670d0945730d0699ad651aab8e1257ffbf0c65e87c5a44390d90423c9db8f"
+    },
+    {
+      "path": "deployment/railway/rm5-probe/Dockerfile.dockerignore",
+      "sha256": "1af1b6bcc167530180df964b79655bf23dff66b5a8d279f26133d3115a9393d0"
+    },
+    {
+      "path": "docs/README.md",
+      "sha256": "00457cdd259b65ece625dd7f4cf97cb904e7d25f511e9b7c6f90c9ae459617f6"
+    },
+    {
+      "path": "docs/STATUS.md",
+      "sha256": "6fc2622e93353b3f126c91524b3f2df6ef989175e4013271723a9e480db8f43e"
+    },
+    {
+      "path": "docs/catalog.yaml",
+      "sha256": "a7a409183a87c4bc8d315e61511bfac94fd2e7131df1bf21fe241cc554baccbb"
+    },
+    {
+      "path": "docs/deployment/relay_iphone_native.md",
+      "sha256": "f02ec4aa895b048e2db0fb5443c60a0a6d50e04e5b7a7c9a6216dd24b74305ec"
+    },
+    {
+      "path": "docs/deployment/relay_phone_results_remote_plan.md",
+      "sha256": "3e802700191177efc7892057266cd8af8bdaf5932dd32fea51f86bea6fe14e6d"
+    },
+    {
+      "path": "docs/deployment/relay_remote_synthetic_plan.md",
+      "sha256": "5cf0da430301724526a5a58f0960e7888cbbf7e09d18d5501646834807f3808e"
+    },
+    {
+      "path": "mvp_task_package/post_p6/relay_mac/phone_results_plan.md",
+      "sha256": "ba44c51480940e45c3c1fbbcd4bcdaffb28b1ce125643107f062cc6b61ccf4fa"
+    },
+    {
+      "path": "scripts/phone_results_mac_session.py",
+      "sha256": "74e4c5b4adfed054771f7acf79e17134b0d731ff4d1e53db216aac806515e98e"
+    },
+    {
+      "path": "scripts/phone_results_remote_probe.py",
+      "sha256": "9d06ea9b14de76e49004500d82795454bf06a60faff257b66ccb0dc94cfa3ff4"
+    },
+    {
+      "path": "scripts/phone_results_remote_readback.py",
+      "sha256": "6b0f938bfc59a83ce35495bc3c37ef13814d2971ec0deb42b0e92b025618ee00"
+    },
+    {
+      "path": "scripts/rm5_iphone_core.py",
+      "sha256": "1289636dfaefa435e61732f9e2aea27485f6278de7412c8f80ece007c89baaec"
+    },
+    {
+      "path": "scripts/test_phone_results_remote_probe.py",
+      "sha256": "06e1559912ba0d890ffb7054fa1ff97e522348b715908c8132e73266e02bd9d5"
+    },
+    {
+      "path": "scripts/test_rm5_iphone_core.py",
+      "sha256": "fb0aa508741afd59f8cba00600e82f3400571e71cfae8e356840b0933e3e1e44"
+    }
+  ],
+  "code_baseline": "689b91c24c49b18f0536d0335b45b9f1a7fbd6fa",
+  "local_docker_rehearsal": {
+    "private": {
+      "status": "PASS",
+      "data_class": "synthetic",
+      "model_calls": 0,
+      "phase": "private",
+      "checks": {
+        "anonymous_healthz": true,
+        "other_device_new_control": true,
+        "other_epoch_new_control": true,
+        "owner_new_control": true,
+        "other_device_a1": true,
+        "other_device_before_a2_rejected": true,
+        "other_device_claim": true,
+        "other_device_a2": true,
+        "other_device_a2_waiting_result": true,
+        "other_device_first_result_post": true,
+        "other_epoch_a1": true,
+        "other_epoch_before_a2_rejected": true,
+        "other_epoch_claim": true,
+        "other_epoch_a2": true,
+        "other_epoch_a2_waiting_result": true,
+        "owner_a1": true,
+        "owner_before_a2_rejected": true,
+        "owner_claim": true,
+        "owner_a2": true,
+        "owner_a2_waiting_result": true,
+        "owner_first_result_post": true,
+        "missing_hmac": true,
+        "bad_hmac": true,
+        "stale_timestamp": true,
+        "upload_cannot_claim": true,
+        "upload_cannot_publish": true,
+        "consumer_cannot_read": true,
+        "bad_result_signature": true,
+        "method_denied": true,
+        "route_denied_29": true,
+        "route_denied_30": true,
+        "route_denied_31": true,
+        "route_denied_32": true,
+        "route_denied_33": true,
+        "route_denied_34": true,
+        "other_device_cannot_read_owner": true,
+        "other_epoch_cannot_read_owner": true,
+        "other_device_result": true,
+        "other_device_replay": true,
+        "public_slot_remains_unpublished": true,
+        "owner_result": true,
+        "owner_replay": true
+      },
+      "controls": {
+        "other_device": {
+          "envelope_id_sha256": "22c2f9835ce101137f6e5ba2c42071dfb58071a9707aed5c0f022139be09dfe1",
+          "envelope_sha256": "d66f657017a890f1cde0e929a42823049470ddbf42993325f0b8f5f45d932b5b",
+          "receipt_sha256": "f2d75b8fb4fb4a95761c62e0993efcf1d35f65c7b1b26665704a1ea71c672e48",
+          "result_sha256": "c9133625fbf3d995cbe35b1740a949e311a7b48a9ad3d35d3f882984034b45ac",
+          "expires_at": 1794771246
+        },
+        "owner": {
+          "envelope_id_sha256": "31f2da05a127b7611020da5a605c2f3f8fb5189832fa4df2bad4d68d3d5ebade",
+          "envelope_sha256": "f70379f3fdc680208b74d1e151a256dee03edba2133548ed106b77315616f648",
+          "receipt_sha256": "07b7204442a2a75aab83a7215812eb80bddcd91f1c10577c2529d026a68e81d5",
+          "result_sha256": "bd783d29686de081bfcf53be3c41b037707f572f8dfa7527f23ccd21c18756f3",
+          "expires_at": 1794771246
+        }
+      },
+      "warehouse_id_sha256": "75dd309a21e8950f86991dbe505e8a7435ed7db79ad81e23573ad3a1c2e7e6be",
+      "volume_id_sha256": "eb39485d043c1d77186af2e08f8c5999baff71691a6983a986d3cb866816718a"
+    },
+    "queue_private": {
+      "status": "PASS",
+      "phase": "private",
+      "sha": "689b91c24c49b18f0536d0335b45b9f1a7fbd6fa",
+      "uid": 10001,
+      "schema": 2,
+      "runtime_id_sha256": "6022562b18d7c36887b9831623df95fa5c631b2b768c4a11847751aaefb36722",
+      "deployment_id_sha256": "ab333c6cb526d2b00463681fe08d88120a8846de9356328ccd3fba5deaafb2a6",
+      "warehouse_id_sha256": "75dd309a21e8950f86991dbe505e8a7435ed7db79ad81e23573ad3a1c2e7e6be",
+      "volume_id_sha256": "eb39485d043c1d77186af2e08f8c5999baff71691a6983a986d3cb866816718a",
+      "results": {
+        "other_device": {
+          "envelope_id_sha256": "22c2f9835ce101137f6e5ba2c42071dfb58071a9707aed5c0f022139be09dfe1",
+          "receipt_sha256": "f2d75b8fb4fb4a95761c62e0993efcf1d35f65c7b1b26665704a1ea71c672e48",
+          "result_sha256": "c9133625fbf3d995cbe35b1740a949e311a7b48a9ad3d35d3f882984034b45ac",
+          "expires_at": 1794771246,
+          "ciphertext_present": true
+        },
+        "other_epoch": {
+          "envelope_id_sha256": "d972362f81b7dad02251d1cdf942c3305b1e00d5ecbae382536d7939263acbaa",
+          "receipt_sha256": "39c5576c32936563848ed1a380402739b0633877f21209b976963d0b2a7e230d",
+          "result_sha256": null,
+          "expires_at": null,
+          "ciphertext_present": false
+        },
+        "owner": {
+          "envelope_id_sha256": "31f2da05a127b7611020da5a605c2f3f8fb5189832fa4df2bad4d68d3d5ebade",
+          "receipt_sha256": "07b7204442a2a75aab83a7215812eb80bddcd91f1c10577c2529d026a68e81d5",
+          "result_sha256": "bd783d29686de081bfcf53be3c41b037707f572f8dfa7527f23ccd21c18756f3",
+          "expires_at": 1794771246,
+          "ciphertext_present": true
+        }
+      },
+      "model_calls": 0
+    },
+    "public": {
+      "status": "PASS",
+      "data_class": "synthetic",
+      "model_calls": 0,
+      "phase": "public",
+      "checks": {
+        "anonymous_healthz": true,
+        "other_device_private_publication_readable": true,
+        "owner_private_publication_readable": true,
+        "public_slot_has_private_a2": true,
+        "public_slot_is_unpublished": true,
+        "other_epoch_first_result_post": true,
+        "missing_hmac": true,
+        "bad_hmac": true,
+        "stale_timestamp": true,
+        "upload_cannot_claim": true,
+        "upload_cannot_publish": true,
+        "consumer_cannot_read": true,
+        "bad_result_signature": true,
+        "method_denied": true,
+        "route_denied_14": true,
+        "route_denied_15": true,
+        "route_denied_16": true,
+        "route_denied_17": true,
+        "route_denied_18": true,
+        "route_denied_19": true,
+        "other_device_cannot_read_owner": true,
+        "other_epoch_cannot_read_owner": true,
+        "other_device_result": true,
+        "other_device_replay": true,
+        "other_epoch_result": true,
+        "other_epoch_replay": true,
+        "owner_result": true,
+        "owner_replay": true
+      },
+      "controls": {
+        "other_device": {
+          "envelope_id_sha256": "22c2f9835ce101137f6e5ba2c42071dfb58071a9707aed5c0f022139be09dfe1",
+          "envelope_sha256": "d66f657017a890f1cde0e929a42823049470ddbf42993325f0b8f5f45d932b5b",
+          "receipt_sha256": "f2d75b8fb4fb4a95761c62e0993efcf1d35f65c7b1b26665704a1ea71c672e48",
+          "result_sha256": "c9133625fbf3d995cbe35b1740a949e311a7b48a9ad3d35d3f882984034b45ac",
+          "expires_at": 1794771246
+        },
+        "other_epoch": {
+          "envelope_id_sha256": "d972362f81b7dad02251d1cdf942c3305b1e00d5ecbae382536d7939263acbaa",
+          "envelope_sha256": "142671b1828d0ba1f8c084a772fd1e22602a8d15e320be05b5a8f8caa6722d89",
+          "receipt_sha256": "39c5576c32936563848ed1a380402739b0633877f21209b976963d0b2a7e230d",
+          "result_sha256": "f4306913a696ad09070d07cab7573c5b4e8d8c6691be3dfb3ec25c31bc014317",
+          "expires_at": 1794771246
+        },
+        "owner": {
+          "envelope_id_sha256": "31f2da05a127b7611020da5a605c2f3f8fb5189832fa4df2bad4d68d3d5ebade",
+          "envelope_sha256": "f70379f3fdc680208b74d1e151a256dee03edba2133548ed106b77315616f648",
+          "receipt_sha256": "07b7204442a2a75aab83a7215812eb80bddcd91f1c10577c2529d026a68e81d5",
+          "result_sha256": "bd783d29686de081bfcf53be3c41b037707f572f8dfa7527f23ccd21c18756f3",
+          "expires_at": 1794771246
+        }
+      },
+      "warehouse_id_sha256": "75dd309a21e8950f86991dbe505e8a7435ed7db79ad81e23573ad3a1c2e7e6be",
+      "volume_id_sha256": "eb39485d043c1d77186af2e08f8c5999baff71691a6983a986d3cb866816718a"
+    },
+    "verify-private": {
+      "status": "PASS",
+      "data_class": "synthetic",
+      "model_calls": 0,
+      "phase": "verify-private",
+      "checks": {
+        "anonymous_healthz": true,
+        "other_device_result": true,
+        "other_epoch_result": true,
+        "owner_result": true
+      },
+      "controls": {
+        "other_device": {
+          "envelope_id_sha256": "22c2f9835ce101137f6e5ba2c42071dfb58071a9707aed5c0f022139be09dfe1",
+          "envelope_sha256": "d66f657017a890f1cde0e929a42823049470ddbf42993325f0b8f5f45d932b5b",
+          "receipt_sha256": "f2d75b8fb4fb4a95761c62e0993efcf1d35f65c7b1b26665704a1ea71c672e48",
+          "result_sha256": "c9133625fbf3d995cbe35b1740a949e311a7b48a9ad3d35d3f882984034b45ac",
+          "expires_at": 1794771246
+        },
+        "other_epoch": {
+          "envelope_id_sha256": "d972362f81b7dad02251d1cdf942c3305b1e00d5ecbae382536d7939263acbaa",
+          "envelope_sha256": "142671b1828d0ba1f8c084a772fd1e22602a8d15e320be05b5a8f8caa6722d89",
+          "receipt_sha256": "39c5576c32936563848ed1a380402739b0633877f21209b976963d0b2a7e230d",
+          "result_sha256": "f4306913a696ad09070d07cab7573c5b4e8d8c6691be3dfb3ec25c31bc014317",
+          "expires_at": 1794771246
+        },
+        "owner": {
+          "envelope_id_sha256": "31f2da05a127b7611020da5a605c2f3f8fb5189832fa4df2bad4d68d3d5ebade",
+          "envelope_sha256": "f70379f3fdc680208b74d1e151a256dee03edba2133548ed106b77315616f648",
+          "receipt_sha256": "07b7204442a2a75aab83a7215812eb80bddcd91f1c10577c2529d026a68e81d5",
+          "result_sha256": "bd783d29686de081bfcf53be3c41b037707f572f8dfa7527f23ccd21c18756f3",
+          "expires_at": 1794771246
+        }
+      },
+      "warehouse_id_sha256": "75dd309a21e8950f86991dbe505e8a7435ed7db79ad81e23573ad3a1c2e7e6be",
+      "volume_id_sha256": "eb39485d043c1d77186af2e08f8c5999baff71691a6983a986d3cb866816718a"
+    },
+    "verify-public": {
+      "status": "PASS",
+      "data_class": "synthetic",
+      "model_calls": 0,
+      "phase": "verify-public",
+      "checks": {
+        "anonymous_healthz": true,
+        "other_device_result": true,
+        "other_epoch_result": true,
+        "owner_result": true
+      },
+      "controls": {
+        "other_device": {
+          "envelope_id_sha256": "22c2f9835ce101137f6e5ba2c42071dfb58071a9707aed5c0f022139be09dfe1",
+          "envelope_sha256": "d66f657017a890f1cde0e929a42823049470ddbf42993325f0b8f5f45d932b5b",
+          "receipt_sha256": "f2d75b8fb4fb4a95761c62e0993efcf1d35f65c7b1b26665704a1ea71c672e48",
+          "result_sha256": "c9133625fbf3d995cbe35b1740a949e311a7b48a9ad3d35d3f882984034b45ac",
+          "expires_at": 1794771246
+        },
+        "other_epoch": {
+          "envelope_id_sha256": "d972362f81b7dad02251d1cdf942c3305b1e00d5ecbae382536d7939263acbaa",
+          "envelope_sha256": "142671b1828d0ba1f8c084a772fd1e22602a8d15e320be05b5a8f8caa6722d89",
+          "receipt_sha256": "39c5576c32936563848ed1a380402739b0633877f21209b976963d0b2a7e230d",
+          "result_sha256": "f4306913a696ad09070d07cab7573c5b4e8d8c6691be3dfb3ec25c31bc014317",
+          "expires_at": 1794771246
+        },
+        "owner": {
+          "envelope_id_sha256": "31f2da05a127b7611020da5a605c2f3f8fb5189832fa4df2bad4d68d3d5ebade",
+          "envelope_sha256": "f70379f3fdc680208b74d1e151a256dee03edba2133548ed106b77315616f648",
+          "receipt_sha256": "07b7204442a2a75aab83a7215812eb80bddcd91f1c10577c2529d026a68e81d5",
+          "result_sha256": "bd783d29686de081bfcf53be3c41b037707f572f8dfa7527f23ccd21c18756f3",
+          "expires_at": 1794771246
+        }
+      },
+      "warehouse_id_sha256": "75dd309a21e8950f86991dbe505e8a7435ed7db79ad81e23573ad3a1c2e7e6be",
+      "volume_id_sha256": "eb39485d043c1d77186af2e08f8c5999baff71691a6983a986d3cb866816718a"
+    },
+    "queue_complete": {
+      "status": "PASS",
+      "phase": "complete",
+      "sha": "689b91c24c49b18f0536d0335b45b9f1a7fbd6fa",
+      "uid": 10001,
+      "schema": 2,
+      "runtime_id_sha256": "6022562b18d7c36887b9831623df95fa5c631b2b768c4a11847751aaefb36722",
+      "deployment_id_sha256": "ab333c6cb526d2b00463681fe08d88120a8846de9356328ccd3fba5deaafb2a6",
+      "warehouse_id_sha256": "75dd309a21e8950f86991dbe505e8a7435ed7db79ad81e23573ad3a1c2e7e6be",
+      "volume_id_sha256": "eb39485d043c1d77186af2e08f8c5999baff71691a6983a986d3cb866816718a",
+      "results": {
+        "other_device": {
+          "envelope_id_sha256": "22c2f9835ce101137f6e5ba2c42071dfb58071a9707aed5c0f022139be09dfe1",
+          "receipt_sha256": "f2d75b8fb4fb4a95761c62e0993efcf1d35f65c7b1b26665704a1ea71c672e48",
+          "result_sha256": "c9133625fbf3d995cbe35b1740a949e311a7b48a9ad3d35d3f882984034b45ac",
+          "expires_at": 1794771246,
+          "ciphertext_present": true
+        },
+        "other_epoch": {
+          "envelope_id_sha256": "d972362f81b7dad02251d1cdf942c3305b1e00d5ecbae382536d7939263acbaa",
+          "receipt_sha256": "39c5576c32936563848ed1a380402739b0633877f21209b976963d0b2a7e230d",
+          "result_sha256": "f4306913a696ad09070d07cab7573c5b4e8d8c6691be3dfb3ec25c31bc014317",
+          "expires_at": 1794771246,
+          "ciphertext_present": true
+        },
+        "owner": {
+          "envelope_id_sha256": "31f2da05a127b7611020da5a605c2f3f8fb5189832fa4df2bad4d68d3d5ebade",
+          "receipt_sha256": "07b7204442a2a75aab83a7215812eb80bddcd91f1c10577c2529d026a68e81d5",
+          "result_sha256": "bd783d29686de081bfcf53be3c41b037707f572f8dfa7527f23ccd21c18756f3",
+          "expires_at": 1794771246,
+          "ciphertext_present": true
+        }
+      },
+      "model_calls": 0
+    },
+    "revoked-private": {
+      "status": "PASS",
+      "data_class": "synthetic",
+      "model_calls": 0,
+      "phase": "revoked-private",
+      "checks": {
+        "anonymous_healthz": true,
+        "other_device_revoked_upload": true,
+        "other_epoch_revoked_upload": true,
+        "owner_revoked_upload": true,
+        "revoked_consumer": true
+      },
+      "controls": {},
+      "warehouse_id_sha256": "75dd309a21e8950f86991dbe505e8a7435ed7db79ad81e23573ad3a1c2e7e6be",
+      "volume_id_sha256": "eb39485d043c1d77186af2e08f8c5999baff71691a6983a986d3cb866816718a"
+    },
+    "revoked-public": {
+      "status": "PASS",
+      "data_class": "synthetic",
+      "model_calls": 0,
+      "phase": "revoked-public",
+      "checks": {
+        "anonymous_healthz": true,
+        "other_device_revoked_upload": true,
+        "other_epoch_revoked_upload": true,
+        "owner_revoked_upload": true,
+        "revoked_consumer": true
+      },
+      "controls": {},
+      "warehouse_id_sha256": "75dd309a21e8950f86991dbe505e8a7435ed7db79ad81e23573ad3a1c2e7e6be",
+      "volume_id_sha256": "eb39485d043c1d77186af2e08f8c5999baff71691a6983a986d3cb866816718a"
+    },
+    "queue_revoked": {
+      "status": "PASS",
+      "phase": "revoked",
+      "sha": "689b91c24c49b18f0536d0335b45b9f1a7fbd6fa",
+      "uid": 10001,
+      "schema": 2,
+      "runtime_id_sha256": "6022562b18d7c36887b9831623df95fa5c631b2b768c4a11847751aaefb36722",
+      "deployment_id_sha256": "ab333c6cb526d2b00463681fe08d88120a8846de9356328ccd3fba5deaafb2a6",
+      "warehouse_id_sha256": "75dd309a21e8950f86991dbe505e8a7435ed7db79ad81e23573ad3a1c2e7e6be",
+      "volume_id_sha256": "eb39485d043c1d77186af2e08f8c5999baff71691a6983a986d3cb866816718a",
+      "results": {
+        "other_device": {
+          "envelope_id_sha256": "22c2f9835ce101137f6e5ba2c42071dfb58071a9707aed5c0f022139be09dfe1",
+          "receipt_sha256": "f2d75b8fb4fb4a95761c62e0993efcf1d35f65c7b1b26665704a1ea71c672e48",
+          "result_sha256": "c9133625fbf3d995cbe35b1740a949e311a7b48a9ad3d35d3f882984034b45ac",
+          "expires_at": 1794771246,
+          "ciphertext_present": false
+        },
+        "other_epoch": {
+          "envelope_id_sha256": "d972362f81b7dad02251d1cdf942c3305b1e00d5ecbae382536d7939263acbaa",
+          "receipt_sha256": "39c5576c32936563848ed1a380402739b0633877f21209b976963d0b2a7e230d",
+          "result_sha256": "f4306913a696ad09070d07cab7573c5b4e8d8c6691be3dfb3ec25c31bc014317",
+          "expires_at": 1794771246,
+          "ciphertext_present": false
+        },
+        "owner": {
+          "envelope_id_sha256": "31f2da05a127b7611020da5a605c2f3f8fb5189832fa4df2bad4d68d3d5ebade",
+          "receipt_sha256": "07b7204442a2a75aab83a7215812eb80bddcd91f1c10577c2529d026a68e81d5",
+          "result_sha256": "bd783d29686de081bfcf53be3c41b037707f572f8dfa7527f23ccd21c18756f3",
+          "expires_at": 1794771246,
+          "ciphertext_present": false
+        }
+      },
+      "model_calls": 0
+    },
+    "queue_switched": {
+      "status": "PASS",
+      "phase": "switched",
+      "sha": "689b91c24c49b18f0536d0335b45b9f1a7fbd6fa",
+      "uid": 10001,
+      "schema": 2,
+      "runtime_id_sha256": "cb841638877ef0668ce647d9b616e53828e7360df19f6c11f631c65b92a62e02",
+      "deployment_id_sha256": "ff2ba098e2668b97e8e8abf76cd65c5b16caf458e1d94cd948690f89dc33ec46",
+      "warehouse_id_sha256": "75dd309a21e8950f86991dbe505e8a7435ed7db79ad81e23573ad3a1c2e7e6be",
+      "volume_id_sha256": "eb39485d043c1d77186af2e08f8c5999baff71691a6983a986d3cb866816718a",
+      "results": {
+        "other_device": {
+          "envelope_id_sha256": "22c2f9835ce101137f6e5ba2c42071dfb58071a9707aed5c0f022139be09dfe1",
+          "receipt_sha256": "f2d75b8fb4fb4a95761c62e0993efcf1d35f65c7b1b26665704a1ea71c672e48",
+          "result_sha256": "c9133625fbf3d995cbe35b1740a949e311a7b48a9ad3d35d3f882984034b45ac",
+          "expires_at": 1794771246,
+          "ciphertext_present": false
+        },
+        "other_epoch": {
+          "envelope_id_sha256": "d972362f81b7dad02251d1cdf942c3305b1e00d5ecbae382536d7939263acbaa",
+          "receipt_sha256": "39c5576c32936563848ed1a380402739b0633877f21209b976963d0b2a7e230d",
+          "result_sha256": "f4306913a696ad09070d07cab7573c5b4e8d8c6691be3dfb3ec25c31bc014317",
+          "expires_at": 1794771246,
+          "ciphertext_present": false
+        },
+        "owner": {
+          "envelope_id_sha256": "31f2da05a127b7611020da5a605c2f3f8fb5189832fa4df2bad4d68d3d5ebade",
+          "receipt_sha256": "07b7204442a2a75aab83a7215812eb80bddcd91f1c10577c2529d026a68e81d5",
+          "result_sha256": "bd783d29686de081bfcf53be3c41b037707f572f8dfa7527f23ccd21c18756f3",
+          "expires_at": 1794771246,
+          "ciphertext_present": false
+        }
+      },
+      "model_calls": 0
+    },
+    "single_phone_config": "PASS",
+    "runtime_default_without_probe": true,
+    "real_railway": "NOT_RUN",
+    "model_calls": 0
+  },
+  "private_rehearsal_script_sha256": "b057ca878af9058e68aac5433e45f07491594fafb745dacb7267d4092ad82f6e",
+  "usb": {
+    "python_passed": 58,
+    "python_subtests_passed": 87,
+    "simulator_xctest_passed": 2,
+    "swift_passed": 7,
+    "release_build": "PASS",
+    "private_evidence_sha256": {
+      "debug-test.log": "3e88b7cf2f35993bb7d31bacbf00c951a45838f3b3acb1d7ac75dbf45f8b081a",
+      "release.log": "6e1c0b5cd47e70765eacefc63047c8ab4c0983b4bacaa2052bbf928b2e73af87",
+      "swift-test.log": "7665db16dd37e3ce09888b3b95b47262c1fb59b45a5868bd2040df08592cf7ec",
+      "build-marker-check.json": "0e96d0470fe1700730a4a5ae2aae126219398cb9cc0af85406a3e1ce77f74880"
+    }
+  },
+  "railway": "NOT_RUN",
+  "physical_iphone": "NOT_RUN",
+  "model_calls": 0,
+  "python_combined": {
+    "passed": 108,
+    "subtests_passed": 87
+  },
+  "docs_checks": {
+    "markdown": 178,
+    "local_links": 1118,
+    "contract_fixture_mirrors": 21,
+    "unit_tests": 33,
+    "p0": "PASS",
+    "p6": "PASS"
+  },
+  "private_evidence_locations": {
+    "RM5_REHEARSAL_DIR": "/private/tmp/oha-results-remote-rehearsal.QSi8djq6",
+    "usb_execution_directory": "/private/tmp/oha-railway-usb-tests.zjWvQboc",
+    "rehearsal_script": "rehearse.py",
+    "rehearsal_report": "sanitized-report.json",
+    "xcodebuild_test_log": "debug-test.log",
+    "xcodebuild_release_log": "release.log",
+    "swift_protocol_log": "swift-test.log"
+  }
+}

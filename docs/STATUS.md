@@ -1,6 +1,8 @@
 # 当前项目状态
 
-更新于 2026-11-14。**手机查看处理结果的实体 iPhone 局域网正常闭环已通过。** 固定候选 `ebf3aa1` 完成两批 A1 留存、A2 释放、SQLCipher 入库、独立 worker 和真机查看。首份为 1234 步、睡眠暂无数据，第二份为 1234 步、睡眠 1 小时。真机在 Mac owner 与 worker 停止后首次取回已发布的第二份。XCTest 和 Mac 协调器均退出 0，本轮临时资源已清理。全程合成数据、零模型调用。整包保持 `PARTIAL`，Railway 实际结果双入口为 `NOT_RUN`，异常与恢复继续后置。[真机双批次验收](evidence/phone_results_lan_normal.md) [技术方案与工作包](../mvp_task_package/post_p6/relay_mac/phone_results_plan.md)
+更新于 2026-11-15。**手机查看处理结果的实体 iPhone 局域网正常闭环于 2026-11-14 通过。** 固定候选 `ebf3aa1` 完成两批 A1 留存、A2 释放、SQLCipher 入库、独立 worker 和真机查看。首份为 1234 步、睡眠暂无数据，第二份为 1234 步、睡眠 1 小时。真机在 Mac owner 与 worker 停止后首次取回已发布的第二份。XCTest 和 Mac 协调器均退出 0，本轮临时资源已清理。全程合成数据、零模型调用。整包保持 `PARTIAL`，Railway 实际结果双入口为 `NOT_RUN`，异常与恢复继续后置。[真机双批次验收](evidence/phone_results_lan_normal.md) [技术方案与工作包](../mvp_task_package/post_p6/relay_mac/phone_results_plan.md)
+
+[Railway 结果回程远端计划](deployment/relay_phone_results_remote_plan.md)已获本轮执行授权。远端 USB 免手输、双入口探针和 Mac 预分配身份的本地准备已验证。审查合并并固定 SHA，完成设备和平台预检后，再开独立 6 小时／$1 合成窗口。当前远端尚未开窗。[本地准备验收](evidence/phone_results_railway_preparation.md)
 
 此前 [RM5 远端独立合成窗口](evidence/rm5_final_remote_window.md)固定审核 `0a0402e`，**实体 iPhone HTTPS 正常闭环 C01–C06 通过**。真机待上传 2 批、A1 留存 2 批、有效 A2 后归零，三阶段截图与 Outbox 读回一致。Mac SQLCipher 提交 2 批、2 条合成事实，逐条关联入库审计与回执。手机 A2 后，独立 worker 完成 2 个确定性任务。完整原生 XCTest 退出 0，全程零模型调用。该窗口未覆盖手机查看处理结果，RM3/RM4/RM5 整包保持 PARTIAL。
 

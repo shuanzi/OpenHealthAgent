@@ -45,7 +45,7 @@ final class AppModel: ObservableObject {
 
     func prepareRM5USBCredential() {
         guard UIApplication.shared.isProtectedDataAvailable, let relayEnrollment, let rm5USBCredential else { return }
-        rm5USBRecipient = rm5USBCredential.prepare(enrollment: relayEnrollment)
+        rm5USBRecipient = rm5USBCredential.prepare(enrollment: relayEnrollment, offerFingerprint: relayFingerprint)
         guard rm5USBRecipient != nil else { return }
         rm5USBExpiryTask = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(600)) } catch { return }
@@ -62,7 +62,7 @@ final class AppModel: ObservableObject {
             rm5USBRecipient = nil
         }
         do {
-            let key = try rm5USBCredential.consume(enrollment: relayEnrollment)
+            let key = try rm5USBCredential.consume(enrollment: relayEnrollment, offerFingerprint: relayFingerprint)
             if rm5USBCredential.offline {
                 guard key == Data("RM5-PUBLIC-USB-CREDENTIAL-TEST-1".utf8) else { throw RelayError.invalidProtocol }
             } else {
@@ -1280,30 +1280,39 @@ final class RM5USBCredential {
     private let session: String
     private let build: String
     private let url: URL
+    private let expectedOfferFingerprint: String?
     private var key: Curve25519.KeyAgreement.PrivateKey?
     private var enrollmentAtPreparation: String?
     private var issued = false
 
     static func fromEnvironment(bundle: Bundle = .main,
                                 environment: [String: String] = ProcessInfo.processInfo.environment) -> RM5USBCredential? {
-        guard let mode = environment["RM5_USB_CREDENTIAL"], mode == "online" || mode == "offline",
+        guard let mode = environment["RM5_USB_CREDENTIAL"], ["online", "offline", "railway"].contains(mode),
               let observation = RM5QueueObservation.buildObservation(bundle: bundle, environment: environment) else { return nil }
         let parts = observation.split(separator: ":").map(String.init)
         guard parts.count == 2,
               mode == "offline" || environment["RM5_RESULT_OBSERVATION"] == parts[1] else { return nil }
+        let expectedOfferFingerprint = environment["RM5_USB_EXPECTED_OFFER_SHA256"]
+        if mode == "railway" {
+            guard expectedOfferFingerprint?.range(of: #"\A[0-9a-f]{64}\z"#, options: .regularExpression) != nil
+            else { return nil }
+        }
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        return RM5USBCredential(session: parts[1], build: parts[0], directory: documents, offline: mode == "offline")
+        return RM5USBCredential(session: parts[1], build: parts[0], directory: documents, offline: mode == "offline",
+                                expectedOfferFingerprint: mode == "railway" ? expectedOfferFingerprint : nil)
     }
 
-    init(session: String, build: String, directory: URL, offline: Bool = false) {
+    init(session: String, build: String, directory: URL, offline: Bool = false, expectedOfferFingerprint: String? = nil) {
         self.session = session
         self.build = build
         self.offline = offline
+        self.expectedOfferFingerprint = expectedOfferFingerprint
         url = directory.appendingPathComponent("rm5-\(session)-credential.json")
     }
 
-    func prepare(enrollment: String, key: Curve25519.KeyAgreement.PrivateKey = .init()) -> String? {
-        guard !issued else { return nil }
+    func prepare(enrollment: String, offerFingerprint: String? = nil,
+                 key: Curve25519.KeyAgreement.PrivateKey = .init()) -> String? {
+        guard !issued, expectedOfferFingerprint == nil || expectedOfferFingerprint == offerFingerprint else { return nil }
         issued = true
         self.key = key
         enrollmentAtPreparation = enrollment
@@ -1320,11 +1329,12 @@ final class RM5USBCredential {
         catch CocoaError.fileNoSuchFile {} // A successfully consumed handoff already removed its file.
     }
 
-    func consume(enrollment: String, now: Date = Date()) throws -> Data {
+    func consume(enrollment: String, offerFingerprint: String? = nil, now: Date = Date()) throws -> Data {
         let once = key
         let prepared = enrollmentAtPreparation
         invalidate()
-        guard let once, prepared == enrollment else {
+        guard let once, prepared == enrollment,
+              expectedOfferFingerprint == nil || expectedOfferFingerprint == offerFingerprint else {
             try cleanup()
             throw RelayError.invalidProtocol
         }

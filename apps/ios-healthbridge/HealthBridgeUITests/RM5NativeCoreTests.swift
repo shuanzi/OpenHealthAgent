@@ -32,6 +32,33 @@ extension HealthBridgeUITests {
         }
     }
 
+    func testRM5RailwayUSBMatchesOnlyTheApprovedGeneratedOrigin() throws {
+        let approved = "https://oha-acceptance.up.railway.app"
+        func offer(_ origin: String, protocolName: String = "oha-relay-pairing-v2") throws -> String {
+            String(decoding: try JSONSerialization.data(withJSONObject: ["protocol": protocolName, "origin": origin]),
+                   as: UTF8.self)
+        }
+        XCTAssertTrue(railwayUSBOfferMatches(try offer(approved), expectedOrigin: approved))
+        XCTAssertFalse(railwayUSBOfferMatches(try offer(approved), expectedOrigin: nil))
+        XCTAssertFalse(railwayUSBOfferMatches(try offer(approved), expectedOrigin: "https://other.up.railway.app"))
+        XCTAssertFalse(railwayUSBOfferMatches(try offer(approved, protocolName: "oha-relay-pairing-v1"),
+                                             expectedOrigin: approved))
+        for origin in [approved + "/", approved + ":443", approved + ".example", approved + "\n",
+                       "https://fake.oha-acceptance.up.railway.app", "https://oha-acceptance.local:18443"] {
+            XCTAssertFalse(railwayUSBOfferMatches(try offer(origin), expectedOrigin: origin))
+        }
+    }
+
+    private func railwayUSBOfferMatches(_ offer: String, expectedOrigin: String?) -> Bool {
+        guard let expectedOrigin,
+              expectedOrigin.range(of: #"\Ahttps://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.up\.railway\.app\z"#,
+                                   options: .regularExpression) != nil,
+              let object = (try? JSONSerialization.jsonObject(with: Data(offer.utf8))) as? [String: Any] else {
+            return false
+        }
+        return object["protocol"] as? String == "oha-relay-pairing-v2" && object["origin"] as? String == expectedOrigin
+    }
+
     private func resultCompletionTimeMatches(_ label: String, completion: Date, zone: TimeZone) -> Bool {
         let prefix = "Mac 处理完成时间："
         guard label.hasPrefix(prefix) else { return false }
@@ -65,11 +92,14 @@ extension HealthBridgeUITests {
         let app = XCUIApplication(bundleIdentifier: "local.openhealthagent.rm4synthetic.HealthBridge")
         let usbMode = env["RM5_USB_CREDENTIAL"]
         if let usbMode {
-            guard (usbMode == "online" && physical && results && env["RM5_ACCEPTANCE_LAN"] == "1") ||
+            let railway = usbMode == "railway" && physical && results && env["RM5_ACCEPTANCE_LAN"] == nil
+                && railwayUSBOfferMatches(session.offer, expectedOrigin: env["RM5_USB_EXPECTED_RAILWAY_ORIGIN"])
+            guard railway || (usbMode == "online" && physical && results && env["RM5_ACCEPTANCE_LAN"] == "1") ||
                     (usbMode == "offline" && !physical && resultPrepare) else {
                 throw NSError(domain: "RM5", code: 9)
             }
             app.launchEnvironment["RM5_USB_CREDENTIAL"] = usbMode
+            if railway { app.launchEnvironment["RM5_USB_EXPECTED_OFFER_SHA256"] = session.fingerprint }
         }
         if physical { app.launchEnvironment["RM5_QUEUE_OBSERVATION"] = env["RM5_NATIVE_SESSION"] }
         if results { app.launchEnvironment["RM5_RESULT_OBSERVATION"] = env["RM5_NATIVE_SESSION"] }

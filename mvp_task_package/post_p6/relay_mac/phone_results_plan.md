@@ -16,7 +16,7 @@
 
 实现时复用已有边界：[Mac job](../../../services/health-server/health_server/mac_jobs.py)维护结果提交，[Mac owner](../../../services/health-server/health_server/mac_runtime.py)负责发布，[relay runtime](../../../services/health-server/health_server/relay_runtime.py)及[队列](../../../services/health-server/health_server/relay_queue.py)负责单条密文投递。[手机 Outbox](../../../packages/relay-security/Sources/RelayPhone/PhoneOutbox.swift)维护 A2 锚点，[同步页](../../../apps/ios-healthbridge/HealthBridge/UI/SyncStatusView.swift)展示相应状态。协议测试在 Swift 和 Python 两端使用同一组合成向量，实体取证沿用 Apple 原生 XCTest。
 
-远端执行之前刷新签名、设备和平台预检，实际运行 [实体离线 XCTest 准备入口](../../../docs/deployment/relay_iphone_native.md)，复核 Mac 原生 Keychain、配额及余额。审批范围、固定构建和清理由届时独立窗口约定。现有 RM5 历史窗口已经结束。
+远端执行之前刷新签名、设备和平台预检，实际运行 [实体离线 XCTest 准备入口](../../../docs/deployment/relay_iphone_native.md)，复核 Mac 原生 Keychain、配额及余额。独立窗口资源、预算、清理及部署前工作见 [Railway 结果回程远端合成计划](../../../docs/deployment/relay_phone_results_remote_plan.md)。现有 RM5 历史窗口已经结束。
 
 ## 正常功能验收
 
