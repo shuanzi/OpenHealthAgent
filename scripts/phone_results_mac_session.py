@@ -129,7 +129,7 @@ class MacSession:
         self.args,self.scope,self.report = args,scope,report
         self.phone_origin,self.mac_origin = session_origins(args.origin,args.allow_lan_origin,args.local_relay_origin)
         self.native = verify_native(args.native_build,include_boundary=True)
-        self.warehouse_id,self.epoch = uid(),uid()
+        self.warehouse_id,self.epoch = args.warehouse_id or uid(),uid()
         self.ids = {p:uid() for p in ('warehouse','recipient','receipt','consumer','worker','result_signing')}
         self.keys = NativeKeys(Path(self.native['products']['MacKeychainBridge']),self.warehouse_id)
         self.owner = None
@@ -331,8 +331,11 @@ def main():
     parser.add_argument('--native-build',type=Path,required=True)
     parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--reviewed-sha',required=True)
-    parser.add_argument('--volume-id',type=valid_uuid)
+    parser.add_argument('--warehouse-id',type=valid_uuid,help='Warehouse UUID already assigned to the isolated relay')
+    parser.add_argument('--volume-id',type=valid_uuid,help='Logical queue volume UUID, not Railway resource ID')
     args = parser.parse_args()
+    if args.warehouse_id and not args.volume_id:
+        parser.error('--warehouse-id requires the corresponding --volume-id')
     require_reviewed_sha(args.reviewed_sha)
     require(subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()==args.reviewed_sha
             and not subprocess.check_output(['git','status','--porcelain'],cwd=ROOT), 'Use the clean reviewed candidate')
