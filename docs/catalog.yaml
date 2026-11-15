@@ -9,6 +9,10 @@ entrypoints:
 - docs/STATUS.md
 - docs/maintenance.md
 documents:
+- path: docs/evidence/phone_results_railway_preparation.md
+  kind: evidence
+  scope: relay-phone-results-railway-preparation
+  source: docs/deployment/relay_phone_results_remote_plan.md
 - path: docs/evidence/phone_results_pr42_review.md
   kind: evidence
   scope: relay-phone-results-pr42-review
@@ -61,6 +65,10 @@ documents:
   kind: design
   scope: relay-phone-results-proposed
   source: contracts/post_p6_ciphertext_relay.md
+- path: docs/deployment/relay_phone_results_remote_plan.md
+  kind: plan
+  scope: relay-phone-results-remote-synthetic
+  source: mvp_task_package/post_p6/relay_mac/phone_results_plan.md
 - path: mvp_task_package/post_p6/relay_mac/phone_results_plan.md
   kind: plan
   scope: relay-phone-results-proposed
