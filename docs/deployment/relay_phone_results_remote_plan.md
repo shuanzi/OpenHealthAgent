@@ -1,8 +1,8 @@
 # Railway 手机结果回程远端合成验收计划
 
-2026-11-15，准备基线为 `origin/main@689b91c24c49b18f0536d0335b45b9f1a7fbd6fa`（PR #42）。用户已授权本轮本地准备、PR 审查合并和预检通过后开窗；远端尚未开窗。执行提交以合并后审核基线为准。只用合成数据和一次性测试密钥，模型调用为零。计划覆盖 [C07](relay_core_acceptance.md) 的实体 iPhone Railway HTTPS 正常结果闭环、必要的双入口门禁和回收。协议与产品范围沿用[中转合同](../../contracts/post_p6_ciphertext_relay.md#8-手机处理结果回程)及[结果工作包](../../mvp_task_package/post_p6/relay_mac/phone_results_plan.md)。
+2026-11-15，准备基线为 `origin/main@689b91c24c49b18f0536d0335b45b9f1a7fbd6fa`（PR #42）。用户已授权本地准备、PR 审查合并和预检通过后开窗。以下为执行计划，固定运行版本与结果见[本轮远端验收](../evidence/phone_results_railway_window.md)。只用合成数据和一次性测试密钥，模型调用为零。计划覆盖 [C07](relay_core_acceptance.md) 的实体 iPhone Railway HTTPS 正常结果闭环、必要的双入口门禁和回收。协议与产品范围沿用[中转合同](../../contracts/post_p6_ciphertext_relay.md#8-手机处理结果回程)及[结果工作包](../../mvp_task_package/post_p6/relay_mac/phone_results_plan.md)。
 
-历史 RM5 远端窗口通过 C01–C06，当时的版本未包含结果回程。历史实体 iPhone 局域网窗口以 `ebf3aa1` 验证两批 A1/A2、结果查看及 Mac 停止后首次取回。PR #42 最后的容器与手机缓存补丁另有本地证据。当前 Railway 结果回程为 `NOT_RUN`，各项历史结果保留原版本和范围。[原 RM5 远端证据](../evidence/rm5_final_remote_window.md) · [实体局域网证据](../evidence/phone_results_lan_normal.md) · [PR #42 续验](../evidence/phone_results_pr42_review.md)
+历史 RM5 远端窗口通过 C01–C06，当时的版本未包含结果回程。历史实体 iPhone 局域网窗口以 `ebf3aa1` 验证两批 A1/A2、结果查看及 Mac 停止后首次取回。PR #42 最后的容器与手机缓存补丁另有本地证据。本计划形成时，Railway 结果回程为 `NOT_RUN`。各项历史结果保留原版本和范围。[原 RM5 远端证据](../evidence/rm5_final_remote_window.md) · [实体局域网证据](../evidence/phone_results_lan_normal.md) · [PR #42 续验](../evidence/phone_results_pr42_review.md)
 
 ## 开窗前的最小条件
 
