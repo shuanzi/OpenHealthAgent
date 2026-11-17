@@ -1,0 +1,623 @@
+{
+  "fixed_runtime_sha": "ff86caf6d211365c49d12be9bfc5696c9569eea7",
+  "runtime_source_tree": "ce390ccf9c48a3c69b1f13668c6d12c75f60c6f2",
+  "data_class": "synthetic",
+  "model_calls": 0,
+  "core_business": "PASS",
+  "package_result": "PARTIAL",
+  "physical_xctest": {
+    "passed": 1,
+    "exit": 0,
+    "usb_ciphertext_import": "PASS",
+    "endpoint_scope": "railway-https",
+    "actual_outbox_readbacks": 6,
+    "attachments": 18
+  },
+  "batches": {
+    "1": {
+      "observed_outbox_counts": [
+        1,
+        1,
+        0
+      ],
+      "states": {
+        "a1": "queued",
+        "a2": "committed",
+        "result": "committed"
+      },
+      "envelope_id_sha256": "8c729c196218f1176aa22b5ef385832b5adbba981926add7fc2e90c5c630b8c9",
+      "envelope_sha256": "68e10a857739c2a01f90c74d74b363df8e3cc00408deed8577f392b490758a1d",
+      "a2_sha256": "2628f74b8065006d9562ee89b058138a6121e0e78a638bf28d0bbc7d108eecb3",
+      "commit_audit": true,
+      "publish_audit": true,
+      "sqlcipher": "4.20.0 community",
+      "a1_receipt_placeholder_bytes": 8192,
+      "result_slot_absent_before_worker": true,
+      "worker_exit": 0,
+      "result_sha256": "adc9fad4436cfa430c5d4f096bb7f66a96b72f462c7ecd18a780dd7a1c9ada7b",
+      "result_expires_at": 1795014742,
+      "phone_result_matched": true,
+      "synthetic_samples_written": 1,
+      "synthetic_sleep_segments_written": 0,
+      "commit_id_sha256": "25a2626072b2b6209a49d78344f12e8d95a2cedd290fa4eb2ca955e5b54214e0",
+      "completed_at_unix": 1794755839
+    },
+    "2": {
+      "observed_outbox_counts": [
+        1,
+        1,
+        0
+      ],
+      "states": {
+        "a1": "queued",
+        "a2": "committed",
+        "result": "committed"
+      },
+      "envelope_id_sha256": "a9067310a2a416d2134832019503983aab1f64a6becedfc0a84c52bbd5b0d0af",
+      "envelope_sha256": "0a044e74e769a1c44c495ce69152fc6d291bd8162125712d9a2d2e54edf50ae2",
+      "a2_sha256": "9c5732f688dc7a32732c3943c570fd9ce3e14c0eb5a93688e000bcbb67d0f57e",
+      "commit_audit": true,
+      "publish_audit": true,
+      "sqlcipher": "4.20.0 community",
+      "a1_receipt_placeholder_bytes": 8192,
+      "result_slot_absent_before_worker": true,
+      "worker_exit": 0,
+      "result_sha256": "f28677383ca29b36b43dba24ba156047b5b49fe097a6dd2b80ce9f2b2dd7c7b2",
+      "result_expires_at": 1795014996,
+      "phone_result_matched": true,
+      "synthetic_samples_written": 0,
+      "synthetic_sleep_segments_written": 1,
+      "commit_id_sha256": "30a615d85967233c6ff5548df7b2f1afe47976efe9bdef5239a66ad9d247cf8c",
+      "completed_at_unix": 1794756095
+    }
+  },
+  "second_offline_sequence": {
+    "status": "PASS",
+    "prefetch_order": 1,
+    "display_order": 2,
+    "mac_stop_unix_ms": 1794756098304,
+    "cloud_readback_unix_ms": 1794756134395,
+    "phone_result_unix_ms": 1794756186957
+  },
+  "visible_metrics": [
+    {
+      "date": "2026-11-09",
+      "steps": 1234,
+      "sleep_hours": null
+    },
+    {
+      "date": "2026-11-09",
+      "steps": 1234,
+      "sleep_hours": 1
+    }
+  ],
+  "railway_gates": {
+    "status": "PASS",
+    "phases": {
+      "private": {
+        "checks": 42,
+        "status": "PASS"
+      },
+      "public": {
+        "checks": 28,
+        "status": "PASS"
+      },
+      "verify-private": {
+        "checks": 4,
+        "status": "PASS"
+      },
+      "verify-public": {
+        "checks": 4,
+        "status": "PASS"
+      },
+      "revoked-private": {
+        "checks": 5,
+        "status": "PASS"
+      },
+      "revoked-public": {
+        "checks": 5,
+        "status": "PASS"
+      }
+    },
+    "same_control_runtime_sha256": "85f1d48177cd5c6e591af3993ced66ed7d21fabdf776f335de3a20018ea702ee",
+    "same_logical_volume_sha256": "74b6e7584310107a2f1c866f2b9050c0ff0137344132e77ed9e3516c328f48b0",
+    "runtime_uid": 10001,
+    "pruning_control_ciphertexts": 3,
+    "control_credentials_revoked": 4,
+    "control_pairings_revoked": 3,
+    "phone_registration_switched": "PASS"
+  },
+  "scans": {
+    "device_files": 116,
+    "device_hmac_hits": 0,
+    "cloud_log_streams": 13,
+    "cloud_log_lines": 465,
+    "cloud_hmac_hits": 0,
+    "runtime_files": 11,
+    "runtime_phone_keys": 2,
+    "runtime_phone_hits": 0,
+    "runtime_control_keys": 0
+  },
+  "window": {
+    "start_before_first_mutation": {
+      "utc": "2026-11-15T14:50:55+00:00",
+      "cst": "2026-11-15T22:50:55+08:00"
+    },
+    "cleanup_by": {
+      "utc": "2026-11-15T19:50:55+00:00",
+      "cst": "2026-11-16T03:50:55+08:00"
+    },
+    "deadline": {
+      "utc": "2026-11-15T20:50:55+00:00",
+      "cst": "2026-11-16T04:50:55+08:00"
+    },
+    "budget_usd": 1,
+    "early_cleanup_usd": 0.8,
+    "trial_balance_baseline_usd": 4.6412318490578395,
+    "trial_days_remaining": 19,
+    "workspace_compute_limit": null,
+    "recorded_project_usage_usd": 0.0002678361,
+    "usage_observed_utc": "2026-11-15T15:31:05Z",
+    "business_stop": {
+      "utc": "2026-11-15T15:26:50.480000+00:00",
+      "cst": "2026-11-15T23:26:50.480000+08:00"
+    },
+    "runtime_elapsed_seconds": 2155.48,
+    "retained_project_usage_usd_2026_11_17": 0.0005752705381168899,
+    "retained_volume_usage_usd_2026_11_17": 0.000304638542499606,
+    "latest_usage_observed_at": {
+      "utc": "2026-11-17T02:19:09.663082+00:00",
+      "cst": "2026-11-17T10:19:09.663082+08:00"
+    },
+    "timeliness": "FAIL"
+  },
+  "authorization_scope": {
+    "initial_observed": "all_repositories",
+    "limited_before_railway_write": true,
+    "scope_after_narrowing": "shuanzi/OpenHealthAgent",
+    "github_install_cst": "2026-11-15T22:47:00+08:00",
+    "github_scope_narrowed_cst": "2026-11-15T22:49:00+08:00",
+    "app_access_to_other_repositories_in_interval": "UNOBSERVED"
+  },
+  "cleanup": {
+    "mac": "PASS",
+    "iphone": "PASS",
+    "railway": "PROJECT_DELETION_EVENT_CONFIRMED_CHILD_RESOURCE_METADATA_REMAINS",
+    "observed_at": {
+      "utc": "2026-11-17T02:19:09.663082+00:00",
+      "cst": "2026-11-17T10:19:09.663082+08:00"
+    },
+    "timeliness": "FAIL",
+    "operations_result": "PARTIAL",
+    "business_stopped_in_window": true,
+    "project_deletion_audit_at": {
+      "utc": "2026-11-17T02:06:26.414000+00:00",
+      "cst": "2026-11-17T10:06:26.414000+08:00"
+    },
+    "project_deletion_after_cutoff_seconds": 105331.414,
+    "project_deletedAt_future_field": "2026-11-19T02:06:26.951Z",
+    "project_present_in_active_dashboard": false,
+    "project_metadata_still_returned": true,
+    "environment_query": "Project not found",
+    "removed_deployments": 6,
+    "removed_deployment_instances": 6,
+    "domain_metadata_remains": true,
+    "public_healthz_http": 404,
+    "volume": {
+      "state": "READY",
+      "isPendingDeletion": false,
+      "deletedAt": null,
+      "sizeMB": 500,
+      "currentSizeMB": 41.541632,
+      "physical_cleanup_verified": false
+    },
+    "physical_storage_reclamation": "NOT_VERIFIED",
+    "final_billing": "NOT_VERIFIED",
+    "github_user_grant": "REVOKED",
+    "github_app_installation": "UNINSTALLED",
+    "github_exact_installation_http": 404,
+    "github_uninstall_audit_at": {
+      "utc": "2026-11-17T02:08:55+00:00",
+      "cst": "2026-11-17T10:08:55+08:00"
+    },
+    "github_uninstall_after_cutoff_seconds": 105480,
+    "ssh": {
+      "workspace_registered_count": 0,
+      "personal_registered_count": 0,
+      "temporary_local_key_files_present": false
+    },
+    "rw2_matches_baseline": true,
+    "readonly_followup_mutations": 0
+  },
+  "deferred": {
+    "exception_and_recovery": "NOT_RUN",
+    "physical_value_zero": "NOT_RUN",
+    "iphone_first_unlock": "NOT_RUN"
+  },
+  "local_private_artifact_locations": {
+    "mac_control_workflow": "/private/tmp/oha-rm5-results-window.evpmxz7W/host",
+    "mac_native_workflow": "/private/tmp/oha-rm5-results-window.evpmxz7W/mac",
+    "mac_native_preflight": "/private/tmp/oha-rm5-mac-profile.MwZbVaRh/preflight",
+    "railway_readback": "/private/tmp/oha-rm5-results-window.evpmxz7W/platform",
+    "physical_iphone": "/private/tmp/oha-railway-iphone-fixed.SaBL61sl/railway",
+    "railway_logs": "/private/tmp/oha-rm5-results-window.evpmxz7W/platform/cloud-logs"
+  },
+  "artifacts": [
+    {
+      "group": "mac_control_workflow",
+      "file": "public-probe.json",
+      "sha256": "b73d66ccb9017209b75b9f2d6f598a91be66f89b12749d02fdc72cb2283c15a4"
+    },
+    {
+      "group": "mac_control_workflow",
+      "file": "public-verify.json",
+      "sha256": "09871386946e0677ef82c661c3ab14fe225cc100ca795ccb4ec397f500bfc9de"
+    },
+    {
+      "group": "mac_control_workflow",
+      "file": "revoked-public.json",
+      "sha256": "8df2ce561017a7e66cdde54046ec557ad7b515208c3da4df8bb62d07fe033e40"
+    },
+    {
+      "group": "mac_control_workflow",
+      "file": "control-host-readback.json",
+      "sha256": "a6a61c9f214f2bcd99c0d808b5c57a03eb2d5c94c91d64b2d748d904c51ed699"
+    },
+    {
+      "group": "mac_control_workflow",
+      "file": "first-owner-release.json",
+      "sha256": "c89336a50563e536988b29dc17190306c2fb47ebcffdd2a079456104e4cb5cae"
+    },
+    {
+      "group": "mac_control_workflow",
+      "file": "first-worker-release.json",
+      "sha256": "b22a8c6be930b63bf0d69264bf68e94cd195c69f8b542b8a2c48100e9e0154de"
+    },
+    {
+      "group": "mac_control_workflow",
+      "file": "first-phone-read-release.json",
+      "sha256": "d927703ec7f8b806fdbb314d176ec16466873428fa6bbdb7e6147fc8ecb95097"
+    },
+    {
+      "group": "mac_control_workflow",
+      "file": "second-owner-release.json",
+      "sha256": "a0374bc49f18a6cc6163e2b85f48394258f5206cadb446b5dfea7cc4bb2bbb8e"
+    },
+    {
+      "group": "mac_control_workflow",
+      "file": "second-worker-release.json",
+      "sha256": "cfbfde84518fe3df4c82e4630500eaac0fc913040210a8231d285501a14befad"
+    },
+    {
+      "group": "mac_control_workflow",
+      "file": "second-phone-read-release.json",
+      "sha256": "9e4e31acaf825a4edb770f4f6c57dbe3eae34785dc1ee1e12082fca16803a52c"
+    },
+    {
+      "group": "mac_control_workflow",
+      "file": "second-stop-readback.json",
+      "sha256": "8e141bbb337d5bee3bd90223476e604f81238980e232206bd10533f604853ddc"
+    },
+    {
+      "group": "mac_control_workflow",
+      "file": "second-offline-match-readback.json",
+      "sha256": "b496ee15a8ed9cea1eefb305a5d5fdb8423538415a9af89ec8eb8fcbc907f934"
+    },
+    {
+      "group": "mac_control_workflow",
+      "file": "mac-cleanup-readback.json",
+      "sha256": "d8dc72e919fac5cb035484f687a87362235a03f4c376618f025a15bf01c690ce"
+    },
+    {
+      "group": "mac_native_workflow",
+      "file": "mac-stages.json",
+      "sha256": "21a7fa4082db7474bd46df98cd26c432dff91f5c06c46bb89211898e02cfb5d4"
+    },
+    {
+      "group": "mac_native_workflow",
+      "file": "offline-result.json",
+      "sha256": "e35c9e75b21c925841fdb23a5eead030dd11caee838d2aadfa6b6fb42ee862d5"
+    },
+    {
+      "group": "mac_native_preflight",
+      "file": "native-ff86caf.json",
+      "sha256": "f068f6f4da3756cce68669742ac088913f624b5e9095da91066f690026693e86"
+    },
+    {
+      "group": "railway_readback",
+      "file": "private-probe.json",
+      "sha256": "ad34d5eaa085517bfd29798df80e268f22af377e58f54e7767c762ca72bf6fd0"
+    },
+    {
+      "group": "railway_readback",
+      "file": "private-relay-readback.json",
+      "sha256": "73daeac9d645e433fa6c045a493b6f134f44c97797e35ea9694d68fd4a6abe48"
+    },
+    {
+      "group": "railway_readback",
+      "file": "verify-private-probe.json",
+      "sha256": "ead9b89ce9c2e7b8bd5d1f2edca59adb0b5b4e41479cfdc48efb7efa74f2918d"
+    },
+    {
+      "group": "railway_readback",
+      "file": "complete-relay-readback.json",
+      "sha256": "cfea8f237540c4aaee7b76755a83f423ff83498812d46238d23668a90723b7f2"
+    },
+    {
+      "group": "railway_readback",
+      "file": "revoked-private-probe.json",
+      "sha256": "929e6fba5a63a35d45a675b95049cac2ce7856539689d43277bdf19a75233897"
+    },
+    {
+      "group": "railway_readback",
+      "file": "revoked-relay-readback.json",
+      "sha256": "a37e279472d106bf7c669a76ca617e44df4fe325421b965faa7403140089c36b"
+    },
+    {
+      "group": "railway_readback",
+      "file": "switched-relay-readback.json",
+      "sha256": "141d87be3ef14965bcc9922db8c0c02d1b012150d7669eb29b35b782a8cbd501"
+    },
+    {
+      "group": "railway_readback",
+      "file": "runtime-file-scan-summary.json",
+      "sha256": "07b460a9d92bf3d691445c95ee074a6e68ad8261e1b7f88755b303aa88b536ef"
+    },
+    {
+      "group": "railway_readback",
+      "file": "phone-1-a1-relay-readback.json",
+      "sha256": "c0f5e4ce7e5c690e564d3634e7d020f35c83e2d59e4722fb31bede4d69b8b307"
+    },
+    {
+      "group": "railway_readback",
+      "file": "phone-1-a2-relay-readback.json",
+      "sha256": "800e0c05fe20c6507d3d6ed1f825e4c5bc911f5bc3c0dde1cd228e628033b3fe"
+    },
+    {
+      "group": "railway_readback",
+      "file": "phone-1-result-relay-readback.json",
+      "sha256": "b5904d6445b0b2e4fdeaf3350c281c4dbc698f3c6b726e3d2610544778afe096"
+    },
+    {
+      "group": "railway_readback",
+      "file": "phone-2-a1-relay-readback.json",
+      "sha256": "dc652b2071264d37e7aaba787d6fc2abbec3c6293721cc8c52ef1574e536e63b"
+    },
+    {
+      "group": "railway_readback",
+      "file": "phone-2-a2-relay-readback.json",
+      "sha256": "8c3a6f608221ba0737ed1f5a33be8640f200e51cccf61580f600d034089bf356"
+    },
+    {
+      "group": "railway_readback",
+      "file": "phone-2-result-relay-readback.json",
+      "sha256": "12ebad36887dee19fa9849abdddc385c0f4714895f12abc33515d736b571c174"
+    },
+    {
+      "group": "physical_iphone",
+      "file": "first-queued.json",
+      "sha256": "084484045f5f3484df31831f307ffc3208826377027cb6068b1cce3863fc958a"
+    },
+    {
+      "group": "physical_iphone",
+      "file": "first-a1-ui.json",
+      "sha256": "c448de08e011b34aea5532132ff35e12f511ff423aaf938effee1f72e80c6acb"
+    },
+    {
+      "group": "physical_iphone",
+      "file": "first-a1-outbox.json",
+      "sha256": "1d15e976c266e0863fec3c91ee337b016fedbbbccbc970d6ea4b4decf0cdadff"
+    },
+    {
+      "group": "physical_iphone",
+      "file": "first-a2-ui.json",
+      "sha256": "be4e356dbb94d7a00bc4fb78b5cfb6b4070b2ddf226b0ed5cd8022cb2e32ae16"
+    },
+    {
+      "group": "physical_iphone",
+      "file": "first-a2-outbox.json",
+      "sha256": "d43a67447e2bce01d2bf1e0f2cdc6361677b594667c4c7701c824ebcaea0de0f"
+    },
+    {
+      "group": "physical_iphone",
+      "file": "first-result.json",
+      "sha256": "f2bf9d735800f598297aa3994215cb73930c64d9f937582eeb2d0e60db72502f"
+    },
+    {
+      "group": "physical_iphone",
+      "file": "second-queued.json",
+      "sha256": "02ea14e9a79e6d989546d79eef9279c16ca919cf7361eb0de4f084add84348cb"
+    },
+    {
+      "group": "physical_iphone",
+      "file": "second-a1-ui.json",
+      "sha256": "d70209dfaa8b0adb3a6b85718bbd9c348f374ed61f8a6d047b878ff8845ed17b"
+    },
+    {
+      "group": "physical_iphone",
+      "file": "second-a1-outbox.json",
+      "sha256": "34ea0b5a242998805b1970b4247dbc8dccd6298ed09fb10991eb59ec3c5363b1"
+    },
+    {
+      "group": "physical_iphone",
+      "file": "second-a2-ui.json",
+      "sha256": "cf785715eb391145304d951d8cdd28a9e5ba81277c251ee1ab78a87b1dcfc7c4"
+    },
+    {
+      "group": "physical_iphone",
+      "file": "second-a2-outbox.json",
+      "sha256": "cd767a29888d97cbba0ecdc94b0226cfe062008a81bcb8556e194ca9f3ca69ed"
+    },
+    {
+      "group": "physical_iphone",
+      "file": "second-result-offline.json",
+      "sha256": "291e6d864f3689ab1dcb615fde155887a6b8fc5c35eba603269dd58e31a2be2e"
+    },
+    {
+      "group": "physical_iphone",
+      "file": "phone-sanity-summary.json",
+      "sha256": "8c69a491930bc47e30a404459be23a4e3be5a3390481da948abc330041634af3"
+    },
+    {
+      "group": "physical_iphone",
+      "file": "report-output.json",
+      "sha256": "93f65b0dd20658edec6428b91a86c4f17099243ab5878a1c833bdee4dd310717"
+    },
+    {
+      "group": "physical_iphone",
+      "file": "xcresult-summary.json",
+      "sha256": "bfccac009d3064902bf692f2fa3034e85c721bf50ed6fd8cafd86ec68f6282cc"
+    },
+    {
+      "group": "physical_iphone",
+      "file": "credential-scan-summary.json",
+      "sha256": "1958ad28aa07ca87e698f24a3495bebd0fbad3b70a6e96aea4bdb3824727c15b"
+    },
+    {
+      "group": "physical_iphone",
+      "file": "phone-cleanup-readback.json",
+      "sha256": "e4a7e95cd1b29290137abac8d3083866d7a7d0eeb0954b74f79d623b9d8da907"
+    },
+    {
+      "group": "physical_iphone",
+      "file": "phone-evidence-digests.json",
+      "sha256": "e7d1247717e78c8ab56c2dec73b5e6ea07dfd7f6f04e79412bbae05188f3f2f0"
+    },
+    {
+      "group": "railway_readback",
+      "file": "window.json",
+      "sha256": "5ad45567d415422551d32141746fa8e45bb26b2fde003944c9b8e033ca1a9bc5"
+    },
+    {
+      "group": "railway_readback",
+      "file": "probe-stop.json",
+      "sha256": "db3ca73e72d821bb3f9d53bd748fc6f3fc573e8369452686269bd2c9330ccf28"
+    },
+    {
+      "group": "railway_readback",
+      "file": "usage-phone-first.json",
+      "sha256": "60b801953e6dc3d9858347b7d5bbbe1886c77eae3753a5a0b05c6803d5c98541"
+    },
+    {
+      "group": "railway_logs",
+      "file": "final-cloud-secret-scan-summary.json",
+      "sha256": "82e51f4886d3c882e74efb62f48304d26a87063dcac706a6281eb7635976ba73"
+    },
+    {
+      "group": "railway_logs",
+      "file": "phone-https-final.redacted.json",
+      "sha256": "a73f745903b93c47eac5e471a2468cc1e2a05078c73c14bd853eeb6162eea447"
+    },
+    {
+      "group": "railway_readback",
+      "file": "cleanup-pre-user-delete.json",
+      "sha256": "cdf615a187ac023d80e92b5b696a2930c34392cc1c4dcb5c9ac46c70281893d3"
+    },
+    {
+      "group": "railway_readback",
+      "file": "rw2-after-stop-pre-user-delete.json",
+      "sha256": "ec6fe3d25bf0a9e75c0ef1450f5a8646a5d30083c4d708e38056754b1086e78c"
+    },
+    {
+      "group": "railway_readback",
+      "file": "usage-stopped-pending-delete.json",
+      "sha256": "28b5b20a38e7eaaa6fe147cb9c7ca0e99a8d4a941952a9b723cee137b04f1c19"
+    },
+    {
+      "group": "railway_readback",
+      "file": "phone-2-result-relay-terminal.json",
+      "sha256": "55d94b69e91a2d851eef03fd7e6083c70a2575a9770a29ede1fcce62b325552e"
+    },
+    {
+      "group": "railway_readback",
+      "file": "github-access-ops-summary.json",
+      "sha256": "9c717d5cdd97ee003eaa0cc761c56b057300696fc5c78d3fe33cbb44fcb93f47"
+    },
+    {
+      "group": "railway_readback",
+      "file": "platform-ops-readback-pre-user.json",
+      "sha256": "755e1d6e98f2802307828d2ce167bb3fedc8c52a5e91961408bfe7b982d8ad97"
+    },
+    {
+      "group": "railway_readback",
+      "file": "deployment-cleanup-pre-user-delete.json",
+      "sha256": "84ddc08f7b8b938d3553ef3e750b25374322b01fcf2f0d94cd55d20b92011761"
+    },
+    {
+      "group": "railway_readback",
+      "file": "nov17-project-resources.json",
+      "sha256": "0dfbaae953ed02664dae6457d5fdccd02d13e83182702173668f3dfeeff3cd4e"
+    },
+    {
+      "group": "railway_readback",
+      "file": "nov17-project-audit-log.json",
+      "sha256": "db80cd94049e738c50ac842a1ae992352d55720876bd3be6af214914c39c5e75"
+    },
+    {
+      "group": "railway_readback",
+      "file": "nov17-all-deployment-statuses.json",
+      "sha256": "69f81757b6a5218e728d539be8c8388de2a793ec183d1b1ec4546dbefc8f94bc"
+    },
+    {
+      "group": "railway_readback",
+      "file": "nov17-final-relay-stop-time.json",
+      "sha256": "a019f0296b6ae442f7a5c27284dc5b7780ae26761c24911f36e45395e157b4b7"
+    },
+    {
+      "group": "railway_readback",
+      "file": "nov17-volume-and-environment-markers.json",
+      "sha256": "cd6dc40208eab2f16a7d6ccce02c1999322240f884e66a4fd70c07e06f1a4663"
+    },
+    {
+      "group": "railway_readback",
+      "file": "nov17-domain-metadata.json",
+      "sha256": "dcbfb9981a69caf87c5e9904c00b33fd9da27cf0d17673ae10a895a8d4e08f23"
+    },
+    {
+      "group": "railway_readback",
+      "file": "nov17-workspace-projects.json",
+      "sha256": "dfcc1d18d3c36a1ba8d8bf6c1d17b36bd34cb2618c6c1917aab64e82d8e0985d"
+    },
+    {
+      "group": "railway_readback",
+      "file": "nov17-project-usage-current.json",
+      "sha256": "3b915f1de7e57776e1af7d439e02f608fcdb7a2034ce9d6c79302a75f955a748"
+    },
+    {
+      "group": "railway_readback",
+      "file": "nov17-rw2-readback.json",
+      "sha256": "ec6fe3d25bf0a9e75c0ef1450f5a8646a5d30083c4d708e38056754b1086e78c"
+    },
+    {
+      "group": "railway_readback",
+      "file": "nov17-github-cleanup-readback.json",
+      "sha256": "ce29ae1f71360e6c0a586104ce14120120aef329cdbb246d55555d9f36876a1b"
+    },
+    {
+      "group": "railway_readback",
+      "file": "nov17-trial-billing.json",
+      "sha256": "8d7af8bb498e3777202ca6dfdf4e6afec59fe787e4178fa06c8efecd680e1c9a"
+    },
+    {
+      "group": "railway_readback",
+      "file": "nov17-cleanup-readback-summary.json",
+      "sha256": "2f80c02f8fab0923ff3182d077f652220fcedd0318b58cda98c67f7c9a032490"
+    }
+  ],
+  "cleanup_observed_2026_11_15": {
+    "mac": "PASS",
+    "iphone": "PASS",
+    "railway": "SERVICE_DEPLOYMENTS_STOPPED_MANUAL_DELETE_PENDING",
+    "physical_storage_reclamation": "NOT_OBSERVED",
+    "final_billing": "AWAITING_PROVIDER",
+    "github_user_grant": "REVOKED",
+    "github_app_installation": "AWAITING_MANUAL_UNINSTALL",
+    "ssh_temporary_key": "REVOKED_AND_LOCAL_FILES_REMOVED",
+    "public_healthz_after_stop": 404,
+    "remaining_volume_size_mb": 500,
+    "workspace_limits_changed": false,
+    "rw2_matches_baseline": true,
+    "connector_domain_remove": "AUTO_REVIEW_REJECTED_NO_CHANGE",
+    "removed_deployments": 6
+  }
+}
