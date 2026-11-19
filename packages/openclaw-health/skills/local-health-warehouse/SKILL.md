@@ -17,9 +17,9 @@ user-invocable: false
 
 ## 工作流
 
-`health.daily.updated` → `health_context_get` → 生成六字段 Today Brief → `health_report_write` → `health_event_ack`。
+`health.daily.updated` → `health_context_get` → `health_report_write`（生成并写入 Today Brief）→ `health_event_ack`。
 
-调用 `health_context_get` 与对应的 `health_report_write` 必须使用同一非空 `request_id`。trusted wrapper 会按当前 session/request 绑定 context，生成源 `context_id`、固定本地 `model_profile`、实际 `query_scope`、`used_summary_version` 和 `data_quality`；不得尝试自行填写报告正文或 provenance。单日数值的 evidence period 必须是该日到该日，不得把单日值标成整个查询窗口。
+在同一会话中，向 `health_report_write` 只传本次 `health_context_get` 使用的非空 `request_id` 和 `report_type="today_brief"`。工具根据绑定的聚合 context 生成正文及其来源信息，包括 `context_id`、固定本地 `model_profile`、实际 `query_scope`、`used_summary_version` 和 `data_quality`。单日数值的 evidence period 只覆盖当天。
 
 如果 report 已写入而 ack 失败，worker 会在有界进程内状态尚存时只重试 ack。状态过期或进程重启后仍必须复用稳定 `event:{event_id}`；health-server 只在 DB 中确有该 event 与既存 report 时恢复原 artifact，并以 `already_written` 允许继续 ack。该 recovery 不是新的用户输出：wrapper 不得把重启后基于新 context 构造的正文注册给 output gate，不得重复发布或覆盖原 insight/audit。
 
@@ -29,4 +29,4 @@ user-invocable: false
 
 保持只读、最小范围、可审计。不得诊断、给出用药或治疗方案、进行紧急判断、导出 raw data、写入或删除健康事实、分享或通知第三方。不得调用第三方健康 skill、shell、文件、浏览器、web、邮件、日历或消息能力绕过边界。
 
-每条输出必须包含 observation、evidence、explanation、suggestion、confidence、feedback_hint；数据不足时使用 low confidence 并说明原因。
+Today Brief 包含 observation、evidence、explanation、suggestion、confidence、feedback_hint。数据不足的报告使用 low confidence 并说明原因。高风险请求按专用 workspace 的固定文案答复。
