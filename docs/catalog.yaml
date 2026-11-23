@@ -9,6 +9,10 @@ entrypoints:
 - docs/STATUS.md
 - docs/maintenance.md
 documents:
+- path: docs/handoffs/2026-11-21-agent-home-repi.md
+  kind: reference
+  scope: agent-home-handoff-2026-11-21
+  source: docs/STATUS.md
 - path: docs/evidence/phone_results_railway_window.md
   kind: evidence
   scope: relay-phone-results-railway-synthetic
