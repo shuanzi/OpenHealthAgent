@@ -7,6 +7,7 @@ P0–P6 以 v0.7 confirmed 为本地 MVP 基线；post-P6 只采用明确范围�
 | 原始决定 | [产品方案](../source_decisions/product_plan_v0.7_confirmed.md)、[决策日志](../source_decisions/decision_log_v0.7_confirmed.md) |
 | MVP 验收条件 | [范围冻结](../mvp_task_package/01_mvp_scope_freeze.md)、[架构合同](../mvp_task_package/02_architecture_contract.md)、[阶段计划](../mvp_task_package/00_mvp_execution_plan.md)、[阶段索引](../mvp_task_package/checklists/PHASE_ACCEPTANCE.md) |
 | 当前密文中转 | [0005](decisions/0005-railway-ciphertext-relay-mac.md)、[架构差异](relay_mac_architecture.md)、[中转合同](../contracts/post_p6_ciphertext_relay.md)、[RM 工作包](../mvp_task_package/post_p6/relay_mac/README.md) |
+| 个人自用精简路线 | [0007](decisions/0007-personal-daily-v1-scope.md)；PD-S0–PD-S3 与个人前置减负范围，[RW2 退役及清理记录](evidence/rw2_retirement_2026_11_23.md) |
 | 手机读取处理结果 | [0006](decisions/0006-relay-phone-results.md)、[回程协议](../contracts/post_p6_ciphertext_relay.md#8-手机处理结果回程) |
 | 原 Railway 全云差异 | [范围补充](decisions/0001-railway-post-p6-scope.md)、[双入口决策](decisions/0002-railway-dual-entry-monolith.md)、[目标设计](railway_technical_design.md)、[RW 工作包](../mvp_task_package/post_p6/railway/README.md)；历史运行合同见[合成合同](../contracts/post_p6_railway_synthetic.md)，当前进度以 STATUS 为准 |
 | 文档维护 | [维护规则](maintenance.md)、[分类与镜像](catalog.yaml) |
@@ -14,4 +15,4 @@ P0–P6 以 v0.7 confirmed 为本地 MVP 基线；post-P6 只采用明确范围�
 
 根合同编辑入口：[OpenAPI](../contracts/openapi_mvp.yaml)、[schema v1](../contracts/schema_contract_v1.sql)、[schema v2](../contracts/schema_contract_v2.sql)、[数据映射](../contracts/data_mapping_mvp.md)、[报告](../contracts/insight_contract.md)、[安全护栏](../contracts/security_guardrails.md)、[fixture 说明](../contracts/test_fixtures_spec.md)。任务包同名文件为兼容镜像。
 
-健康边界继续生效：HealthKit 只读、OpenClaw 只读聚合 context、不做医疗诊断、无 Event Bus/多用户/备份恢复。历史日期、工作包标题或代码当前行为都不能自行修改这些约束。
+P0–P6 健康边界继续生效：HealthKit 只读、OpenClaw 只读聚合 context、不做医疗诊断、无 Event Bus/多用户/备份恢复。个人日常路线与按需本机加密备份的有限扩充见 [0007](decisions/0007-personal-daily-v1-scope.md)，本轮仍零模型、不创建 Railway 资源；历史日期、工作包标题或代码当前行为不能自行修改约束。
