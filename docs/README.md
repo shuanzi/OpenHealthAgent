@@ -4,6 +4,7 @@
 
 | 要做什么 | 阅读入口 |
 | --- | --- |
+| 交接到 Agent Home | [2026-11-21 交接快照与接手提示词](handoffs/2026-11-21-agent-home-repi.md)；持续状态仍看 STATUS |
 | 恢复开发 | [状态](STATUS.md) → [架构地图](../ARCHITECTURE.md) → 当前工作包 |
 | 理解决策和约束 | [决策索引](decision_links.md)、[范围护栏](scope_guardrails.md)、[Railway 范围补充](decisions/0001-railway-post-p6-scope.md)、[双入口决策](decisions/0002-railway-dual-entry-monolith.md) |
 | 修改 API 或数据结构 | 根 [OpenAPI](../contracts/openapi_mvp.yaml)、[schema v1](../contracts/schema_contract_v1.sql) / [v2](../contracts/schema_contract_v2.sql)、[安全护栏](../contracts/security_guardrails.md) |
