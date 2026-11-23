@@ -13,6 +13,10 @@ documents:
   kind: reference
   scope: agent-home-handoff-2026-11-21
   source: docs/STATUS.md
+- path: docs/evidence/phone_results_railway_followup_2026_11_23.md
+  kind: evidence
+  scope: relay-phone-results-railway-readonly-followup
+  source: docs/evidence/phone_results_railway_window.md
 - path: docs/evidence/phone_results_railway_window.md
   kind: evidence
   scope: relay-phone-results-railway-synthetic
