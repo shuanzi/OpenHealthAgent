@@ -4,12 +4,16 @@ actor FileOutboxStore {
     private let root: URL
     private let protectedFileStore = ProtectedFileStore()
     private var items: [UUID: OutboxItem]
+    // A synchronous startup snapshot; later mode switches query localPendingCount() on the actor.
+    nonisolated let initialPendingCount: Int
 
     init(root: URL) throws {
         let outboxRoot = root.appendingPathComponent("outbox", isDirectory: true)
         try ProtectedFileStore.ensureDirectory(outboxRoot)
         self.root = outboxRoot
-        items = try Self.loadItems(from: outboxRoot)
+        let loaded = try Self.loadItems(from: outboxRoot)
+        items = loaded
+        initialPendingCount = loaded.values.filter { $0.state != .sent }.count
     }
 
     func removeAll() throws {

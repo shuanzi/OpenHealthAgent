@@ -8,6 +8,7 @@ final class HealthSelectionStore: @unchecked Sendable {
     private enum Key {
         static let selectedGroups = "health.selectedGroups"
         static let requestedGroups = "health.requestedGroups"
+        static let pendingRelayMode = "health.pendingRelayMode"
     }
 
     private let userDefaults: UserDefaults
@@ -19,6 +20,16 @@ final class HealthSelectionStore: @unchecked Sendable {
     func clear() {
         userDefaults.removeObject(forKey: Key.selectedGroups)
         userDefaults.removeObject(forKey: Key.requestedGroups)
+        savePendingRelayMode(nil)
+    }
+
+    func pendingRelayMode() -> RelayDataMode? {
+        userDefaults.string(forKey: Key.pendingRelayMode).flatMap(RelayDataMode.init(rawValue:))
+    }
+
+    func savePendingRelayMode(_ mode: RelayDataMode?) {
+        if let mode { userDefaults.set(mode.rawValue, forKey: Key.pendingRelayMode) }
+        else { userDefaults.removeObject(forKey: Key.pendingRelayMode) }
     }
 
     func selectedGroups() -> Set<HealthDataGroup> {

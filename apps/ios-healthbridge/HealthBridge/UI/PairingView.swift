@@ -32,7 +32,9 @@ struct PairingView: View {
                         Text("密文中转").tag(true)
                     }.pickerStyle(.segmented).disabled(model.isBusy)
                     if relayMode {
-                        Text("仅用于本轮合成验收。请从可信本地通道取得 Mac 配对文件，并核对指纹。")
+                        Text(model.syncState.relayDataMode == .personal
+                             ? "个人真实数据模式（只读 Apple 健康，首次同步默认拉取近 14 天）。请从可信本地通道取得个人 Mac 配对文件，并核对指纹。"
+                             : "仅用于本轮合成验收。请从可信本地通道取得 Mac 配对文件，并核对指纹。")
                             .font(.subheadline)
                         field("Mac 配对文件") {
                             TextField("粘贴规范 JSON", text: $offer, axis: .vertical)
@@ -42,7 +44,8 @@ struct PairingView: View {
                             .buttonStyle(BridgeButtonStyle()).disabled(offer.isEmpty || model.isBusy)
                         if let fingerprint = model.relayFingerprint {
                             Text("Mac 配对指纹：\(fingerprint)").font(.caption.monospaced()).textSelection(.enabled)
-                            Toggle("已在 Mac 核对以上指纹", isOn: $fingerprintVerified)
+                            Toggle(model.syncState.relayDataMode == .personal
+                                   ? "已在 Mac 核对个人仓库指纹（非合成测试仓库）" : "已在 Mac 核对以上指纹", isOn: $fingerprintVerified)
                             Button("准备本机身份") {
                                 verified = false
                                 Task { await model.prepareRelayPairing(offerText: offer, fingerprintVerified: fingerprintVerified) }
@@ -59,7 +62,7 @@ struct PairingView: View {
                                 .font(.caption).foregroundStyle(BridgeStyle.secondary)
                             Toggle("已完成 Mac 与中转服务的身份登记", isOn: $verified)
                             #if DEBUG
-                            if model.rm5USBCredential != nil {
+                            if model.syncState.relayDataMode == .synthetic && model.rm5USBCredential != nil {
                                 Button("接收本次合成验收密钥") {
                                     Task {
                                         if await model.importRM5USBCredential(locallyVerified: verified) {
@@ -130,7 +133,20 @@ struct PairingView: View {
             .padding(20).background(BridgeStyle.background)
         }
         .onChange(of: offer) { _, _ in verified = false; fingerprintVerified = false; model.previewRelayPairing(offerText: offer) }
-        .onChange(of: relayMode) { _, _ in secret = ""; verified = false }
+        .onChange(of: relayMode) { _, relay in
+            secret = ""; verified = false
+            guard !model.removalActive else { return }
+            if !relay && !model.startDirectSetup() { relayMode = true }
+            if relay && !model.isRelayMode {
+                Task { if !(await model.startRelaySetup(mode: model.syncState.relayDataMode)) { relayMode = false } }
+            }
+        }
+        .onChange(of: model.localDataResetVersion) { _, _ in
+            serverURL = ""; deviceID = ""; secret = ""; offer = ""
+            verified = false; fingerprintVerified = false; focused = nil
+            relayMode = model.isRelayMode
+            if !isOnboarding { dismiss() }
+        }
         #if DEBUG
         .onChange(of: verified) { _, confirmed in
             if confirmed { model.prepareRM5USBCredential() }
