@@ -125,6 +125,96 @@ def test_new_healthkit_uuid_at_deleted_time_remains_a_new_active_object(tmp_path
     ])
 
 
+@pytest.mark.parametrize("collection,table", [
+    ("samples", "health_samples"), ("workouts", "health_workouts"),
+    ("sleep_segments", "health_sleep_segments"),
+])
+@pytest.mark.parametrize("same_page", [True, False])
+@pytest.mark.parametrize("delete_first", [True, False])
+def test_replacement_and_old_uuid_delete_converge_without_deleting_new_uuid(
+    tmp_path, collection, table, same_page, delete_first
+):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    original = load_fixture()
+    old = original[collection][0]
+    replacement = dict(old, external_uuid="replacement-object")
+    if collection == "samples":replacement["value"] = 123
+    if collection == "workouts":replacement["distance_m"] = 4000
+    deleted = dict(old, operation="delete")
+    base = {**original, "samples": [], "workouts": [], "sleep_segments": []}
+    counter = 0
+
+    def submit(items):
+        nonlocal counter
+        counter += 1
+        page = {**base, "batch_id": "replacement-page-%d" % counter, collection: items}
+        assert post_ingest(client, page, timestamp=NOW + counter).status_code == 202
+
+    def assert_state():
+        assert fetch_all(config.db_path, "SELECT external_uuid FROM " + table + " WHERE is_deleted=0") == [("replacement-object",)]
+        assert fetch_all(config.db_path, "SELECT external_uuid,operation FROM " + table + " WHERE is_deleted=1") == [(old["external_uuid"], "delete")]
+        if collection == "samples":
+            assert fetch_all(config.db_path, "SELECT value FROM " + table + " WHERE is_deleted=0") == [(123,)]
+        if collection == "workouts":
+            assert fetch_all(config.db_path, "SELECT distance_m FROM " + table + " WHERE is_deleted=0") == [(4000,)]
+
+    submit([old])
+    ordered = [deleted, replacement] if delete_first else [replacement, deleted]
+    if same_page:submit(ordered)
+    else:
+        for item in ordered:submit([item])
+    assert_state()
+    for item in (old, deleted, deleted, replacement, replacement):
+        submit([item])
+        assert_state()
+    submit([dict(replacement, operation="delete")])
+    submit([replacement])
+    assert fetch_all(config.db_path, "SELECT external_uuid FROM " + table + " WHERE is_deleted=0") == []
+    assert sorted(fetch_all(config.db_path, "SELECT external_uuid,operation,is_deleted FROM " + table)) == sorted([
+        (old["external_uuid"], "delete", 1), ("replacement-object", "delete", 1)
+    ])
+
+
+def test_sample_delete_does_not_fall_back_to_same_uuid_in_another_metric(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    original = load_fixture()
+    steps = original["samples"][0]
+    base = {**original, "samples": [steps], "workouts": [], "sleep_segments": []}
+    assert post_ingest(client, base).status_code == 202
+    deleted = dict(steps, metric_type="heart_rate_bpm", original_type="HKQuantityTypeIdentifierHeartRate",
+                   operation="delete", value=None, unit=None)
+    page = {**base, "batch_id": "delete-other-metric", "samples": [deleted]}
+    assert post_ingest(client, page, timestamp=NOW + 1).status_code == 202
+    assert fetch_all(config.db_path, "SELECT metric_type,is_deleted FROM health_samples ORDER BY is_deleted") == [
+        ("steps", 0), ("heart_rate_bpm", 1)
+    ]
+
+
+@pytest.mark.parametrize("initial_operation", ["delete", "upsert"])
+def test_same_uuid_cross_metric_upsert_preserves_existing_row(tmp_path, initial_operation):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    original = load_fixture()
+    steps = dict(original["samples"][0], operation=initial_operation)
+    base = {**original, "samples": [steps], "workouts": [], "sleep_segments": []}
+    assert post_ingest(client, base).status_code == 202
+    before = fetch_all(config.db_path, "SELECT * FROM health_samples")
+    row_id = fetch_all(config.db_path, "SELECT id FROM health_samples")[0][0]
+    heart_rate = dict(steps, metric_type="heart_rate_bpm", original_type="HKQuantityTypeIdentifierHeartRate",
+                      operation="upsert", value=72, unit="bpm")
+    page = {**base, "batch_id": "same-uuid-cross-metric-upsert", "samples": [heart_rate]}
+    assert post_ingest(client, page, timestamp=NOW + 1).status_code == 202
+    if initial_operation == "delete":
+        assert fetch_all(config.db_path, "SELECT * FROM health_samples") == before
+        assert fetch_all(config.db_path, "SELECT metric_type,operation,is_deleted FROM health_samples") == [("steps", "delete", 1)]
+    else:
+        assert fetch_all(config.db_path, "SELECT id,metric_type,value,operation,is_deleted FROM health_samples") == [
+            (row_id, "heart_rate_bpm", 72, "upsert", 0)
+        ]
+
+
 def test_ingest_fixture_persists_payload_and_light_outbox(tmp_path):
     config = make_config(tmp_path)
     client = TestClient(create_app(config))

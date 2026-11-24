@@ -152,6 +152,75 @@ def test_new_uuids_at_deleted_times_produce_active_facts_and_encrypted_results(p
             assert sorted(db.execute('SELECT operation,is_deleted FROM '+table).fetchall()) == [('delete', 1), ('upsert', 0)]
 
 
+@pytest.mark.parametrize('same_page', [True, False])
+@pytest.mark.parametrize('delete_first', [True, False])
+@pytest.mark.parametrize('collection', ['samples', 'workouts', 'sleep_segments'])
+def test_replacement_uuid_survives_old_delete_with_valid_a2(personal_pipeline, collection, delete_first, same_page):
+    _, _, _, w, _, _, _, _, _ = personal_pipeline
+    source = batch_for(w)
+    old = deepcopy(source[collection][0])
+    old_id, replacement_id = old['external_uuid'], uid()
+    replacement = old | {'external_uuid':replacement_id}
+    if collection == 'samples':replacement['value'] = 123
+    if collection == 'workouts':replacement['distance_m'] = 4000
+    deleted = old | {'operation':'delete'}
+    table = {'samples':'health_samples', 'workouts':'health_workouts', 'sleep_segments':'health_sleep_segments'}[collection]
+    base = source | {'samples':[], 'workouts':[], 'sleep_segments':[]}
+
+    def submit(items):
+        page = base | {'batch_id':uid(), collection:items}
+        eid, receipt = upload_and_pull(personal_pipeline, page)
+        assert receipt['batch_id'] == page['batch_id']
+        return complete_and_fetch(personal_pipeline, eid, receipt)
+
+    def assert_replacement():
+        with w.transaction() as db:
+            assert db.execute('SELECT external_uuid FROM '+table+' WHERE is_deleted=0').fetchall() == [(replacement_id,)]
+            assert db.execute('SELECT external_uuid FROM '+table+' WHERE is_deleted=1').fetchall() == [(old_id,)]
+            assert db.execute('SELECT operation FROM '+table+' WHERE external_uuid=?', (old_id,)).fetchone() == ('delete',)
+            if collection == 'samples':
+                assert db.execute('SELECT value FROM '+table+' WHERE is_deleted=0').fetchone() == (123,)
+            elif collection == 'workouts':
+                assert db.execute('SELECT distance_m FROM '+table+' WHERE is_deleted=0').fetchone() == (4000,)
+            else:
+                assert db.execute('SELECT stage,start_time_utc,end_time_utc FROM '+table+' WHERE is_deleted=0').fetchone() == (
+                    'asleep', '2026-11-08T15:00:00+00:00', '2026-11-08T23:00:00+00:00')
+
+    def assert_summary(context, result):
+        metrics = next(day['metrics'] for day in context['daily_metrics'] if day['date'] == '2026-11-09')
+        key, expected = {'samples':('steps',123), 'workouts':('workout_distance_km',4),
+                         'sleep_segments':('sleep_duration_h',8)}[collection]
+        assert metrics[key] == expected
+        with w.transaction() as db:
+            persisted = json.loads(db.execute('SELECT summary_json FROM health_daily_summary WHERE local_date=?',
+                                             ('2026-11-09',)).fetchone()[0])
+            assert persisted['metrics'][key] == expected
+        day = next(day for day in result['daily_metrics'] if day['date'] == '2026-11-09')
+        assert day['steps_x100'] == (12300 if collection == 'samples' else None)
+        assert day['sleep_centi_hours'] == (800 if collection == 'sleep_segments' else None)
+
+    submit([old])
+    ordered = [deleted,replacement] if delete_first else [replacement,deleted]
+    if same_page:
+        context, result = submit(ordered)
+    else:
+        for item in ordered:context, result = submit([item])
+    assert_replacement()
+    assert_summary(context, result)
+    # Late A, repeated delete A and repeated upsert B all receive verified A2.
+    for item in (old, deleted, replacement):
+        context, result = submit([item])
+        assert_replacement()
+        assert_summary(context, result)
+    context, result = submit([replacement | {'operation':'delete'}])
+    with w.transaction() as db:
+        assert db.execute('SELECT external_uuid FROM '+table+' WHERE is_deleted=0').fetchall() == []
+        assert sorted(db.execute('SELECT external_uuid FROM '+table+' WHERE is_deleted=1').fetchall()) == sorted([(old_id,),(replacement_id,)])
+    removed_metric = {'samples':'steps','workouts':'workout_distance_km','sleep_segments':'sleep_duration_h'}[collection]
+    assert all(removed_metric not in day['metrics'] for day in context['daily_metrics'])
+    assert all(day['steps_x100'] is None and day['sleep_centi_hours'] is None for day in result['daily_metrics'])
+
+
 def upload_and_pull(pipeline, batch, *, offline_first=False):
     keys, device, recipient, w, relay, _, client, phone, clock = pipeline
     pairing = w.config.pairings[0]
