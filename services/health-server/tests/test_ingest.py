@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from itertools import permutations
 import sqlite3
 from pathlib import Path
 
@@ -347,6 +348,107 @@ def test_sample_delete_does_not_fall_back_to_same_uuid_in_another_metric(tmp_pat
     assert fetch_all(config.db_path, "SELECT metric_type,is_deleted FROM health_samples ORDER BY is_deleted") == [
         ("steps", 0), ("heart_rate_bpm", 1)
     ]
+
+
+@pytest.mark.parametrize("collection,table", [
+    ("samples", "health_samples"), ("workouts", "health_workouts"),
+    ("sleep_segments", "health_sleep_segments"),
+])
+@pytest.mark.parametrize("order", list(permutations(range(3))))
+@pytest.mark.parametrize("delivery", ["same_batch", "separate_batches", "clock_rollback"])
+def test_strict_uuid_ingest_converges_for_every_replacement_order(tmp_path, collection, table, order, delivery):
+    config = make_config(tmp_path)
+    create_app(config)
+    repository = IngestRepository(config.db_path)
+    original = load_fixture()
+    old = original[collection][0]
+    replacement = dict(old, external_uuid="independent-replacement")
+    if collection == "samples":replacement["value"] = 123
+    if collection == "workouts":replacement["distance_m"] = 4000
+    deleted = dict(old, operation="delete")
+    changes = (old, replacement, deleted)
+    base = {**original, "samples": [], "workouts": [], "sleep_segments": []}
+    counter = 0
+
+    def submit(items, sent_at="2026-11-10T09:00:00+08:00"):
+        nonlocal counter
+        counter += 1
+        page = {**base, "batch_id": "strict-page-%d" % counter,
+                "sent_at": sent_at, collection: items}
+        result = repository.ingest_batch(page, allow_cross_uuid_time_dedup=False)
+        assert result.batch_id == page["batch_id"]
+
+    def assert_state():
+        assert fetch_all(config.db_path, "SELECT external_uuid FROM " + table + " WHERE is_deleted=0") == [
+            (replacement["external_uuid"],)
+        ]
+        assert fetch_all(config.db_path, "SELECT external_uuid,operation FROM " + table + " WHERE is_deleted=1") == [
+            (old["external_uuid"], "delete")
+        ]
+        if collection == "samples":
+            assert fetch_all(config.db_path, "SELECT value FROM " + table + " WHERE is_deleted=0") == [(123,)]
+        if collection == "workouts":
+            assert fetch_all(config.db_path, "SELECT distance_m FROM " + table + " WHERE is_deleted=0") == [(4000,)]
+
+    if delivery == "same_batch":
+        submit([changes[index] for index in order])
+    else:
+        for index in order:
+            sent_at = "2026-11-10T08:59:50+08:00" if delivery == "clock_rollback" and index == 1 else "2026-11-10T09:00:00+08:00"
+            submit([changes[index]], sent_at)
+    assert_state()
+    for item in (old, deleted, replacement):
+        submit([item])
+        assert_state()
+    submit([dict(replacement, operation="delete")])
+    assert fetch_all(config.db_path, "SELECT external_uuid FROM " + table + " WHERE is_deleted=0") == []
+    assert fetch_all(config.db_path, "SELECT COUNT(*) FROM " + table + " WHERE is_deleted=1") == [(2,)]
+
+
+@pytest.mark.parametrize("initial_operation", ["delete", "upsert"])
+def test_strict_uuid_ingest_preserves_same_uuid_cross_metric_identity(tmp_path, initial_operation):
+    config = make_config(tmp_path)
+    create_app(config)
+    repository = IngestRepository(config.db_path)
+    original = load_fixture()
+    steps = dict(original["samples"][0], operation=initial_operation)
+    base = {**original, "samples": [steps], "workouts": [], "sleep_segments": []}
+    repository.ingest_batch(base, allow_cross_uuid_time_dedup=False)
+    before = fetch_all(config.db_path, "SELECT * FROM health_samples")
+    row_id = fetch_all(config.db_path, "SELECT id FROM health_samples")[0][0]
+    heart_rate = dict(steps, metric_type="heart_rate_bpm", original_type="HKQuantityTypeIdentifierHeartRate",
+                      operation="upsert", value=72, unit="bpm")
+    repository.ingest_batch({**base, "batch_id": "strict-cross-metric", "samples": [heart_rate]},
+                            allow_cross_uuid_time_dedup=False)
+    if initial_operation == "delete":
+        assert fetch_all(config.db_path, "SELECT * FROM health_samples") == before
+    else:
+        assert fetch_all(config.db_path, "SELECT id,metric_type,value,is_deleted FROM health_samples") == [
+            (row_id, "heart_rate_bpm", 72, 0)
+        ]
+
+
+@pytest.mark.parametrize("collection,table", [
+    ("samples", "health_samples"), ("workouts", "health_workouts"),
+    ("sleep_segments", "health_sleep_segments"),
+])
+def test_strict_uuid_ingest_preserves_same_uuid_monotonic_freshness(tmp_path, collection, table):
+    config = make_config(tmp_path)
+    create_app(config)
+    repository = IngestRepository(config.db_path)
+    original = load_fixture()
+    item = original[collection][0]
+    base = {**original, "samples": [], "workouts": [], "sleep_segments": [], collection: [item],
+            "sent_at": "2026-11-10T09:00:10+08:00"}
+    repository.ingest_batch(base, allow_cross_uuid_time_dedup=False)
+    before = fetch_all(config.db_path, "SELECT * FROM " + table)
+    late = {**base, "batch_id": "strict-late-same-uuid", "sent_at": "2026-11-10T08:59:50+08:00",
+            collection: [dict(item, metadata={"stale": True})]}
+    repository.ingest_batch(late, allow_cross_uuid_time_dedup=False)
+    assert fetch_all(config.db_path, "SELECT * FROM " + table) == before
+    current = {**late, "batch_id": "strict-current-same-uuid", "sent_at": base["sent_at"]}
+    repository.ingest_batch(current, allow_cross_uuid_time_dedup=False)
+    assert fetch_all(config.db_path, "SELECT last_seen_batch_id FROM " + table) == [(current["batch_id"],)]
 
 
 @pytest.mark.parametrize("initial_operation", ["delete", "upsert"])

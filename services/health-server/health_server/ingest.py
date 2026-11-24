@@ -270,7 +270,10 @@ class IngestRepository:
         self.delivery_recipient = delivery_recipient
         self.db_path = db_path
 
-    def ingest_batch(self, payload: Dict[str, Any], *, connection=None) -> IngestResult:
+    def ingest_batch(
+        self, payload: Dict[str, Any], *, connection=None,
+        allow_cross_uuid_time_dedup: bool = True,
+    ) -> IngestResult:
         # The Mac owner supplies its existing SQLCipher transaction so facts,
         # idempotency, jobs and receipt material commit atomically.
         if connection is not None and not connection.in_transaction:
@@ -341,6 +344,7 @@ class IngestRepository:
                     batch_id=batch_id,
                     device_id=device_id,
                     incoming_sent_at=incoming_sent_at,
+                    allow_cross_uuid_time_dedup=allow_cross_uuid_time_dedup,
                     now=server_time,
                     affected_dates=affected_dates_set,
                     changed_metrics=changed_metrics,
@@ -352,6 +356,7 @@ class IngestRepository:
                     batch_id=batch_id,
                     device_id=device_id,
                     incoming_sent_at=incoming_sent_at,
+                    allow_cross_uuid_time_dedup=allow_cross_uuid_time_dedup,
                     now=server_time,
                     affected_dates=affected_dates_set,
                     changed_metrics=changed_metrics,
@@ -363,6 +368,7 @@ class IngestRepository:
                     batch_id=batch_id,
                     device_id=device_id,
                     incoming_sent_at=incoming_sent_at,
+                    allow_cross_uuid_time_dedup=allow_cross_uuid_time_dedup,
                     now=server_time,
                     affected_dates=affected_dates_set,
                     changed_metrics=changed_metrics,
@@ -505,6 +511,7 @@ class IngestRepository:
         batch_id: str,
         device_id: str,
         incoming_sent_at: datetime,
+        allow_cross_uuid_time_dedup: bool,
         now: str,
         affected_dates: Set[str],
         changed_metrics: Set[str],
@@ -535,6 +542,7 @@ class IngestRepository:
             source_id=source_id,
             time_range=time_range,
             allow_time_fallback=(operation != "delete"),
+            allow_cross_uuid_time_dedup=allow_cross_uuid_time_dedup,
         )
         quantity = normalize_sample_quantity(
             _optional_number(item, "value"),
@@ -611,6 +619,7 @@ class IngestRepository:
         batch_id: str,
         device_id: str,
         incoming_sent_at: datetime,
+        allow_cross_uuid_time_dedup: bool,
         now: str,
         affected_dates: Set[str],
         changed_metrics: Set[str],
@@ -641,7 +650,7 @@ class IngestRepository:
             end_time_utc=time_range.end_time_utc,
             discriminator_column="workout_type",
             discriminator_value=workout_type,
-            allow_time_fallback=(operation != "delete"),
+            allow_time_fallback=(operation != "delete" and allow_cross_uuid_time_dedup),
         )
         values = (
             external_uuid,
@@ -716,6 +725,7 @@ class IngestRepository:
         batch_id: str,
         device_id: str,
         incoming_sent_at: datetime,
+        allow_cross_uuid_time_dedup: bool,
         now: str,
         affected_dates: Set[str],
         changed_metrics: Set[str],
@@ -748,7 +758,7 @@ class IngestRepository:
             end_time_utc=time_range.end_time_utc,
             discriminator_column="stage",
             discriminator_value=stage,
-            allow_time_fallback=(operation != "delete"),
+            allow_time_fallback=(operation != "delete" and allow_cross_uuid_time_dedup),
         )
         values = (
             external_uuid,
@@ -849,6 +859,7 @@ class IngestRepository:
         source_id: Optional[str],
         time_range: NormalizedTimeRange,
         allow_time_fallback: bool = True,
+        allow_cross_uuid_time_dedup: bool = True,
     ) -> Optional[str]:
         row = connection.execute(
             """
@@ -871,7 +882,7 @@ class IngestRepository:
             end_time_utc=time_range.end_time_utc,
             discriminator_column="metric_type",
             discriminator_value=metric_type,
-            allow_time_fallback=True,
+            allow_time_fallback=allow_cross_uuid_time_dedup,
         )
 
     def _find_existing_by_external_or_time(

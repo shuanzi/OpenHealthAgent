@@ -244,7 +244,8 @@ class MacWarehouse:
                 # identity separately and namespace its internal ingest ID.
                 ingest_id=str(uuid.uuid5(uuid.UUID(p.warehouse_id),p.device_id+':'+header['batch_id']))
                 if not lease_valid():raise LeaseExpired()
-                result=IngestRepository(self.db_path).ingest_batch(batch|{'batch_id':ingest_id},connection=db)
+                result=IngestRepository(self.db_path).ingest_batch(
+                    batch|{'batch_id':ingest_id},connection=db,allow_cross_uuid_time_dedup=False)
                 db.execute('INSERT INTO rm3_batches VALUES (?,?,?,?,?,?)',(p.device_id,header['batch_id'],digest,commit_id,ingest_id,now))
                 db.execute('INSERT INTO rm3_jobs(id,commit_id,dates,available_at) VALUES (?,?,?,?)',
                     (str(uuid.uuid4()),commit_id,canonical(result.affected_dates),now))
