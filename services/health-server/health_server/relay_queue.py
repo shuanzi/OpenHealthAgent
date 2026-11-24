@@ -277,7 +277,7 @@ class RelayQueue:
                 pairing = self.config.pairings[0]
                 scope = ' AND e.device_id=? AND e.epoch=?'
                 params += (pairing.device_id,pairing.pairing_epoch)
-            row=db.execute("SELECT e.* FROM envelopes e JOIN pairings p ON p.device_id=e.device_id AND p.epoch=e.epoch WHERE e.state='queued' AND e.available_at<=? AND e.expires_at>? AND p.revoked=0"+scope+" ORDER BY e.accepted_at,e.id LIMIT 1",params).fetchone()
+            row=db.execute("SELECT e.* FROM envelopes e JOIN pairings p ON p.device_id=e.device_id AND p.epoch=e.epoch WHERE e.state='queued' AND e.available_at<=? AND e.expires_at>? AND p.revoked=0"+scope+" ORDER BY e.accepted_at,e.rowid,e.id LIMIT 1",params).fetchone()
             if row is None:return None
             now=int(self.clock())
             if row['expires_at']<=now:

@@ -540,6 +540,11 @@ class IngestRepository:
                 row_id=row_id,
                 affected_dates=affected_dates,
             )
+            existing_is_deleted = connection.execute(
+                "SELECT is_deleted FROM health_samples WHERE id = ?", (row_id,)
+            ).fetchone()[0]
+            if existing_is_deleted == 1 and operation == "upsert":
+                return  # A HealthKit UUID is never reused after deletion.
             connection.execute(
                 """
                 UPDATE health_samples
@@ -629,6 +634,11 @@ class IngestRepository:
                 row_id=row_id,
                 affected_dates=affected_dates,
             )
+            existing_is_deleted = connection.execute(
+                "SELECT is_deleted FROM health_workouts WHERE id = ?", (row_id,)
+            ).fetchone()[0]
+            if existing_is_deleted == 1 and operation == "upsert":
+                return
             connection.execute(
                 """
                 UPDATE health_workouts
@@ -717,6 +727,11 @@ class IngestRepository:
                 row_id=row_id,
                 affected_dates=affected_dates,
             )
+            existing_is_deleted = connection.execute(
+                "SELECT is_deleted FROM health_sleep_segments WHERE id = ?", (row_id,)
+            ).fetchone()[0]
+            if existing_is_deleted == 1 and operation == "upsert":
+                return
             connection.execute(
                 """
                 UPDATE health_sleep_segments
@@ -830,7 +845,7 @@ class IngestRepository:
             """
             SELECT id FROM %s
             WHERE device_id = ? AND %s = ? AND source_id IS ?
-              AND start_time_utc = ? AND end_time_utc = ?
+              AND start_time_utc = ? AND end_time_utc = ? AND is_deleted = 0
             """
             % (table, discriminator_column),
             (device_id, discriminator_value, source_id, start_time_utc, end_time_utc),

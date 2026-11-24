@@ -611,13 +611,16 @@ def rotate_upload_key(args, *, keys_factory=NativeKeys):
             except BaseException:
                 raise StateCommitUncertain('仓库权威状态已推进，无法确认本地状态已同步，尚未生成 HMAC；请先核对权威状态与本地状态，勿从旧副本继续轮换。') from None
             outputs = {}
+            written = False
             try:
                 outputs = relay_outputs(owner, enrollment, args.volume_id, consumer)
                 write_outputs(output_fd, outputs)
+                written = True
                 require_directory_identity(output_path, output_fd)
             except BaseException:
                 try:
-                    remove_outputs(output_fd, outputs)
+                    if written:
+                        remove_outputs(output_fd, outputs)
                 finally:
                     raise StateCommitUncertain('上传 ID 已消耗；请核对输出清理情况，并从手机更新登记获取全新 ID 后重试。') from None
     return {'status': 'upload-key-rotated', 'synthetic_only': False,

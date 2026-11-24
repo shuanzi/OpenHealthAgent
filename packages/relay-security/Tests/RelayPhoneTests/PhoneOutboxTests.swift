@@ -8,6 +8,86 @@ import XCTest
 final class PhoneOutboxTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_900_000_000)
 
+    func testEqualTimestampBatchesUploadInEnqueueOrderAfterRestart() async throws {
+        let fixture = try makeFixture()
+        let box = fixture.outbox()
+        try await box.activate(fixture.pairing, uploadKey: fixture.upload, now: now)
+        let first = "ffffffff-ffff-4fff-bfff-ffffffffffff"
+        let second = "00000000-0000-4000-8000-000000000000"
+        try await box.enqueue(batch: fixture.batch(first), checkpoint: nil, now: now)
+        try await box.enqueue(batch: fixture.batch(second), checkpoint: nil, now: now)
+        let reopened = fixture.outbox()
+        _ = try await reopened.synchronize(now: now)
+        let requests = await fixture.relay.requests
+        let uploaded = try requests.compactMap { request -> String? in
+            guard let body = request.httpBody else { return nil }
+            let object = try CanonicalJSON.object(body)
+            let header = try XCTUnwrap(object["header"] as? [String: Any])
+            return try XCTUnwrap(header["batch_id"] as? String)
+        }
+        XCTAssertEqual(uploaded, [first, second])
+    }
+
+    func testLegacyPlistsAndStaleCounterRetainReadyOrderWithoutDelayingUploads() async throws {
+        let fixture = try makeFixture()
+        let box = fixture.outbox()
+        try await box.activate(fixture.pairing, uploadKey: fixture.upload, now: now)
+        let first = "ffffffff-ffff-4fff-bfff-ffffffffffff"
+        let second = "eeeeeeee-eeee-4eee-beee-eeeeeeeeeeee"
+        let third = "00000000-0000-4000-8000-000000000000"
+        try await box.enqueue(batch: fixture.batch(first), checkpoint: nil, now: now)
+        func rewrite(_ url: URL, _ update: (inout [String: Any]) -> Void) throws {
+            var object = try XCTUnwrap(PropertyListSerialization.propertyList(
+                from: Data(contentsOf: url), options: [], format: nil) as? [String: Any])
+            update(&object)
+            try PropertyListSerialization.data(fromPropertyList: object, format: .binary, options: 0).write(to: url)
+        }
+        let owner = fixture.root.appendingPathComponent("owner.plist")
+        try rewrite(owner) { $0.removeValue(forKey: "nextSequence") }
+        try rewrite(fixture.entry(first)) { $0.removeValue(forKey: "sequence") }
+        let reopened = fixture.outbox()
+        try await reopened.enqueue(batch: fixture.batch(second), checkpoint: nil, now: now)
+        // A persisted entry remains authoritative when the control counter lags.
+        try rewrite(fixture.entry(second)) { $0["sequence"] = UInt64(9) }
+        try rewrite(owner) { $0["nextSequence"] = UInt64(1) }
+        try await reopened.enqueue(batch: fixture.batch(third), checkpoint: nil, now: now)
+        _ = try await fixture.outbox().synchronize(now: now)
+        let requests = await fixture.relay.requests
+        let uploaded = try requests.compactMap { request -> String? in
+            guard let body = request.httpBody else { return nil }
+            let object = try CanonicalJSON.object(body)
+            let header = try XCTUnwrap(object["header"] as? [String: Any])
+            return try XCTUnwrap(header["batch_id"] as? String)
+        }
+        XCTAssertEqual(uploaded, [first, second, third])
+    }
+
+    func testAcknowledgementCannotOverwriteSequenceAllocatedDuringNetworkWait() async throws {
+        let fixture = try makeFixture()
+        let gate = HeldResponse()
+        let hold = LockedFlag()
+        let box = PhoneOutbox(root: fixture.root, keys: fixture.keys, send: { request in
+            if hold.value && request.httpMethod == "GET" { await gate.wait() }
+            return try await fixture.relay.send(request)
+        })
+        try await box.activate(fixture.pairing, uploadKey: fixture.upload, now: now)
+        try await box.enqueue(batch: fixture.batch(uuid()), checkpoint: nil, now: now)
+        _ = try await box.synchronize(now: now)
+        let envelope = try await fixture.firstEnvelope()
+        await fixture.relay.set(.committed(try fixture.receipt(for: envelope)))
+        hold.value = true
+        let instant = now + 61
+        let running = Task { try await box.synchronize(now: instant) }
+        await gate.waitUntilStarted()
+        try await box.enqueue(batch: fixture.batch(uuid()), checkpoint: nil, now: instant)
+        await gate.release()
+        _ = try await running.value
+        let owner = try XCTUnwrap(PropertyListSerialization.propertyList(
+            from: Data(contentsOf: fixture.root.appendingPathComponent("owner.plist")),
+            options: [], format: nil) as? [String: Any])
+        XCTAssertEqual(owner["nextSequence"] as? UInt64, 3)
+    }
+
     func testResultsAnchorPrecedesA2ReleaseAndRejectsKnownDenialEvenIfCleanupFails() async throws {
         let fixture = try makeFixture(resultEnabled: true)
         let fail = LockedFlag()

@@ -21,6 +21,7 @@ public actor PhoneOutbox {
         var pairing: PhonePairing
         var phase: Phase
         var lastCommittedAt: Date?
+        var nextSequence: UInt64?
     }
 
     private enum Attention: String, Codable {
@@ -42,6 +43,7 @@ public actor PhoneOutbox {
         var nextAttemptAt: Date
         var verifiedReceipt: Data?
         var committedAt: Date?
+        var sequence: UInt64?
     }
 
     /// Startup display hints only. Read the actor methods for current pairing and access.
@@ -166,7 +168,8 @@ public actor PhoneOutbox {
         }
 
         try files.discardInterruptedWrites()
-        var candidate = Control(pairing: pairing, phase: .activating, lastCommittedAt: saved?.lastCommittedAt)
+        var candidate = Control(pairing: pairing, phase: .activating, lastCommittedAt: saved?.lastCommittedAt,
+                                nextSequence: saved?.nextSequence)
         try writeControl(candidate)
         do {
             do {
@@ -236,7 +239,7 @@ public actor PhoneOutbox {
     @discardableResult
     public func enqueue(batch: Data, checkpoint: Data?, now: Date = Date()) throws -> String {
         guard !erasing else { throw PhoneOutboxError.removalPending }
-        let saved = try requireActive()
+        var saved = try requireActive()
         try files.discardInterruptedWrites()
         let ids = try entryIDs()
         guard checkpoint.map({ $0.count <= Self.checkpointLimit }) ?? true else {
@@ -256,14 +259,22 @@ public actor PhoneOutbox {
             }
             guard unconfirmed < countLimit else { throw PhoneOutboxError.capacity }
         }
+        let maxExistingSequence = try ids.reduce(UInt64(0)) { maximum, id in
+            max(maximum, try entry(id).sequence ?? 0)
+        }
+        guard maxExistingSequence < UInt64.max else { throw PhoneOutboxError.storageUnavailable }
+        let sequence = max(saved.nextSequence ?? 1, maxExistingSequence + 1)
+        guard sequence < UInt64.max else { throw PhoneOutboxError.storageUnavailable }
+        saved.nextSequence = sequence + 1
         let (envelopeID, envelope) = try makeEnvelope(body, pairing: saved.pairing)
         let pending = Entry(id: id, batch: raw, checkpoint: checkpoint, envelopeID: envelopeID,
-                            envelope: envelope, nextAttemptAt: now)
+                            envelope: envelope, nextAttemptAt: now, sequence: sequence)
         let data = try encode(pending, limit: Self.entryLimit)
         // Leave room for the largest replacement and the eventual receipt markers
         // even when the queue is full. The staging file counts towards the byte limit.
         let reserve = Self.entryLimit + Self.controlLimit + (ids.count + 1) * Self.receiptGrowthReserve
         try ensureSpace(for: data.count, reserve: reserve)
+        try writeControl(saved)
         try files.write(data, to: Self.fileName(id))
         return id
     }
@@ -345,12 +356,12 @@ public actor PhoneOutbox {
         var requestCount = 0
         // Old ready work runs before recently polled batches. A bounded pass
         // cannot starve new uploads behind an offline Mac's older A1 records.
-        let ready = try entryIDs().compactMap { id -> (id: String, next: Date)? in
+        let ready = try entryIDs().compactMap { id -> (id: String, next: Date, sequence: UInt64)? in
             let pending = try entry(id)
             guard pending.checkpoint == nil else { return nil }
-            if pending.verifiedReceipt != nil { return (id, .distantPast) }
-            return pending.attention == nil || pending.attention == .quarantined ? (id, pending.nextAttemptAt) : nil
-        }.sorted { ($0.next, $0.id) < ($1.next, $1.id) }
+            if pending.verifiedReceipt != nil { return (id, .distantPast, pending.sequence ?? 0) }
+            return pending.attention == nil || pending.attention == .quarantined ? (id, pending.nextAttemptAt, pending.sequence ?? 0) : nil
+        }.sorted { ($0.next, $0.sequence, $0.id) < ($1.next, $1.sequence, $1.id) }
         for item in ready {
             try Task.checkCancellation()
             guard shouldContinue() else { break }
@@ -811,6 +822,11 @@ public actor PhoneOutbox {
     }
 
     private func writeControl(_ saved: Control) throws {
+        var saved = saved
+        // Enqueue can advance this counter while a sync awaits its response.
+        if let current = try Self.readControl(files, allowLoopbackHTTP: allowLoopbackHTTP)?.nextSequence {
+            saved.nextSequence = max(saved.nextSequence ?? 1, current)
+        }
         let data = try encode(saved, limit: Self.controlLimit)
         try ensureSpace(for: data.count)
         try files.write(data, to: Self.controlName)

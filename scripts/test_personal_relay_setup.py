@@ -872,16 +872,23 @@ def test_failure_after_id_commit_never_rolls_back_state_and_fresh_ids_recover(pr
     if failure=='output_replaced':attacker.mkdir(mode=0o700)
     with monkeypatch.context() as scope:
         def fail_output(fd,outputs):
-            if failure=='partial_write':
-                setup.write_new(fd,'relay-config.json',outputs['relay-config.json'])
-                os.fsync(fd)
-                raise OSError('injected partial output failure after ID commit')
             original(fd,outputs)
-            if failure=='output_interrupt':raise KeyboardInterrupt()
             output.rename(moved);output.symlink_to(attacker,target_is_directory=True)
         if failure=='hmac_interrupt':
             def interrupted(*args):raise KeyboardInterrupt()
             scope.setattr(setup.secrets,'token_bytes',interrupted)
+        elif failure=='partial_write':
+            real_write_new=setup.write_new
+            def partial(fd,name,raw):
+                if name=='upload-key.b64':raise OSError('injected second output failure')
+                return real_write_new(fd,name,raw)
+            scope.setattr(setup,'write_new',partial)
+        elif failure=='output_interrupt':
+            real_identity=setup.require_directory_identity
+            def interrupted_identity(path,fd):
+                real_identity(path,fd)
+                if path==output and 'upload-key.b64' in os.listdir(fd):raise KeyboardInterrupt()
+            scope.setattr(setup,'require_directory_identity',interrupted_identity)
         else:
             scope.setattr(setup,'write_outputs',fail_output)
         with pytest.raises(setup.StateCommitUncertain,match='上传 ID 已消耗'):
@@ -1187,3 +1194,48 @@ def test_authority_post_replace_interrupt_retains_consumed_ids_without_hmac(prep
     def forbidden(*args,**kw):pytest.fail('unaligned local state must reject before protected keys')
     with pytest.raises(setup.SetupError,match='权威状态'):setup.rotate_upload_key(args,keys_factory=forbidden)
     assert not args.output_dir.exists()
+
+
+def test_failed_rotation_preserves_other_warehouse_finalized_shared_outputs(prepared,monkeypatch):
+    keys,initial,_,_,enrollment,*_=prepared
+    args,_=rotation_args(prepared)
+    other_dir=initial.output.parent/'other-warehouse-setup';other_dir.mkdir(mode=0o700)
+    other_keys=MemoryKeys()
+    other_args=SimpleNamespace(**(vars(initial)|{
+        'root':other_dir/'warehouse','output':other_dir/'pending.json','warehouse_id':None,'epoch':None}))
+    setup.prepare_offer(other_args,keys_factory=other_keys.factory)
+    offer=setup.read_json(other_args.output)['offer']
+    other_enrollment=enrollment|{
+        'warehouse_id':offer['warehouse_id'],'pairing_epoch':offer['pairing_epoch'],'device_id':uid(),
+        'device_signing_key_id':uid(),'device_public':b64(ed25519.Ed25519PrivateKey.generate().public_key().public_bytes_raw()),
+        'result_recipient_key_id':uid(),'result_recipient_public':b64(x25519.X25519PrivateKey.generate().public_key().public_bytes_raw()),
+        'upload_principal_id':uid(),'upload_key_id':uid()}
+    path=other_dir/'enrollment.json';path.write_bytes(canonical(other_enrollment))
+    other_final=SimpleNamespace(pending=other_args.output,enrollment=path,volume_id=uid(),output_dir=args.output_dir)
+    original=setup.write_outputs
+    completed=[];saved={}
+    def interleave(fd,outputs):
+        if not completed:
+            completed.append(True)
+            reply=setup.finalize_pairing(other_final,keys_factory=other_keys.factory)
+            assert reply['status']=='pairing-finalized'
+            saved.update({p.name:p.read_bytes() for p in args.output_dir.iterdir()})
+        return original(fd,outputs)
+    monkeypatch.setattr(setup,'write_outputs',interleave)
+    with pytest.raises(setup.StateCommitUncertain):setup.rotate_upload_key(args,keys_factory=keys.factory)
+    assert set(saved)=={'relay-config.json','upload-key.b64','owner.json',setup.STATE_NAME}
+    assert {p.name:p.read_bytes() for p in args.output_dir.iterdir()}==saved
+    assert setup.read_json(args.output_dir/'owner.json')['warehouse_id']==offer['warehouse_id']
+
+
+def test_second_output_collision_cleans_only_rotation_owned_first_file(prepared,monkeypatch):
+    keys,*_=prepared
+    args,_=rotation_args(prepared)
+    original=setup.write_new
+    other_key=(b64(os.urandom(32))+'\n').encode()
+    def compete(fd,name,raw):
+        if name=='upload-key.b64':original(fd,name,other_key)
+        return original(fd,name,raw)
+    monkeypatch.setattr(setup,'write_new',compete)
+    with pytest.raises(setup.StateCommitUncertain):setup.rotate_upload_key(args,keys_factory=keys.factory)
+    assert {p.name:p.read_bytes() for p in args.output_dir.iterdir()}=={'upload-key.b64':other_key}
