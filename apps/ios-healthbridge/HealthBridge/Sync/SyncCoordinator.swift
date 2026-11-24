@@ -50,6 +50,7 @@ struct SyncViewState: Equatable, Sendable {
     var serverStatusIsCurrent = false
     var errorCategory: SyncErrorCategory?
     var isRelay = false
+    var relayDataMode: RelayDataMode = .synthetic
     var relayPendingUpload = 0
     var relayAwaitingMac = 0
     var relayNeedsAttention = 0

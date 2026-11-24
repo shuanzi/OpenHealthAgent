@@ -52,6 +52,8 @@ actor HealthKitReader {
     private let mapper = HealthPayloadMapper()
     private var isCollecting = false
     private let relayBatchPreflight: ((IngestBatch) throws -> Void)?
+    private let sampleStartDate: Date?
+    private let maxRelayPagesPerType: Int
 
     init(
         healthStore: any HealthStoreReading,
@@ -61,7 +63,9 @@ actor HealthKitReader {
         timeZone: TimeZone = .current,
         batchIDGenerator: @escaping () -> UUID = UUID.init,
         warningReporter: any HealthReaderWarningReporting = HealthReaderLogger(),
-        relayBatchPreflight: ((IngestBatch) throws -> Void)? = nil
+        relayBatchPreflight: ((IngestBatch) throws -> Void)? = nil,
+        sampleStartDate: Date? = nil,
+        maxRelayPagesPerType: Int = 1
     ) {
         self.healthStore = healthStore
         self.outboxStore = outboxStore
@@ -71,6 +75,8 @@ actor HealthKitReader {
         self.batchIDGenerator = batchIDGenerator
         self.warningReporter = warningReporter
         self.relayBatchPreflight = relayBatchPreflight
+        self.sampleStartDate = sampleStartDate
+        self.maxRelayPagesPerType = max(1, maxRelayPagesPerType)
     }
 
     func collectIncremental(deviceID: String, now: Date = Date()) async throws {
@@ -178,10 +184,13 @@ actor HealthKitReader {
         for type in types {
             try Task.checkCancellation()
             do {
-                let oldAnchor = try await stateStore.anchor(for: type.identifier)
+                var oldAnchor = try await stateStore.anchor(for: type.identifier)
                 var limit = HealthStoreAdapter.pageLimit
-                while true {
-                    let changes = try await paged.anchoredChanges(for: type, anchor: oldAnchor, limit: limit)
+                var committedPages = 0
+                while committedPages < maxRelayPagesPerType {
+                    try Task.checkCancellation()
+                    let changes = try await paged.anchoredChanges(for: type, anchor: oldAnchor, limit: limit,
+                                                                sampleStartDate: sampleStartDate)
                     try Task.checkCancellation()
                     var samples: [HealthSamplePayload] = []
                     var workouts: [WorkoutPayload] = []
@@ -194,7 +203,9 @@ actor HealthKitReader {
                         snapshots.append(HealthObjectSnapshot(uuid: record.uuid, typeIdentifier: type.identifier, payload: payload))
                     }
                     for uuid in changes.deletedUUIDs {
-                        guard let snapshot = try await stateStore.snapshot(for: uuid), snapshot.typeIdentifier == type.identifier else {
+                        let snapshot = try await stateStore.snapshot(for: uuid)
+                        try Task.checkCancellation()
+                        guard let snapshot, snapshot.typeIdentifier == type.identifier else {
                             await warningReporter.recordPartialSync(typeIdentifier: type.identifier)
                             continue
                         }
@@ -206,25 +217,32 @@ actor HealthKitReader {
                         typeIdentifier: type.identifier, anchor: visible ? changes.pageAnchor : oldAnchor,
                         snapshots: snapshots, removedUUIDs: removed)])
                     if samples.isEmpty && workouts.isEmpty && sleep.isEmpty {
+                        try Task.checkCancellation()
                         try await stateStore.commit(checkpoint: checkpoint)
-                        break
-                    }
-                    let batch = IngestBatch(deviceID: deviceID, batchID: batchIDGenerator().uuidString.lowercased(),
+                    } else {
+                        let batch = IngestBatch(deviceID: deviceID, batchID: batchIDGenerator().uuidString.lowercased(),
                         sentAt: try timestampFormatter.timestamp(for: now), source: .healthkit,
                         samples: samples, workouts: workouts, sleepSegments: sleep)
-                    do { try preflight(batch) }
-                    catch {
-                        guard limit > 1 else { throw error }
-                        limit = max(1, limit / 2)
-                        continue
+                        do { try preflight(batch) }
+                        catch {
+                            guard limit > 1 else { throw error }
+                            limit = max(1, limit / 2)
+                            continue
+                        }
+                        try Task.checkCancellation()
+                        let id = try await outboxStore.enqueue(batch: batch, checkpoint: checkpoint, now: now)
+                        try await stateStore.commit(checkpoint: checkpoint)
+                        try await outboxStore.markCheckpointCommitted(id)
                     }
-                    let id = try await outboxStore.enqueue(batch: batch, checkpoint: checkpoint, now: now)
-                    try await stateStore.commit(checkpoint: checkpoint)
-                    try await outboxStore.markCheckpointCommitted(id)
-                    break
+                    committedPages += 1
+                    guard changes.records.count == limit || !changes.deletedUUIDs.isEmpty else { break }
+                    oldAnchor = visible ? changes.pageAnchor : oldAnchor
+                    limit = HealthStoreAdapter.pageLimit
                 }
             } catch is CancellationError { throw CancellationError() }
-            catch { if firstFailure == nil { firstFailure = error } }
+            catch {
+                if firstFailure == nil { firstFailure = error }
+            }
         }
         if let firstFailure { throw firstFailure }
     }
