@@ -2,6 +2,7 @@
 import asyncio
 from copy import deepcopy
 from email.utils import formatdate
+import errno
 import json
 import sqlite3
 from urllib.parse import urlsplit
@@ -14,6 +15,8 @@ from test_personal_relay_setup import prepared, uid
 from health_server.mac_api import MacAPI
 from health_server.mac_config import MacConfig
 from health_server.mac_jobs import deterministic_result
+from health_server.ingest import IngestRepository
+from health_server.mac_keys import KeyUnavailable
 from health_server.mac_relay import MacPuller, RelayClient
 from health_server.mac_results import MacResultPublisher
 from health_server.mac_store import MacWarehouse
@@ -83,6 +86,111 @@ def deletion_of(batch):
         for item in deleted[collection]:
             item['operation'] = 'delete'
     return deleted
+
+
+def retry_replacement_batches(warehouse, *, cross_timezone=False):
+    old = batch_for(warehouse)
+    old['samples'] = old['samples'][:1]
+    replacement = deepcopy(old)
+    replacement.update(batch_id=uid(), sent_at='2026-11-10T01:00:10Z' if cross_timezone else '2026-11-10T09:00:10+08:00')
+    for collection in ('samples', 'workouts', 'sleep_segments'):
+        replacement[collection][0]['external_uuid'] = uid()
+    replacement['samples'][0]['value'] = 123
+    replacement['workouts'][0]['distance_m'] = 4000
+    deleted = deletion_of(old)
+    deleted['sent_at'] = '2026-11-10T09:00:20+08:00'
+    return old, replacement, deleted
+
+
+def assert_retry_replacement(pipeline, old, replacement, *, deleted=False):
+    warehouse = pipeline[3]
+    with warehouse.transaction() as db:
+        for collection, table in (('samples','health_samples'), ('workouts','health_workouts'),
+                                  ('sleep_segments','health_sleep_segments')):
+            assert db.execute('SELECT external_uuid FROM '+table+' WHERE is_deleted=0').fetchall() == [
+                (replacement[collection][0]['external_uuid'],)]
+            assert db.execute('SELECT external_uuid FROM '+table+' WHERE is_deleted=1').fetchall() == (
+                [(old[collection][0]['external_uuid'],)] if deleted else [])
+        assert db.execute('SELECT value FROM health_samples WHERE is_deleted=0').fetchone() == (123,)
+        assert db.execute('SELECT distance_m FROM health_workouts WHERE is_deleted=0').fetchone() == (4000,)
+        assert db.execute('SELECT stage FROM health_sleep_segments WHERE is_deleted=0').fetchone() == ('asleep',)
+
+
+def assert_retry_summary(context, result):
+    metrics = next(day['metrics'] for day in context['daily_metrics'] if day['date'] == '2026-11-09')
+    assert metrics['steps'] == 123 and metrics['workout_distance_km'] == 4 and metrics['sleep_duration_h'] == 8
+    day = next(day for day in result['daily_metrics'] if day['date'] == '2026-11-09')
+    assert day['steps_x100'] == 12300 and day['sleep_centi_hours'] == 800
+
+
+@pytest.mark.parametrize('failure', ['ENOSPC', 'KeyUnavailable'])
+def test_released_old_batch_after_restart_cannot_overwrite_newer_replacement(personal_pipeline, monkeypatch, failure):
+    keys, device, _, warehouse, _, _, client, phone, clock = personal_pipeline
+    old, replacement, deleted = retry_replacement_batches(warehouse)
+    pairing = warehouse.config.pairings[0]
+    raw = seal_batch(old, pairing, device)
+    old_id = phone.request('POST', '/relay/v1/envelopes', raw)['envelope_id']
+    original = MacPuller(warehouse, client)
+    with monkeypatch.context() as scope:
+        def fail(*args, **kwargs):
+            if failure == 'KeyUnavailable':raise KeyUnavailable()
+            raise OSError(errno.ENOSPC, 'controlled temporary storage failure')
+        scope.setattr(IngestRepository, 'ingest_batch', fail)
+        assert original.cycle() == 2
+    assert original.state == ('paused_key' if failure == 'KeyUnavailable' else 'storage_backoff')
+    assert phone.request('GET', '/relay/v1/envelopes/'+old_id)['status'] == 'queued'
+    warehouse = MacWarehouse(warehouse.config, keys, clock=lambda:clock[0])
+    pipeline = tuple(warehouse if index == 3 else item for index,item in enumerate(personal_pipeline))
+    eid, receipt = upload_and_pull(pipeline, replacement)
+    assert phone.request('GET', '/relay/v1/envelopes/'+old_id)['status'] == 'queued'
+    assert_retry_replacement(pipeline, old, replacement)
+    assert_retry_summary(*complete_and_fetch(pipeline, eid, receipt))
+    clock[0] += 3
+    assert MacPuller(warehouse, client).cycle() == 0
+    status = phone.request('GET', '/relay/v1/envelopes/'+old_id)
+    assert status['status'] == 'committed'
+    verify_receipt(canonical(status['receipt']), raw, pairing)
+    # Assert B is preserved before delete A arrives, not merely after it.
+    assert_retry_replacement(pipeline, old, replacement)
+    assert_retry_summary(*complete_and_fetch(pipeline, old_id, status['receipt']))
+    eid, receipt = upload_and_pull(pipeline, deleted)
+    assert_retry_replacement(pipeline, old, replacement, deleted=True)
+    assert_retry_summary(*complete_and_fetch(pipeline, eid, receipt))
+
+
+def test_phone_backoff_order_with_cross_timezone_sent_at_preserves_newer_replacement(personal_pipeline):
+    old, replacement, deleted = retry_replacement_batches(personal_pipeline[3], cross_timezone=True)
+    for batch in (replacement, old, deleted):
+        eid, receipt = upload_and_pull(personal_pipeline, batch)
+        assert_retry_replacement(personal_pipeline, old, replacement, deleted=batch is deleted)
+        assert_retry_summary(*complete_and_fetch(personal_pipeline, eid, receipt))
+
+
+def test_late_same_uuid_batch_cannot_regress_freshness_and_enable_old_replacement(personal_pipeline):
+    warehouse = personal_pipeline[3]
+    old, replacement, deleted = retry_replacement_batches(warehouse)
+    stale_same_uuid = deepcopy(replacement)
+    stale_same_uuid.update(batch_id=uid(), sent_at='2026-11-10T08:59:50+08:00')
+    stale_same_uuid['samples'][0]['value'] = 1
+    stale_same_uuid['workouts'][0]['distance_m'] = 100
+    for collection in ('samples', 'workouts', 'sleep_segments'):
+        stale_same_uuid[collection][0]['metadata'] = {'stale_same_uuid': True}
+    confirmed = None
+    for index, batch in enumerate((replacement, stale_same_uuid, old, deleted)):
+        # Each submission traverses Relay/MacPuller and independently verifies A2.
+        eid, receipt = upload_and_pull(personal_pipeline, batch)
+        assert_retry_replacement(personal_pipeline, old, replacement, deleted=index == 3)
+        with warehouse.transaction() as db:
+            active = {table: db.execute('SELECT * FROM '+table+' WHERE is_deleted=0').fetchall()
+                      for table in ('health_samples', 'health_workouts', 'health_sleep_segments')}
+            for table in active:
+                assert db.execute('SELECT b.sent_at FROM '+table+' f JOIN ingest_batches b ON b.id=f.last_seen_batch_id '
+                                  'WHERE f.is_deleted=0').fetchall() == [('2026-11-10T01:00:10+00:00',)]
+        if confirmed is None:
+            confirmed = active
+        else:
+            assert active == confirmed
+        assert_retry_summary(*complete_and_fetch(personal_pipeline, eid, receipt))
 
 
 def test_same_second_relay_claim_preserves_enqueue_order_before_delete(personal_pipeline):

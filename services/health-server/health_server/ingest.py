@@ -288,7 +288,8 @@ class IngestRepository:
         workouts = _optional_list(payload, "workouts")
         sleep_segments = _optional_list(payload, "sleep_segments")
         server_time = utc_now_iso()
-        sent_at_utc = _to_utc_iso(_parse_datetime(sent_at))
+        incoming_sent_at = _parse_datetime(sent_at)
+        sent_at_utc = _to_utc_iso(incoming_sent_at)
 
         with (nullcontext(connection) if external_transaction else connect(self.db_path)) as connection:
             if is_secure(self.db_path):
@@ -339,6 +340,7 @@ class IngestRepository:
                     sample,
                     batch_id=batch_id,
                     device_id=device_id,
+                    incoming_sent_at=incoming_sent_at,
                     now=server_time,
                     affected_dates=affected_dates_set,
                     changed_metrics=changed_metrics,
@@ -349,6 +351,7 @@ class IngestRepository:
                     workout,
                     batch_id=batch_id,
                     device_id=device_id,
+                    incoming_sent_at=incoming_sent_at,
                     now=server_time,
                     affected_dates=affected_dates_set,
                     changed_metrics=changed_metrics,
@@ -359,6 +362,7 @@ class IngestRepository:
                     sleep_segment,
                     batch_id=batch_id,
                     device_id=device_id,
+                    incoming_sent_at=incoming_sent_at,
                     now=server_time,
                     affected_dates=affected_dates_set,
                     changed_metrics=changed_metrics,
@@ -474,12 +478,33 @@ class IngestRepository:
             raise IngestConflictError("batch_id is already being processed") from exc
         return None
 
+    def _is_older_batch(
+        self,
+        connection,
+        *,
+        existing_batch_id: Optional[str],
+        incoming_sent_at: datetime,
+    ) -> bool:
+        if not existing_batch_id:
+            return False
+        row = connection.execute(
+            "SELECT sent_at FROM ingest_batches WHERE id = ?", (existing_batch_id,)
+        ).fetchone()
+        if not row or not row[0]:
+            return False
+        try:
+            existing_sent_at = _parse_datetime(row[0])
+        except IngestValidationError:
+            return False
+        return incoming_sent_at < existing_sent_at
+
     def _upsert_sample(
         self,
         connection,
         item: Dict[str, Any],
         batch_id: str,
         device_id: str,
+        incoming_sent_at: datetime,
         now: str,
         affected_dates: Set[str],
         changed_metrics: Set[str],
@@ -541,11 +566,18 @@ class IngestRepository:
                 row_id=row_id,
                 affected_dates=affected_dates,
             )
-            existing_is_deleted = connection.execute(
-                "SELECT is_deleted FROM health_samples WHERE id = ?", (row_id,)
-            ).fetchone()[0]
-            if existing_is_deleted == 1 and operation == "upsert":
-                return  # A HealthKit UUID is never reused after deletion.
+            existing_is_deleted, existing_batch_id = connection.execute(
+                "SELECT is_deleted, last_seen_batch_id FROM health_samples WHERE id = ?",
+                (row_id,),
+            ).fetchone()
+            if operation == "upsert" and (
+                existing_is_deleted == 1 or self._is_older_batch(
+                    connection,
+                    existing_batch_id=existing_batch_id,
+                    incoming_sent_at=incoming_sent_at,
+                )
+            ):
+                return  # Preserve tombstones and the latest batch's facts.
             connection.execute(
                 """
                 UPDATE health_samples
@@ -578,6 +610,7 @@ class IngestRepository:
         item: Dict[str, Any],
         batch_id: str,
         device_id: str,
+        incoming_sent_at: datetime,
         now: str,
         affected_dates: Set[str],
         changed_metrics: Set[str],
@@ -636,10 +669,17 @@ class IngestRepository:
                 row_id=row_id,
                 affected_dates=affected_dates,
             )
-            existing_is_deleted = connection.execute(
-                "SELECT is_deleted FROM health_workouts WHERE id = ?", (row_id,)
-            ).fetchone()[0]
-            if existing_is_deleted == 1 and operation == "upsert":
+            existing_is_deleted, existing_batch_id = connection.execute(
+                "SELECT is_deleted, last_seen_batch_id FROM health_workouts WHERE id = ?",
+                (row_id,),
+            ).fetchone()
+            if operation == "upsert" and (
+                existing_is_deleted == 1 or self._is_older_batch(
+                    connection,
+                    existing_batch_id=existing_batch_id,
+                    incoming_sent_at=incoming_sent_at,
+                )
+            ):
                 return
             connection.execute(
                 """
@@ -675,6 +715,7 @@ class IngestRepository:
         item: Dict[str, Any],
         batch_id: str,
         device_id: str,
+        incoming_sent_at: datetime,
         now: str,
         affected_dates: Set[str],
         changed_metrics: Set[str],
@@ -730,10 +771,17 @@ class IngestRepository:
                 row_id=row_id,
                 affected_dates=affected_dates,
             )
-            existing_is_deleted = connection.execute(
-                "SELECT is_deleted FROM health_sleep_segments WHERE id = ?", (row_id,)
-            ).fetchone()[0]
-            if existing_is_deleted == 1 and operation == "upsert":
+            existing_is_deleted, existing_batch_id = connection.execute(
+                "SELECT is_deleted, last_seen_batch_id FROM health_sleep_segments WHERE id = ?",
+                (row_id,),
+            ).fetchone()
+            if operation == "upsert" and (
+                existing_is_deleted == 1 or self._is_older_batch(
+                    connection,
+                    existing_batch_id=existing_batch_id,
+                    incoming_sent_at=incoming_sent_at,
+                )
+            ):
                 return
             connection.execute(
                 """
