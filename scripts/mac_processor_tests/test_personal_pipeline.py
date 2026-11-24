@@ -1,0 +1,236 @@
+"""真实 HealthKit 数据形态的个人密文闭环；数据随机构造，不读取个人健康记录。"""
+import asyncio
+from copy import deepcopy
+from email.utils import formatdate
+import json
+import sqlite3
+from urllib.parse import urlsplit
+
+import httpx
+import pytest
+
+import personal_relay_setup as setup
+from test_personal_relay_setup import prepared, uid
+from health_server.mac_api import MacAPI
+from health_server.mac_config import MacConfig
+from health_server.mac_jobs import deterministic_result
+from health_server.mac_relay import MacPuller, RelayClient
+from health_server.mac_results import MacResultPublisher
+from health_server.mac_store import MacWarehouse
+from health_server.relay_api import RelayApp
+from health_server.relay_config import RelayConfig
+from health_server.relay_crypto import b64, canonical, open_result, seal_batch, verify_receipt
+from health_server.relay_queue import RelayQueue
+
+
+def asgi(app, method, path, body=b'', headers=None):
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://127.0.0.1:18787') as client:
+            return await client.request(method, path, content=body, headers=headers or {})
+    return asyncio.run(run())
+
+
+@pytest.fixture
+def personal_pipeline(prepared, monkeypatch):
+    keys, _, _, _, enrollment, final, device, recipient = prepared
+    setup.finalize_pairing(final, keys_factory=keys.factory)
+    cfg = MacConfig.read(final.output_dir/'owner.json')
+    relay_cfg = RelayConfig.from_mapping(json.loads((final.output_dir/'relay-config.json').read_bytes()), final.output_dir/'queue')
+    RelayQueue.initialize(relay_cfg)
+    clock = [1800000000]
+    relay = RelayQueue(relay_cfg, clock=lambda: clock[0])
+    app = RelayApp(relay)
+    MacWarehouse.initialize(cfg, keys)
+    warehouse = MacWarehouse(cfg, keys, clock=lambda: clock[0])
+    def exchange(url, method, headers, body):
+        assert warehouse.open_connections == 0
+        response = asgi(app, method, urlsplit(url).path, body, headers)
+        return response.status_code, response.content, formatdate(clock[0], usegmt=True)
+    monkeypatch.setattr('health_server.mac_relay.exchange', exchange)
+    upload, consumer = relay_cfg.credentials
+    client = RelayClient(cfg.relay_origin, cfg.consumer_principal_id, cfg.key_ids['consumer'],
+                         lambda: warehouse.credential('consumer'), clock=lambda: clock[0])
+    phone = RelayClient(cfg.relay_origin, upload.principal_id, upload.key_id, lambda: upload.secret, clock=lambda: clock[0])
+    return keys, device, recipient, warehouse, relay, app, client, phone, clock
+
+
+def sample(metric, original, value, day, *, external=None, hour='08'):
+    return dict(external_uuid=external or uid(), metric_type=metric, original_type=original, operation='upsert',
+                value=value, unit='count' if metric == 'steps' else 'count/min',
+                start_time=day+'T'+hour+':00:00+08:00', end_time=day+'T'+hour+':10:00+08:00',
+                source_name='Apple Watch', source_device='Watch', metadata={'local_test_marker':'PD_S1_PRIVATE_PAYLOAD'})
+
+
+def batch_for(warehouse):
+    return dict(batch_id=uid(), device_id=warehouse.config.pairings[0].device_id, source='healthkit',
+                sent_at='2026-11-10T09:00:00+08:00', samples=[
+                    sample('steps', 'HKQuantityTypeIdentifierStepCount', 4321, '2026-11-09'),
+                    sample('steps', 'HKQuantityTypeIdentifierStepCount', 0, '2026-11-10'),
+                    sample('heart_rate_bpm', 'HKQuantityTypeIdentifierHeartRate', 72, '2026-11-09'),
+                    sample('heart_rate_bpm', 'HKQuantityTypeIdentifierHeartRate', 88, '2026-11-09', hour='09'),
+                ], sleep_segments=[dict(external_uuid=uid(), stage='asleep', operation='upsert',
+                    start_time='2026-11-08T23:00:00+08:00', end_time='2026-11-09T07:00:00+08:00',
+                    source_name='Apple Watch', metadata={'sleep_summary_date':'2026-11-09'})],
+                workouts=[dict(external_uuid=uid(), workout_type='running', operation='upsert',
+                    start_time='2026-11-09T18:00:00+08:00', end_time='2026-11-09T18:30:00+08:00',
+                    duration_sec=1800, distance_m=5000, total_energy_kcal=300, avg_heart_rate=145)])
+
+
+def upload_and_pull(pipeline, batch, *, offline_first=False):
+    keys, device, recipient, w, relay, _, client, phone, clock = pipeline
+    pairing = w.config.pairings[0]
+    raw = seal_batch(batch, pairing, device)
+    a1 = phone.request('POST', '/relay/v1/envelopes', raw)
+    eid = a1['envelope_id']
+    assert a1['status'] == 'queued' and 'receipt' not in a1
+    # Repeated upload is idempotent and A1 has no durable Mac commit.
+    assert phone.request('POST', '/relay/v1/envelopes', raw) == a1
+    with w.transaction() as db:
+        assert db.execute('SELECT 1 FROM rm3_receipts WHERE envelope_id=?', (eid,)).fetchone() is None
+    puller = MacPuller(w, client)
+    if offline_first:
+        from health_server.mac_relay import RelayUnavailable
+        request = client.request
+        def offline(*args):
+            raise RelayUnavailable()
+        client.request = offline
+        assert puller.cycle() == 2
+        client.request = request
+        clock[0] += 3600
+        # A new owner and puller catch up with durable queued ciphertext.
+        w = MacWarehouse(w.config, keys, clock=lambda: clock[0])
+        puller = MacPuller(w, client)
+    assert puller.cycle() == 0 and puller.state == 'stored'
+    status = phone.request('GET', '/relay/v1/envelopes/'+eid)
+    assert status['status'] == 'committed'
+    receipt = status['receipt']
+    verify_receipt(canonical(receipt), raw, pairing)
+    return eid, receipt
+
+
+def complete_and_fetch(pipeline, eid, receipt):
+    keys, _, recipient, w, _, _, client, phone, clock = pipeline
+    app = MacAPI(w, MacPuller(w, client))
+    token = b64(keys.load('worker', w.config.key_ids['worker']))
+    headers = {'Authorization':'Bearer '+token, 'Content-Type':'application/json'}
+    assert asgi(app, 'POST', '/local/v1/tasks/claim', b'{}').status_code == 401
+    claim = asgi(app, 'POST', '/local/v1/tasks/claim', b'{}', headers)
+    assert claim.status_code == 200
+    job = claim.json(); context = job['context']
+    assert set(context) == {'protocol','allowed_scope','daily_metrics'}
+    assert b'PD_S1_PRIVATE_PAYLOAD' not in canonical(context)
+    assert b'external_uuid' not in canonical(context) and b'source_name' not in canonical(context)
+    path = '/local/v1/tasks/'+job['job_id']+'/complete'
+    # Cross-mode completion cannot be accepted by the personal owner.
+    wrong = {'lease_id':job['lease_id'], 'result':deterministic_result(context)}
+    assert asgi(app, 'POST', path, canonical(wrong), headers).status_code == 409
+    correct = wrong | {'result':deterministic_result(context, personal=True)}
+    assert asgi(app, 'POST', path, canonical(correct), headers).status_code == 200
+    assert asgi(app, 'POST', path, canonical(correct), headers).status_code == 200
+    publisher = MacResultPublisher(w, client)
+    assert publisher.cycle() == 0 and publisher.cycle() == 5
+    # Result body is ciphertext; authenticated phone read and independent open.
+    upload = pipeline[4].config.credentials[0]
+    import hashlib
+    import hmac
+    result_path = '/relay/v1/envelopes/'+eid+'/result'
+    stamp = str(clock[0]); nonce = uid()
+    message = '\n'.join(['OHA-RELAY-HTTP-v1','GET',result_path,upload.principal_id,upload.key_id,stamp,nonce,hashlib.sha256(b'').hexdigest()])
+    signed = {'X-Relay-Principal-Id':upload.principal_id,'X-Relay-Key-Id':upload.key_id,
+              'X-Relay-Timestamp':stamp,'X-Relay-Nonce':nonce,'X-Relay-Signature':b64(hmac.digest(upload.secret,message.encode(),'sha256'))}
+    response = asgi(pipeline[5], 'GET', result_path, headers=signed)
+    assert response.status_code == 200 and response.headers['cache-control'] == 'no-store'
+    assert b'PD_S1_PRIVATE_PAYLOAD' not in response.content and b'daily_metrics' not in response.content
+    opened = open_result(response.content, w.config.pairings[0], recipient, receipt, now=clock[0])
+    return context, opened
+
+
+def test_personal_full_encrypted_healthkit_shapes_zero_missing_and_restart(personal_pipeline):
+    keys, device, _, w, relay, _, client, phone, clock = personal_pipeline
+    batch = batch_for(w)
+    eid, receipt = upload_and_pull(personal_pipeline, batch, offline_first=True)
+    context, result = complete_and_fetch(personal_pipeline, eid, receipt)
+    metrics = {row['date']:row['metrics'] for row in context['daily_metrics']}
+    assert metrics['2026-11-09']['steps'] == 4321
+    assert metrics['2026-11-09']['heart_rate_avg_bpm'] == 80
+    assert metrics['2026-11-09']['sleep_duration_h'] == 8
+    assert metrics['2026-11-09']['workout_count'] == 1
+    assert metrics['2026-11-09']['workout_duration_min'] == 30
+    assert metrics['2026-11-10']['steps'] == 0 and 'sleep_duration_h' not in metrics['2026-11-10']
+    days = {row['date']:row for row in result['daily_metrics']}
+    assert days['2026-11-09'] == {'date':'2026-11-09','steps_x100':432100,'sleep_centi_hours':800}
+    assert days['2026-11-10'] == {'date':'2026-11-10','steps_x100':0,'sleep_centi_hours':None}
+    # A different encrypted envelope of the same batch retains one commit/job.
+    alias, second_receipt = upload_and_pull(personal_pipeline, batch)
+    assert alias != eid and second_receipt['commit_id'] == receipt['commit_id']
+    with w.transaction() as db:
+        assert db.execute('SELECT count(*) FROM health_samples').fetchone() == (4,)
+        assert db.execute('SELECT count(*) FROM health_workouts').fetchone() == (1,)
+        assert db.execute('SELECT count(*) FROM health_sleep_segments').fetchone() == (1,)
+        assert db.execute('SELECT count(*) FROM rm3_jobs').fetchone() == (1,)
+        assert db.execute('SELECT count(*) FROM rm3_result_completions').fetchone() == (1,)
+        assert db.execute('SELECT count(*) FROM rm3_result_deliveries').fetchone() == (1,)
+        assert db.execute('SELECT display_name FROM registered_devices').fetchone() == ('personal relay device',)
+        assert set(db.execute("SELECT resource_type FROM audit_log WHERE action LIKE 'worker.%'").fetchall()) == {('personal-warehouse',)}
+        assert set(db.execute("SELECT resource_type FROM audit_log WHERE action IN ('relay.batch.commit','relay.result.publish')").fetchall()) == {('relay-commit',)}
+    with pytest.raises(sqlite3.DatabaseError):
+        with sqlite3.connect(w.db_path) as plain:
+            plain.execute('SELECT * FROM health_samples').fetchall()
+    for path in w.config.root.iterdir():
+        if path.is_file():
+            assert b'PD_S1_PRIVATE_PAYLOAD' not in path.read_bytes()
+    assert w.open_connections == 0
+
+
+def test_personal_delete_tombstones_recompute_results_and_remain_idempotent(personal_pipeline):
+    _, _, _, w, _, _, _, _, _ = personal_pipeline
+    batch = batch_for(w)
+    eid, receipt = upload_and_pull(personal_pipeline, batch)
+    complete_and_fetch(personal_pipeline, eid, receipt)
+    deleted = deepcopy(batch)
+    deleted['batch_id'] = uid()
+    deleted['samples'] = [deleted['samples'][0]]
+    for items in ('samples', 'sleep_segments', 'workouts'):
+        for item in deleted[items]:
+            item['operation'] = 'delete'
+    eid, receipt = upload_and_pull(personal_pipeline, deleted)
+    context, result = complete_and_fetch(personal_pipeline, eid, receipt)
+    metrics = {row['date']:row['metrics'] for row in context['daily_metrics']}
+    assert 'steps' not in metrics['2026-11-09'] and 'sleep_duration_h' not in metrics['2026-11-09']
+    assert 'workout_count' not in metrics['2026-11-09']
+    day = next(day for day in result['daily_metrics'] if day['date'] == '2026-11-09')
+    assert day['steps_x100'] is None and day['sleep_centi_hours'] is None
+    upload_and_pull(personal_pipeline, deleted)
+    with w.transaction() as db:
+        for table in ('health_samples','health_sleep_segments','health_workouts'):
+            assert db.execute('SELECT count(*) FROM '+table+" WHERE operation='delete' AND is_deleted=1").fetchone() == (1,)
+        assert db.execute('SELECT count(*) FROM rm3_batches').fetchone() == (2,)
+        assert db.execute('SELECT count(*) FROM rm3_jobs').fetchone() == (2,)
+    w.revoke_device(w.config.pairings[0].device_id, w.config.pairings[0].pairing_epoch)
+    w.revoke_credential('worker', w.config.key_ids['worker'])
+    with w.transaction() as db:
+        assert set(db.execute("SELECT resource_type FROM audit_log WHERE action LIKE 'relay.%revoke'").fetchall()) == {('personal-warehouse',)}
+
+
+def test_personal_publisher_rechecks_exact_deterministic_result(personal_pipeline):
+    from health_server.mac_jobs import MacJobs
+    keys, _, _, w, _, _, client, _, clock = personal_pipeline
+    batch = batch_for(w)
+    eid, receipt = upload_and_pull(personal_pipeline, batch)
+    jobs = MacJobs(w)
+    token = keys.load('worker', w.config.key_ids['worker'])
+    claim = jobs.claim(token)
+    jobs.release(claim['job_id'], claim['lease_id'], token)
+    clock[0] += 5
+    claim = jobs.claim(token)
+    good = deterministic_result(claim['context'], personal=True)
+    jobs.complete(claim['job_id'], claim['lease_id'], good, token)
+    with w.transaction() as db:
+        assert db.execute("SELECT resource_type FROM audit_log WHERE action='worker.task.release'").fetchone() == ('personal-warehouse',)
+        db.execute('UPDATE rm3_jobs SET result=?', (canonical(deterministic_result(claim['context'])),))
+    publisher = MacResultPublisher(w, client)
+    assert publisher.cycle() == 2
+    with w.transaction() as db:
+        assert db.execute('SELECT published,ciphertext FROM rm3_result_deliveries').fetchone() == (0, None)
+        db.execute('UPDATE rm3_jobs SET result=?', (canonical(good),))
+    assert publisher.cycle() == 0

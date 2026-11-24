@@ -71,10 +71,16 @@ class RelayQueue:
                 expected_tables.add('results')
             if tables != expected_tables:
                 raise RelayConfigError('invalid relay schema')
-            version = 2 if config.results_enabled else 1
+            version = 3 if not config.synthetic_only else (2 if config.results_enabled else 1)
             identity=db.execute('SELECT version,warehouse_id,volume_id FROM identity WHERE singleton=1').fetchone()
             if identity is None or tuple(identity)!=(version,config.warehouse_id,config.volume_id):
                 raise RelayConfigError('relay volume identity mismatch')
+            if not config.synthetic_only:
+                pairing = config.pairings[0]
+                bound = db.execute('SELECT device_id,epoch,body FROM pairings').fetchall()
+                expected = (pairing.device_id,pairing.pairing_epoch,canonical(pairing_mapping(pairing)))
+                if bound and [tuple(row) for row in bound] != [expected]:
+                    raise RelayConfigError('personal relay volume pairing binding mismatch')
             for p in config.pairings:
                 body=canonical(pairing_mapping(p))
                 old=db.execute('SELECT body FROM pairings WHERE device_id=? AND epoch=?',(p.device_id,p.pairing_epoch)).fetchone()
@@ -109,7 +115,7 @@ class RelayQueue:
             db.executescript(SCHEMA)
             if config.results_enabled:
                 db.executescript(RESULT_SCHEMA)
-            version = 2 if config.results_enabled else 1
+            version = 3 if not config.synthetic_only else (2 if config.results_enabled else 1)
             db.execute('INSERT INTO identity VALUES (1,?,?,?)',(version,config.warehouse_id,config.volume_id))
             db.commit();db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
         finally:db.close()
@@ -265,7 +271,13 @@ class RelayQueue:
             self._authorize(db,c,'consumer');self._sweep(db,now)
             if db.execute("SELECT 1 FROM envelopes WHERE state='leased'").fetchone():return None
             now=int(self.clock())
-            row=db.execute("SELECT e.* FROM envelopes e JOIN pairings p ON p.device_id=e.device_id AND p.epoch=e.epoch WHERE e.state='queued' AND e.available_at<=? AND e.expires_at>? AND p.revoked=0 ORDER BY e.accepted_at,e.id LIMIT 1",(now,now)).fetchone()
+            scope = ''
+            params = (now,now)
+            if not self.config.synthetic_only:
+                pairing = self.config.pairings[0]
+                scope = ' AND e.device_id=? AND e.epoch=?'
+                params += (pairing.device_id,pairing.pairing_epoch)
+            row=db.execute("SELECT e.* FROM envelopes e JOIN pairings p ON p.device_id=e.device_id AND p.epoch=e.epoch WHERE e.state='queued' AND e.available_at<=? AND e.expires_at>? AND p.revoked=0"+scope+" ORDER BY e.accepted_at,e.id LIMIT 1",params).fetchone()
             if row is None:return None
             now=int(self.clock())
             if row['expires_at']<=now:

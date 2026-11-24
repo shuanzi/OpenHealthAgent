@@ -1,6 +1,5 @@
 // Sandboxed native deterministic worker. No owner helper, DB path or relay key.
 import Foundation
-import CryptoKit
 import RelaySecurity
 
 final class NoRedirect:NSObject,URLSessionTaskDelegate,@unchecked Sendable {
@@ -9,21 +8,16 @@ final class NoRedirect:NSObject,URLSessionTaskDelegate,@unchecked Sendable {
 }
 
 struct Worker {
+    let config:LocalWorkerRequest
     let origin:String
     let keyID:String
     let keys:RelayKeychain
     let session:URLSession
-    init(_ obj:[String:Any]) throws {
-        try NativeKeychainGroups.requireWorkerSandbox()
-        guard Set(obj.keys)==Set(["synthetic","warehouse_id","key_id","origin","once"]),
-              obj["synthetic"] as? Bool == true, obj["once"] is Bool,
-              let warehouse=obj["warehouse_id"] as? String,let keyID=obj["key_id"] as? String,
-              RelayEnvelope.validUUID(warehouse),RelayEnvelope.validUUID(keyID),
-              let origin=obj["origin"] as? String,let url=URLComponents(string:origin),
-              url.scheme=="http",url.host=="127.0.0.1",let port=url.port,port>0,
-              url.path.isEmpty,url.query==nil,url.fragment==nil,url.user==nil,url.password==nil else { throw RelayError.invalidProtocol }
-        self.origin=origin;self.keyID=keyID
-        keys=try RelayKeychain(warehouseID:warehouse,accessGroup:NativeKeychainGroups.group("worker"))
+    init(_ obj:[String:Any],personal:Bool = false) throws {
+        config=try LocalWorkerRequest(obj,personal:personal)
+        try NativeKeychainGroups.requireWorkerSandbox(scope:config.scope)
+        self.origin=config.origin;self.keyID=config.keyID
+        keys=try RelayKeychain(warehouseID:config.warehouseID,accessGroup:NativeKeychainGroups.group("worker",scope:config.scope))
         let config=URLSessionConfiguration.ephemeral
         config.urlCache=nil;config.httpCookieStorage=nil;config.urlCredentialStorage=nil
         config.timeoutIntervalForRequest=35;config.timeoutIntervalForResource=35
@@ -52,13 +46,8 @@ struct Worker {
         guard Set(claim.keys)==Set(["job_id","lease_id","lease_until","context"]),
               let job=claim["job_id"] as? String,let lease=claim["lease_id"] as? String,
               RelayEnvelope.validUUID(job),RelayEnvelope.validUUID(lease),
-              let context=claim["context"] as? [String:Any],
-              Set(context.keys)==Set(["protocol","allowed_scope","daily_metrics"]),
-              context["protocol"] as? String == "oha-local-context-v1",context["allowed_scope"] as? String == "summary",
-              let days=context["daily_metrics"] as? [[String:Any]] else { throw RelayError.invalidProtocol }
-        let digest=SHA256.hash(data:try CanonicalJSON.encode(context)).map{String(format:"%02x",$0)}.joined()
-        let result:[String:Any]=["protocol":"oha-local-analysis-v1","context_sha256":digest,"processed_days":days.count,
-                                "message":"合成聚合数据处理完成；不提供诊断或治疗建议。"]
+              let context=claim["context"] as? [String:Any] else { throw RelayError.invalidProtocol }
+        let result=try config.result(context)
         guard let response=try await request("/local/v1/tasks/"+job+"/complete",["lease_id":lease,"result":result]),
               response["status"] as? String == "ok" else { throw RelayError.invalidProtocol }
         return true
@@ -66,11 +55,11 @@ struct Worker {
 }
 
 do {
-    guard CommandLine.arguments.count==3,CommandLine.arguments[1]=="--synthetic-worker",
+    guard CommandLine.arguments.count==3,["--synthetic-worker","--personal-worker"].contains(CommandLine.arguments[1]),
           let data=CommandLine.arguments[2].data(using:.utf8),data.count<=4096,
           let obj=try JSONSerialization.jsonObject(with:data) as? [String:Any] else { throw RelayError.invalidProtocol }
     // Arguments contain public identifiers only; the token is read in this sandbox.
-    let worker=try Worker(obj),once=obj["once"] as? Bool == true
+    let worker=try Worker(obj,personal:CommandLine.arguments[1]=="--personal-worker"),once=worker.config.once
     var failures=0
     while true {
         do {
@@ -84,5 +73,6 @@ do {
         }
     }
 } catch {
-    FileHandle.standardError.write(Data("synthetic worker unavailable\n".utf8));exit(1)
+    let personal=CommandLine.arguments.dropFirst().first=="--personal-worker"
+    FileHandle.standardError.write(Data((personal ? "personal worker unavailable\n" : "synthetic worker unavailable\n").utf8));exit(1)
 }
