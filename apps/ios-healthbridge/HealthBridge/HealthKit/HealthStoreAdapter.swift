@@ -46,6 +46,16 @@ protocol HealthStoreReading {
 
 protocol HealthStorePageReading: HealthStoreReading {
     func anchoredChanges(for type: HKSampleType, anchor: HKQueryAnchor?, limit: Int) async throws -> AnchoredChanges
+    func anchoredChanges(for type: HKSampleType, anchor: HKQueryAnchor?, limit: Int,
+                         sampleStartDate: Date?) async throws -> AnchoredChanges
+}
+
+extension HealthStorePageReading {
+    // Existing synthetic readers and mocks retain their original paging implementation.
+    func anchoredChanges(for type: HKSampleType, anchor: HKQueryAnchor?, limit: Int,
+                         sampleStartDate: Date? = nil) async throws -> AnchoredChanges {
+        try await anchoredChanges(for: type, anchor: anchor, limit: limit)
+    }
 }
 
 typealias HealthAnchoredQueryCompletion = @Sendable (
@@ -66,6 +76,15 @@ protocol HealthAnchoredQueryExecuting: Sendable {
         limit: Int,
         completion: @escaping HealthAnchoredQueryCompletion
     ) -> any HealthAnchoredQueryCancelling
+    func execute(type: HKSampleType, anchor: HKQueryAnchor?, limit: Int, sampleStartDate: Date?,
+                 completion: @escaping HealthAnchoredQueryCompletion) -> any HealthAnchoredQueryCancelling
+}
+
+extension HealthAnchoredQueryExecuting {
+    func execute(type: HKSampleType, anchor: HKQueryAnchor?, limit: Int, sampleStartDate: Date? = nil,
+                 completion: @escaping HealthAnchoredQueryCompletion) -> any HealthAnchoredQueryCancelling {
+        execute(type: type, anchor: anchor, limit: limit, completion: completion)
+    }
 }
 
 struct RFC3339TimestampFormatter {
@@ -121,6 +140,11 @@ final class HealthStoreAdapter: HealthStorePageReading, @unchecked Sendable {
     }
 
     func anchoredChanges(for type: HKSampleType, anchor: HKQueryAnchor?, limit: Int) async throws -> AnchoredChanges {
+        try await anchoredChanges(for: type, anchor: anchor, limit: limit, sampleStartDate: nil)
+    }
+
+    func anchoredChanges(for type: HKSampleType, anchor: HKQueryAnchor?, limit: Int,
+                         sampleStartDate: Date?) async throws -> AnchoredChanges {
         guard (1...Self.pageLimit).contains(limit) else { throw CancellationError() }
         let operation = HealthAnchoredQueryOperation()
         return try await withTaskCancellationHandler {
@@ -133,7 +157,8 @@ final class HealthStoreAdapter: HealthStorePageReading, @unchecked Sendable {
                 let cancellation = anchoredQueryExecutor.execute(
                     type: type,
                     anchor: anchor,
-                    limit: limit
+                    limit: limit,
+                    sampleStartDate: sampleStartDate
                 ) { [weak self] samples, deletedObjects, pageAnchor, error in
                     guard let self else {
                         operation.finish(.failure(CancellationError()))
@@ -254,9 +279,14 @@ private final class HealthKitAnchoredQueryExecutor: HealthAnchoredQueryExecuting
         limit: Int,
         completion: @escaping HealthAnchoredQueryCompletion
     ) -> any HealthAnchoredQueryCancelling {
+        execute(type: type, anchor: anchor, limit: limit, sampleStartDate: nil, completion: completion)
+    }
+
+    func execute(type: HKSampleType, anchor: HKQueryAnchor?, limit: Int, sampleStartDate: Date?,
+                 completion: @escaping HealthAnchoredQueryCompletion) -> any HealthAnchoredQueryCancelling {
         let query = HKAnchoredObjectQuery(
             type: type,
-            predicate: nil,
+            predicate: sampleStartDate.map { HKQuery.predicateForSamples(withStart: $0, end: nil, options: []) },
             anchor: anchor,
             limit: limit
         ) { _, samples, deletedObjects, pageAnchor, error in
