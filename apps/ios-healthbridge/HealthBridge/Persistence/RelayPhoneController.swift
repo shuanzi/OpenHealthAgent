@@ -1,9 +1,22 @@
 import Foundation
+import Darwin
 import CryptoKit
 import HealthKit
 import Security
 import RelaySecurity
 import RelayPhone
+
+enum RelayDataMode: String, Codable, Equatable, Sendable {
+    case synthetic, personal
+}
+
+enum RelayModeError: LocalizedError {
+    case otherModeHasData
+
+    var errorDescription: String? {
+        "另一中转模式仍有本机身份或未确认数据。请先在本机数据管理中清除原模式数据，再切换模式并使用独立 warehouse。"
+    }
+}
 
 // Public, locally verified enrollment material. Neither relay nor an HTTP response supplies trust.
 struct RelayMacOffer: Equatable {
@@ -82,28 +95,141 @@ actor RelayHealthOutbox: HealthBatchEnqueuing {
 
 @MainActor
 final class RelayPhoneController {
+    nonisolated static let defaultPersonalLookbackDays = 14
+    private static var modeOperations: Set<String> = []
+    private let modeOperationID: String
+    let mode: RelayDataMode
     let outbox: PhoneOutbox
     let healthState: HealthStateStore
     private let keys: any PhoneKeyAccess
     private let draftURL: URL
+    private let otherDraftURL: URL
+    private let otherOutbox: PhoneOutbox
+    private let metadataURL: URL
+    private let warehouseModesURL: URL
+    private let personalLookbackDays: Int
+    private let now: () -> Date
+    private struct PersonalSyncMetadata: Codable { let initialSyncCutoff: Date }
+    private(set) var initialSyncCutoff: Date?
     private(set) var draft: PhonePairing?
+    private(set) var isActive: Bool
     private let files = ProtectedFileStore()
     var hasIdentity: Bool { draft != nil }
 
-    init(root: URL, keys: any PhoneKeyAccess = PhoneKeychain(), outbox: PhoneOutbox? = nil) throws {
+    init(root: URL, mode: RelayDataMode = .synthetic, keys: any PhoneKeyAccess = PhoneKeychain(),
+         outbox: PhoneOutbox? = nil, personalLookbackDays: Int = defaultPersonalLookbackDays,
+         now: @escaping () -> Date = Date.init) throws {
+        self.mode = mode
+        modeOperationID = root.standardizedFileURL.resolvingSymlinksInPath().path
         self.keys = keys
-        draftURL = root.appendingPathComponent("relay-setup.json")
-        healthState = try HealthStateStore(root: root.appendingPathComponent("relay-checkpoints"))
-        self.outbox = outbox ?? PhoneOutbox(root: root.appendingPathComponent("relay-outbox"), keys: keys)
+        warehouseModesURL = root.appendingPathComponent("relay-mode-warehouses.json")
+        self.personalLookbackDays = max(1, personalLookbackDays)
+        self.now = now
+        let personalRoot = root.appendingPathComponent("personal-relay", isDirectory: true)
+        let modeRoot = mode == .personal ? personalRoot : root
+        if mode == .personal { try ProtectedFileStore.ensureDirectory(modeRoot) }
+        let otherRoot = mode == .personal ? root : personalRoot
+        otherDraftURL = otherRoot.appendingPathComponent("relay-setup.json")
+        otherOutbox = PhoneOutbox(root: otherRoot.appendingPathComponent("relay-outbox"), keys: keys)
+        draftURL = modeRoot.appendingPathComponent("relay-setup.json")
+        metadataURL = modeRoot.appendingPathComponent("personal-sync-metadata.json")
+        healthState = try HealthStateStore(root: modeRoot.appendingPathComponent("relay-checkpoints"))
+        self.outbox = outbox ?? PhoneOutbox(root: modeRoot.appendingPathComponent("relay-outbox"), keys: keys)
+        isActive = self.outbox.initialIsActive
+        if mode == .personal, FileManager.default.fileExists(atPath: metadataURL.path) {
+            initialSyncCutoff = try JSONDecoder().decode(PersonalSyncMetadata.self,
+                                                        from: Data(contentsOf: metadataURL)).initialSyncCutoff
+        }
         if FileManager.default.fileExists(atPath: draftURL.path) {
             draft = try JSONDecoder().decode(PhonePairing.self, from: Data(contentsOf: draftURL))
             try draft?.validate()
         } else { draft = self.outbox.initialOwner }
+        // Migrate an existing identity before it can be cleared by this version.
+        if let draft { try bindWarehouse(draft.warehouseID) }
+    }
+
+    private func beginModeOperation() throws {
+        guard Self.modeOperations.insert(modeOperationID).inserted else { throw PhoneOutboxError.busy }
+    }
+
+    private func endModeOperation() { Self.modeOperations.remove(modeOperationID) }
+
+    private func warehouseModes() throws -> [String: RelayDataMode] {
+        // Nonblocking open also prevents special files from blocking before fstat rejects them.
+        let descriptor = Darwin.open(warehouseModesURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        if descriptor < 0 {
+            let openError = errno
+            var pathState = stat()
+            guard openError == ENOENT, Darwin.lstat(warehouseModesURL.path, &pathState) < 0,
+                  errno == ENOENT else { throw PhoneOutboxError.ownerMismatch }
+            return [:]
+        }
+        defer { Darwin.close(descriptor) }
+        var state = stat()
+        guard Darwin.fstat(descriptor, &state) == 0, (state.st_mode & S_IFMT) == S_IFREG,
+              state.st_size > 0, state.st_size <= 65_536 else { throw PhoneOutboxError.ownerMismatch }
+        do {
+            let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
+            let raw = try handle.read(upToCount: 65_537) ?? Data()
+            guard raw.count == Int(state.st_size) else { throw PhoneOutboxError.ownerMismatch }
+            let object = try CanonicalJSON.object(raw, limit: 65_536)
+            guard !object.isEmpty else { throw PhoneOutboxError.ownerMismatch }
+            var modes: [String: RelayDataMode] = [:]
+            for (key, value) in object {
+                guard RelayEnvelope.validUUID(key), let name = value as? String,
+                      let dataMode = RelayDataMode(rawValue: name) else { throw PhoneOutboxError.ownerMismatch }
+                modes[key] = dataMode
+            }
+            return modes
+        } catch { throw PhoneOutboxError.ownerMismatch }
+    }
+
+    private func checkWarehouseMode(_ warehouseID: String) throws {
+        if let previous = try warehouseModes()[warehouseID], previous != mode { throw PhoneOutboxError.ownerMismatch }
+    }
+
+    private func bindWarehouse(_ warehouseID: String) throws {
+        var modes = try warehouseModes()
+        if let previous = modes[warehouseID] {
+            guard previous == mode else { throw PhoneOutboxError.ownerMismatch }
+            return
+        }
+        modes[warehouseID] = mode
+        let raw = try CanonicalJSON.encode(modes.mapValues(\.rawValue))
+        guard raw.count <= 65_536 else { throw PhoneOutboxError.ownerMismatch }
+        try files.write(raw, to: warehouseModesURL)
+    }
+
+    func requireModeIsolation() async throws {
+        // Read durable state on every transition, including identities prepared after this controller opened.
+        if FileManager.default.fileExists(atPath: otherDraftURL.path) { throw RelayModeError.otherModeHasData }
+        if try await otherOutbox.owner() != nil { throw RelayModeError.otherModeHasData }
+        if try await otherOutbox.snapshot().unconfirmedCount > 0 { throw RelayModeError.otherModeHasData }
+    }
+
+    private func ensurePersonalCutoff(now: Date) throws -> Date? {
+        guard mode == .personal else { return nil }
+        if let initialSyncCutoff { return initialSyncCutoff }
+        let cutoff = now.addingTimeInterval(-Double(personalLookbackDays) * 24 * 60 * 60)
+        try files.write(JSONEncoder().encode(PersonalSyncMetadata(initialSyncCutoff: cutoff)), to: metadataURL)
+        initialSyncCutoff = cutoff
+        return cutoff
     }
 
     func prepare(offer: RelayMacOffer) async throws -> String {
+        try beginModeOperation()
+        defer { endModeOperation() }
+        guard mode == .synthetic || (offer.resultSigningKeyID != nil && offer.resultSigningPublic != nil) else {
+            throw PhoneOutboxError.invalidPairing
+        }
+        try checkWarehouseMode(offer.warehouseID)
+        try await requireModeIsolation()
         let persistedOwner = try await outbox.owner()
+        let pairing: PhonePairing
+        let key: Curve25519.Signing.PrivateKey?
+        let resultKey: Curve25519.KeyAgreement.PrivateKey?
         if let existing = draft ?? persistedOwner {
+            try existing.validate()
             guard offer.matches(existing) else { throw PhoneOutboxError.ownerMismatch }
             let secret = try keys.load(warehouseID: existing.warehouseID, purpose: .deviceSignature, keyID: existing.deviceSigningKeyID)
             guard try Curve25519.Signing.PrivateKey(rawRepresentation: secret).publicKey.rawRepresentation == existing.devicePublic else {
@@ -116,27 +242,38 @@ final class RelayPhoneController {
                     throw PhoneOutboxError.credentialUnavailable
                 }
             }
-            draft = existing
+            pairing = existing
+            key = nil
+            resultKey = nil
         } else {
-            let key = Curve25519.Signing.PrivateKey()
-            let resultKey = offer.resultSigningKeyID.map { _ in Curve25519.KeyAgreement.PrivateKey() }
+            let newKey = Curve25519.Signing.PrivateKey()
+            key = newKey
+            resultKey = offer.resultSigningKeyID.map { _ in Curve25519.KeyAgreement.PrivateKey() }
             let resultKeys: PhoneResultKeys?
             if let resultKey, let signingID = offer.resultSigningKeyID, let signingPublic = offer.resultSigningPublic {
                 resultKeys = PhoneResultKeys(recipientKeyID: UUID().uuidString.lowercased(),
                                              recipientPublic: resultKey.publicKey.rawRepresentation,
                                              signingKeyID: signingID, signingPublic: signingPublic)
             } else { resultKeys = nil }
-            let pairing = try PhonePairing(origin: offer.origin, warehouseID: offer.warehouseID,
+            pairing = try PhonePairing(origin: offer.origin, warehouseID: offer.warehouseID,
                 deviceID: UUID().uuidString.lowercased(), epoch: offer.epoch, recipientKeyID: offer.recipientKeyID,
                 deviceSigningKeyID: UUID().uuidString.lowercased(), receiptKeyID: offer.receiptKeyID,
                 uploadPrincipalID: UUID().uuidString.lowercased(), uploadKeyID: UUID().uuidString.lowercased(),
-                recipientPublic: offer.recipientPublic, devicePublic: key.publicKey.rawRepresentation,
+                recipientPublic: offer.recipientPublic, devicePublic: newKey.publicKey.rawRepresentation,
                 receiptPublic: offer.receiptPublic, resultKeys: resultKeys)
+        }
+        // Complete pairing/key validation before reserving a warehouse or starting the lookback window.
+        let draftData = key == nil ? nil : try JSONEncoder().encode(pairing)
+        try bindWarehouse(pairing.warehouseID)
+        _ = try ensurePersonalCutoff(now: now())
+        if let draftData {
             // Journal the key identity before creating it. Interrupted enrollment remains explicitly clearable.
-            try files.write(JSONEncoder().encode(pairing), to: draftURL)
-            draft = pairing
+            try files.write(draftData, to: draftURL)
+        }
+        draft = pairing
+        if let key {
             try keys.saveNew(key.rawRepresentation, warehouseID: pairing.warehouseID, purpose: .deviceSignature, keyID: pairing.deviceSigningKeyID)
-            if let resultKey, let resultKeys {
+            if let resultKey, let resultKeys = pairing.resultKeys {
                 try keys.saveNew(resultKey.rawRepresentation, warehouseID: pairing.warehouseID, purpose: .resultRecipient,
                                  keyID: resultKeys.recipientKeyID)
             }
@@ -145,6 +282,9 @@ final class RelayPhoneController {
     }
 
     func renewTransportRegistration() async throws -> String {
+        try beginModeOperation()
+        defer { endModeOperation() }
+        try await requireModeIsolation()
         guard try await outbox.canRenewTransportRegistration(), let old = draft else { throw PhoneOutboxError.busy }
         let updated = try PhonePairing(origin: old.origin, warehouseID: old.warehouseID, deviceID: old.deviceID,
             epoch: old.epoch, recipientKeyID: old.recipientKeyID, deviceSigningKeyID: old.deviceSigningKeyID,
@@ -174,12 +314,25 @@ final class RelayPhoneController {
     }
 
     func activate(uploadKey: String) async throws {
+        try beginModeOperation()
+        defer { endModeOperation() }
+        try await requireModeIsolation()
         guard let draft else { throw PhoneOutboxError.pairingRequired }
         let secret = try RelayEnvelope.unbase64(uploadKey, length: 32)
         try await outbox.activate(draft, uploadKey: secret)
+        isActive = true
+    }
+
+    func disconnect() async throws {
+        try beginModeOperation()
+        defer { endModeOperation() }
+        try await outbox.disconnect()
+        isActive = false
     }
 
     func clear() async throws {
+        try beginModeOperation()
+        defer { endModeOperation() }
         try await outbox.deleteLocalData { [healthState] in try await healthState.removeAll() }
         if let draft {
             try keys.delete(warehouseID: draft.warehouseID, purpose: .upload, keyID: draft.uploadKeyID)
@@ -193,10 +346,28 @@ final class RelayPhoneController {
             }
         }
         if FileManager.default.fileExists(atPath: draftURL.path) { try FileManager.default.removeItem(at: draftURL) }
+        if mode == .personal, FileManager.default.fileExists(atPath: metadataURL.path) {
+            try FileManager.default.removeItem(at: metadataURL)
+        }
+        if mode == .personal {
+            let directory = metadataURL.deletingLastPathComponent()
+            for staged in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            where staged.pathExtension == "tmp" &&
+                (staged.lastPathComponent.hasPrefix(".personal-sync-metadata.json.") ||
+                 staged.lastPathComponent.hasPrefix(".relay-setup.json.")) {
+                try FileManager.default.removeItem(at: staged)
+            }
+        }
+        // The warehouse-to-mode ledger intentionally survives all local health-data cleanup.
+        initialSyncCutoff = nil
         draft = nil
+        isActive = false
     }
 
     func collect(groups: Set<HealthDataGroup>, healthStore: any HealthStoreReading, now: Date) async throws {
+        try beginModeOperation()
+        defer { endModeOperation() }
+        try await requireModeIsolation()
         guard let pairing = try await outbox.activePairing() else { throw PhoneOutboxError.pairingRequired }
         // Check protected identity before reading HealthKit; never collect with an unavailable key.
         _ = try keys.load(warehouseID: pairing.warehouseID, purpose: .deviceSignature, keyID: pairing.deviceSigningKeyID)
@@ -207,7 +378,7 @@ final class RelayPhoneController {
                 let plaintext: [String: Any] = ["warehouse_id": pairing.warehouseID, "device_id": pairing.deviceID,
                     "pairing_epoch": pairing.epoch, "batch_id": batch.batchID, "batch": object]
                 guard try CanonicalJSON.encode(plaintext).count <= 512 * 1024 else { throw PhoneOutboxError.batchTooLarge }
-            })
+            }, sampleStartDate: try ensurePersonalCutoff(now: now), maxRelayPagesPerType: mode == .personal ? 10 : 1)
         try await reader.collectIncremental(deviceID: pairing.deviceID, now: now)
     }
 }

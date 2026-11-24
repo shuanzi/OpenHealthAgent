@@ -4,7 +4,6 @@ struct OnboardingView: View {
     @ObservedObject var model: AppModel
     @State private var step: Step
     @State private var managementPresented = false
-    @State private var syntheticRelay = false
     private enum Step { case welcome, selection, pairing }
 
     init(model: AppModel) {
@@ -20,14 +19,14 @@ struct OnboardingView: View {
                 case .welcome: welcome
                 case .selection:
                     HealthSelectionView(model: model, onNext: { step = .pairing })
-                case .pairing: PairingView(model: model, isOnboarding: true, forceRelay: syntheticRelay)
+                case .pairing: PairingView(model: model, isOnboarding: true, forceRelay: model.isRelayMode)
                 }
             }
             .toolbar {
                 if step != .welcome {
                     ToolbarItem(placement: .topBarLeading) {
                         Button {
-                            if syntheticRelay { step = .welcome; syntheticRelay = false }
+                            if model.isRelayMode && model.syncState.relayDataMode == .synthetic { step = .welcome }
                             else { step = step == .pairing ? .selection : .welcome }
                         } label: {
                             Label("返回", systemImage: "chevron.left")
@@ -52,6 +51,10 @@ struct OnboardingView: View {
         .onChange(of: model.syncState.isPaired) { _, paired in
             if !paired { step = model.hasRequestedAllSelectedGroups ? .pairing : .welcome }
         }
+        .onChange(of: model.localDataResetVersion) { _, _ in
+            step = .welcome
+            managementPresented = false
+        }
     }
 
     private var welcome: some View {
@@ -71,19 +74,29 @@ struct OnboardingView: View {
                 Label("只读 Apple 健康", systemImage: "heart").font(.headline)
                 Label("连接本地服务", systemImage: "checkmark.shield").font(.headline)
                 Label("随时暂停", systemImage: "hand.raised").font(.headline)
-                Button("配置密文中转（仅合成数据）") { syntheticRelay = true; step = .pairing }
+                Button("配置个人密文中转（只读 Apple 健康）") {
+                    Task { if await model.startRelaySetup(mode: .personal) { step = .selection } }
+                }
+                    .buttonStyle(BridgeButtonStyle()).disabled(model.isBusy || model.requiresRemovalRetry)
+                    .accessibilityIdentifier("start-personal-relay")
+                Button("配置密文中转（仅合成数据）") {
+                    Task { if await model.startRelaySetup(mode: .synthetic) { step = .pairing } }
+                }
                     .buttonStyle(BridgeButtonStyle()).disabled(model.isBusy || model.requiresRemovalRetry)
                     .accessibilityIdentifier("start-synthetic-relay")
                     #if DEBUG
                     .accessibilityValue(AppModel.rm5BuildObservation ?? "")
                     #endif
+                if let message = model.pairingValidationMessage {
+                    BridgeError(message: message, identifier: "onboarding-mode-error")
+                }
                 if model.requiresRemovalRetry, let message = model.removalMessage {
                     BridgeError(message: message, identifier: "onboarding-removal-error")
                 }
             }.padding(20)
         }
         .safeAreaInset(edge: .bottom) {
-            Button { step = .selection } label: { Label("开始设置", systemImage: "arrow.right") }
+            Button { if model.startDirectSetup() { step = .selection } } label: { Label("开始设置", systemImage: "arrow.right") }
                 .buttonStyle(BridgeButtonStyle())
                 .disabled(model.isBusy || model.requiresRemovalRetry)
                 .accessibilityIdentifier("start-setup")
@@ -142,7 +155,8 @@ struct HealthSelectionView: View {
                 }
             } label: {
                 if model.authorizationOperationActive { ProgressView("正在请求…").tint(.white) }
-                else { Label(model.isRelayMode ? "保存合成数据范围" : (onNext == nil ? "保存读取范围" : "前往系统授权"), systemImage: "arrow.up.right") }
+                else { Label(model.isRelayMode && model.syncState.relayDataMode == .synthetic
+                             ? "保存合成数据范围" : (onNext == nil ? "保存读取范围" : "前往系统授权"), systemImage: "arrow.up.right") }
             }
             .buttonStyle(BridgeButtonStyle())
             .disabled(groups.isEmpty || model.isBusy || model.requiresRemovalRetry)

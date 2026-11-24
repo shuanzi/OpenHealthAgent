@@ -1,6 +1,48 @@
 import XCTest
 
 final class HealthBridgeUITests: XCTestCase {
+    func testPersonalRelayOnboardingRequestsReadScopeBeforePairing() {
+        let app = launch(state: "onboarding")
+        let personal = app.buttons["start-personal-relay"]
+        reveal(personal, in: app)
+        personal.tap()
+        XCTAssertTrue(app.staticTexts["selection-title"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.switches["select-activity"].value as? String, "1")
+        XCTAssertEqual(app.switches["select-sleep"].value as? String, "1")
+        XCTAssertEqual(app.switches["select-heart"].value as? String, "1")
+        XCTAssertEqual(app.switches["select-body"].value as? String, "0")
+        let authorize = app.buttons["request-health-authorization"]
+        XCTAssertEqual(authorize.label, "前往系统授权")
+        XCTAssertFalse(app.textFields["relay-offer"].exists)
+        authorize.tap()
+        XCTAssertTrue(app.textFields["relay-offer"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["个人真实数据模式（只读 Apple 健康，首次同步默认拉取近 14 天）。请从可信本地通道取得个人 Mac 配对文件，并核对指纹。"].exists)
+        XCTAssertFalse(app.buttons["rm5-usb-credential"].exists)
+        app.buttons["onboarding-data-management"].tap()
+        confirmDeletion(in: app)
+        XCTAssertTrue(app.staticTexts["onboarding-title"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.textFields["relay-offer"].exists)
+        let synthetic = app.buttons["start-synthetic-relay"]
+        reveal(synthetic, in: app)
+        synthetic.tap()
+        XCTAssertTrue(app.textFields["relay-offer"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["仅用于本轮合成验收。请从可信本地通道取得 Mac 配对文件，并核对指纹。"].exists)
+    }
+
+    func testPersonalRelayBadgeAndResultsDistinguishZeroAndMissingValues() {
+        let app = launch(state: "relay-personal-ready")
+        XCTAssertEqual(app.staticTexts["relay-mode-badge"].label, "密文中转 · 个人健康数据（只读）")
+        let entry = app.buttons["relay-results-entry"]
+        reveal(entry, in: app)
+        entry.tap()
+        XCTAssertTrue(app.staticTexts["relay-results-status"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["个人日汇总快照（步数与睡眠）"].exists)
+        XCTAssertEqual(app.staticTexts["relay-results-steps-2026-11-07"].label, "步数：0 步")
+        XCTAssertEqual(app.staticTexts["relay-results-sleep-2026-11-07"].label, "睡眠时长：暂无数据")
+        XCTAssertEqual(app.staticTexts["relay-results-steps-2026-11-09"].label, "步数：暂无数据")
+        XCTAssertEqual(app.staticTexts["relay-results-sleep-2026-11-09"].label, "睡眠时长：0 小时")
+    }
+
     override func setUp() {
         super.setUp()
         continueAfterFailure = false

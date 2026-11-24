@@ -1,6 +1,4 @@
 import SwiftUI
-import RelayPhone
-import RelaySecurity
 
 /// Only observed state determines the result. A status fetch or an empty queue alone is not an upload.
 enum SyncPresentation: Equatable {
@@ -95,7 +93,9 @@ struct SyncStatusView: View {
                             in: RoundedRectangle(cornerRadius: 24))
                 if model.syncState.isRelay {
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("密文中转 · 仅合成数据").font(.headline)
+                        Text(model.syncState.relayDataMode == .personal
+                             ? "密文中转 · 个人健康数据（只读）" : "密文中转 · 仅合成数据").font(.headline)
+                            .accessibilityIdentifier("relay-mode-badge")
                         Text("待上传：\(model.syncState.relayPendingUpload)").accessibilityIdentifier("relay-pending-count")
                         Text("云端已收件，等待 Mac：\(model.syncState.relayAwaitingMac)").accessibilityIdentifier("relay-awaiting-count")
                         Text("需处理：\(model.syncState.relayNeedsAttention)").accessibilityIdentifier("relay-attention-count")
@@ -227,9 +227,7 @@ private struct RelayResultsView: View {
                     .accessibilityValue(model.rm5ResultEvidence)
                     #endif
                 if model.resultRefreshing { ProgressView() }
-                if let snapshot = model.resultSnapshot, let result = snapshot.latest {
-                    resultDetail(result, isPrevious: snapshot.waitingForMoreRecent || snapshot.availability == .unavailable)
-                }
+                resultDetail
                 Button("刷新处理结果", action: model.refreshProcessingResults)
                     .buttonStyle(BridgeButtonStyle())
                     .disabled(model.resultRefreshing || !model.canViewResults)
@@ -245,32 +243,36 @@ private struct RelayResultsView: View {
         .onAppear(perform: model.refreshProcessingResults)
     }
 
-    private func resultDetail(_ result: RelayResultBody, isPrevious: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(isPrevious ? "上次验证的结果" : "最近有结果的已确认批次")
-                .font(.headline)
-            Text("Mac 处理完成时间：\(Date(timeIntervalSince1970: Double(result.completedAt)).formatted())")
-                .font(.subheadline).foregroundStyle(BridgeStyle.secondary)
-                .accessibilityIdentifier("relay-results-completed-at")
-            Text("合成日汇总快照").font(.subheadline).foregroundStyle(BridgeStyle.secondary)
-            if result.dailyMetrics.isEmpty {
-                Text("本次未生成步数或睡眠摘要")
-            } else {
-                Text("覆盖日期").font(.headline)
-                ForEach(result.dailyMetrics) { day in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(day.date).font(.headline)
-                        Text("步数：\(format(day.stepsX100, unit: "步"))")
-                            .accessibilityIdentifier("relay-results-steps-\(day.date)")
-                        Text("睡眠时长：\(format(day.sleepCentiHours, unit: "小时"))")
-                            .accessibilityIdentifier("relay-results-sleep-\(day.date)")
+    @ViewBuilder private var resultDetail: some View {
+        if let snapshot = model.resultSnapshot, let result = snapshot.latest {
+            let isPrevious = snapshot.waitingForMoreRecent || snapshot.availability == .unavailable
+            VStack(alignment: .leading, spacing: 12) {
+                Text(isPrevious ? "上次验证的结果" : "最近有结果的已确认批次")
+                    .font(.headline)
+                Text("Mac 处理完成时间：\(Date(timeIntervalSince1970: Double(result.completedAt)).formatted())")
+                    .font(.subheadline).foregroundStyle(BridgeStyle.secondary)
+                    .accessibilityIdentifier("relay-results-completed-at")
+                Text(model.syncState.relayDataMode == .personal ? "个人日汇总快照（步数与睡眠）" : "合成日汇总快照")
+                    .font(.subheadline).foregroundStyle(BridgeStyle.secondary)
+                if result.dailyMetrics.isEmpty {
+                    Text("本次未生成步数或睡眠摘要")
+                } else {
+                    Text("覆盖日期").font(.headline)
+                    ForEach(result.dailyMetrics) { day in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(day.date).font(.headline)
+                            Text("步数：\(format(day.stepsX100, unit: "步"))")
+                                .accessibilityIdentifier("relay-results-steps-\(day.date)")
+                            Text("睡眠时长：\(format(day.sleepCentiHours, unit: "小时"))")
+                                .accessibilityIdentifier("relay-results-sleep-\(day.date)")
+                        }
                     }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .background(BridgeStyle.surface, in: RoundedRectangle(cornerRadius: 16))
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(BridgeStyle.surface, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func format(_ value: Int64?, unit: String) -> String {
