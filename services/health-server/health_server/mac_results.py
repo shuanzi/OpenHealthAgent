@@ -81,7 +81,7 @@ class MacResultPublisher:
 
             context = json.loads(context)
             receipt = json.loads(raw_receipt)
-            if (result != canonical(deterministic_result(context))
+            if (result != canonical(deterministic_result(context,personal=not w.config.synthetic_only))
                     or receipt.get('commit_id') != commit_id or receipt.get('envelope_id') != eid
                     or receipt.get('batch_id') != batch_id or receipt.get('envelope_sha256') != envelope_hash):
                 raise MacConflict()
@@ -116,7 +116,7 @@ class MacResultPublisher:
             with w.transaction() as db:
                 db.execute('UPDATE rm3_result_deliveries SET published=1 WHERE commit_id=?',
                            (delivery.commit_id,))
-                audit(db, 'relay.result.publish', int(w.clock()), commit_id=delivery.commit_id)
+                audit(db, 'relay.result.publish', int(w.clock()), commit_id=delivery.commit_id,personal=not w.config.synthetic_only)
             self.failures = 0
             return 0
         except (KeyUnavailable, MacConflict, MacConfigError, RelayUnavailable, ProtocolError,

@@ -1,4 +1,4 @@
-"""Non-secret configuration for the logged-in user's synthetic Mac owner."""
+"""Non-secret configuration for the logged-in user's Mac owner."""
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -9,6 +9,7 @@ from .relay_crypto import valid_uuid
 
 
 RESULTS_PROFILE = 'relay-mac-results-synthetic'
+PERSONAL_RESULTS_PROFILE = 'relay-mac-results-personal'
 BASE_KEY_PURPOSES = {'warehouse', 'recipient', 'receipt', 'consumer', 'worker'}
 
 
@@ -21,7 +22,7 @@ def relay_origin(value):
         parsed=urlsplit(value)
         if (parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path
                 or not parsed.hostname or parsed.port==0):raise ValueError()
-        # HTTP is allowed only for this explicitly synthetic local loopback gate.
+        # HTTP is confined to the local loopback gate.
         if parsed.scheme!='https' and not (parsed.scheme=='http' and parsed.hostname in ('127.0.0.1','::1')):
             raise ValueError()
         return value
@@ -38,6 +39,7 @@ class MacConfig:
     helper: Path
     port: int
     pairings: tuple
+    synthetic_only: bool = True
 
     @property
     def results_enabled(self):
@@ -47,9 +49,9 @@ class MacConfig:
     def from_mapping(cls,value):
         try:
             fields={'profile','synthetic_only','root','warehouse_id','key_ids','consumer_principal_id','relay_origin','helper','port','pairings'}
-            if (set(value)!=fields or value['profile'] not in ('relay-mac-synthetic', RESULTS_PROFILE)
-                    or value['synthetic_only'] is not True):raise ValueError()
-            results = value['profile'] == RESULTS_PROFILE
+            if (set(value)!=fields or value['profile'] not in ('relay-mac-synthetic', RESULTS_PROFILE, PERSONAL_RESULTS_PROFILE)
+                    or value['synthetic_only'] is not (value['profile'] != PERSONAL_RESULTS_PROFILE)):raise ValueError()
+            results = value['profile'] != 'relay-mac-synthetic'
             ids=value['key_ids']
             expected = BASE_KEY_PURPOSES | ({'result_signing'} if results else set())
             if set(ids) != expected or len(set(ids.values())) != len(expected):raise ValueError()
@@ -68,8 +70,10 @@ class MacConfig:
                     raise ValueError()
             elif any(p.result_signing_key_id is not None for p in pairings):
                 raise ValueError()
-            return cls(root,value['warehouse_id'],dict(ids),value['consumer_principal_id'],relay_origin(value['relay_origin']),helper,value['port'],pairings)
-        except (ValueError,TypeError,KeyError,AttributeError):raise MacConfigError('invalid synthetic Mac configuration') from None
+            return cls(root,value['warehouse_id'],dict(ids),value['consumer_principal_id'],relay_origin(value['relay_origin']),helper,value['port'],pairings,value['synthetic_only'])
+        except (ValueError,TypeError,KeyError,AttributeError):
+            personal = isinstance(value,dict) and value.get('profile') == PERSONAL_RESULTS_PROFILE
+            raise MacConfigError('invalid personal Mac configuration' if personal else 'invalid synthetic Mac configuration') from None
 
     @classmethod
     def read(cls,path):

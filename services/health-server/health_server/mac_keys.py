@@ -16,8 +16,10 @@ class KeyUnavailable(Exception):
 
 
 class NativeKeys:
-    def __init__(self,helper,warehouse_id):
+    def __init__(self,helper,warehouse_id,*,scope='rm3synthetic'):
         valid_uuid(warehouse_id)
+        if scope not in ('rm3synthetic','personal'):raise KeyUnavailable()
+        self.scope=scope
         self.helper=Path(helper);self.warehouse_id=warehouse_id
         if sys.platform!='darwin' or not self.helper.is_absolute() or not self.helper.is_file() or self.helper.is_symlink():
             raise KeyUnavailable()
@@ -31,15 +33,25 @@ class NativeKeys:
     def _call(self,action,purpose,key_id,**fields):
         valid_uuid(key_id)
         if purpose not in ('warehouse','recipient','receipt','consumer','worker','result_signing'):raise KeyUnavailable()
-        request=dict(synthetic=True,action=action,warehouse_id=self.warehouse_id,key_id=key_id,purpose=purpose,**fields)
+        mode='synthetic' if self.scope=='rm3synthetic' else 'personal'
+        request=dict(action=action,warehouse_id=self.warehouse_id,key_id=key_id,purpose=purpose,**fields)
+        request[mode]=True
         try:
-            result=subprocess.run([str(self.helper),'--synthetic-keychain-bridge'],input=json.dumps(request).encode(),
+            result=subprocess.run([str(self.helper),'--'+mode+'-keychain-bridge'],input=json.dumps(request).encode(),
                 capture_output=True,timeout=10,env={})
             if result.returncode:
                 match=re.fullmatch(rb'keychain unavailable status=(-?\d+)\n',result.stderr)
                 raise KeyUnavailable(int(match[1]) if match else None)
             if result.stderr or len(result.stdout)>4096:raise KeyUnavailable()
-            return json.loads(result.stdout)
+            def unique(items):
+                obj={}
+                for name,value in items:
+                    if name in obj:raise ValueError()
+                    obj[name]=value
+                return obj
+            value=json.loads(result.stdout,object_pairs_hook=unique)
+            if not isinstance(value,dict):raise KeyUnavailable()
+            return value
         except (OSError,subprocess.TimeoutExpired,ValueError):raise KeyUnavailable() from None
 
     def load(self,purpose,key_id):
@@ -50,13 +62,18 @@ class NativeKeys:
         except (ValueError,KeyError,TypeError):raise KeyUnavailable() from None
 
     def create(self,purpose,key_id):
-        if self._call('create',purpose,key_id)!={'created':True}:raise KeyUnavailable()
+        value=self._call('create',purpose,key_id)
+        if set(value)!={'created'} or value['created'] is not True:raise KeyUnavailable()
 
     def delete(self,purpose,key_id):
-        if self._call('delete',purpose,key_id)!={'deleted':True}:raise KeyUnavailable()
+        value=self._call('delete',purpose,key_id)
+        if set(value)!={'deleted'} or value['deleted'] is not True:raise KeyUnavailable()
 
     def public(self,purpose,key_id):
-        try:return unb64(self._call('public',purpose,key_id)['public'],32)
+        try:
+            value=self._call('public',purpose,key_id)
+            if set(value)!={'public'}:raise ValueError()
+            return unb64(value['public'],32)
         except (ValueError,KeyError,TypeError):raise KeyUnavailable() from None
 
     def sign_result(self,key_id,payload):

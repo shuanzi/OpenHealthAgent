@@ -1,4 +1,4 @@
-"""Logged-in user's synthetic owner: loopback API and sequential outbound pull."""
+"""Logged-in user's owner: loopback API and sequential outbound pull."""
 import argparse
 import asyncio
 import os
@@ -29,7 +29,7 @@ async def run_cycles(puller):
 async def serve(config):
     if sys.platform!='darwin' or os.getuid()==0:raise MacConfigError('logged-in native Mac user required')
     os.umask(0o077)
-    keys=NativeKeys(config.helper,config.warehouse_id)
+    keys=NativeKeys(config.helper,config.warehouse_id,scope='rm3synthetic' if config.synthetic_only else 'personal')
     with runtime_lock(config.root),socket.create_server(('127.0.0.1',config.port)) as listener:
         warehouse=MacWarehouse(config,keys);puller=MacPuller(warehouse);app=MacAPI(warehouse,puller)
         server=uvicorn.Server(uvicorn.Config(app,http=RelayProtocol,ws='none',lifespan='off',access_log=False,
@@ -61,4 +61,4 @@ def main():
 
 if __name__=='__main__':
     try:main()
-    except Exception:sys.exit('Synthetic Mac owner startup or runtime failed')
+    except Exception:sys.exit('Mac owner startup or runtime failed')
