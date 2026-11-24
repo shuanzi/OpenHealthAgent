@@ -509,6 +509,7 @@ class IngestRepository:
             device_id=device_id,
             source_id=source_id,
             time_range=time_range,
+            allow_time_fallback=(operation != "delete"),
         )
         quantity = normalize_sample_quantity(
             _optional_number(item, "value"),
@@ -607,6 +608,7 @@ class IngestRepository:
             end_time_utc=time_range.end_time_utc,
             discriminator_column="workout_type",
             discriminator_value=workout_type,
+            allow_time_fallback=(operation != "delete"),
         )
         values = (
             external_uuid,
@@ -705,6 +707,7 @@ class IngestRepository:
             end_time_utc=time_range.end_time_utc,
             discriminator_column="stage",
             discriminator_value=stage,
+            allow_time_fallback=(operation != "delete"),
         )
         values = (
             external_uuid,
@@ -797,6 +800,7 @@ class IngestRepository:
         device_id: str,
         source_id: Optional[str],
         time_range: NormalizedTimeRange,
+        allow_time_fallback: bool = True,
     ) -> Optional[str]:
         row = connection.execute(
             """
@@ -807,6 +811,8 @@ class IngestRepository:
         ).fetchone()
         if row:
             return row[0]
+        if not allow_time_fallback:
+            return None
         return self._find_existing_by_external_or_time(
             connection,
             table="health_samples",
@@ -817,6 +823,7 @@ class IngestRepository:
             end_time_utc=time_range.end_time_utc,
             discriminator_column="metric_type",
             discriminator_value=metric_type,
+            allow_time_fallback=True,
         )
 
     def _find_existing_by_external_or_time(
@@ -830,6 +837,7 @@ class IngestRepository:
         end_time_utc: str,
         discriminator_column: str,
         discriminator_value: str,
+        allow_time_fallback: bool = True,
     ) -> Optional[str]:
         row = connection.execute(
             """
@@ -841,6 +849,8 @@ class IngestRepository:
         ).fetchone()
         if row:
             return row[0]
+        if not allow_time_fallback:
+            return None
         row = connection.execute(
             """
             SELECT id FROM %s
