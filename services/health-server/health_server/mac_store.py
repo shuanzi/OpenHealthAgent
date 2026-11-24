@@ -65,9 +65,9 @@ def connect_cipher(path,key,*,create=False):
     except BaseException:db.close();raise
 
 
-def audit(db,action,now,*,commit_id=None):
+def audit(db,action,now,*,commit_id=None,personal=False):
     db.execute("INSERT INTO audit_log(id,actor,action,resource_type,resource_id,scope_json,metadata_json,created_at) VALUES (?,'mac-owner',?,?,?,'{}','{}',?)",
-        (str(uuid.uuid4()),action,'relay-commit' if commit_id else 'synthetic-warehouse',commit_id,str(now)))
+        (str(uuid.uuid4()),action,'relay-commit' if commit_id else ('personal-warehouse' if personal else 'synthetic-warehouse'),commit_id,str(now)))
 
 
 class MacWarehouse:
@@ -90,7 +90,7 @@ class MacWarehouse:
                 if old and old[0]!=body:raise MacConflict()
                 db.execute('INSERT OR IGNORE INTO rm3_pairings(device_id,epoch,body) VALUES (?,?,?)',(p.device_id,p.pairing_epoch,body))
                 db.execute("INSERT OR IGNORE INTO registered_devices(device_id,display_name,secret_ref,status,created_at) VALUES (?,?,'relay-public','active',?)",
-                    (p.device_id,'synthetic relay device',utc_now_iso()))
+                    (p.device_id,'synthetic relay device' if config.synthetic_only else 'personal relay device',utc_now_iso()))
             for purpose in ('consumer','worker'):
                 key_id=config.key_ids[purpose]
                 try:digest=hashlib.sha256(keys.load(purpose,key_id)).hexdigest()
@@ -244,11 +244,12 @@ class MacWarehouse:
                 # identity separately and namespace its internal ingest ID.
                 ingest_id=str(uuid.uuid5(uuid.UUID(p.warehouse_id),p.device_id+':'+header['batch_id']))
                 if not lease_valid():raise LeaseExpired()
-                result=IngestRepository(self.db_path).ingest_batch(batch|{'batch_id':ingest_id},connection=db)
+                result=IngestRepository(self.db_path).ingest_batch(
+                    batch|{'batch_id':ingest_id},connection=db,allow_cross_uuid_time_dedup=False)
                 db.execute('INSERT INTO rm3_batches VALUES (?,?,?,?,?,?)',(p.device_id,header['batch_id'],digest,commit_id,ingest_id,now))
                 db.execute('INSERT INTO rm3_jobs(id,commit_id,dates,available_at) VALUES (?,?,?,?)',
                     (str(uuid.uuid4()),commit_id,canonical(result.affected_dates),now))
-                audit(db,'relay.batch.commit',now,commit_id=commit_id)
+                audit(db,'relay.batch.commit',now,commit_id=commit_id,personal=not self.config.synthetic_only)
                 if not lease_valid():raise LeaseExpired()
             db.execute('INSERT INTO rm3_receipts(envelope_id,device_id,epoch,header,envelope_hash,commit_id) VALUES (?,?,?,?,?,?)',
                 (header['envelope_id'],p.device_id,p.pairing_epoch,canonical(header),envelope_hash,commit_id))
@@ -293,11 +294,11 @@ class MacWarehouse:
                 db.execute('UPDATE rm3_result_deliveries SET ciphertext=NULL WHERE envelope_id IN '
                            '(SELECT envelope_id FROM rm3_receipts WHERE device_id=? AND epoch=?)',
                            (device_id,epoch))
-            audit(db,'relay.device.revoke',int(self.clock()))
+            audit(db,'relay.device.revoke',int(self.clock()),personal=not self.config.synthetic_only)
 
     def revoke_credential(self,purpose,key_id):
         if purpose not in ('consumer','worker'):raise MacConflict()
         valid_uuid(key_id)
         with self.transaction() as db:
             if not db.execute('UPDATE rm3_credentials SET revoked=1 WHERE purpose=? AND key_id=?',(purpose,key_id)).rowcount:raise MacConflict()
-            audit(db,'relay.credential.revoke',int(self.clock()))
+            audit(db,'relay.credential.revoke',int(self.clock()),personal=not self.config.synthetic_only)

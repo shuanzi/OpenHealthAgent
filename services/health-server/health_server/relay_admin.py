@@ -5,13 +5,15 @@ import os
 from pathlib import Path
 import sys
 
-from .relay_config import RelayConfig, RAILWAY_QUEUE_ROOT
+from .relay_config import RelayConfig, RelayConfigError, RAILWAY_QUEUE_ROOT
 from .relay_queue import RelayQueue
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--synthetic',action='store_true',required=True)
+    mode=parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--synthetic',action='store_true')
+    mode.add_argument('--personal',action='store_true')
     parser.add_argument('--root',type=Path,default=RAILWAY_QUEUE_ROOT)
     sub=parser.add_subparsers(dest='action',required=True)
     sub.add_parser('init')
@@ -20,6 +22,8 @@ def main():
     retry=sub.add_parser('retry-quarantined');retry.add_argument('envelope_id')
     args=parser.parse_args()
     config=RelayConfig.from_mapping(json.loads(os.environ['OHA_RELAY_CONFIG']),args.root)
+    if args.synthetic != config.synthetic_only:
+        raise RelayConfigError('relay administration mode mismatch')
     os.umask(0o077)
     if args.action=='init':RelayQueue.initialize(config)
     else:
@@ -27,9 +31,9 @@ def main():
         if args.action=='revoke-credential':queue.revoke_credential(args.principal_id,args.key_id)
         elif args.action=='revoke-device':queue.revoke_device(args.device_id,args.pairing_epoch)
         else:queue.retry_quarantined(args.envelope_id)
-    print(json.dumps({'result':'complete','synthetic_only':True}))
+    print(json.dumps({'result':'complete','synthetic_only':config.synthetic_only}))
 
 
 if __name__=='__main__':
     try:main()
-    except Exception:sys.exit('Synthetic relay administration rejected')
+    except Exception:sys.exit('Relay administration rejected')
