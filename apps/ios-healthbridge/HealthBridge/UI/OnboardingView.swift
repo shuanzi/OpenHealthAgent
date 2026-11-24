@@ -31,6 +31,7 @@ struct OnboardingView: View {
                         } label: {
                             Label("返回", systemImage: "chevron.left")
                         }.disabled(model.isBusy)
+                            .accessibilityIdentifier("onboarding-back")
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {

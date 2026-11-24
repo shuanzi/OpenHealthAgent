@@ -8,6 +8,177 @@ import RelaySecurity
 
 @MainActor
 final class RelayAppTests: XCTestCase {
+    func testDueUpsertRetryUploadsBeforeNewDeleteDespiteReverseBatchIDs() async throws {
+        let initialNow = Date(timeIntervalSince1970: 1_800_000_000)
+        let f = try PersonalRelayFixture(now: initialNow)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        let source = RelayOrderedPagesFake()
+        let pairing = try XCTUnwrap(f.controller.draft)
+        let upsertReader = HealthKitReader(healthStore: source, outboxStore: RelayHealthOutbox(f.controller.outbox),
+            stateStore: f.controller.healthState, groups: [.sleep], batchIDGenerator: { RelayOrderedPagesFake.batchIDs[0] },
+            relayBatchPreflight: { _ in }, maxRelayPagesPerType: 1)
+        try await upsertReader.collectIncremental(deviceID: pairing.deviceID, now: initialNow)
+        await f.relay.failNextUpload()
+        do {
+            _ = try await f.controller.outbox.synchronize(now: initialNow)
+            XCTFail("the first upload must enter backoff")
+        } catch { XCTAssertEqual(error as? PhoneOutboxError, .transportUnavailable) }
+        let entryURL = f.root.appendingPathComponent("personal-relay/relay-outbox")
+            .appendingPathComponent(RelayOrderedPagesFake.batchIDs[0].uuidString.lowercased() + ".plist")
+        let entry = try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(contentsOf: entryURL), format: nil) as? [String: Any])
+        XCTAssertEqual(entry["transientFailures"] as? Int, 1)
+        let retryAt = try XCTUnwrap(entry["nextAttemptAt"] as? Date)
+        let now = retryAt.addingTimeInterval(0.005)
+        let deleteReader = HealthKitReader(healthStore: source, outboxStore: RelayHealthOutbox(f.controller.outbox),
+            stateStore: f.controller.healthState, groups: [.sleep], batchIDGenerator: { RelayOrderedPagesFake.batchIDs[1] },
+            relayBatchPreflight: { _ in }, maxRelayPagesPerType: 10)
+        try await deleteReader.collectIncremental(deviceID: pairing.deviceID, now: now)
+        let queued = try await f.controller.outbox.snapshot()
+        XCTAssertEqual(queued.pendingUpload, 2)
+        let synchronized = try await f.controller.outbox.synchronize(now: now)
+        XCTAssertEqual(synchronized.pendingUpload, 0)
+        XCTAssertEqual(synchronized.awaitingMac, 2)
+        let uploaded = await f.relay.uploadedEnvelopes
+        let batches = try uploaded.map { wire -> IngestBatch in
+            let plain = try RelayEnvelope.open(wire, pairing: pairing.cryptoPairing(), key: f.recipient)
+            return try JSONDecoder().decode(IngestBatch.self, from: CanonicalJSON.encode(XCTUnwrap(plain["batch"])))
+        }
+        XCTAssertEqual(batches.map(\.batchID), RelayOrderedPagesFake.batchIDs.map { $0.uuidString.lowercased() })
+        XCTAssertEqual(batches.first?.sleepSegments.count, 100)
+        XCTAssertTrue(batches.first?.sleepSegments.allSatisfy { $0.operation == .upsert } == true)
+        XCTAssertEqual(batches.last?.sleepSegments.count, 1)
+        XCTAssertEqual(batches.last?.sleepSegments.first?.operation, .delete)
+        XCTAssertEqual(batches.last?.sleepSegments.first.flatMap { UUID(uuidString: $0.externalUUID) }, source.deletedUUID)
+    }
+
+    func testPersonalOnboardingRestoresPersonalRelayModeAfterAuthorizationAndRestart() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let domain = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let source = PersonalHealthFake()
+        let model = try onboardingModel(f, defaults: defaults, source: source)
+        let started = await model.startRelaySetup(mode: .personal)
+        XCTAssertTrue(started)
+        await model.requestAuthorization()
+        XCTAssertEqual(source.authorizationCalls, 1)
+        XCTAssertFalse(f.controller.hasIdentity)
+        XCTAssertTrue(model.hasRequestedAllSelectedGroups)
+        let restarted = try onboardingModel(f, defaults: defaults, source: source)
+        XCTAssertTrue(restarted.hasRequestedAllSelectedGroups)
+        XCTAssertTrue(restarted.isRelayMode)
+        XCTAssertTrue(restarted.syncState.isRelay)
+        XCTAssertEqual(restarted.syncState.relayDataMode, .personal)
+        XCTAssertFalse(restarted.syncState.isPaired)
+        XCTAssertNil(restarted.relayEnrollment)
+        XCTAssertEqual(source.authorizationCalls, 1, "restart must not request or invent authorization")
+        XCTAssertEqual(source.queries, 0)
+        XCTAssertEqual(restarted.syncState.authorizationStates[.body], .notRequested)
+    }
+
+    func testPendingRelayModeRestoresBeforeAuthorizationWithoutInventingPersonalRequests() async throws {
+        for mode in [RelayDataMode.personal, .synthetic] {
+            let f = try PersonalRelayFixture()
+            defer { try? FileManager.default.removeItem(at: f.root) }
+            let domain = UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+            defer { defaults.removePersistentDomain(forName: domain) }
+            let source = PersonalHealthFake()
+            let model = try onboardingModel(f, defaults: defaults, source: source)
+            let started = await model.startRelaySetup(mode: mode)
+            XCTAssertTrue(started)
+            let restarted = try onboardingModel(f, defaults: defaults, source: source)
+            XCTAssertTrue(restarted.isRelayMode)
+            XCTAssertEqual(restarted.syncState.relayDataMode, mode)
+            XCTAssertEqual(restarted.hasRequestedAllSelectedGroups, mode == .synthetic)
+            XCTAssertEqual(source.authorizationCalls, 0)
+        }
+    }
+
+    func testDirectSetupAndLocalDeletionClearPendingRelayModeAcrossRestart() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let domain = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let selection = HealthSelectionStore(userDefaults: defaults)
+        let source = PersonalHealthFake()
+        let model = try onboardingModel(f, defaults: defaults, source: source)
+        let started = await model.startRelaySetup(mode: .personal)
+        XCTAssertTrue(started)
+        await model.requestAuthorization()
+        XCTAssertTrue(model.startDirectSetup())
+        XCTAssertNil(selection.pendingRelayMode())
+        let direct = try onboardingModel(f, defaults: defaults, source: source)
+        XCTAssertFalse(direct.isRelayMode)
+        XCTAssertFalse(direct.syncState.isRelay)
+        XCTAssertTrue(direct.hasRequestedAllSelectedGroups)
+        let resumed = await direct.startRelaySetup(mode: .personal)
+        XCTAssertTrue(resumed)
+        await direct.removeLocalData(.deleteLocal)
+        XCTAssertNil(selection.pendingRelayMode())
+        let cleared = try onboardingModel(f, defaults: defaults, source: source)
+        XCTAssertFalse(cleared.isRelayMode)
+        XCTAssertFalse(cleared.syncState.isRelay)
+        XCTAssertFalse(cleared.hasRequestedAllSelectedGroups)
+        XCTAssertFalse(cleared.syncState.isPaired)
+        XCTAssertEqual(cleared.syncState.authorizationStates.values.filter { $0 != .notRequested }.count, 0)
+    }
+
+    func testResidualPendingRelayModeCannotOverrideDirectPairingOrUnconfirmedQueue() async throws {
+        for hasPairing in [true, false] {
+            let f = try PersonalRelayFixture()
+            defer { try? FileManager.default.removeItem(at: f.root) }
+            let domain = UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+            defer { defaults.removePersistentDomain(forName: domain) }
+            let selection = HealthSelectionStore(userDefaults: defaults)
+            selection.savePendingRelayMode(.personal)
+            let configuration = PairingConfiguration(serverURL: URL(string: "http://localhost:8000")!, deviceID: UUID().uuidString)
+            if hasPairing { try PairingStore(userDefaults: defaults).save(configuration) }
+            else {
+                let queue = try FileOutboxStore(root: f.root)
+                let id = try await queue.enqueue(IngestBatch(deviceID: configuration.deviceID, batchID: UUID().uuidString,
+                    sentAt: RFC3339Timestamp("2026-11-24T09:00:00Z"), source: .healthkit,
+                    samples: [], workouts: [], sleepSegments: []))
+                // Failed batches also retain direct ownership and must prevent mode restoration.
+                try await queue.markFailed(id, category: .conflict, retryAt: nil)
+            }
+            let model = try onboardingModel(f, defaults: defaults, source: PersonalHealthFake())
+            XCTAssertFalse(model.isRelayMode)
+            XCTAssertFalse(model.syncState.isRelay)
+            XCTAssertEqual(model.pairingConfiguration, hasPairing ? configuration : nil)
+            let started = await model.startRelaySetup(mode: .personal)
+            XCTAssertFalse(started)
+            XCTAssertFalse(model.isRelayMode)
+        }
+    }
+
+    func testSuccessfulDirectPairingClearsResidualPendingRelayMode() async {
+        let domain = UUID().uuidString
+        let defaults = UserDefaults(suiteName: domain)!
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let selection = HealthSelectionStore(userDefaults: defaults)
+        selection.savePendingRelayMode(.personal)
+        let coordinator = SyncCoordinator(initialState: SyncViewState(), loadPairing: { nil }, loadSecret: { _ in nil },
+            collect: { _, _ in }, synchronizeRemote: { _, _, _ in throw CancellationError() }, localPendingCount: { 0 })
+        let model = AppModel(coordinator: coordinator, authorizationRequest: { _ in [:] }, selectionSave: { _ in },
+            pairingValidate: { _, _ in }, pairingCommit: { _, _ in }, retryFailedItems: {},
+            savePendingRelayMode: { selection.savePendingRelayMode($0) })
+        await model.savePairing(serverURL: "http://localhost:8000", deviceID: "fixture", secret: "fixture-only")
+        XCTAssertTrue(model.syncState.isPaired)
+        XCTAssertNil(selection.pendingRelayMode())
+    }
+
+    private func onboardingModel(_ f: PersonalRelayFixture, defaults: UserDefaults, source: PersonalHealthFake) throws -> AppModel {
+        try AppModel.buildProduction(root: f.root,
+            syntheticRelay: RelayPhoneController(root: f.root, keys: f.keys),
+            personalRelay: RelayPhoneController(root: f.root, mode: .personal, keys: f.keys),
+            healthStore: source, selectionStore: HealthSelectionStore(userDefaults: defaults), defaults: defaults)
+    }
+
     func testWarehouseLedgerRejectsUnsafePathsWithoutPersistentChanges() async throws {
         for kind in ["dangling-link", "live-link", "directory", "unreadable"] {
             let f = try PersonalRelayFixture()
@@ -872,7 +1043,11 @@ private final class PersonalRelayFixture {
 
 private actor PersonalRelayServer {
     private(set) var envelopes: [String: Data] = [:]
+    private(set) var uploadedEnvelopes: [Data] = []
     private var receipts: [String: Data] = [:]
+    private var shouldFailNextUpload = false
+
+    func failNextUpload() { shouldFailNextUpload = true }
 
     func commit(pairing: PhonePairing, receiptKey: Curve25519.Signing.PrivateKey) throws {
         for (id, envelope) in envelopes {
@@ -884,9 +1059,14 @@ private actor PersonalRelayServer {
     func send(_ request: URLRequest) throws -> PhoneHTTPResult {
         let id: String
         if let body = request.httpBody {
+            if shouldFailNextUpload {
+                shouldFailNextUpload = false
+                return PhoneHTTPResult(status: 503, body: Data())
+            }
             let header = try XCTUnwrap(CanonicalJSON.object(body)["header"] as? [String: String])
             id = try XCTUnwrap(header["envelope_id"])
             envelopes[id] = body
+            uploadedEnvelopes.append(body)
         } else { id = try XCTUnwrap(request.url?.lastPathComponent) }
         guard let envelope = envelopes[id] else {
             return PhoneHTTPResult(status: 404, body: Data(#"{"error":"relay_request_rejected"}"#.utf8))

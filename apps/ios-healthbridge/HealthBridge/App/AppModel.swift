@@ -29,6 +29,7 @@ final class AppModel: ObservableObject {
     private let personalRelayController: RelayPhoneController?
     private let relayHealthStore: any HealthStoreReading
     private let authorizationStateLoad: @Sendable () -> [HealthDataGroup: AuthorizationGroupState]
+    private let savePendingRelayMode: @Sendable (RelayDataMode?) -> Void
     private var relayController: RelayPhoneController? {
         syncState.relayDataMode == .personal ? personalRelayController : syntheticRelayController
     }
@@ -149,7 +150,8 @@ final class AppModel: ObservableObject {
         relayController: RelayPhoneController? = nil,
         personalRelayController: RelayPhoneController? = nil,
         relayHealthStore: any HealthStoreReading = HealthStoreAdapter(),
-        authorizationStateLoad: @escaping @Sendable () -> [HealthDataGroup: AuthorizationGroupState] = { [:] }
+        authorizationStateLoad: @escaping @Sendable () -> [HealthDataGroup: AuthorizationGroupState] = { [:] },
+        savePendingRelayMode: @escaping @Sendable (RelayDataMode?) -> Void = { _ in }
     ) {
         self.coordinator = coordinator
         syncState = initialState
@@ -171,6 +173,7 @@ final class AppModel: ObservableObject {
         self.personalRelayController = personalRelayController
         self.relayHealthStore = relayHealthStore
         self.authorizationStateLoad = authorizationStateLoad
+        self.savePendingRelayMode = savePendingRelayMode
         networkMonitor?.onNetworkRestored = { [weak self] in
             Task { @MainActor [weak self] in
                 await self?.sync(trigger: .networkRestored)
@@ -407,6 +410,7 @@ final class AppModel: ObservableObject {
                 ? Dictionary(uniqueKeysWithValues: selectedGroups.map { ($0, .requested) })
                 : authorizationStateLoad()
             pairingValidationMessage = nil
+            savePendingRelayMode(mode)
             return true
         } catch {
             pairingValidationMessage = error.localizedDescription
@@ -425,6 +429,7 @@ final class AppModel: ObservableObject {
         syncState.isRelay = false
         syncState.authorizationStates = authorizationStateLoad()
         pairingValidationMessage = nil
+        savePendingRelayMode(nil)
         return true
     }
 
@@ -454,6 +459,7 @@ final class AppModel: ObservableObject {
             let secretData = Data(trimmedSecret.utf8)
             try await pairingValidate(configuration, secretData)
             try await pairingCommit(configuration, secretData)
+            savePendingRelayMode(nil)
             pairingConfiguration = configuration
             pairingOperationActive = false
             pairingValidationMessage = nil
@@ -883,24 +889,32 @@ extension AppModel {
                 relayController: syntheticRelay,
                 personalRelayController: personalRelay,
                 relayHealthStore: healthStore,
-                authorizationStateLoad: { selectionStore.authorizationStates() }
+                authorizationStateLoad: { selectionStore.authorizationStates() },
+                savePendingRelayMode: { selectionStore.savePendingRelayMode($0) }
             )
             if personalRelay.hasIdentity {
-                model.isRelayMode = true
-                model.syncState.isRelay = true
-                model.syncState.relayDataMode = .personal
-                model.syncState.isPaired = personalRelay.isActive
+                model.restoreRelaySetup(mode: .personal, isPaired: personalRelay.isActive)
             } else if syntheticRelay.hasIdentity {
-                model.isRelayMode = true
-                model.syncState.isRelay = true
-                model.syncState.isPaired = syntheticRelay.isActive
-                model.syncState.authorizationStates = Dictionary(uniqueKeysWithValues: selectedGroups.map { ($0, .requested) })
+                model.restoreRelaySetup(mode: .synthetic, isPaired: syntheticRelay.isActive)
+            } else if existingPairing == nil, outboxStore.initialPendingCount == 0,
+                      let pendingMode = selectionStore.pendingRelayMode() {
+                model.restoreRelaySetup(mode: pendingMode)
             }
             model.legacyCanSwitch = {
                 let pending = await outboxStore.localPendingCount()
                 return pairingStore.load() == nil && pending == 0
             }
             return model
+    }
+
+    private func restoreRelaySetup(mode: RelayDataMode, isPaired: Bool = false) {
+        isRelayMode = true
+        syncState.isRelay = true
+        syncState.relayDataMode = mode
+        syncState.isPaired = isPaired
+        if mode == .synthetic {
+            syncState.authorizationStates = Dictionary(uniqueKeysWithValues: selectedGroups.map { ($0, .requested) })
+        }
     }
 
     static func uiTest(stateName: String?) -> AppModel {
@@ -944,7 +958,19 @@ extension AppModel {
         case "pairing-error": state = SyncViewState(authorizationStates: requested)
         default: state = SyncViewState()
         }
-        let model = testFixture(state: state, scenario: stateName)
+        // Only this explicit restart fixture persists isolated preferences. It still uses fake
+        // authorization and memory-only transport: no HealthKit, network or Keychain access.
+        let onboardingSelection: HealthSelectionStore?
+        if stateName == "onboarding-restart",
+           let suite = ProcessInfo.processInfo.environment["HEALTHBRIDGE_UI_TEST_ONBOARDING_SUITE"],
+           UUID(uuidString: suite) != nil, let defaults = UserDefaults(suiteName: "HealthBridge.UITests." + suite) {
+            onboardingSelection = HealthSelectionStore(userDefaults: defaults)
+            state.authorizationStates = onboardingSelection!.authorizationStates()
+        } else { onboardingSelection = nil }
+        let model = testFixture(state: state, scenario: stateName, selectionStore: onboardingSelection)
+        if let pendingMode = onboardingSelection?.pendingRelayMode() {
+            model.restoreRelaySetup(mode: pendingMode)
+        }
         #if DEBUG
         if stateName == "relay-results-ready" || stateName == "relay-personal-ready" {
             let binding = RelayResultBinding(warehouseID: "", deviceID: "", epoch: "", envelopeID: "",
@@ -989,7 +1015,8 @@ extension AppModel {
         )
     }
 
-    private static func testFixture(state: SyncViewState, scenario: String?) -> AppModel {
+    private static func testFixture(state: SyncViewState, scenario: String?,
+                                    selectionStore: HealthSelectionStore? = nil) -> AppModel {
         let storage = SyntheticAppStorage(paired: state.isPaired, pending: state.localPendingCount,
                                           failRemoval: scenario == "removal-error",
                                           terminalFailure: scenario == "contract" ? .contract : (scenario == "conflict" ? .conflict : nil))
@@ -1011,21 +1038,28 @@ extension AppModel {
         )
         return AppModel(
             coordinator: coordinator, initialState: state,
+            selectedGroups: selectionStore?.selectedGroups() ?? Set(HealthDataGroup.allCases),
             pairingConfiguration: storage.configuration,
             authorizationRequest: { groups in
                 try await Task.sleep(for: .milliseconds(350))
                 if scenario == "authorization-error" { throw CancellationError() }
+                selectionStore?.markAuthorizationRequested(groups)
                 return Dictionary(uniqueKeysWithValues: groups.map { ($0, .requested) })
             },
-            selectionSave: { _ in },
+            selectionSave: { try selectionStore?.saveSelectedGroups($0) },
             pairingValidate: { _, _ in
                 try await Task.sleep(for: .milliseconds(700))
                 if scenario == "pairing-error" { throw PairingInputError.invalid }
             },
             pairingCommit: { configuration, _ in storage.pair(configuration) },
             retryFailedItems: { storage.retryFailed() },
-            removeBridgeData: { try storage.remove($0) },
-            pendingRemoval: { storage.removalPending }
+            removeBridgeData: { action in
+                try storage.remove(action)
+                if action == .deleteLocal { selectionStore?.clear() }
+            },
+            pendingRemoval: { storage.removalPending },
+            authorizationStateLoad: { selectionStore?.authorizationStates() ?? [:] },
+            savePendingRelayMode: { selectionStore?.savePendingRelayMode($0) }
         )
     }
 }
