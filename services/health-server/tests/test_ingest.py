@@ -78,6 +78,53 @@ def fetch_all(db_path, query, params=()):
         return connection.execute(query, params).fetchall()
 
 
+@pytest.mark.parametrize("collection,table", [
+    ("samples", "health_samples"), ("workouts", "health_workouts"),
+    ("sleep_segments", "health_sleep_segments"),
+])
+@pytest.mark.parametrize("upsert_first", [False, True])
+def test_deleted_healthkit_uuid_never_revives_on_late_upsert(tmp_path, collection, table, upsert_first):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    original = load_fixture()
+    batch = {**original, "samples": [], "workouts": [], "sleep_segments": []}
+    batch[collection] = [original[collection][0]]
+    if upsert_first:
+        assert post_ingest(client, batch).status_code == 202
+    deleted = {**batch, "batch_id": "monotone-delete", collection: [dict(batch[collection][0], operation="delete")]}
+    response = post_ingest(client, deleted)
+    assert response.status_code == 202
+    dates = response.json()["affected_dates"]
+    before = fetch_all(config.db_path, "SELECT * FROM " + table)
+    late = {**batch, "batch_id": "late-original-upsert"}
+    for index, incoming in enumerate((late, late, {**late, "batch_id": "retry-original-upsert"})):
+        response = post_ingest(client, incoming, timestamp=NOW + 2 + index)
+        assert response.status_code == 202 and response.json()["affected_dates"] == dates
+        assert fetch_all(config.db_path, "SELECT external_uuid,operation,is_deleted FROM " + table) == [
+            (batch[collection][0]["external_uuid"], "delete", 1)
+        ]
+        assert fetch_all(config.db_path, "SELECT * FROM " + table) == before
+
+
+@pytest.mark.parametrize("collection,table", [
+    ("samples", "health_samples"), ("workouts", "health_workouts"),
+    ("sleep_segments", "health_sleep_segments"),
+])
+def test_new_healthkit_uuid_at_deleted_time_remains_a_new_active_object(tmp_path, collection, table):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    original = load_fixture()
+    item = original[collection][0]
+    deleted = {**original, "batch_id": "deleted-old-uuid", "samples": [], "workouts": [], "sleep_segments": []}
+    deleted[collection] = [dict(item, operation="delete")]
+    assert post_ingest(client, deleted).status_code == 202
+    new = {**deleted, "batch_id": "new-uuid-same-time", collection: [dict(item, external_uuid="new-healthkit-object")]}
+    assert post_ingest(client, new).status_code == 202
+    assert sorted(fetch_all(config.db_path, "SELECT external_uuid,operation,is_deleted FROM " + table)) == sorted([
+        (item["external_uuid"], "delete", 1), ("new-healthkit-object", "upsert", 0)
+    ])
+
+
 def test_ingest_fixture_persists_payload_and_light_outbox(tmp_path):
     config = make_config(tmp_path)
     client = TestClient(create_app(config))

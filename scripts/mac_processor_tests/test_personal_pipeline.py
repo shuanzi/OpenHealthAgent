@@ -76,6 +76,82 @@ def batch_for(warehouse):
                     duration_sec=1800, distance_m=5000, total_energy_kcal=300, avg_heart_rate=145)])
 
 
+def deletion_of(batch):
+    deleted = deepcopy(batch)
+    deleted['batch_id'] = uid()
+    for collection in ('samples', 'workouts', 'sleep_segments'):
+        for item in deleted[collection]:
+            item['operation'] = 'delete'
+    return deleted
+
+
+def test_same_second_relay_claim_preserves_enqueue_order_before_delete(personal_pipeline):
+    _, device, _, w, relay, _, _, phone, _ = personal_pipeline
+    batch = batch_for(w); batch['samples'] = batch['samples'][:1]
+    old_id = 'ffffffff-ffff-4fff-bfff-ffffffffffff'
+    new_id = '00000000-0000-4000-8000-000000000000'
+    pairing = w.config.pairings[0]
+    pending = [(old_id, batch), (new_id, deletion_of(batch))]
+    raw_batches = [(eid, seal_batch(body, pairing, device, envelope_id=eid)) for eid, body in pending]
+    for eid, raw in raw_batches:
+        assert phone.request('POST', '/relay/v1/envelopes', raw)['envelope_id'] == eid
+    consumer = relay.config.credentials[1]
+    for eid, raw in raw_batches:
+        claim = relay.claim(consumer)
+        assert claim['envelope_id'] == eid
+        w.accept(canonical(claim['envelope']))
+        receipt = w.receipt_for(eid)
+        verify_receipt(receipt, raw, pairing)
+        committed = relay.submit_receipt(consumer, eid, claim['lease_id'], receipt)
+        assert committed['status'] == 'committed'
+    with w.transaction() as db:
+        for table in ('health_samples', 'health_workouts', 'health_sleep_segments'):
+            assert db.execute('SELECT operation,is_deleted FROM '+table).fetchall() == [('delete', 1)]
+
+
+def test_late_upserts_and_retries_have_valid_a2_without_reviving_deleted_facts(personal_pipeline):
+    _, _, _, w, _, _, _, _, _ = personal_pipeline
+    old = batch_for(w); old['samples'] = old['samples'][:1]
+    deleted = deletion_of(old)
+    for batch in (deleted, old, old | {'batch_id':uid()}):
+        eid, receipt = upload_and_pull(personal_pipeline, batch)
+        context, result = complete_and_fetch(personal_pipeline, eid, receipt)
+        # Every unique batch commits and returns independently verified A2,
+        # including a late upsert and another batch retrying the old facts.
+        for day in context['daily_metrics']:
+            assert not {'steps','sleep_duration_h','workout_count'}.intersection(day['metrics'])
+        assert all(day['steps_x100'] is None and day['sleep_centi_hours'] is None for day in result['daily_metrics'])
+        _, repeated_receipt = upload_and_pull(personal_pipeline, batch)
+        assert repeated_receipt['commit_id'] == receipt['commit_id']
+    with w.transaction() as db:
+        for table in ('health_samples', 'health_workouts', 'health_sleep_segments'):
+            assert db.execute('SELECT operation,is_deleted FROM '+table).fetchall() == [('delete', 1)]
+        assert db.execute('SELECT count(*) FROM rm3_batches').fetchone() == (3,)
+        assert db.execute('SELECT count(*) FROM rm3_receipts').fetchone() == (6,)
+        for (raw,) in db.execute('SELECT summary_json FROM health_daily_summary'):
+            assert not {'steps','sleep_duration_h','workout_count'}.intersection(json.loads(raw)['metrics'])
+
+
+def test_new_uuids_at_deleted_times_produce_active_facts_and_encrypted_results(personal_pipeline):
+    _, _, _, w, _, _, _, _, _ = personal_pipeline
+    old = batch_for(w); old['samples'] = old['samples'][:1]
+    eid, receipt = upload_and_pull(personal_pipeline, deletion_of(old))
+    complete_and_fetch(personal_pipeline, eid, receipt)
+    fresh = deepcopy(old); fresh['batch_id'] = uid()
+    for collection in ('samples', 'workouts', 'sleep_segments'):
+        for item in fresh[collection]:item['external_uuid'] = uid()
+    eid, receipt = upload_and_pull(personal_pipeline, fresh)
+    context, result = complete_and_fetch(personal_pipeline, eid, receipt)
+    day = next(day for day in context['daily_metrics'] if day['date'] == '2026-11-09')
+    assert day['metrics']['steps'] == 4321 and day['metrics']['sleep_duration_h'] == 8
+    assert day['metrics']['workout_count'] == 1
+    day = next(day for day in result['daily_metrics'] if day['date'] == '2026-11-09')
+    assert day['steps_x100'] == 432100 and day['sleep_centi_hours'] == 800
+    with w.transaction() as db:
+        for table in ('health_samples', 'health_workouts', 'health_sleep_segments'):
+            assert sorted(db.execute('SELECT operation,is_deleted FROM '+table).fetchall()) == [('delete', 1), ('upsert', 0)]
+
+
 def upload_and_pull(pipeline, batch, *, offline_first=False):
     keys, device, recipient, w, relay, _, client, phone, clock = pipeline
     pairing = w.config.pairings[0]
