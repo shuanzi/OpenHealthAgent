@@ -3,6 +3,42 @@ import XCTest
 @testable import HealthBridge
 
 final class HealthKitReaderTests: XCTestCase {
+    func testRelayPagesEnqueueInCallOrderAtExactNowDespiteReverseBatchIDs() async throws {
+        let source = RelayOrderedPagesFake()
+        let outbox = ReaderOutboxFake()
+        var ids = RelayOrderedPagesFake.batchIDs.makeIterator()
+        let reader = HealthKitReader(healthStore: source, outboxStore: outbox, stateStore: ReaderStateStoreFake(),
+            groups: [.sleep], timeZone: TimeZone(secondsFromGMT: 0)!, batchIDGenerator: { ids.next()! },
+            relayBatchPreflight: { _ in }, maxRelayPagesPerType: 10)
+        try await reader.collectIncremental(deviceID: "device-1", now: instant)
+        let batches = await outbox.enqueuedBatches
+        let dates = await outbox.enqueuedDates
+        XCTAssertEqual(batches.map(\.batchID), RelayOrderedPagesFake.batchIDs.map { $0.uuidString.lowercased() })
+        XCTAssertEqual(batches.first?.sleepSegments.count, 100)
+        XCTAssertTrue(batches.first?.sleepSegments.allSatisfy { $0.operation == .upsert } == true)
+        XCTAssertEqual(batches.last?.sleepSegments.first?.operation, .delete)
+        XCTAssertEqual(batches.last?.sleepSegments.first?.externalUUID, source.deletedUUID.uuidString)
+        XCTAssertEqual(dates, [instant, instant])
+        let sentAt = try RFC3339TimestampFormatter(timeZone: TimeZone(secondsFromGMT: 0)!).timestamp(for: instant)
+        XCTAssertTrue(batches.allSatisfy { $0.sentAt == sentAt })
+    }
+
+    func testSingleRelayPagePerTypeUsesExactNowForSingleAndMultipleTypes() async throws {
+        for groups: Set<HealthDataGroup> in [[.sleep], [.activity, .sleep, .body]] {
+            let outbox = ReaderOutboxFake()
+            let reader = HealthKitReader(healthStore: RelaySizedPagesFake(oversizeSourceLength: 0),
+                outboxStore: outbox, stateStore: ReaderStateStoreFake(), groups: groups,
+                relayBatchPreflight: { _ in }, maxRelayPagesPerType: 1)
+            try await reader.collectIncremental(deviceID: "device-1", now: instant)
+            let dates = await outbox.enqueuedDates
+            let batches = await outbox.enqueuedBatches
+            let expected = groups.count == 1 ? 1 : 2
+            XCTAssertEqual(batches.count, expected)
+            XCTAssertEqual(dates, Array(repeating: instant, count: expected))
+            XCTAssertEqual(batches.flatMap(\.samples).map(\.metricType), groups.count == 1 ? [] : ["body_mass_kg"])
+        }
+    }
+
     func testPersonalCutoffReachesAnchoredQueryExecutor() async throws {
         let started = expectation(description: "bounded query")
         let executor = AnchoredQueryExecutorFake(started: started)
@@ -1238,6 +1274,7 @@ private actor ReaderOutboxFake: HealthBatchEnqueuing {
     private struct Entry {
         let id: UUID
         let batch: IngestBatch
+        let now: Date
         var checkpoint: HealthStateCheckpoint?
     }
 
@@ -1253,6 +1290,7 @@ private actor ReaderOutboxFake: HealthBatchEnqueuing {
     var enqueuedBatches: [IngestBatch] {
         entries.map(\.batch)
     }
+    var enqueuedDates: [Date] { entries.map(\.now) }
 
     init(recorder: ReaderEventRecorder? = nil) {
         self.recorder = recorder
@@ -1281,7 +1319,7 @@ private actor ReaderOutboxFake: HealthBatchEnqueuing {
             throw failure
         }
         let id = UUID()
-        entries.append(Entry(id: id, batch: batch, checkpoint: checkpoint))
+        entries.append(Entry(id: id, batch: batch, now: now, checkpoint: checkpoint))
         if cancelCurrentTaskOnEnqueue {
             withUnsafeCurrentTask { $0?.cancel() }
         }
@@ -1401,6 +1439,36 @@ private enum ReaderTestError: Error, Equatable {
     case enqueueFailed
     case stateCommitFailed
     case checkpointClearFailed
+}
+
+// Shared by reader and real PhoneOutbox tests. The second page deletes an object from page one.
+final class RelayOrderedPagesFake: HealthStorePageReading {
+    static let batchIDs = [UUID(uuidString: "ffffffff-ffff-4fff-afff-ffffffffffff")!,
+                           UUID(uuidString: "00000000-0000-4000-8000-000000000000")!]
+    let deletedUUID = UUID()
+    var isHealthDataAvailable = true
+    func requestReadAuthorization(readTypes: Set<HKObjectType>) async throws {}
+    func anchoredChanges(for type: HKSampleType, anchor: HKQueryAnchor?) async throws -> AnchoredChanges {
+        try await anchoredChanges(for: type, anchor: anchor, limit: 100)
+    }
+    func anchoredChanges(for type: HKSampleType, anchor: HKQueryAnchor?, limit: Int) async throws -> AnchoredChanges {
+        guard type.identifier == HKCategoryTypeIdentifier.sleepAnalysis.rawValue else {
+            return AnchoredChanges(records: [], deletedUUIDs: [], newAnchor: anchor)
+        }
+        if anchor == nil {
+            let start = try RFC3339Timestamp("2026-11-24T08:00:00Z")
+            let end = try RFC3339Timestamp("2026-11-24T09:00:00Z")
+            let records: [HealthStoreRecord] = (0..<limit).map { index in
+                .sleep(.init(uuid: index == 0 ? deletedUUID : UUID(), value: HKCategoryValueSleepAnalysis.asleepCore.rawValue,
+                             start: start, end: end, sourceName: "ORDER_TEST_SOURCE"))
+            }
+            return AnchoredChanges(records: records, deletedUUIDs: [], newAnchor: HKQueryAnchor(fromValue: 1))
+        }
+        if anchor == HKQueryAnchor(fromValue: 1) {
+            return AnchoredChanges(records: [], deletedUUIDs: [deletedUUID], newAnchor: HKQueryAnchor(fromValue: 2))
+        }
+        return AnchoredChanges(records: [], deletedUUIDs: [], newAnchor: anchor)
+    }
 }
 
 private final class RelaySequenceFake: HealthStorePageReading {

@@ -1,6 +1,51 @@
 import XCTest
 
 final class HealthBridgeUITests: XCTestCase {
+    func testPersonalAuthorizationRelaunchKeepsRelayPairingUntilDirectSwitchOrDeletion() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-test-state", "onboarding-restart", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchEnvironment["HEALTHBRIDGE_UI_TEST_ONBOARDING_SUITE"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        func choosePersonalAndAuthorize() {
+            let personal = app.buttons["start-personal-relay"]
+            reveal(personal, in: app)
+            personal.tap()
+            XCTAssertTrue(app.staticTexts["selection-title"].waitForExistence(timeout: 5))
+            app.buttons["request-health-authorization"].tap()
+            XCTAssertTrue(app.textFields["relay-offer"].waitForExistence(timeout: 5))
+        }
+        choosePersonalAndAuthorize()
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.textFields["relay-offer"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["pairing-title"].label, "连接密文中转")
+        XCTAssertTrue(app.staticTexts["个人真实数据模式（只读 Apple 健康，首次同步默认拉取近 14 天）。请从可信本地通道取得个人 Mac 配对文件，并核对指纹。"].exists)
+        XCTAssertFalse(app.textFields["pairing-server-url"].exists)
+        app.buttons["onboarding-back"].tap()
+        XCTAssertTrue(app.staticTexts["selection-title"].waitForExistence(timeout: 5))
+        app.buttons["request-health-authorization"].tap()
+        XCTAssertTrue(app.textFields["relay-offer"].waitForExistence(timeout: 5))
+        app.buttons["本地直连"].tap()
+        XCTAssertTrue(app.textFields["pairing-server-url"].waitForExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.textFields["pairing-server-url"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.textFields["relay-offer"].exists)
+        app.buttons["onboarding-back"].tap()
+        app.buttons["onboarding-back"].tap()
+        XCTAssertTrue(app.staticTexts["onboarding-title"].waitForExistence(timeout: 5))
+        choosePersonalAndAuthorize()
+        app.buttons["onboarding-data-management"].tap()
+        confirmDeletion(in: app)
+        XCTAssertTrue(app.staticTexts["onboarding-title"].waitForExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.staticTexts["onboarding-title"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.textFields["relay-offer"].exists)
+        XCTAssertFalse(app.textFields["pairing-server-url"].exists)
+    }
+
     func testPersonalRelayOnboardingRequestsReadScopeBeforePairing() {
         let app = launch(state: "onboarding")
         let personal = app.buttons["start-personal-relay"]
