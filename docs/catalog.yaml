@@ -9,6 +9,14 @@ entrypoints:
 - docs/STATUS.md
 - docs/maintenance.md
 documents:
+- path: docs/decisions/0007-personal-daily-v1-scope.md
+  kind: decision
+  scope: personal-daily-v1-scope
+  source: docs/decisions/0006-relay-phone-results.md
+- path: docs/evidence/rw2_retirement_2026_11_23.md
+  kind: evidence
+  scope: rw2-retirement-and-worktree-cleanup
+  source: docs/decisions/0007-personal-daily-v1-scope.md
 - path: docs/handoffs/2026-11-21-agent-home-repi.md
   kind: reference
   scope: agent-home-handoff-2026-11-21
