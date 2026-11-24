@@ -1,4 +1,4 @@
-"""One-off RM5 bootstrap of a new queue on an allowlisted Railway volume."""
+"""One-off bootstrap of a new queue on an explicitly bound Railway volume."""
 import fcntl
 import os
 from pathlib import Path
@@ -15,18 +15,35 @@ def require(condition):
         raise ValueError('synthetic relay initialization refused')
 
 
-def initialize():
-    require(os.geteuid() == 0)
-    for key, value in {'PROJECT_NAME': 'openhealthagent-rm5-synthetic',
-                       'ENVIRONMENT_NAME': 'synthetic', 'SERVICE_NAME': 'relay',
-                       'VOLUME_MOUNT_PATH': '/data'}.items():
-        require(os.environ.get('RAILWAY_' + key) == value)
+def validate_environment(config, environ):
+    """Pure identity gate; no root, filesystem mutation or cloud access."""
+    prefix = 'RM5_INIT_EXPECTED_' if config.synthetic_only else 'OHA_PERSONAL_INIT_EXPECTED_'
+    if config.synthetic_only:
+        for key, value in {'PROJECT_NAME': 'openhealthagent-rm5-synthetic',
+                           'ENVIRONMENT_NAME': 'synthetic', 'SERVICE_NAME': 'relay',
+                           'VOLUME_MOUNT_PATH': '/data'}.items():
+            require(environ.get('RAILWAY_' + key) == value)
+    else:
+        for field, forbidden in (
+            ('PROJECT_NAME', {'openhealthagent-rm5-synthetic', 'openhealthagent'}),
+            ('ENVIRONMENT_NAME', {'synthetic'}), ('SERVICE_NAME', set()),
+        ):
+            expected = environ.get(prefix + field, '')
+            require(isinstance(expected,str) and bool(expected.strip()) and expected not in forbidden
+                    and environ.get('RAILWAY_' + field) == expected)
+        require(environ.get('RAILWAY_VOLUME_MOUNT_PATH') == '/data')
     for field in ('PROJECT_ID', 'ENVIRONMENT_ID', 'SERVICE_ID', 'VOLUME_ID'):
-        expected = os.environ.get('RM5_INIT_EXPECTED_' + field, '')
-        require(str(uuid.UUID(expected)) == expected and os.environ.get('RAILWAY_' + field) == expected)
-    config = RelayConfig.from_env()
-    require(config.warehouse_id == os.environ.get('RM5_INIT_EXPECTED_WAREHOUSE_ID'))
-    require(config.volume_id == os.environ.get('RM5_INIT_EXPECTED_QUEUE_VOLUME_ID'))
+        expected = environ.get(prefix + field, '')
+        require(str(uuid.UUID(expected)) == expected and environ.get('RAILWAY_' + field) == expected)
+    require(config.warehouse_id == environ.get(prefix + 'WAREHOUSE_ID'))
+    require(config.volume_id == environ.get(prefix + 'QUEUE_VOLUME_ID'))
+
+
+def initialize(config=None):
+    require(os.geteuid() == 0)
+    if config is None:
+        config = RelayConfig.from_env()
+    validate_environment(config, os.environ)
     mounts = [row.split()[4] for row in Path('/proc/self/mountinfo').read_text().splitlines()]
     require(mounts.count('/data') == 1 and not any(p.startswith('/data/') for p in mounts))
     require(not Path('/data').is_symlink())
@@ -68,13 +85,17 @@ def initialize():
         require(os.getresuid() == (10001,) * 3 and os.getresgid() == (10001,) * 3 and not os.getgroups())
         RelayQueue.initialize(config)
         RelayQueue(config)
-        print('RM5_VOLUME_INITIALIZED uid=10001 gid=10001', flush=True)
+        marker = 'RM5_VOLUME_INITIALIZED' if config.synthetic_only else 'PERSONAL_RELAY_VOLUME_INITIALIZED'
+        print(marker + ' uid=10001 gid=10001', flush=True)
     finally:
         os.close(fd)
 
 
 if __name__ == '__main__':
+    config = None
     try:
-        initialize()
+        config = RelayConfig.from_env()
+        initialize(config)
     except Exception:
-        sys.exit('RM5 volume initialization refused')
+        sys.exit('personal relay volume initialization refused' if config is not None and not config.synthetic_only
+                 else 'RM5 volume initialization refused')

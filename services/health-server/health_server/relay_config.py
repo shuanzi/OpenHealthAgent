@@ -1,4 +1,4 @@
-"""Explicit, synthetic-only relay configuration. No model or plaintext warehouse keys."""
+"""Explicit relay profiles. No model or plaintext warehouse keys."""
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -8,6 +8,7 @@ from pathlib import Path
 from .relay_crypto import Pairing, canonical, unb64, b64, valid_uuid
 
 RAILWAY_QUEUE_ROOT = Path('/data/queue')
+PERSONAL_RESULTS_PROFILE = 'relay-results-personal'
 RESULT_PAIRING_FIELDS = {'result_recipient_key_id', 'result_recipient_public',
                          'result_signing_key_id', 'result_signing_public'}
 
@@ -57,19 +58,23 @@ class RelayConfig:
     pairings: tuple[Pairing,...]
     credentials: tuple[Credential,...] = field(repr=False)
     results_enabled: bool = False
+    synthetic_only: bool = True
 
     @classmethod
     def from_mapping(cls, value, root):
         try:
             fields={'profile','synthetic_only','warehouse_id','volume_id','pairings','credentials'}
-            if (not isinstance(value,dict) or set(value)!=fields or value['profile'] not in ('relay-synthetic', 'relay-results-synthetic')
-                    or value['synthetic_only'] is not True):
+            if (not isinstance(value,dict) or set(value)!=fields
+                    or value['profile'] not in ('relay-synthetic', 'relay-results-synthetic', PERSONAL_RESULTS_PROFILE)
+                    or value['synthetic_only'] is not (value['profile'] != PERSONAL_RESULTS_PROFILE)):
                 raise ValueError()
             warehouse=valid_uuid(value['warehouse_id']);volume=valid_uuid(value['volume_id'])
             if not isinstance(value['pairings'],list) or not value['pairings']:
                 raise ValueError()
             pairings=tuple(parse_pairing(p) for p in value['pairings'])
-            results_enabled = value['profile'] == 'relay-results-synthetic'
+            results_enabled = value['profile'] != 'relay-synthetic'
+            if value['profile'] == PERSONAL_RESULTS_PROFILE and (len(pairings) != 1 or not pairings[0].supports_results):
+                raise ValueError()
             if any(p.warehouse_id != warehouse or (p.supports_results and not results_enabled) for p in pairings):
                 raise ValueError()
             owners={(p.device_id,p.pairing_epoch) for p in pairings}
@@ -87,13 +92,14 @@ class RelayConfig:
             if (len({(c.principal_id,c.key_id) for c in credentials})!=len(credentials)
                     or len({c.secret for c in credentials})!=len(credentials)
                     or {c.role for c in credentials}!={'upload','consumer'}):raise ValueError()
-            return cls(Path(root),warehouse,volume,pairings,tuple(credentials),results_enabled)
+            return cls(Path(root),warehouse,volume,pairings,tuple(credentials),results_enabled,value['synthetic_only'])
         except (ValueError,TypeError,KeyError,AttributeError):
-            raise RelayConfigError('invalid synthetic relay configuration') from None
+            personal = isinstance(value,dict) and value.get('profile') == PERSONAL_RESULTS_PROFILE
+            raise RelayConfigError('invalid personal relay configuration' if personal else 'invalid synthetic relay configuration') from None
 
     @classmethod
     def from_env(cls):
         try:
             return cls.from_mapping(json.loads(os.environ['OHA_RELAY_CONFIG']),RAILWAY_QUEUE_ROOT)
         except (ValueError,KeyError):
-            raise RelayConfigError('explicit synthetic relay configuration required') from None
+            raise RelayConfigError('explicit relay configuration required') from None
