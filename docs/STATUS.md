@@ -1,10 +1,10 @@
 # 当前项目状态
 
-更新于 2026-11-23。**当前主线按 [0007](decisions/0007-personal-daily-v1-scope.md) 收束为 Personal Daily v1 个人自用四阶段路线：PD-S0 减负收口 → PD-S1 真实数据同步闭环（零模型）→ PD-S2 Mac 侧受控云模型简报 → PD-S3 按需日常体验。** PR #47 已合并；旧 RW2 已提交软删，19 个副 worktree 与 40 个已合入旧分支已完成备份清理，主目录清理后为干净 main。RW2 仍待 2026-11-25 23:36 CST 的 48 小时宽限期满后复核 MCP 列表与删除状态，并待 11 月 24 日计费周期结束后复核最终账单与停止计费；[退役与清理记录](evidence/rw2_retirement_2026_11_23.md)保持 PARTIAL。
+更新于 2026-11-29。**当前主线按 [0007](decisions/0007-personal-daily-v1-scope.md) 收束为 Personal Daily v1 个人自用四阶段路线：PD-S0 减负收口 → PD-S1 真实数据同步闭环（零模型）→ PD-S2 Mac 侧受控云模型简报 → PD-S3 按需日常体验。** PR #49 与 PR #50 已合入 `main@a4e8f47`；机主已于 2026-11-24 明确确定 ADR 0007 待决项：个人 Mac SQLCipher 仓库采用「仅本地存储、磁盘故障后从 Apple Health 重建（不留云端明文副本）」，并授权部署单一长期个人 Railway Relay 与最小只读真实数据实机验收（零模型调用、零 HealthKit 写入、零人工样本注入）。
 
-当前仅推进 PD-S0 文档收口，零模型，不新建 Railway 资源。PD-S1 拟采用单个长期受控 Railway Relay，新增独立真实只读 HealthKit 模式；开配与进入真实数据前的数据防丢预期须分别明确，当前均未执行。旧全云 RW5/RW6、重型混沌矩阵、临时窗口循环、企业构建合规、P6 公开发布与历史证据回填已按 0007 移出个人日常前置；安全底线保留，旧包未测项不补记通过。
+2026-11-29 [PD-S0 只读续查](evidence/pd_s1_personal_live_acceptance_2026_11_29.md#pd-s0-2026-11-29-check)和[PD-S1 实机验收](evidence/pd_s1_personal_live_acceptance_2026_11_29.md)均保持 PARTIAL，分别待最终账单核对和自然零值验证。此前[退役记录](evidence/rw2_retirement_2026_11_23.md)及 0007 限定的个人日常范围不变。
 
-手机结果的[实体 iPhone Railway HTTPS 正常闭环](evidence/phone_results_railway_window.md)固定 331daac，通过两批待上传、A1 留存、有效 A2 释放、SQLCipher、独立 worker 与结果回程。Mac 处理进程停止后的首次取回、双入口及控制撤销通过；全程合成数据、零模型。历史运维清理超窗，整包 PARTIAL 不变。[2026-11-23 只读复核](evidence/phone_results_railway_followup_2026_11_23.md)未证实该旧窗口的卷实例删除、物理回收与最终账单，仍为 NOT_VERIFIED。实体零值／缺项按方案 B 随 PD-S1 真机业务补验，当前 NOT_RUN；[局域网验收](evidence/phone_results_lan_normal.md)及[本地准备](evidence/phone_results_railway_preparation.md)保留原范围。
+手机结果的[实体 iPhone Railway HTTPS 正常闭环](evidence/phone_results_railway_window.md)固定 331daac，通过两批待上传、A1 留存、有效 A2 释放、SQLCipher、独立 worker 与结果回程。Mac 处理进程停止后的首次取回、双入口及控制撤销通过；全程合成数据、零模型。历史运维清理超窗，整包 PARTIAL 不变。[2026-11-23 只读复核](evidence/phone_results_railway_followup_2026_11_23.md)未证实该旧窗口的卷实例删除、物理回收与最终账单，仍为 NOT_VERIFIED。实体零值／缺项按方案 B 后置随 PD-S1 真机业务补验（2026-11-23 时记为 NOT_RUN；2026-11-29 PD-S1 实测已验证展示流程，真实零值维持 NOT_OBSERVED）；[局域网验收](evidence/phone_results_lan_normal.md)及[本地准备](evidence/phone_results_railway_preparation.md)保留原范围。
 
 此前 [RM5 独立远端窗口](evidence/rm5_final_remote_window.md)固定 245eeb3，实体 iPhone C01–C06 正常闭环、逐条入库审计、完整 XCTest 及两侧门禁通过；RM3/RM4/RM5 整包仍为 PARTIAL。更早的[正常闭环](evidence/rm_core_native_pass.md)、[原生续验](evidence/rm5_queued_audit_native.md)、[审查修复](relay_mac_review_plan.md)、[RM1 最终验收](evidence/rm1_acceptance.md)和[RW4 本地合成验收](evidence/rw4_local_security.md)各自保留历史范围；新路线成功不替代旧包验收。
 
@@ -39,18 +39,18 @@
 | IOS-UI | ACCEPTED | DONE | PASS | [Minna Bank 核心页与合成验证](evidence/ios_minna_swiftui.md)；同步、数据、设置及首次设置/异常流程，小屏和最大字体验证通过；不替代签名 iPhone 验收 |
 | RW5 | SUPERSEDED_IN_SCOPE | NOT_STARTED | NOT_RUN | [0007 个人自用精简路线](decisions/0007-personal-daily-v1-scope.md#四阶段路线图)；旧[云模型工作包](../mvp_task_package/post_p6/railway/RW5_cloud_model.md)保留历史参考，全云执行器与 Egress Proxy 移出个人前置；后续模型按 PD-S2 |
 | RW6 | SUPERSEDED_IN_SCOPE | NOT_STARTED | NOT_RUN | [0007 个人自用精简路线](decisions/0007-personal-daily-v1-scope.md#四阶段路线图)；旧[个人数据验收工作包](../mvp_task_package/post_p6/railway/RW6_personal_data_acceptance.md)保留历史参考，全云仓库路线移出个人前置；真实数据按 PD-S1 另行授权与验收 |
-| PD-S0 | ACCEPTED | IN_PROGRESS | PARTIAL | [0007 减负收口](decisions/0007-personal-daily-v1-scope.md#四阶段路线图)与[RW2 退役及清理记录](evidence/rw2_retirement_2026_11_23.md)；主目录与 19 个副 worktree 清理完成，RW2 已提交 48 小时软删，尚待宽限期满与 11 月 24 日周期后最终账单复核 |
-| PD-S1 | ACCEPTED | NOT_STARTED | NOT_RUN | [0007 阶段 1 个人真实闭环](decisions/0007-personal-daily-v1-scope.md#四阶段路线图)；单一长期 Railway Relay 与真实只读 HealthKit，需另行确认开配与数据防丢决策 |
+| PD-S0 | ACCEPTED | IN_PROGRESS | PARTIAL | [0007 减负收口](decisions/0007-personal-daily-v1-scope.md#四阶段路线图)、[RW2 退役及清理记录](evidence/rw2_retirement_2026_11_23.md)与[2026-11-29 只读续查](evidence/pd_s1_personal_live_acceptance_2026_11_29.md#pd-s0-2026-11-29-check)；RW2 已过 48 小时软删窗口且移出活动列表，待 2026-11-30 周期结束后复核最终账单出账与停止计费 |
+| PD-S1 | ACCEPTED | IN_PROGRESS | PARTIAL | [2026-11-29 个人真实数据实机验收](evidence/pd_s1_personal_live_acceptance_2026_11_29.md)；四项通过 + #2 真实自然零值未观测，已确认从 Apple Health 重建且零模型调用 |
 | PD-S2 | ACCEPTED | NOT_STARTED | NOT_RUN | [0007 阶段 2 Mac 受控云模型简报](decisions/0007-personal-daily-v1-scope.md#四阶段路线图)；依赖 PD-S1 |
 
 ## 当前四类验收结论
 
 | 类别 | 当前结论与下一步 |
 | --- | --- |
-| 核心业务功能 | [实体 iPhone C01–C06 PASS](evidence/rm5_final_remote_window.md#核心业务功能)。同两批待上传/A1/A2 界面及 Outbox 一致，Mac 逐条入库审计、独立 worker 和完整 XCTest 均通过。C07 的[真机局域网结果查看](evidence/phone_results_lan_normal.md#核心业务功能)通过，两批实际结果与 Mac 记录一致，第二份在 Mac 处理进程停止后首次取回。[Railway 真机 C07](evidence/phone_results_railway_window.md#核心业务功能)通过，两批 UI、Outbox、持久 A2 与结果对应。按[2026-11-23 方案 B 决策](evidence/phone_results_railway_followup_2026_11_23.md)，实体零值仍为 NOT_RUN，随后续真机业务任务合并补验；保留既有分层证据，模拟器 UI 的零睡眠与步数缺失尚未实测，零睡眠当前格式为 `0 小时` |
-| 安全门禁 | [此前远端 G01–G05](evidence/rm5_final_remote_window.md#安全门禁)覆盖原生身份、SQLCipher、固定 SHA 和 UID、私网先于公开、两侧归属/HMAC/即时防重放、A2 和可见日志。[Railway 结果双入口](evidence/phone_results_railway_window.md#安全门禁)的私网先验、公网、三控制撤销与单手机切换通过。旧正式私有镜像、完整镜像层与无密钥构建证据仍未取得；按 [0007](decisions/0007-personal-daily-v1-scope.md)移出个人前置，保留无密钥进 Dockerfile、非 root 与日志脱敏等门禁 |
-| 后置的异常与恢复 | 历史 D01–D10 未执行项仍 NOT_RUN，重型混沌矩阵与 BFU 静默拉取按 [0007](decisions/0007-personal-daily-v1-scope.md)移出个人前置；PD-S1 仍需断网重试、重开 App 保批次和 Mac 退出／重启追平等最小恢复验收 |
-| 运维与清理 | [本轮 Railway 结果窗口](evidence/phone_results_railway_window.md#运维与清理)已回读手机清空、Mac 六项 Keychain、临时数据与控制凭据清理，云部署在 6 小时内停止，临时 SSH 与 GitHub 用户授权已撤销。11 月 17 日读回项目进入删除流程，项目删除和 App 卸载均超窗，App 卸载晚于截止 29 小时 18 分钟。原 RW2 当时复核一致，卷实例当时仍为 READY，删除、物理回收和最终账单待核实。[2026-11-23 只读复核](evidence/phone_results_railway_followup_2026_11_23.md)见已删项目条目标注 11 月 19 日、费用 （金额已省略），仅能推定关联；未取得当前卷实例状态与擦除证明，卷实例删除、物理回收和最终账单继续 NOT_VERIFIED，待 11 月 24 日周期结束后核对账单，超窗与运维 PARTIAL 不变。此前[局域网清理](evidence/phone_results_lan_normal.md#运维与清理)与[旧 RM5 窗口清理](evidence/rm5_final_remote_window.md#运维费用与清理)保留原范围。 |
+| 核心业务功能 | [实体 iPhone C01–C06 PASS](evidence/rm5_final_remote_window.md#核心业务功能)。同两批待上传/A1/A2 界面及 Outbox 一致，Mac 逐条入库审计、独立 worker 和完整 XCTest 均通过。C07 的[真机局域网结果查看](evidence/phone_results_lan_normal.md#核心业务功能)通过，两批实际结果与 Mac 记录一致，第二份在 Mac 处理进程停止后首次取回。[Railway 真机 C07](evidence/phone_results_railway_window.md#核心业务功能)通过，两批 UI、Outbox、持久 A2 与结果对应。按[2026-11-23 方案 B 决策](evidence/phone_results_railway_followup_2026_11_23.md)，2026-11-23 时实体零值记为 NOT_RUN，随后续真机业务任务合并补验；保留既有分层证据，模拟器 UI 的零睡眠与步数缺失尚未实测，零睡眠当前格式为 `0 小时`。2026-11-29 [PD-S1 个人真实数据实机验收](evidence/pd_s1_personal_live_acceptance_2026_11_29.md)通过端到端同步，真实自然零值场景仍为 NOT_OBSERVED，保持 PARTIAL |
+| 安全门禁 | [此前远端 G01–G05](evidence/rm5_final_remote_window.md#安全门禁)覆盖原生身份、SQLCipher、固定 SHA 和 UID、私网先于公开、两侧归属/HMAC/即时防重放、A2 和可见日志。[Railway 结果双入口](evidence/phone_results_railway_window.md#安全门禁)的私网先验、公网、三控制撤销与单手机切换通过。旧正式私有镜像、完整镜像层与无密钥构建证据仍未取得；按 [0007](decisions/0007-personal-daily-v1-scope.md)移出个人前置，保留无密钥进 Dockerfile、非 root 与日志脱敏等门禁。2026-11-29 [PD-S1 部署与实测](evidence/pd_s1_personal_live_acceptance_2026_11_29.md) 覆盖幂等、密钥清理、非 root 运行与加密存储。 |
+| 后置的异常与恢复 | PD-S1 要求的最小恢复验收（断网重试与杀 App 重开保批次、Mac 退出／重启追平与幂等、前台／网络恢复触发）已于 2026-11-29 在 [PD-S1 实机恢复实测](evidence/pd_s1_personal_live_acceptance_2026_11_29.md) 通过（相关项 PASS）；历史 D01–D10 仍 NOT_RUN，重型混沌矩阵与 BFU 静默拉取按 [0007](decisions/0007-personal-daily-v1-scope.md) 移出个人前置 |
+| 运维与清理 | [本轮 Railway 结果窗口](evidence/phone_results_railway_window.md#运维与清理)已回读手机清空、Mac 六项 Keychain、临时数据与控制凭据清理，云部署在 6 小时内停止，临时 SSH 与 GitHub 用户授权已撤销。11 月 17 日读回项目进入删除流程，项目删除和 App 卸载均超窗，App 卸载晚于截止 29 小时 18 分钟。原 RW2 当时复核一致，卷实例当时仍为 READY，删除、物理回收和最终账单待核实。[2026-11-23 只读复核](evidence/phone_results_railway_followup_2026_11_23.md)见已删项目条目标注 11 月 19 日、费用 （金额已省略），仅能推定关联；未取得当前卷实例状态与擦除证明，卷实例删除、物理回收和最终账单继续 NOT_VERIFIED，待 11 月 24 日周期结束后核对账单，超窗与运维 PARTIAL 不变。此前[局域网清理](evidence/phone_results_lan_normal.md#运维与清理)与[旧 RM5 窗口清理](evidence/rm5_final_remote_window.md#运维费用与清理)保留原范围。2026-11-29 [PD-S0 只读续查](evidence/pd_s1_personal_live_acceptance_2026_11_29.md#pd-s0-2026-11-29-check)确认旧 RW2 deletedAt 已过 48 小时软删窗口且移出活动列表，最终账单待复核。签名有效期以实际安装时的配置为准。 |
 
 ## 已有基线与证据限制
 
@@ -63,9 +63,9 @@
 
 | 事项 | 下一步与归属 |
 | --- | --- |
-| PD-S0 RW2 最终删除与账单 | [退役记录](evidence/rw2_retirement_2026_11_23.md)确认软删，MCP 两次仍返回 1 个项目；待 2026-11-25 23:36 CST 宽限期满后复核两通道与删除状态，11 月 24 日计费周期后核对最终账单与停止计费 |
-| PD-S1 资源与真实数据前置 | 单一长期 Railway Relay 需单独确认开配；真实只读模式需独立 warehouse／checkpoint／配对，启用前明确接受本地可重建或阶段 3 本机加密备份的数据防丢预期，均未执行 |
-| PD-S1 五项个人最小验收 | 真实步数／睡眠／心率／Workout 闭环、真机零值与缺项、断网重试及 App 重开保批次、Mac 退出／重启追平且幂等、前台／网络恢复触发；实体零值方案 B 仍 NOT_RUN，见 [0007](decisions/0007-personal-daily-v1-scope.md#四阶段路线图) |
+| PD-S0 RW2 最终删除与账单 | [退役记录](evidence/rw2_retirement_2026_11_23.md)与[2026-11-29 只读续查](evidence/pd_s1_personal_live_acceptance_2026_11_29.md#pd-s0-2026-11-29-check)确认旧 RW2 已过 48 小时软删窗口并移出活动列表；待 2026-11-30 账单周期结束后复核最终账单出账与停止计费 |
+| PD-S1 资源与真实数据前置 | 机主已确认「仅本地存储、磁盘故障后从 Apple Health 重建」，PR #49 与 PR #50 已合入，已完成[实机验收](evidence/pd_s1_personal_live_acceptance_2026_11_29.md)；零模型调用，后续升级 Hobby 按需确认 |
+| PD-S1 五项个人最小验收 | [2026-11-29 实机验收](evidence/pd_s1_personal_live_acceptance_2026_11_29.md)四项通过（真实四类数据闭环、离线杀 App 保批次、Mac 重启追平与幂等、网络恢复/前台自动同步）；方案 B 真实自然零值未自然观测（维持 PARTIAL 缺口），手机同步页提示待观察，提醒签名 profile 续期（Mac 到期 2026-12-01，iOS 到期 2026-12-06） |
 | 历史窗口清理结论 | [手机结果窗口只读续报](evidence/phone_results_railway_followup_2026_11_23.md)的旧卷实例删除、物理回收及最终账单仍 NOT_VERIFIED，原超窗与整包 PARTIAL 保留；[旧 RM5 窗口](evidence/rm5_final_remote_window.md)亦未证实物理回收与最终账单。后续核实可观察的停机／删除与停止计费，不再向 PaaS 追证物理擦除 |
 | 已移出个人前置的旧路线 | RW3 远端、RW4 云仓库、RW5 全云执行器／Egress Proxy、RW6 全云路线与 MC0/MC1 按 [0007](decisions/0007-personal-daily-v1-scope.md)归档范围处理；不重启旧部署或 6 小时／$1 临时窗口循环，原未验收项不改成通过 |
 | 已移出个人前置的历史与合规项 | P1–P3 历史证据回填、D3、P6 公开发布、企业 Digest Registry／构建零变量隔离／全镜像层审计、重型混沌与 BFU 静默拉取均按 0007 移出个人前置；历史 PARTIAL／NOT READY 与缺证保留 |

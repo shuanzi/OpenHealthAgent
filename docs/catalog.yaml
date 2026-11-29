@@ -17,6 +17,10 @@ documents:
   kind: evidence
   scope: rw2-retirement-and-worktree-cleanup
   source: docs/decisions/0007-personal-daily-v1-scope.md
+- path: docs/evidence/pd_s1_personal_live_acceptance_2026_11_29.md
+  kind: evidence
+  scope: pd-s1-personal-live-acceptance
+  source: docs/decisions/0007-personal-daily-v1-scope.md
 - path: docs/handoffs/2026-11-21-agent-home-repi.md
   kind: reference
   scope: agent-home-handoff-2026-11-21
