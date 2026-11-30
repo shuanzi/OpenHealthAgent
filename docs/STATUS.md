@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新于 2026-11-29。**当前主线按 [0007](decisions/0007-personal-daily-v1-scope.md) 收束为 Personal Daily v1 个人自用四阶段路线：PD-S0 减负收口 → PD-S1 真实数据同步闭环（零模型）→ PD-S2 Mac 侧受控云模型简报 → PD-S3 按需日常体验。** PR #49 与 PR #50 已合入 `main@a4e8f47`；机主已于 2026-11-24 明确确定 ADR 0007 待决项：个人 Mac SQLCipher 仓库采用「仅本地存储、磁盘故障后从 Apple Health 重建（不留云端明文副本）」，并授权部署单一长期个人 Railway Relay 与最小只读真实数据实机验收（零模型调用、零 HealthKit 写入、零人工样本注入）。
+更新于 2026-11-29。**当前主线按 [0007](decisions/0007-personal-daily-v1-scope.md) 收束为 Personal Daily v1 个人自用四阶段路线：PD-S0 减负收口 → PD-S1 真实数据同步闭环（零模型）→ [PD-S2A 本机只读桌面与 PD-S2B 受控云模型简报](decisions/0008-personal-daily-s2-mac-app-and-briefings.md) → PD-S3 按需日常体验。** PR #49 与 PR #50 已合入 `main@a4e8f47`；机主已于 2026-11-24 明确确定 ADR 0007 待决项：个人 Mac SQLCipher 仓库采用「仅本地存储、磁盘故障后从 Apple Health 重建（不留云端明文副本）」，并授权部署单一长期个人 Railway Relay 与最小只读真实数据实机验收（零模型调用、零 HealthKit 写入、零人工样本注入）。
 
 2026-11-29 [PD-S0 只读续查](evidence/pd_s1_personal_live_acceptance_2026_11_29.md#pd-s0-2026-11-29-check)和[PD-S1 实机验收](evidence/pd_s1_personal_live_acceptance_2026_11_29.md)均保持 PARTIAL，分别待最终账单核对和自然零值验证。此前[退役记录](evidence/rw2_retirement_2026_11_23.md)及 0007 限定的个人日常范围不变。
 
@@ -41,7 +41,9 @@
 | RW6 | SUPERSEDED_IN_SCOPE | NOT_STARTED | NOT_RUN | [0007 个人自用精简路线](decisions/0007-personal-daily-v1-scope.md#四阶段路线图)；旧[个人数据验收工作包](../mvp_task_package/post_p6/railway/RW6_personal_data_acceptance.md)保留历史参考，全云仓库路线移出个人前置；真实数据按 PD-S1 另行授权与验收 |
 | PD-S0 | ACCEPTED | IN_PROGRESS | PARTIAL | [0007 减负收口](decisions/0007-personal-daily-v1-scope.md#四阶段路线图)、[RW2 退役及清理记录](evidence/rw2_retirement_2026_11_23.md)与[2026-11-29 只读续查](evidence/pd_s1_personal_live_acceptance_2026_11_29.md#pd-s0-2026-11-29-check)；RW2 已过 48 小时软删窗口且移出活动列表，待 2026-11-30 周期结束后复核最终账单出账与停止计费 |
 | PD-S1 | ACCEPTED | IN_PROGRESS | PARTIAL | [2026-11-29 个人真实数据实机验收](evidence/pd_s1_personal_live_acceptance_2026_11_29.md)；四项通过 + #2 真实自然零值未观测，已确认从 Apple Health 重建且零模型调用 |
-| PD-S2 | ACCEPTED | NOT_STARTED | NOT_RUN | [0007 阶段 2 Mac 受控云模型简报](decisions/0007-personal-daily-v1-scope.md#四阶段路线图)；依赖 PD-S1 |
+| PD-S2A | ACCEPTED | IN_PROGRESS | PARTIAL | [0008](decisions/0008-personal-daily-s2-mac-app-and-briefings.md)、[桌面契约](../contracts/local_desktop_read_v2.md)；[后端里程碑 1–2 自动化通过](evidence/pd_s2a_backend_m1_m2_2026_11_29.md)，零模型；原生 App 及实际集成待验 |
+| PD-S2B | ACCEPTED | NOT_STARTED | NOT_RUN | [0008 受控每日简报](decisions/0008-personal-daily-s2-mac-app-and-briefings.md)；每日 09:00、daily_briefing_v2，未实现或启用 |
+| PD-S2 | ACCEPTED | IN_PROGRESS | PARTIAL | [0007 阶段 2 Mac 受控云模型简报](decisions/0007-personal-daily-v1-scope.md#四阶段路线图)；依赖 PD-S1 |
 
 ## 当前四类验收结论
 

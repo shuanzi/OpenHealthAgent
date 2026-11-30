@@ -1197,6 +1197,9 @@ def _parse_timezone_label(value: Optional[str]) -> timezone:
 def _metadata_json(item: Dict[str, Any], affected_dates: Sequence[str]) -> str:
     metadata = _optional_metadata(item)
     metadata["_mvp_affected_dates"] = list(affected_dates)
+    # Sleep/workout tables have no timezone column. Preserve the observed
+    # offset for desktop projection without changing payload hashing.
+    metadata["_mvp_timezone"] = normalize_time_range(item["start_time"], item["end_time"]).timezone
     return json.dumps(metadata, sort_keys=True)
 
 

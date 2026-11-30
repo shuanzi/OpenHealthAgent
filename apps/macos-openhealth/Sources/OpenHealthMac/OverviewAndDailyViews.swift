@@ -1,0 +1,149 @@
+import SwiftUI
+import OpenHealthMacCore
+
+struct OverviewDashboardView: View {
+    let model: WorkspaceModel
+    let compact: Bool
+    var body: some View {
+        PageHeader(title: "今日概览", subtitle: "\(model.overview?.localDate ?? model.overviewSelectedDate ?? "尚无已入库日期") · 本机已入库数据")
+        if let overview = model.overview {
+            Card(secondary: true, radius: 20) {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack { Text("每日健康简报").font(.headline); Spacer(); StatusBadge(text: "本地确定性摘要 · 零模型调用") }
+                    if let brief = overview.brief, brief.provenance == "local_deterministic" {
+                        Text(brief.headline).font(.title2.weight(.semibold))
+                        ForEach(Array(brief.summaryParagraphs.enumerated()), id: \.offset) { _, paragraph in Text(paragraph).lineSpacing(5) }
+                        Text("生成于 \(displayTime(brief.generatedAt)) · \(brief.summaryVersion)").font(.caption).foregroundStyle(.secondary)
+                        DisclosureGroup("受控云模型简报预留") {
+                            Text("未启用。模型档位、脱敏聚合范围、审计追踪与确定性摘要回退将在后续阶段单独确认。").font(.caption).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text("当日确定性摘要尚未生成").foregroundStyle(.secondary)
+                    }
+                    Text("非医疗建议：本摘要仅用于个人健康数据自我管理，不构成医疗诊断、治疗或临床决策依据。").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .topLeading), count: compact ? 2 : 4), spacing: 16) {
+                kpi("步数", value: overview.kpis.steps.metric, unit: displayUnit(overview.kpis.steps.unit, metric: .steps),
+                    foot: "近 7 日已记录均值 \(overview.kpis.steps.sevenDayAvg.map(formatNumber) ?? "—")") { model.selectMetric(.steps); model.section = .metrics }
+                kpi("睡眠", value: overview.kpis.sleepHours.metric, unit: displayUnit(overview.kpis.sleepHours.unit), foot: "查看 7 分期记录 →", sleep: overview.kpis.sleepHours.stages) { model.section = .sleep }
+                kpi("静息心率", value: overview.kpis.heartRate.metric, unit: displayUnit(overview.kpis.heartRate.unit),
+                    foot: "全天 \(overview.kpis.heartRate.minBpm.map(formatNumber) ?? "—")–\(overview.kpis.heartRate.maxBpm.map(formatNumber) ?? "—")") { model.selectMetric(.heartRateBpm); model.section = .metrics }
+                kpi("体能训练", value: overview.kpis.workouts.metric, unit: "次",
+                    foot: "总时长 \(overview.kpis.workouts.totalDurationSec.map { formatNumber($0 / 60) } ?? "—") 分钟") { model.section = .workouts }
+            }
+            Card {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack { Text("最近同步").font(.headline); Spacer(); Button("查看同步与审计 →") { model.section = .syncAudit } }
+                    Text("最近入库 \(displayTime(overview.recentSync.lastCommittedAt)) · 已入库 \(overview.recentSync.committedBatches) 批 · A2 已发布 \(overview.recentSync.a2ReceiptsPosted) · 待处理 \(overview.recentSync.jobsQueuedOrLeased)")
+                    Text("A2 已发布不代表手机已取回").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        } else if model.isLoading { LoadingRows() }
+    }
+    private func kpi(_ title: String, value: TriStateMetricValue<Double>, unit: String, foot: String, sleep: SleepStagesSummary? = nil, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Card {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack { Text(title).font(.headline); Spacer(); Image(systemName: "arrow.up.right").font(.caption) }
+                    // The zero badge sits beneath the value so four-column cards never clip.
+                    MetricValue(value: value, unit: unit, large: true, compact: true)
+                    if value.isZero { StatusBadge(text: "实测为 0") }
+                    if value.isMissing { Text("暂无数据").font(.caption).foregroundStyle(.secondary) }
+                    if let sleep, !value.isMissing { OverviewSleepBar(stages: sleep) }
+                    Text(foot).font(.caption).foregroundStyle(.secondary).lineLimit(2).frame(minHeight: 30, alignment: .top)
+                }.frame(maxWidth: .infinity, minHeight: 170, alignment: .topLeading)
+            }
+        }.buttonStyle(.plain)
+    }
+}
+
+private struct OverviewSleepBar: View {
+    @Environment(\.palette) private var style
+    let stages: SleepStagesSummary
+    private var values: [(SleepStage, Double)] {
+        [(.awake, stages.awakeMin), (.rem, stages.remMin), (.core, stages.coreMin), (.deep, stages.deepMin),
+         (.asleep, stages.asleepMin), (.inBed, stages.inBedMin), (.unknown, stages.unknownMin)]
+            .compactMap { stage, value in value.flatMap { $0 > 0 ? (stage, $0) : nil } }
+    }
+    var body: some View {
+        GeometryReader { geometry in
+            let total = values.reduce(0) { $0 + $1.1 }
+            HStack(spacing: 1) {
+                ForEach(values, id: \.0) { stage, value in
+                    ZStack {
+                        style.stage(stage)
+                        if stage == .asleep || stage == .unknown { HatchSlot(doubleHatch: stage == .unknown) }
+                    }.frame(width: max(1, (geometry.size.width - 7) * value / max(total, 1)))
+                }
+            }.clipShape(RoundedRectangle(cornerRadius: 3))
+        }.frame(height: 6).accessibilityHidden(true)
+    }
+}
+
+struct DailyTrendsView: View {
+    @Bindable var model: WorkspaceModel
+    let compact: Bool
+    var body: some View {
+        PageHeader(title: "每日汇总与趋势", subtitle: "按本地日历日期汇总 · \(scopeNote)")
+        HStack {
+            RangePicker(model: model); Spacer()
+            Picker("图表指标", selection: $model.dailyMetric) {
+                ForEach(DailyChartMetric.allCases) { Text($0.rawValue).tag($0) }
+            }.frame(width: 170)
+        }
+        Card {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(model.dailyMetric.rawValue).font(.headline)
+                TriStateChart(points: ChartSeries.points(from: model.days, metric: model.dailyMetric), unit: model.dailyMetric.unit, selectedDate: $model.selectedDay)
+            }
+        }
+        if compact { dailyTable; dayInspector }
+        else { HStack(alignment: .top, spacing: 16) { dailyTable; dayInspector.frame(width: 260) } }
+    }
+    private var dailyTable: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("每日汇总").font(.headline)
+                if model.isLoading { LoadingRows() }
+                else {
+                    ScrollView(.horizontal) {
+                        Table(model.days, selection: $model.selectedDay) {
+                            TableColumn("本地日期", value: \.localDate).width(90)
+                            TableColumn("步数") { MetricValue(value: TriStateMetricValue($0.steps), compact: true) }.width(65)
+                            TableColumn("睡眠 h") { MetricValue(value: TriStateMetricValue($0.sleepHours), compact: true) }.width(65)
+                            TableColumn("静息心率") { MetricValue(value: TriStateMetricValue($0.restingHeartRateBpm), compact: true) }.width(65)
+                            TableColumn("活动能量") { MetricValue(value: TriStateMetricValue($0.activeEnergyKcal), compact: true) }.width(70)
+                            TableColumn("训练") { MetricValue(value: TriStateMetricValue($0.workoutCount), compact: true) }.width(48)
+                            TableColumn("质量") { Text(qualityLabel($0.quality)).font(.caption) }.width(90)
+                        }.frame(minWidth: 650, minHeight: 250)
+                    }
+                }
+                PageControls(model: model, kind: .days)
+            }
+        }
+    }
+    @ViewBuilder private var dayInspector: some View {
+        Card(secondary: true) {
+            if let day = model.days.first(where: { $0.id == model.selectedDay }) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(day.localDate).font(.headline)
+                    Text(day.timezone ?? "时区未标注").font(.caption).foregroundStyle(.secondary)
+                    MetricValue(value: TriStateMetricValue(day.steps), unit: "步")
+                    MetricValue(value: TriStateMetricValue(day.sleepHours), unit: "小时")
+                    MetricValue(value: TriStateMetricValue(day.restingHeartRateBpm), unit: "次/分")
+                    MetricValue(value: TriStateMetricValue(day.activeEnergyKcal), unit: "千卡")
+                    MetricValue(value: TriStateMetricValue(day.exerciseMinutes), unit: "锻炼分钟")
+                    MetricValue(value: TriStateMetricValue(day.workoutCount), unit: "次训练")
+                    Divider(); Text(qualityLabel(day.quality)).font(.headline)
+                    ForEach(Array(day.qualityNotes.enumerated()), id: \.offset) { _, note in Text(note).font(.caption) }
+                    Text(day.sourceWindowSummary ?? "来源覆盖窗口未标注").font(.caption)
+                    Text("生成于 \(displayTime(day.generatedAt)) · \(day.version)").font(.caption).foregroundStyle(.secondary)
+                }
+            } else { Text("选择日期查看详情").foregroundStyle(.secondary) }
+        }
+    }
+}
+private func qualityLabel(_ value: String) -> String {
+    switch value { case "complete": "核心指标齐全"; case "partial_missing": "部分缺项"; case "contains_zero": "含实测零值"; case "no_data": "当日无记录"; default: "质量待核验" }
+}

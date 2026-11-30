@@ -1,5 +1,6 @@
 """Non-secret configuration for the logged-in user's Mac owner."""
-from dataclasses import dataclass
+from __future__ import annotations
+from dataclasses import dataclass,field,replace
 import json
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -40,6 +41,7 @@ class MacConfig:
     port: int
     pairings: tuple
     synthetic_only: bool = True
+    signing_profile_paths: dict = field(default_factory=dict)
 
     @property
     def results_enabled(self):
@@ -49,7 +51,7 @@ class MacConfig:
     def from_mapping(cls,value):
         try:
             fields={'profile','synthetic_only','root','warehouse_id','key_ids','consumer_principal_id','relay_origin','helper','port','pairings'}
-            if (set(value)!=fields or value['profile'] not in ('relay-mac-synthetic', RESULTS_PROFILE, PERSONAL_RESULTS_PROFILE)
+            if (set(value)-{'signing_profile_paths'}!=fields or value['profile'] not in ('relay-mac-synthetic', RESULTS_PROFILE, PERSONAL_RESULTS_PROFILE)
                     or value['synthetic_only'] is not (value['profile'] != PERSONAL_RESULTS_PROFILE)):raise ValueError()
             results = value['profile'] != 'relay-mac-synthetic'
             ids=value['key_ids']
@@ -70,11 +72,17 @@ class MacConfig:
                     raise ValueError()
             elif any(p.result_signing_key_id is not None for p in pairings):
                 raise ValueError()
-            return cls(root,value['warehouse_id'],dict(ids),value['consumer_principal_id'],relay_origin(value['relay_origin']),helper,value['port'],pairings,value['synthetic_only'])
+            profiles=value.get('signing_profile_paths',{})
+            if not isinstance(profiles,dict) or set(profiles)-{'mac','ios'}:raise ValueError()
+            if any(not isinstance(p,str) or not Path(p).is_absolute() for p in profiles.values()):raise ValueError()
+            return cls(root,value['warehouse_id'],dict(ids),value['consumer_principal_id'],relay_origin(value['relay_origin']),helper,value['port'],pairings,value['synthetic_only'],dict(profiles))
         except (ValueError,TypeError,KeyError,AttributeError):
             personal = isinstance(value,dict) and value.get('profile') == PERSONAL_RESULTS_PROFILE
             raise MacConfigError('invalid personal Mac configuration' if personal else 'invalid synthetic Mac configuration') from None
 
     @classmethod
     def read(cls,path):
-        return cls.from_mapping(json.loads(Path(path).read_text()))
+        config=cls.from_mapping(json.loads(Path(path).read_text()))
+        base=Path(path).resolve().parent/'signing-profiles'
+        defaults={name:str(base/(name+'.mobileprovision')) for name in ('mac','ios')}
+        return replace(config,signing_profile_paths=defaults|config.signing_profile_paths)
