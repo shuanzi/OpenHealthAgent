@@ -456,7 +456,7 @@ class MacDesktopRead:
             missing = [key for key, value in values.items() if value is None]
             quality = 'no_data' if len(missing) == len(values) else ('partial_missing' if missing else ('contains_zero' if 0 in values.values() else 'complete'))
             offsets = offsets_by_date.get(stamp, [])
-            items.append(dict(local_date=stamp, timezone=offsets[0] if len(offsets) == 1 else None, **values,
+            items.append(dict(local_date=stamp, timezone=optional_offset(offsets[0]) if len(offsets) == 1 else None, **values,
                               quality=quality, quality_notes=['缺少 ' + key for key in missing], source_window_summary='本地归属日 ' + stamp,
                               generated_at=self.now, version=VERSION))
         return dict(items=items, **paging)

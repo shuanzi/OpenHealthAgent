@@ -27,7 +27,7 @@ from health_server.mac_jobs import MacJobs, deterministic_result
 from health_server.mac_keys import KeyUnavailable
 from health_server.mac_runtime import MacLocalProtocol,local_server_config
 from health_server.mac_store import MacWarehouse, MacUnauthorized,MacConflict,DesktopTokenPublicationError
-from health_server.relay_crypto import b64, seal_batch, unb64
+from health_server.relay_crypto import b64, canonical, seal_batch, unb64
 from test_store import store, uid
 from test_results import result_store
 
@@ -810,6 +810,35 @@ def test_cold_locked_new_owner_rebinds_before_first_access(store,tmp_path,entry)
     assert get(client,'overview').status_code==200
 
 
+def test_cold_partially_unlocked_owner_does_not_cache_desktop_credentials(desktop, monkeypatch):
+    warehouse, keys, _, _, _, token_config, _, _, _ = desktop
+    load_key = keys.load
+
+    def load_without_recipient(purpose, key_id):
+        if purpose == 'recipient':
+            raise KeyUnavailable()
+        return load_key(purpose, key_id)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(keys, 'load', load_without_recipient)
+        cold = MacWarehouse(warehouse.config, keys, allow_paused=True)
+        client = TestClient(MacAPI(cold, SimpleNamespace(state='ready')), base_url=token_config['origin'],
+                            headers={'Authorization': 'Bearer ' + token_config['token']})
+        denied = get(client, 'status')
+        assert denied.status_code == 401
+        assert denied.json() == {'error': 'unauthorized'}
+        assert not cold._owner_bound and cold._desktop_digests == ()
+
+    ready = get(client, 'status')
+    assert ready.status_code == 200 and ready.json()['database_ready']
+    assert cold._owner_bound
+
+    keys.unavailable = True
+    paused = get(client, 'status')
+    assert paused.status_code == 200 and paused.json()['processor_status'] == 'paused_key'
+    assert not paused.json()['database_ready']
+
+
 @pytest.mark.parametrize('entry',['v1','v2','puller'])
 def test_cold_locked_existing_owner_rechecks_config_after_unlock(store,entry):
     config,_,keys,_,_,_,_=store
@@ -887,6 +916,92 @@ def test_invalid_historical_timezone_does_not_poison_other_rows(desktop,bad):
     workout=get(client,'workouts')
     assert workout.status_code==200 and {row['timezone_offset'] for row in workout.json()['items']}=={None,'+08:00'}
     assert any(row['start_time_local'].endswith('+00:00') for row in workout.json()['items'])
+
+
+@pytest.mark.parametrize('offset',[
+    'Z','+08:00','-23:59','+00:00','+23:59',
+    '+08:60','+01:-2',' +08:00 ','+08:00\n','+25:00','+0８:00','Asia/Shanghai','',None,
+])
+def test_days_single_historical_timezone_matches_sample_validation(desktop,offset):
+    w,_,_,client,_,_,_,_,_=desktop
+    ingest(desktop)
+    with w.transaction() as db:db.execute('UPDATE health_samples SET timezone=?',(offset,))
+    samples=get(client,'metrics/steps/samples')
+    days=get(client,'days',params={'from':'2026-11-08','to':'2026-11-08'})
+    assert samples.status_code==days.status_code==200
+    expected=offset if offset in ('Z','+08:00','-23:59','+00:00','+23:59') else None
+    assert samples.json()['items'][0]['timezone_offset']==expected
+    assert days.json()['items'][0]['timezone']==expected
+
+
+@pytest.mark.parametrize('other',['-07:00','+08:60',None])
+def test_days_mixed_historical_timezones_remain_unknown(desktop,other):
+    w,_,_,client,_,_,_,_,_=desktop
+    ingest(desktop)
+    with w.transaction() as db:
+        db.execute("UPDATE health_samples SET timezone=? WHERE metric_type='steps'",(other,))
+    response=get(client,'days')
+    assert response.status_code==200 and response.json()['items'][0]['timezone'] is None
+
+
+@pytest.mark.parametrize('after_commit',[False,True])
+def test_worker_leases_and_intake_ignore_desktop_refresh_failure(desktop,monkeypatch,after_commit):
+    w,keys,_,client,_,_,_,_,_=desktop
+    ingest(desktop)
+    refresh=w._refresh_desktop_credentials
+    worker={'Authorization':'Bearer '+b64(keys.load('worker',w.config.key_ids['worker']))}
+    def reject_refresh(db):
+        if db.in_transaction!=after_commit:
+            db.execute('SELECT PRIVATE_REFRESH_FAILURE_SENTINEL FROM rm3_credentials')
+        return refresh(db)
+    with monkeypatch.context() as patch:
+        patch.setattr(w,'_refresh_desktop_credentials',reject_refresh)
+        first=client.post('/local/v1/tasks/claim',content=b'{}',headers=worker)
+        retry=client.post('/local/v1/tasks/claim',content=b'{}',headers=worker)
+        assert (first.status_code,retry.status_code)==(200,204)
+        claim=first.json()
+        with w.transaction() as db:
+            assert db.execute('SELECT state,attempts,lease_id FROM rm3_jobs').fetchall()==[('leased',1,claim['lease_id'])]
+        released=client.post('/local/v1/tasks/'+claim['job_id']+'/release',content=canonical({'lease_id':claim['lease_id']}),headers=worker)
+        assert released.status_code==200 and released.json()=={'status':'ok'}
+        with w.transaction() as db:
+            assert db.execute('SELECT state,attempts,lease_id FROM rm3_jobs').fetchall()==[('queued',1,None)]
+        now=w.clock();patch.setattr(w,'clock',lambda:now+3)
+        second=client.post('/local/v1/tasks/claim',content=b'{}',headers=worker)
+        assert second.status_code==200
+        claim2=second.json()
+        assert claim2['job_id']==claim['job_id'] and claim2['lease_id']!=claim['lease_id']
+        completed=client.post('/local/v1/tasks/'+claim2['job_id']+'/complete',
+                              content=canonical({'lease_id':claim2['lease_id'],'result':deterministic_result(claim2['context'])}),headers=worker)
+        assert completed.status_code==200 and completed.json()=={'status':'ok'}
+        assert client.post('/local/v1/tasks/claim',content=b'{}',headers=worker).status_code==204
+        ingest(desktop,data_batch(desktop[-1])|{'batch_id':uid()})
+    with w.read_snapshot() as db:
+        assert db.execute('SELECT state,attempts FROM rm3_jobs ORDER BY state').fetchall()==[('done',2),('queued',0)]
+    assert get(client,'status').status_code==200 and w.open_connections==0
+
+
+@pytest.mark.parametrize('targeted',[False,True])
+@pytest.mark.parametrize('after_commit',[False,True])
+def test_desktop_revocation_still_propagates_refresh_failure(desktop,monkeypatch,targeted,after_commit):
+    import health_server.mac_store as storage
+    w,keys,_,client,_,cfg,_,_,_=desktop
+    refresh=w._refresh_desktop_credentials
+    def reject_refresh(db):
+        if db.in_transaction!=after_commit:
+            db.execute('SELECT PRIVATE_REFRESH_FAILURE_SENTINEL FROM rm3_credentials')
+        return refresh(db)
+    with monkeypatch.context() as patch:
+        patch.setattr(w,'_refresh_desktop_credentials',reject_refresh)
+        with pytest.raises(storage.driver().OperationalError):
+            if targeted:w.revoke_credential('desktop_read',cfg['token_id'])
+            else:w.revoke_desktop_tokens()
+    keys.unavailable=True
+    assert get(client,'status').status_code==(401 if after_commit else 200)
+    keys.unavailable=False
+    assert get(client,'status').status_code==(401 if after_commit else 200)
+    with w.read_snapshot() as db:
+        assert db.execute("SELECT revoked FROM rm3_credentials WHERE purpose='desktop_read'").fetchone()==(int(after_commit),)
 
 
 def test_cold_owner_binding_retries_once_under_concurrent_access(store,tmp_path,monkeypatch):
