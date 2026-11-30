@@ -122,6 +122,9 @@ final class AppModel: ObservableObject {
     private let removeBridgeData: @Sendable (BridgeRemovalAction) async throws -> Void
     private let pendingRemoval: @Sendable () -> Bool
     private let persistPause: @Sendable (Bool) -> Void
+    private let protectedDataAvailable: @MainActor () -> Bool
+    private var lastRelayCollectionAttemptAt: Date?
+    private static let relayCollectionRetryInterval: TimeInterval = 60
 
     init(
         coordinator: SyncCoordinator,
@@ -151,7 +154,8 @@ final class AppModel: ObservableObject {
         personalRelayController: RelayPhoneController? = nil,
         relayHealthStore: any HealthStoreReading = HealthStoreAdapter(),
         authorizationStateLoad: @escaping @Sendable () -> [HealthDataGroup: AuthorizationGroupState] = { [:] },
-        savePendingRelayMode: @escaping @Sendable (RelayDataMode?) -> Void = { _ in }
+        savePendingRelayMode: @escaping @Sendable (RelayDataMode?) -> Void = { _ in },
+        protectedDataAvailable: @escaping @MainActor () -> Bool = { UIApplication.shared.isProtectedDataAvailable }
     ) {
         self.coordinator = coordinator
         syncState = initialState
@@ -174,6 +178,7 @@ final class AppModel: ObservableObject {
         self.relayHealthStore = relayHealthStore
         self.authorizationStateLoad = authorizationStateLoad
         self.savePendingRelayMode = savePendingRelayMode
+        self.protectedDataAvailable = protectedDataAvailable
         networkMonitor?.onNetworkRestored = { [weak self] in
             Task { @MainActor [weak self] in
                 await self?.sync(trigger: .networkRestored)
@@ -578,6 +583,10 @@ final class AppModel: ObservableObject {
               hasRequestedAllSelectedGroups else {
             return
         }
+        if isRelayMode, trigger != .manual, syncState.relayLocalIssue != nil {
+            await pollRelayReceipts()
+            return
+        }
         syncOperationActive = true
         syncState.isSyncing = !syncState.isPaused
         syncState.serverStatusIsCurrent = false
@@ -689,23 +698,52 @@ final class AppModel: ObservableObject {
         } catch { syncState.errorCategory = .unknown }
     }
 
-    func pollRelayReceipts() async {
+    func pollRelayReceipts(now: Date? = nil) async {
         #if DEBUG
         if queueObservation?.blocksAutomaticUpload == true { return }
         #endif
-        guard isAvailable, isRelayMode, !isBusy, !pendingRemoval(), !syncState.isPaused else { return }
+        guard isAvailable, isRelayMode, !isBusy, !pendingRemoval(), !syncState.isPaused,
+              protectedDataAvailable() else { return }
         syncOperationActive = true
         defer { syncOperationActive = false }
-        await synchronizeRelay(collect: false)
+        await synchronizeRelay(collect: false, now: now)
+        // Read A2 first so capacity can be released before a bounded collection retry.
+        // A failed receipt request keeps its error for this pass; local recovery may still proceed.
+        await retryRelayCollectionIfDue(now: now, synchronizeRemote: syncState.errorCategory == nil)
     }
 
-    private func synchronizeRelay(collect: Bool = true) async {
-        guard let relayController, UIApplication.shared.isProtectedDataAvailable else { return }
-        syncState.errorCategory = nil
+    func retryRelayCollectionIfNeeded(now: Date? = nil) async {
+        guard isAvailable, isRelayMode, !isBusy, !pendingRemoval(), !syncState.isPaused,
+              protectedDataAvailable() else { return }
+        syncOperationActive = true
+        defer { syncOperationActive = false }
+        await retryRelayCollectionIfDue(now: now)
+    }
+
+    // Called only while holding syncOperationActive, shared by unlock and receipt polling.
+    private func retryRelayCollectionIfDue(now: Date?, synchronizeRemote: Bool = true) async {
+        #if DEBUG
+        if queueObservation?.blocksAutomaticUpload == true { return }
+        #endif
+        let retryNow = now ?? Date()
+        guard syncState.relayLocalIssue != nil, syncState.isPaired, !syncState.isPaused,
+              hasRequestedAllSelectedGroups, !pendingRemoval(), protectedDataAvailable() else { return }
+        if let lastRelayCollectionAttemptAt {
+            let elapsed = retryNow.timeIntervalSince(lastRelayCollectionAttemptAt)
+            // Reset the attempt time on an explicit wall-clock rollback rather than extending the wait.
+            guard elapsed < 0 || elapsed >= Self.relayCollectionRetryInterval else { return }
+        }
+        await synchronizeRelay(now: now, synchronizeRemote: synchronizeRemote)
+    }
+
+    private func synchronizeRelay(collect: Bool = true, now: Date? = nil, synchronizeRemote: Bool = true) async {
+        guard let relayController, protectedDataAvailable() else { return }
+        if synchronizeRemote { syncState.errorCategory = nil }
         await refreshRelayState()
-        guard !syncState.isPaused, syncState.isPaired else { return }
+        guard !syncState.isPaused, syncState.isPaired, protectedDataAvailable() else { return }
         if collect {
-            syncState.relayLocalIssue = nil
+            let collectionNow = now ?? Date()
+            lastRelayCollectionAttemptAt = collectionNow
             do {
                 #if DEBUG
                 let groups = queueObservation?.beginCollection(groups: selectedGroups) ?? selectedGroups
@@ -714,7 +752,9 @@ final class AppModel: ObservableObject {
                 #endif
                 let store: any HealthStoreReading = syncState.relayDataMode == .personal
                     ? relayHealthStore : SyntheticRelayHealthStore()
-                try await relayController.collect(groups: groups, healthStore: store, now: Date())
+                let result = try await relayController.collect(groups: groups, healthStore: store, now: collectionNow)
+                try Task.checkCancellation()
+                if result == .queriedSelectedTypes { syncState.relayLocalIssue = nil }
                 await refreshRelayState() // Publish durable queued batches before beginning HTTP.
                 #if DEBUG
                 if syncState.relayPendingUpload > 0 { try await queueObservation?.waitForUpload() }
@@ -732,12 +772,13 @@ final class AppModel: ObservableObject {
         #if DEBUG
         if queueObservation?.blocksAutomaticUpload == true { return }
         #endif
-        guard !syncState.isPaused, UIApplication.shared.isProtectedDataAvailable else { await refreshRelayState(); return }
+        guard synchronizeRemote else { await refreshRelayState(); return }
+        guard !syncState.isPaused, protectedDataAvailable() else { await refreshRelayState(); return }
         // The UI prevents removal/pairing during a pass. Pausing stops the next request.
         do {
             _ = try await relayController.outbox.synchronize(shouldContinue: { [coordinator] in
                 !coordinator.isPaused()
-            })
+            }, now: now ?? Date())
         } catch {
             syncState.errorCategory = .network
             if await relayController.outbox.processingResultsAuthorizationDenied() { hideProcessingResults() }

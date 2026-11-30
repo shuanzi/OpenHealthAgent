@@ -29,6 +29,7 @@ struct HealthBridgeApp: App {
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
                     host.reopenProtectedStores()
                     host.model.scheduleResultCacheExpiry()
+                    Task { await host.model.retryRelayCollectionIfNeeded() }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
                     host.model.hideProcessingResults()
