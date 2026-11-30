@@ -707,13 +707,14 @@ final class AppModel: ObservableObject {
         syncOperationActive = true
         defer { syncOperationActive = false }
         await synchronizeRelay(collect: false, now: now)
+        guard !Task.isCancelled else { return }
         // Read A2 first so capacity can be released before a bounded collection retry.
         // A failed receipt request keeps its error for this pass; local recovery may still proceed.
         await retryRelayCollectionIfDue(now: now, synchronizeRemote: syncState.errorCategory == nil)
     }
 
     func retryRelayCollectionIfNeeded(now: Date? = nil) async {
-        guard isAvailable, isRelayMode, !isBusy, !pendingRemoval(), !syncState.isPaused,
+        guard !Task.isCancelled, isAvailable, isRelayMode, !isBusy, !pendingRemoval(), !syncState.isPaused,
               protectedDataAvailable() else { return }
         syncOperationActive = true
         defer { syncOperationActive = false }
@@ -742,6 +743,7 @@ final class AppModel: ObservableObject {
         await refreshRelayState()
         guard !syncState.isPaused, syncState.isPaired, protectedDataAvailable() else { return }
         if collect {
+            guard !Task.isCancelled else { return }
             let collectionNow = now ?? Date()
             lastRelayCollectionAttemptAt = collectionNow
             do {

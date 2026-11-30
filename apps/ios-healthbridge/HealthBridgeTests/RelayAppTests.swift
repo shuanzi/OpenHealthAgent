@@ -8,6 +8,28 @@ import RelaySecurity
 
 @MainActor
 final class RelayAppTests: XCTestCase {
+    func testCancelledReceiptPollDoesNotConsumeCollectionCooldown() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        let source = PersonalHealthFake()
+        let now = Date()
+        try await f.controller.collect(groups: [.sleep], healthStore: source, now: now)
+        _ = try await f.controller.outbox.synchronize(now: now)
+        let model = relayIssueModel(f, source: source, issue: "原读取失败")
+        let queries = source.queries
+        await f.relay.cancelNextPoll()
+        let poll = Task { await model.pollRelayReceipts(now: now + 61) }
+        await poll.value
+        XCTAssertTrue(poll.isCancelled)
+        XCTAssertEqual(source.queries, queries)
+        XCTAssertEqual(model.syncState.relayLocalIssue, "原读取失败")
+        XCTAssertFalse(model.isBusy)
+        await model.retryRelayCollectionIfNeeded(now: now + 62)
+        XCTAssertEqual(source.queries, queries + 1, "cancelled A2 polling must leave the collection cooldown available")
+        XCTAssertNil(model.syncState.relayLocalIssue)
+    }
+
     func testAutomaticLocalRetryRequiresAuthorizationForEverySelectedGroup() async throws {
         for states: [HealthDataGroup: AuthorizationGroupState] in [[:], [.sleep: .requested]] {
             let f = try PersonalRelayFixture()
@@ -1395,11 +1417,13 @@ private actor PersonalRelayServer {
     private var receipts: [String: Data] = [:]
     private var shouldFailNextUpload = false
     private var shouldFailNextPoll = false
+    private var shouldCancelNextPoll = false
     private var shouldRejectUploads = false
     private(set) var requestCount = 0
 
     func failNextUpload() { shouldFailNextUpload = true }
     func failNextPoll() { shouldFailNextPoll = true }
+    func cancelNextPoll() { shouldCancelNextPoll = true }
     func rejectUploads() { shouldRejectUploads = true }
 
     func commit(pairing: PhonePairing, receiptKey: Curve25519.Signing.PrivateKey) throws {
@@ -1411,6 +1435,10 @@ private actor PersonalRelayServer {
 
     func send(_ request: URLRequest) throws -> PhoneHTTPResult {
         requestCount += 1
+        if request.httpBody == nil && shouldCancelNextPoll {
+            shouldCancelNextPoll = false
+            withUnsafeCurrentTask { $0?.cancel() }
+        }
         if request.httpBody == nil && shouldFailNextPoll {
             shouldFailNextPoll = false
             return PhoneHTTPResult(status: 503, body: Data())
