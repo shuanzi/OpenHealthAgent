@@ -8,6 +8,7 @@
 | 恢复开发 | [状态](STATUS.md) → [0007 个人自用四阶段路线](decisions/0007-personal-daily-v1-scope.md) → [架构地图](../ARCHITECTURE.md) → 当前工作包；[RW2 退役与工作树清理归档](evidence/rw2_retirement_2026_11_23.md)、[PD-S0 续查与 PD-S1 真实数据实机验收](evidence/pd_s1_personal_live_acceptance_2026_11_29.md) |
 | 理解决策和约束 | [决策索引](decision_links.md)、[范围护栏](scope_guardrails.md)、[Railway 范围补充](decisions/0001-railway-post-p6-scope.md)、[双入口决策](decisions/0002-railway-dual-entry-monolith.md)、[0007 个人自用精简路线](decisions/0007-personal-daily-v1-scope.md)、[RW2 退役归档与限制](evidence/rw2_retirement_2026_11_23.md)、[PD-S1 真实数据实机验收与限制](evidence/pd_s1_personal_live_acceptance_2026_11_29.md) |
 | 修改 API 或数据结构 | 根 [OpenAPI](../contracts/openapi_mvp.yaml)、[schema v1](../contracts/schema_contract_v1.sql) / [v2](../contracts/schema_contract_v2.sql)、[安全护栏](../contracts/security_guardrails.md) |
+| 开发本机桌面工作台 | [0008 决策](decisions/0008-personal-daily-s2-mac-app-and-briefings.md)、[桌面只读契约](../contracts/local_desktop_read_v2.md)、[后端验收记录](evidence/pd_s2a_backend_m1_m2_2026_11_29.md) |
 | 阅读当前中转目标 | [决定与差异](decisions/0005-railway-ciphertext-relay-mac.md) → [架构与实现](relay_mac_architecture.md) → [中转协议](../contracts/post_p6_ciphertext_relay.md) → [RM 工作包](../mvp_task_package/post_p6/relay_mac/README.md) |
 | 验证 RM1 密码与本地密钥基础 | [原生运行说明](deployment/relay_mac_local.md)、[Swift 基础库](../packages/relay-security/README.md)；Keychain 正向验收按当前状态处理 |
 | 验证 RM3 Mac 入库与 worker | [运行与复跑](deployment/relay_mac_processor.md)、[原生验收进展](evidence/rm3_processor.md) |

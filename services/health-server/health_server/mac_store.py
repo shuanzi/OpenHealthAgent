@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import sys
 import threading
+import tempfile
 import time
 import uuid
 
@@ -27,6 +28,33 @@ class MacConflict(Exception):
 
 
 class MacUnauthorized(MacConflict):pass
+
+
+class DesktopTokenPublicationError(MacConfigError):
+    def __init__(self,*,staged_retained,commit_state='committed',output_occupied=False):
+        self.commit_state=commit_state
+        self.output_occupied=output_occupied
+        committed='DB 已提交' if commit_state=='committed' else 'DB 提交结果未知'
+        state='私有临时配置已保留' if staged_retained else '配置持久化未确认'
+        if output_occupied:
+            recovery='目标路径已被占用；保留现有文件不动；请选择新的空闲输出路径重新执行 desktop-token rotate --output，或先执行 desktop-token revoke 再用新路径执行 desktop-token issue'
+        else:
+            recovery='请重新执行 desktop-token rotate --output 并使用同一目标路径'
+        super().__init__('桌面凭据 '+committed+'；'+state+'；'+recovery)
+
+
+@dataclass
+class TransactionOutcome:
+    """Caller-owned result, including failures after a successful COMMIT."""
+    commit_started: bool = False
+    committed: bool = False
+    rolled_back: bool = False
+
+    @property
+    def state(self):
+        if self.committed:return 'committed'
+        if self.commit_started:return 'unknown'
+        return 'rolled_back' if self.rolled_back else 'not_started'
 
 
 class LeaseExpired(Exception):pass
@@ -65,18 +93,44 @@ def connect_cipher(path,key,*,create=False):
     except BaseException:db.close();raise
 
 
+def connect_cipher_read(path,key):
+    """Independent WAL reader: never changes journal mode or takes a writer lock."""
+    if not isinstance(key,bytes) or len(key)!=32:raise KeyUnavailable()
+    db=driver().connect(path.resolve().as_uri()+'?mode=ro',uri=True,timeout=5,isolation_level=None)
+    try:
+        db.execute('PRAGMA key = "x\''+key.hex()+'\'"')
+        if not db.execute('PRAGMA cipher_version').fetchone():raise MacConfigError('SQLCipher required')
+        db.execute('PRAGMA cipher_memory_security=ON')
+        db.execute('PRAGMA query_only=ON')
+        db.execute('PRAGMA temp_store=MEMORY')
+        db.execute('PRAGMA busy_timeout=5000')
+        return db
+    except BaseException:
+        db.close()
+        raise
+
+
 def audit(db,action,now,*,commit_id=None,personal=False):
     db.execute("INSERT INTO audit_log(id,actor,action,resource_type,resource_id,scope_json,metadata_json,created_at) VALUES (?,'mac-owner',?,?,?,'{}','{}',?)",
         (str(uuid.uuid4()),action,'relay-commit' if commit_id else ('personal-warehouse' if personal else 'synthetic-warehouse'),commit_id,str(now)))
 
 
 class MacWarehouse:
-    def __init__(self,config,keys,*,clock=time.time):
+    def __init__(self,config,keys,*,clock=time.time,allow_paused=False):
         self.config=config;self.keys=keys;self.clock=clock
         self.db_path=config.root/'warehouse.db';self.lock=threading.RLock();self.open_connections=0
+        self._desktop_lock=threading.RLock();self._desktop_digests=()
+        self._binding_lock=threading.Lock();self._owner_bound=False
         # Each operation opens and closes its own keyed connection. No session key
         # or decrypted database handle is cached across protected-data rejection.
-        with self.transaction() as db:
+        try:
+            self.ensure_owner_bound()
+        except KeyUnavailable:
+            if not allow_paused:raise
+
+    def _bind_owner(self):
+        config=self.config;keys=self.keys
+        with self._transaction(refresh_desktop=True) as db:
             if config.results_enabled:
                 scope = db.execute('SELECT pairing FROM rm3_result_scope WHERE singleton=1').fetchone()
                 if len(config.pairings) != 1 or scope != (canonical(pairing_mapping(config.pairings[0])),):
@@ -105,6 +159,13 @@ class MacWarehouse:
                     if purpose=='worker':continue  # Retain the binding; worker auth rejects it.
                     raise MacConflict()
                 db.execute('INSERT OR IGNORE INTO rm3_credentials(purpose,key_id,digest) VALUES (?,?,?)',(purpose,key_id,digest))
+
+    def ensure_owner_bound(self):
+        if self._owner_bound:return
+        with self._binding_lock:
+            if not self._owner_bound:
+                self._bind_owner()
+                self._owner_bound=True
 
     @classmethod
     def initialize(cls,config,keys):
@@ -147,34 +208,153 @@ class MacWarehouse:
             raise MacConfigError('private warehouse permissions required')
 
     @contextmanager
-    def transaction(self,*,before_commit=None,attempt=None):
+    def transaction(self,*,before_commit=None,attempt=None,outcome=None,refresh_desktop=False):
+        self.ensure_owner_bound()
+        with self._transaction(before_commit=before_commit,attempt=attempt,outcome=outcome,refresh_desktop=refresh_desktop) as db:
+            yield db
+
+    @contextmanager
+    def _transaction(self,*,before_commit=None,attempt=None,outcome=None,refresh_desktop=False):
+        outcome=outcome if outcome is not None else TransactionOutcome()
         with self.lock:
             self._check_files()
             key=self.keys.load('warehouse',self.config.key_ids['warehouse'])
             db=connect_cipher(self.db_path,key);self.open_connections+=1
-            commit_started=False
-            rolled_back=False
             try:
                 identity=db.execute('SELECT version,warehouse_id,db_key_id FROM rm3_identity WHERE singleton=1').fetchone()
                 version = 2 if self.config.results_enabled else 1
                 if identity!=(version,self.config.warehouse_id,self.config.key_ids['warehouse']):raise MacConflict()
                 db.execute('BEGIN IMMEDIATE')
+                # Initial binding must commit before its cache can authorize
+                # paused requests.
+                if refresh_desktop and self._owner_bound:self._refresh_desktop_credentials(db)
                 yield db
                 # Recheck availability before committing new work. A denial closes
                 # the connection and rolls back; it never returns an old cached key.
                 if not hmac.compare_digest(key,self.keys.load('warehouse',self.config.key_ids['warehouse'])):raise KeyUnavailable()
                 if before_commit:before_commit()
-                commit_started=True
+                outcome.commit_started=True
                 db.commit()
+                outcome.committed=True
+                if refresh_desktop:self._refresh_desktop_credentials(db)
             except BaseException:
-                db.rollback()
-                # A successful rollback after a failed COMMIT does not establish
-                # whether that COMMIT was durable.
-                rolled_back=not commit_started
+                if refresh_desktop and outcome.commit_started:
+                    # Never retain potentially revoked credentials after an
+                    # uncertain COMMIT or a failed post-commit refresh.
+                    with self._desktop_lock:self._desktop_digests=()
+                if not outcome.committed:
+                    db.rollback()
+                    # Rollback after a failed COMMIT alone cannot prove that
+                    # COMMIT was not durable. Keep that outcome unknown.
+                    outcome.rolled_back=not outcome.commit_started
                 raise
             finally:
                 db.close();self.open_connections-=1
-                if attempt is not None:attempt.rolled_back=rolled_back
+                if attempt is not None:attempt.rolled_back=outcome.rolled_back
+
+    def _refresh_desktop_credentials(self,db):
+        with self._desktop_lock:
+            self._desktop_digests=tuple(row[0] for row in db.execute(
+                "SELECT digest FROM rm3_credentials WHERE purpose='desktop_read' AND revoked=0"))
+
+    def authorize_desktop_cached(self,token):
+        digest=hashlib.sha256(token).hexdigest()
+        with self._desktop_lock:digests=self._desktop_digests
+        # Evaluate every candidate, including after a match.
+        matches=[hmac.compare_digest(digest,item) for item in digests]
+        if not any(matches):raise MacUnauthorized()
+
+    def authorize_desktop(self,db,token):
+        # Verify this request's snapshot, without letting an older concurrent
+        # snapshot overwrite a newer revocation in the fallback cache.
+        digest=hashlib.sha256(token).hexdigest()
+        matches=[hmac.compare_digest(digest,row[0]) for row in db.execute(
+            "SELECT digest FROM rm3_credentials WHERE purpose='desktop_read' AND revoked=0")]
+        if not any(matches):raise MacUnauthorized()
+
+    @contextmanager
+    def read_snapshot(self):
+        """Short read transaction, independent of transaction() and its RLock."""
+        self.ensure_owner_bound()
+        self._check_files()
+        key=self.keys.load('warehouse',self.config.key_ids['warehouse'])
+        db=connect_cipher_read(self.db_path,key)
+        with self._desktop_lock:self.open_connections+=1
+        deadline=time.monotonic()+5
+        db.set_progress_handler(lambda:int(time.monotonic()>deadline),1000)
+        try:
+            db.execute('BEGIN DEFERRED')
+            # Establish the snapshot and cache together. This tiny lock is
+            # independent of the owner write lock and released before queries.
+            with self._desktop_lock:
+                identity=db.execute('SELECT version,warehouse_id,db_key_id FROM rm3_identity WHERE singleton=1').fetchone()
+                if identity!=(2 if self.config.results_enabled else 1,self.config.warehouse_id,self.config.key_ids['warehouse']):
+                    raise MacConflict()
+                self._refresh_desktop_credentials(db)
+            yield db
+            if not hmac.compare_digest(key,self.keys.load('warehouse',self.config.key_ids['warehouse'])):
+                raise KeyUnavailable()
+        finally:
+            try:db.rollback()
+            finally:
+                db.close()
+                with self._desktop_lock:self.open_connections-=1
+
+    def issue_desktop_token(self,output,*,rotate=False,origin=None):
+        """Only the private, atomically written config ever receives plaintext."""
+        expected=f'http://127.0.0.1:{self.config.port}'
+        if origin is not None and origin!=expected:raise MacConfigError('invalid desktop origin')
+        output=Path(output)
+        if output.is_symlink() or (output.exists() and not rotate):raise MacConfigError('desktop output already exists')
+        if rotate and output.exists():
+            try:
+                if json.loads(output.read_text()).get('protocol')!='oha-desktop-read-v2':raise ValueError()
+            except (ValueError,AttributeError,UnicodeError):
+                raise MacConfigError('invalid desktop output') from None
+        secret=os.urandom(32);key_id=str(uuid.uuid4())
+        value=dict(protocol='oha-desktop-read-v2',origin=expected,token=b64(secret),token_id=key_id,
+                   issued_at=utc_now_iso().replace('+00:00','Z'))
+        fd,name=tempfile.mkstemp(prefix='.desktop-read-',dir=output.parent)
+        outcome=TransactionOutcome()
+        output_occupied=False
+        try:
+            with os.fdopen(fd,'w') as file:
+                os.fchmod(file.fileno(),0o600)
+                json.dump(value,file,separators=(',',':'));file.write('\n');file.flush();os.fsync(file.fileno())
+            if Path(name).stat().st_mode&0o777!=0o600 or json.loads(Path(name).read_text())!=value:
+                raise MacConfigError('invalid staged desktop configuration')
+            directory=os.open(output.parent,os.O_RDONLY)
+            try:os.fsync(directory)
+            finally:os.close(directory)
+            with self.transaction(outcome=outcome,refresh_desktop=True) as db:
+                if rotate:db.execute("UPDATE rm3_credentials SET revoked=1 WHERE purpose='desktop_read' AND revoked=0")
+                db.execute('INSERT INTO rm3_credentials(purpose,key_id,digest) VALUES (?,?,?)',
+                           ('desktop_read',key_id,hashlib.sha256(secret).hexdigest()))
+                audit(db,'desktop.token.rotate' if rotate else 'desktop.token.issue',int(self.clock()),personal=not self.config.synthetic_only)
+            if rotate:os.replace(name,output)
+            else:
+                # Kernel-enforced exclusion also covers independent owners
+                # racing after the preliminary exists() check.
+                try:os.link(name,output)
+                except FileExistsError:
+                    output_occupied=True
+                    raise
+                os.unlink(name)
+            directory=os.open(output.parent,os.O_RDONLY)
+            try:os.fsync(directory)
+            finally:os.close(directory)
+        except Exception:
+            if outcome.commit_started:
+                raise DesktopTokenPublicationError(staged_retained=os.path.exists(name),commit_state=outcome.state,
+                                                   output_occupied=output_occupied) from None
+            raise
+        finally:
+            if not outcome.commit_started and os.path.exists(name):os.unlink(name)
+
+    def revoke_desktop_tokens(self):
+        with self.transaction(refresh_desktop=True) as db:
+            db.execute("UPDATE rm3_credentials SET revoked=1 WHERE purpose='desktop_read' AND revoked=0")
+            audit(db,'desktop.token.revoke',int(self.clock()),personal=not self.config.synthetic_only)
 
     def pairing(self,db,device,epoch):
         row=db.execute('SELECT body,revoked FROM rm3_pairings WHERE device_id=? AND epoch=?',(device,epoch)).fetchone()
@@ -194,6 +374,7 @@ class MacWarehouse:
                 raise MacConflict()
 
     def credential(self,purpose):
+        self.ensure_owner_bound()
         key_id=self.config.key_ids[purpose]
         secret=self.keys.load(purpose,key_id)
         with self.transaction() as db:
@@ -297,8 +478,8 @@ class MacWarehouse:
             audit(db,'relay.device.revoke',int(self.clock()),personal=not self.config.synthetic_only)
 
     def revoke_credential(self,purpose,key_id):
-        if purpose not in ('consumer','worker'):raise MacConflict()
+        if purpose not in ('consumer','worker','desktop_read'):raise MacConflict()
         valid_uuid(key_id)
-        with self.transaction() as db:
+        with self.transaction(refresh_desktop=purpose=='desktop_read') as db:
             if not db.execute('UPDATE rm3_credentials SET revoked=1 WHERE purpose=? AND key_id=?',(purpose,key_id)).rowcount:raise MacConflict()
             audit(db,'relay.credential.revoke',int(self.clock()),personal=not self.config.synthetic_only)
