@@ -3,6 +3,85 @@ import XCTest
 @testable import HealthBridge
 
 final class HealthKitReaderTests: XCTestCase {
+    func testRelayLateTaskCancellationFinishesCheckpointThenThrowsWithoutSuccessResult() async throws {
+        let source = RelaySizedPagesFake(oversizeSourceLength: 0)
+        let outbox = ReaderOutboxFake()
+        await outbox.cancelTaskOnCheckpointClear()
+        let state = ReaderStateStoreFake()
+        let reader = HealthKitReader(healthStore: source, outboxStore: outbox, stateStore: state,
+            groups: [.sleep], relayBatchPreflight: { _ in })
+        let task = Task { try await reader.collectIncremental(deviceID: "device-1", now: instant) }
+        do { _ = try await task.value; XCTFail("a late-cancelled task must not report query success") }
+        catch is CancellationError {}
+        XCTAssertTrue(task.isCancelled)
+        let anchor = try await state.anchor(for: HKCategoryTypeIdentifier.sleepAnalysis.rawValue)
+        let batches = await outbox.enqueuedBatches
+        let checkpoints = await outbox.checkpointedItemIDs()
+        XCTAssertEqual(anchor, HKQueryAnchor(fromValue: 1))
+        XCTAssertEqual(batches.count, 1)
+        XCTAssertTrue(checkpoints.isEmpty)
+    }
+
+    func testCollectionResultRequiresSelectedTypesToBeQueriedAndCheckpointed() async throws {
+        for relay in [false, true] {
+            let source = RelaySizedPagesFake(oversizeSourceLength: 0)
+            let empty = HealthKitReader(healthStore: source, outboxStore: ReaderOutboxFake(),
+                stateStore: ReaderStateStoreFake(), groups: [], relayBatchPreflight: relay ? { _ in } : nil)
+            let skipped = try await empty.collectIncremental(deviceID: "device-1", now: instant)
+            XCTAssertEqual(skipped, .noQuery)
+            XCTAssertTrue(source.sleepLimits.isEmpty)
+            let state = ReaderStateStoreFake()
+            let reader = HealthKitReader(healthStore: source, outboxStore: ReaderOutboxFake(),
+                stateStore: state, groups: [.sleep], relayBatchPreflight: relay ? { _ in } : nil)
+            let queried = try await reader.collectIncremental(deviceID: "device-1", now: instant)
+            XCTAssertEqual(queried, .queriedSelectedTypes)
+            XCTAssertEqual(source.sleepLimits, [100])
+            let commits = await state.batchCommitCount
+            XCTAssertEqual(commits, 1)
+        }
+    }
+
+    func testRelayQueryFailureRetainsFailedAnchorAndCommitsOtherTypesBeforeThrowing() async throws {
+        let source = RelaySizedPagesFake(oversizeSourceLength: 0)
+        source.failSleepQuery = true
+        let state = ReaderStateStoreFake()
+        let outbox = ReaderOutboxFake()
+        let identifier = HKCategoryTypeIdentifier.sleepAnalysis.rawValue
+        let old = HKQueryAnchor(fromValue: 7)
+        await state.seed(anchor: old, for: identifier)
+        let reader = HealthKitReader(healthStore: source, outboxStore: outbox, stateStore: state,
+            groups: [.sleep, .body], relayBatchPreflight: { _ in })
+        do {
+            _ = try await reader.collectIncremental(deviceID: "device-1", now: instant)
+            XCTFail("a partial query failure must not report success")
+        } catch { XCTAssertEqual(error as? ReaderTestError, .queryFailed) }
+        let sleep = try await state.anchor(for: identifier)
+        let body = try await state.anchor(for: HKQuantityTypeIdentifier.bodyMass.rawValue)
+        let batches = await outbox.enqueuedBatches
+        let checkpoints = await outbox.checkpointedItemIDs()
+        XCTAssertEqual(sleep, old)
+        XCTAssertEqual(body, HKQueryAnchor(fromValue: 1))
+        XCTAssertEqual(batches.flatMap(\.samples).map(\.metricType), ["body_mass_kg"])
+        XCTAssertTrue(checkpoints.isEmpty)
+    }
+
+    func testRelayRecoveryResultDoesNotClaimQuerySuccess() async throws {
+        let source = RelaySizedPagesFake(oversizeSourceLength: 0)
+        let outbox = ReaderOutboxFake()
+        let state = ReaderStateStoreFake()
+        await state.failNextCheckpointCommit(with: ReaderTestError.stateCommitFailed)
+        let reader = HealthKitReader(healthStore: source, outboxStore: outbox, stateStore: state,
+            groups: [.sleep], relayBatchPreflight: { _ in })
+        do { _ = try await reader.collectIncremental(deviceID: "device-1", now: instant); XCTFail("commit must fail") }
+        catch { XCTAssertEqual(error as? ReaderTestError, .stateCommitFailed) }
+        let recovered = try await reader.collectIncremental(deviceID: "device-1", now: instant)
+        XCTAssertEqual(recovered, .recoveredCheckpoints)
+        XCTAssertEqual(source.sleepLimits, [100])
+        let queried = try await reader.collectIncremental(deviceID: "device-1", now: instant)
+        XCTAssertEqual(queried, .queriedSelectedTypes)
+        XCTAssertEqual(source.sleepLimits, [100, 100])
+    }
+
     func testRelayPagesEnqueueInCallOrderAtExactNowDespiteReverseBatchIDs() async throws {
         let source = RelayOrderedPagesFake()
         let outbox = ReaderOutboxFake()
@@ -95,7 +174,7 @@ final class HealthKitReaderTests: XCTestCase {
                     if failure == 1 && preflightCount > 1 { throw RelayPageFailure.tooLarge }
                 }, maxRelayPagesPerType: 10)
             let task = Task { try await reader.collectIncremental(deviceID: "device-1", now: instant) }
-            do { try await task.value; XCTFail("must stop failed page") } catch {}
+            do { _ = try await task.value; XCTFail("must stop failed page") } catch {}
             let anchor = try await state.anchor(for: HKCategoryTypeIdentifier.sleepAnalysis.rawValue)
             let batches = await outbox.enqueuedBatches
             XCTAssertEqual(anchor, HKQueryAnchor(fromValue: 1))
@@ -160,7 +239,7 @@ final class HealthKitReaderTests: XCTestCase {
             let reader = HealthKitReader(healthStore: pages, outboxStore: outbox, stateStore: state, groups: [.sleep],
                                         relayBatchPreflight: { _ in }, maxRelayPagesPerType: 10)
             let task = Task { try await reader.collectIncremental(deviceID: "device-1", now: instant) }
-            do { try await task.value; XCTFail("must cancel after snapshot") } catch is CancellationError {}
+            do { _ = try await task.value; XCTFail("must cancel after snapshot") } catch is CancellationError {}
             let batches = await outbox.enqueuedBatches
             let commits = await state.batchCommitCount
             let anchor = try await state.anchor(for: HKCategoryTypeIdentifier.sleepAnalysis.rawValue)
@@ -181,7 +260,7 @@ final class HealthKitReaderTests: XCTestCase {
                 warningReporter: warnings, relayBatchPreflight: { _ in withUnsafeCurrentTask { $0?.cancel() } },
                 maxRelayPagesPerType: 10)
             let task = Task { try await reader.collectIncremental(deviceID: "device-1", now: instant) }
-            do { try await task.value; XCTFail("must cancel before write") } catch is CancellationError {}
+            do { _ = try await task.value; XCTFail("must cancel before write") } catch is CancellationError {}
             let batches = await outbox.enqueuedBatches
             let commits = await state.batchCommitCount
             XCTAssertTrue(batches.isEmpty)
@@ -306,8 +385,8 @@ final class HealthKitReaderTests: XCTestCase {
 
         await fulfillment(of: [secondFinished], timeout: 0.2)
         await gate.open()
-        try await first.value
-        try await second.value
+        _ = try await first.value
+        _ = try await second.value
 
         XCTAssertEqual(healthStore.queryCount, 1)
         let batches = await outbox.enqueuedBatches
@@ -509,10 +588,12 @@ final class HealthKitReaderTests: XCTestCase {
             try await reader.collectIncremental(deviceID: "device-1", now: instant)
         }
         await fulfillment(of: [started], timeout: 1)
+        let overlapping = try await reader.collectIncremental(deviceID: "device-1", now: instant)
+        XCTAssertEqual(overlapping, .noQuery)
         cancelled.cancel()
         await gate.open()
         do {
-            try await cancelled.value
+            _ = try await cancelled.value
             XCTFail("Expected cancellation")
         } catch is CancellationError {
         } catch {
@@ -785,7 +866,7 @@ final class HealthKitReaderTests: XCTestCase {
         let task = Task {
             try await reader.collectIncremental(deviceID: "device-1", now: instant)
         }
-        try await task.value
+        _ = try await task.value
 
         let commitCount = await state.batchCommitCount
         let batches = await outbox.enqueuedBatches
@@ -858,7 +939,8 @@ final class HealthKitReaderTests: XCTestCase {
             state: state,
             groups: [.sleep]
         )
-        try await recoveryReader.collectIncremental(deviceID: "device-1", now: instant)
+        let recovery = try await recoveryReader.collectIncremental(deviceID: "device-1", now: instant)
+        XCTAssertEqual(recovery, .recoveredCheckpoints)
 
         let recoveredBatches = await outbox.enqueuedBatches
         let recoveredCheckpointIDs = await outbox.checkpointedItemIDs()
@@ -906,7 +988,8 @@ final class HealthKitReaderTests: XCTestCase {
             state: state,
             groups: [.sleep]
         )
-        try await recoveryReader.collectIncremental(deviceID: "device-1", now: instant)
+        let recovery = try await recoveryReader.collectIncremental(deviceID: "device-1", now: instant)
+        XCTAssertEqual(recovery, .recoveredCheckpoints)
 
         let recoveredCommitCount = await state.batchCommitCount
         let recoveredBatches = await outbox.enqueuedBatches
@@ -1283,6 +1366,7 @@ private actor ReaderOutboxFake: HealthBatchEnqueuing {
     private var failure: Error?
     private var checkpointClearFailure: Error?
     private var cancelCurrentTaskOnEnqueue = false
+    private var cancelOnCheckpointClear = false
     private var capacityAfter: Int?
 
     func setCapacity(after count: Int) { capacityAfter = count }
@@ -1303,6 +1387,7 @@ private actor ReaderOutboxFake: HealthBatchEnqueuing {
     func setCancelCurrentTaskOnEnqueue() {
         cancelCurrentTaskOnEnqueue = true
     }
+    func cancelTaskOnCheckpointClear() { cancelOnCheckpointClear = true }
 
     func failNextCheckpointClear(with error: Error) {
         checkpointClearFailure = error
@@ -1343,6 +1428,10 @@ private actor ReaderOutboxFake: HealthBatchEnqueuing {
             return
         }
         entries[index].checkpoint = nil
+        if cancelOnCheckpointClear {
+            cancelOnCheckpointClear = false
+            withUnsafeCurrentTask { $0?.cancel() }
+        }
     }
 }
 
@@ -1436,6 +1525,7 @@ private final class ReaderEventRecorder: @unchecked Sendable {
 }
 
 private enum ReaderTestError: Error, Equatable {
+    case queryFailed
     case enqueueFailed
     case stateCommitFailed
     case checkpointClearFailed
@@ -1505,6 +1595,7 @@ private final class RelaySequenceFake: HealthStorePageReading {
 
 private final class RelaySizedPagesFake: HealthStorePageReading {
     var isHealthDataAvailable = true
+    var failSleepQuery = false
     let oversizeSourceLength: Int
     let secondPageCount: Int
     var sleepLimits: [Int] = []
@@ -1522,6 +1613,7 @@ private final class RelaySizedPagesFake: HealthStorePageReading {
     func anchoredChanges(for type: HKSampleType, anchor: HKQueryAnchor?, limit: Int) async throws -> AnchoredChanges {
         if type.identifier == HKCategoryTypeIdentifier.sleepAnalysis.rawValue {
             sleepLimits.append(limit); sleepAnchors.append(anchor)
+            if failSleepQuery { throw ReaderTestError.queryFailed }
             let page = anchor == nil ? 0 : (anchor == HKQueryAnchor(fromValue: 1) ? 1 : 2)
             let size = page == 0 ? 100 : (page == 1 ? secondPageCount : 1)
             let record = HealthStoreRecord.sleep(.init(uuid: UUID(), value: HKCategoryValueSleepAnalysis.asleepCore.rawValue,
