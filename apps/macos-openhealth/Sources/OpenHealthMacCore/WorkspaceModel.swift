@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 public enum DesktopSection: String, CaseIterable, Identifiable, Sendable {
-    case overview = "今日概览", daily = "每日汇总", metrics = "全部指标", sleep = "睡眠分期", workouts = "体能训练", syncAudit = "同步与审计"
+    case overview = "概览", daily = "每日汇总", metrics = "全部指标", sleep = "睡眠分期", workouts = "体能训练", syncAudit = "同步与审计"
     public var id: String { rawValue }
     public var symbol: String {
         switch self { case .overview: "square.grid.2x2"; case .daily: "chart.bar.xaxis"; case .metrics: "waveform.path.ecg"; case .sleep: "moon.zzz"; case .workouts: "figure.run"; case .syncAudit: "arrow.triangle.2.circlepath" }
@@ -11,10 +11,15 @@ public enum DesktopSection: String, CaseIterable, Identifiable, Sendable {
 public enum DesktopConnectionPhase: Equatable, Sendable {
     case connecting, ready(hasIngestedData: Bool), runtimeOffline, authInvalid, pausedKey, configurationInvalid, requestFailed
 }
+public enum RequestRecovery: String, Sendable {
+    case latestSleep = "回到最新已入库睡眠日"
+    case latestOverview = "回到最新概览"
+    case clearFilters = "清除筛选并重试"
+}
 public enum TimeRange: String, CaseIterable, Identifiable, Sendable {
-    case week = "7 天", month = "30 天", all = "全部已入库"
+    case week = "7 天", fortnight = "14 天", month = "30 天", all = "全部已入库"
     public var id: String { rawValue }
-    public var dayCount: Int? { switch self { case .week: 7; case .month: 30; case .all: nil } }
+    public var dayCount: Int? { switch self { case .week: 7; case .fortnight: 14; case .month: 30; case .all: nil } }
 }
 public enum PageKind: Hashable, Sendable { case days, samples, workouts, pipeline, audit }
 public struct PaginationState: Equatable, Sendable {
@@ -46,6 +51,12 @@ public struct PaginationState: Equatable, Sendable {
     public mutating func reset() { self = PaginationState() }
 }
 
+private struct MetricsQueryKey: Equatable {
+    let metric: HealthMetricType
+    let trend: DesktopQuery
+    let samples: DesktopQuery
+}
+
 @MainActor @Observable
 public final class WorkspaceModel {
     public var section: DesktopSection = .overview
@@ -55,7 +66,8 @@ public final class WorkspaceModel {
     public var auditTab = false
     public private(set) var selectedMetric: HealthMetricType = .steps
     public private(set) var range: TimeRange = .week
-    public private(set) var rangeEndDate = LocalDay.string()
+    public private(set) var rangeEndDate: String
+    public private(set) var followsToday = true
     public private(set) var overviewSelectedDate: String?
     public private(set) var selectedSleepDate: String?
     public private(set) var workoutType: String?
@@ -77,33 +89,132 @@ public final class WorkspaceModel {
     public private(set) var pipeline: SyncPipelineResponse?
     public private(set) var audit: KeysetPage<AuditEventRow>?
     private var pages: [PageKind: PaginationState] = [:]
+    private var daysQuery: DesktopQuery?
+    private var loadedMetricsQuery: MetricsQueryKey?
+    private var loadedWorkoutsQuery: DesktopQuery?
+    private var loadedOverviewDate: String?
+    private var loadedSleepDate: String?
+    @ObservationIgnored private let now: @MainActor () -> Date
     @ObservationIgnored private let clientProvider: @Sendable () throws -> DesktopClient
     @ObservationIgnored private var loadGeneration = 0
 
-    public init(clientProvider: @escaping @Sendable () throws -> DesktopClient = { try DesktopClient(config: DesktopConfig.load()) }) {
+    public init(
+        now: @escaping @MainActor () -> Date = { Date() },
+        clientProvider: @escaping @Sendable () throws -> DesktopClient = { try DesktopClient(config: DesktopConfig.load()) }
+    ) {
+        self.now = now
         self.clientProvider = clientProvider
+        rangeEndDate = LocalDay.string(now())
     }
+    public var today: String { LocalDay.string(now()) }
     public var loadKey: String { "\(section.id):\(revision)" }
     public var isEmptyWarehouse: Bool { phase == .ready(hasIngestedData: false) }
     public var processorRestrictionNotice: String? {
         guard case .ready = phase, status?.databaseReady == true, status?.processorStatus == .pausedKey else { return nil }
         return "后台处理暂受限（paused_key），当前仍可浏览已入库数据"
     }
-    public var displayedSleepDate: String? { selectedSleepDate ?? sleep?.attributedLocalDate }
-    public var currentCatalogItem: MetricCatalogItem? { catalog.first { $0.metricType == selectedMetric } }
-    public var visibleSamples: [MetricSampleRow] { (samples?.items ?? []).filter { deletedSamples || !$0.isDeleted } }
-    public var visibleSleep: [SleepSegmentRow] { (sleep?.segments ?? []).filter { deletedSleep || !$0.isDeleted } }
-    public var visibleWorkouts: [WorkoutRow] {
-        (workouts?.items ?? []).filter { (deletedWorkouts || !$0.isDeleted) && (workoutType == nil || $0.workoutType == workoutType) }
+    public var overviewForSelection: OverviewResponse? { loadedOverviewDate == overviewSelectedDate ? overview : nil }
+    public var overviewHeading: String {
+        let date = overviewSelectedDate ?? overviewForSelection?.localDate
+        if date == today { return "今日概览" }
+        return overviewSelectedDate == nil ? "最近概览" : "历史概览"
     }
+    public var previousOverviewDate: String? {
+        guard let day = overviewSelectedDate ?? overviewForSelection?.localDate,
+              let previous = LocalDay.adding(-1, to: day),
+              previous >= "0001-01-07" else { return nil }
+        // Overview also queries a seven-day average ending on the selected day.
+        return previous
+    }
+    public var sleepForSelection: SleepResponse? { loadedSleepDate == selectedSleepDate ? sleep : nil }
+    public var displayedSleepDate: String? { sleepForSelection?.attributedLocalDate }
+    public var daysForRange: [DailySummaryRow]? { daysQuery == dateRangeQuery ? days : nil }
+    public var trendForQuery: MetricTrendResponse? { loadedMetricsQuery == metricsQueryKey ? trend : nil }
+    public var samplesForQuery: MetricSamplesResponse? { loadedMetricsQuery == metricsQueryKey ? samples : nil }
+    public var workoutsForQuery: WorkoutsResponse? { loadedWorkoutsQuery == query(for: .workouts) ? workouts : nil }
+    public var workoutTypes: [String] {
+        var types = (workouts?.availableTypes ?? []).filter(Self.validWorkoutFilter)
+        if let workoutType, !types.contains(workoutType) { types.append(workoutType) }
+        return types
+    }
+    public var currentCatalogItem: MetricCatalogItem? { catalog.first { $0.metricType == selectedMetric } }
+    public var visibleSamples: [MetricSampleRow] { (samplesForQuery?.items ?? []).filter { deletedSamples || !$0.isDeleted } }
+    public var visibleSleep: [SleepSegmentRow] { (sleepForSelection?.segments ?? []).filter { deletedSleep || !$0.isDeleted } }
+    public var visibleWorkouts: [WorkoutRow] {
+        (workoutsForQuery?.items ?? []).filter { (deletedWorkouts || !$0.isDeleted) && (workoutType == nil || $0.workoutType == workoutType) }
+    }
+    public var selectedWorkoutRow: WorkoutRow? {
+        visibleWorkouts.first { $0.id == selectedWorkout }
+    }
+    public var requestRecovery: RequestRecovery? {
+        guard phase == .requestFailed else { return nil }
+        let customRange = range != .week || !followsToday
+        switch section {
+        case .overview where overviewSelectedDate != nil: return .latestOverview
+        case .sleep where selectedSleepDate != nil || deletedSleep: return .latestSleep
+        case .daily where customRange || page(.days).cursor != nil: return .clearFilters
+        case .metrics where customRange || selectedMetric != .steps || deletedSamples || page(.samples).cursor != nil: return .clearFilters
+        case .workouts where customRange || workoutType != nil || deletedWorkouts || page(.workouts).cursor != nil: return .clearFilters
+        default: return nil
+        }
+    }
+
+    public func resetFailedRequest() {
+        guard let recovery = requestRecovery else { return }
+        switch recovery {
+        case .latestOverview:
+            overviewSelectedDate = nil
+        case .latestSleep:
+            selectedSleepDate = nil
+            deletedSleep = false
+        case .clearFilters:
+            range = .week
+            followsToday = true
+            rangeEndDate = today
+            resetRangePages()
+            if section == .metrics {
+                selectedMetric = .steps
+                deletedSamples = false
+            }
+            if section == .workouts {
+                workoutType = nil
+                deletedWorkouts = false
+                selectedWorkout = nil
+            }
+        }
+        requestRefresh()
+    }
+
     public func page(_ kind: PageKind) -> PaginationState { pages[kind] ?? PaginationState() }
     public func requestRefresh() { revision += 1 }
     public func setRange(_ value: TimeRange) {
-        guard value != range else { return }; range = value; pages = [:]; requestRefresh()
+        let changedDay = updateAutomaticRangeEnd()
+        guard value != range else {
+            if changedDay { requestRefresh() }
+            return
+        }
+        range = value
+        resetRangePages()
+        requestRefresh()
     }
     public func setRangeEndDate(_ value: String) {
-        guard LocalDay.isValid(value), value != rangeEndDate else { return }
-        rangeEndDate = value; pages = [:]; requestRefresh()
+        guard LocalDay.isValid(value) else { return }
+        followsToday = false
+        guard value != rangeEndDate else { return }
+        rangeEndDate = value
+        if range != .all { resetRangePages() }
+        requestRefresh()
+    }
+    @discardableResult private func updateAutomaticRangeEnd() -> Bool {
+        guard followsToday else { return false }
+        let current = today
+        guard current != rangeEndDate else { return false }
+        rangeEndDate = current
+        if range != .all { resetRangePages() }
+        return true
+    }
+    private func resetRangePages() {
+        for kind in [PageKind.days, .samples, .workouts] { pages[kind] = nil }
     }
     @discardableResult public func setOverviewDate(_ value: String?) -> Bool {
         if let value, !LocalDay.isValid(value) { return false }
@@ -117,11 +228,22 @@ public final class WorkspaceModel {
         selectedSleepDate = value; requestRefresh()
         return true
     }
+    public func openSleep(for date: String?) {
+        guard setSleepDate(date) else { return }
+        section = .sleep
+    }
     public func selectMetric(_ value: HealthMetricType) {
         guard value != selectedMetric else { return }
         selectedMetric = value; trend = nil; samples = nil; pages[.samples] = PaginationState(); requestRefresh()
     }
+    private nonisolated static func validWorkoutFilter(_ value: String) -> Bool {
+        !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && value.unicodeScalars.count <= 80
+            && value.unicodeScalars.allSatisfy { $0.value >= 32 }
+    }
+
     public func setWorkoutType(_ value: String?) {
+        if let value, !Self.validWorkoutFilter(value) { return }
         guard value != workoutType else { return }
         workoutType = value; selectedWorkout = nil; pages[.workouts] = PaginationState(); requestRefresh()
     }
@@ -135,29 +257,51 @@ public final class WorkspaceModel {
     }
     public func showDeletedSleep(_ value: Bool) { deletedSleep = value; requestRefresh() }
     public func movePage(_ kind: PageKind, forward: Bool) {
+        let changedDay = updateAutomaticRangeEnd()
         var state = page(kind)
-        if forward ? state.next() : state.previous() { pages[kind] = state; requestRefresh() }
+        let moves = forward ? state.next() : state.previous()
+        if moves { pages[kind] = state }
+        if moves || changedDay { requestRefresh() }
+    }
+    private var dateRangeQuery: DesktopQuery {
+        DesktopQuery(from: range.dayCount.map { LocalDay.adding(1 - $0, to: rangeEndDate) ?? LocalDay.earliest },
+                     to: range == .all ? nil : rangeEndDate)
     }
     public func query(for kind: PageKind? = nil) -> DesktopQuery {
-        DesktopQuery(from: range.dayCount.map { LocalDay.adding(1 - $0, to: rangeEndDate) },
-                     to: range == .all ? nil : rangeEndDate,
-                     cursor: kind.flatMap { page($0).cursor }, workoutType: workoutType,
-                     includeDeleted: kind == .samples ? deletedSamples : kind == .workouts ? deletedWorkouts : deletedSleep)
+        var query = dateRangeQuery
+        query.cursor = kind.flatMap { page($0).cursor }
+        switch kind {
+        case .samples:
+            query.includeDeleted = deletedSamples
+        case .workouts:
+            query.workoutType = workoutType
+            query.includeDeleted = deletedWorkouts
+        default:
+            break
+        }
+        return query
     }
     public func trendQuery() -> DesktopQuery {
         var query = query()
         query.limit = range == .all ? 365 : range.dayCount ?? 30
         return query
     }
+    private var metricsQueryKey: MetricsQueryKey {
+        MetricsQueryKey(metric: selectedMetric, trend: trendQuery(), samples: query(for: .samples))
+    }
+
     private func finishPage(_ kind: PageKind, next: String?, hasMore: Bool, count: Int) {
         var page = page(kind); page.finish(next: next, hasMore: hasMore, itemCount: count); pages[kind] = page
     }
     private func fetchPage<T: Decodable & Sendable>(_ type: T.Type, _ endpoint: DesktopEndpoint,
                                                    kind: PageKind, client: DesktopClient) async throws -> T {
+        let generation = loadGeneration
+        let key = loadKey
         var query = query(for: kind)
         do { return try await client.fetch(type, endpoint, query: query) }
         catch DesktopError.invalidCursor {
             try Task.checkCancellation()
+            guard generation == loadGeneration, key == loadKey else { throw CancellationError() }
             var state = PaginationState(); state.begin(); pages[kind] = state
             query.cursor = nil
             return try await client.fetch(type, endpoint, query: query)
@@ -165,8 +309,10 @@ public final class WorkspaceModel {
     }
 
     public func refresh() async {
+        updateAutomaticRangeEnd()
         loadGeneration += 1
         let generation = loadGeneration
+        let key = loadKey
         let target = section
         isLoading = true; error = nil
         for kind in [PageKind.days, .samples, .workouts, .pipeline, .audit] {
@@ -182,7 +328,7 @@ public final class WorkspaceModel {
             let client = try clientProvider()
             let status = try await client.fetch(SystemStatusModel.self, .status)
             try Task.checkCancellation()
-            guard generation == loadGeneration else { return }
+            guard generation == loadGeneration, key == loadKey else { return }
             self.status = status
             if !status.runtimeReachable { throw DesktopError.runtimeOffline }
             if !status.databaseReady {
@@ -192,40 +338,61 @@ public final class WorkspaceModel {
             guard status.hasIngestedData || target == .syncAudit else { return }
             switch target {
             case .overview:
-                let result = try await client.fetch(OverviewResponse.self, .overview, query: DesktopQuery(date: overviewSelectedDate))
-                try Task.checkCancellation(); guard generation == loadGeneration else { return }; overview = result
+                let date = overviewSelectedDate
+                let result = try await client.fetch(OverviewResponse.self, .overview, query: DesktopQuery(date: date))
+                try Task.checkCancellation()
+                guard generation == loadGeneration, key == loadKey else { return }
+                loadedOverviewDate = date
+                overview = result
             case .daily:
+                let rangeQuery = dateRangeQuery
                 let result = try await fetchPage(KeysetPage<DailySummaryRow>.self, .days, kind: .days, client: client)
-                try Task.checkCancellation(); guard generation == loadGeneration else { return }
+                try Task.checkCancellation(); guard generation == loadGeneration, key == loadKey else { return }
+                daysQuery = rangeQuery
                 days = result.items
                 if !days.contains(where: { $0.id == selectedDay }) { selectedDay = days.first?.id }
                 finishPage(.days, next: result.nextCursor, hasMore: result.hasMore, count: result.items.count)
             case .metrics:
                 let items = try await client.fetch(MetricCatalogResponse.self, .catalog)
+                try Task.checkCancellation()
+                guard generation == loadGeneration, key == loadKey else { return }
                 let trend = try await client.fetch(MetricTrendResponse.self, .trend(selectedMetric), query: trendQuery())
+                try Task.checkCancellation()
+                guard generation == loadGeneration, key == loadKey else { return }
                 let samples = try await fetchPage(MetricSamplesResponse.self, .samples(selectedMetric), kind: .samples, client: client)
-                try Task.checkCancellation(); guard generation == loadGeneration else { return }
+                try Task.checkCancellation(); guard generation == loadGeneration, key == loadKey else { return }
                 catalog = items.items; self.trend = trend; self.samples = samples
+                loadedMetricsQuery = metricsQueryKey
                 finishPage(.samples, next: samples.nextCursor, hasMore: samples.hasMore, count: samples.items.count)
             case .sleep:
-                let result = try await client.fetch(SleepResponse.self, .sleep, query: DesktopQuery(date: selectedSleepDate, includeDeleted: deletedSleep))
-                try Task.checkCancellation(); guard generation == loadGeneration else { return }; sleep = result
+                let date = selectedSleepDate
+                let result = try await client.fetch(SleepResponse.self, .sleep, query: DesktopQuery(date: date, includeDeleted: deletedSleep))
+                try Task.checkCancellation()
+                guard generation == loadGeneration, key == loadKey else { return }
+                loadedSleepDate = date
+                sleep = result
             case .workouts:
                 let result = try await fetchPage(WorkoutsResponse.self, .workouts, kind: .workouts, client: client)
-                try Task.checkCancellation(); guard generation == loadGeneration else { return }; workouts = result
-                if !visibleWorkouts.contains(where: { $0.id == selectedWorkout }) { selectedWorkout = visibleWorkouts.first?.id }
+                try Task.checkCancellation()
+                guard generation == loadGeneration, key == loadKey else { return }
+                workouts = result
+                loadedWorkoutsQuery = query(for: .workouts)
+                let rows = visibleWorkouts
+                if !rows.contains(where: { $0.id == selectedWorkout }) { selectedWorkout = rows.first?.id }
                 finishPage(.workouts, next: result.nextCursor, hasMore: result.hasMore, count: result.items.count)
             case .syncAudit:
                 let pipeline = try await fetchPage(SyncPipelineResponse.self, .pipeline, kind: .pipeline, client: client)
+                try Task.checkCancellation()
+                guard generation == loadGeneration, key == loadKey else { return }
                 let audit = try await fetchPage(KeysetPage<AuditEventRow>.self, .audit, kind: .audit, client: client)
-                try Task.checkCancellation(); guard generation == loadGeneration else { return }
+                try Task.checkCancellation(); guard generation == loadGeneration, key == loadKey else { return }
                 self.pipeline = pipeline; self.audit = audit
                 finishPage(.pipeline, next: pipeline.nextCursor, hasMore: pipeline.hasMore, count: pipeline.items.count)
                 finishPage(.audit, next: audit.nextCursor, hasMore: audit.hasMore, count: audit.items.count)
             }
         } catch is CancellationError { return }
         catch {
-            guard generation == loadGeneration, !Task.isCancelled else { return }
+            guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
             let safe = error as? DesktopError ?? .invalidResponse
             self.error = safe
             switch safe {

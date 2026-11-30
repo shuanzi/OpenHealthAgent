@@ -6,13 +6,14 @@ struct WorkoutsView: View {
     @Bindable var model: WorkspaceModel
     let compact: Bool
     var body: some View {
+        let queryLoading = model.isLoading || model.workoutsForQuery == nil
         PageHeader(title: "体能训练", subtitle: "本机已入库的训练记录 · 只读浏览")
         HStack {
             RangePicker(model: model)
             Picker("训练类型", selection: Binding(get: { model.workoutType ?? "" }, set: { model.setWorkoutType($0.isEmpty ? nil : $0) })) {
                 Text("全部类型").tag("")
-                ForEach(model.workouts?.availableTypes ?? [], id: \.self) { type in
-                    Text(model.workouts?.items.first { $0.workoutType == type }?.displayName ?? workoutTypeLabel(type)).tag(type)
+                ForEach(model.workoutTypes, id: \.self) { type in
+                    Text(WorkoutTypeLabel.text(for: type)).tag(type)
                 }
             }.frame(maxWidth: 180)
             Spacer()
@@ -20,15 +21,17 @@ struct WorkoutsView: View {
         }
         HStack(alignment: .top, spacing: 16) {
             VStack(alignment: .leading, spacing: 12) {
-                if model.isLoading { LoadingRows() }
+                if queryLoading { LoadingRows() }
                 else {
                     ForEach(model.visibleWorkouts) { workout in
                         Button { model.selectedWorkout = workout.id } label: {
                             VStack(alignment: .leading, spacing: 8) {
-                                HStack { Image(systemName: "figure.run"); Text(workout.displayName).font(.headline).strikethrough(workout.isDeleted) }
+                                HStack { Image(systemName: "figure.run"); Text(workout.displayType).font(.headline).strikethrough(workout.isDeleted) }
                                 Text(displayTime(workout.startTimeLocal)).font(.caption).foregroundStyle(style.secondary)
                                 Text("\(workout.durationSec.map { formatNumber($0 / 60) } ?? "—") 分钟 · \(workout.totalEnergyKcal.map(formatNumber) ?? "—") 千卡").font(.caption)
-                                Text("距离 \(workout.distanceM.map { formatNumber($0 / 1000) } ?? "—") 公里").font(.caption).foregroundStyle(style.secondary)
+                                if let distance = workout.distanceLabel {
+                                    Text("距离 \(distance)").font(.caption).foregroundStyle(style.secondary)
+                                }
                                 if workout.isDeleted { StatusBadge(text: "已删除") }
                             }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
                                 .background(workout.id == model.selectedWorkout ? style.surface : style.canvas, in: RoundedRectangle(cornerRadius: 10))
@@ -40,9 +43,11 @@ struct WorkoutsView: View {
                 PageControls(model: model, kind: .workouts)
             }.frame(width: 270)
             Card {
-                if let workout = model.visibleWorkouts.first(where: { $0.id == model.selectedWorkout }) {
+                if queryLoading {
+                    ProgressView("正在加载所选范围的训练…").frame(maxWidth: .infinity, minHeight: 260)
+                } else if let workout = model.selectedWorkoutRow {
                     VStack(alignment: .leading, spacing: 20) {
-                        Text(workout.displayName).font(.title2.weight(.semibold)).strikethrough(workout.isDeleted)
+                        Text(workout.displayType).font(.title2.weight(.semibold)).strikethrough(workout.isDeleted)
                         Text("\(displayTime(workout.startTimeLocal)) – \(displayTime(workout.endTimeLocal))\n\(workout.timezoneOffset.map { "UTC\($0)" } ?? "原始时区偏移未记录") · \(sourceName(workout.sourceName))").font(.caption).foregroundStyle(style.secondary).lineSpacing(4)
                         LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], alignment: .leading, spacing: 24) {
                             workoutMetric("总时长", value: workout.durationSec.map { $0 / 60 }, unit: "分钟")
@@ -67,10 +72,6 @@ struct WorkoutsView: View {
         }
     }
 }
-private func workoutTypeLabel(_ type: String) -> String {
-    switch type { case "running": "跑步"; case "cycling": "骑行"; case "walking": "步行"; case "traditional_strength_training": "力量训练"; case "core_training": "核心训练"; default: "其他训练" }
-}
-
 struct SyncAuditCenterView: View {
     @Environment(\.palette) private var style
     @Bindable var model: WorkspaceModel
@@ -79,7 +80,7 @@ struct SyncAuditCenterView: View {
         HStack { PageHeader(title: "同步与审计中心", subtitle: "本机同步流水与低敏操作事件 · 只读"); Spacer(); StatusBadge(text: "当前零模型调用") }
         if let pipeline = model.pipeline {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .topLeading), count: compact ? 2 : 4), spacing: 16) {
-                pipelineCard("已入库批次", value: pipeline.counts.committedBatches, note: "最近 \(displayTime(pipeline.items.first?.committedAt))")
+                pipelineCard("已入库批次", value: pipeline.counts.committedBatches, note: "最近（本地时间） \(DesktopDisplay.localTime(pipeline.items.first?.committedAt))")
                 pipelineCard("A2 回执已发布", value: pipeline.counts.a2ReceiptsPosted, note: "待发布 \(pipeline.counts.a2ReceiptsPending)")
                 pipelineCard("本地处理任务", value: pipeline.counts.jobsDone, note: "排队或处理中 \(pipeline.counts.jobsQueuedOrLeased)")
                 pipelineCard("密文结果已发布", value: pipeline.counts.encryptedResultsPublished, note: "确定性结果密文")
@@ -91,30 +92,24 @@ struct SyncAuditCenterView: View {
                     if model.auditTab {
                         Text("仅展示低敏操作事件，不含健康原值、密钥或模型提示词。").font(.caption).foregroundStyle(style.secondary)
                         if model.isLoading { LoadingRows() }
-                        else {
-                            Table(model.audit?.items ?? []) {
-                                TableColumn("时间") { Text(displayTime($0.createdAt)) }.width(min: 130, ideal: 145)
-                                TableColumn("执行者", value: \.actor).width(min: 80, ideal: 100)
-                                TableColumn("动作", value: \.action).width(min: 70, ideal: 100)
-                                TableColumn("资源类型", value: \.resourceType).width(min: 65, ideal: 85)
+                        else if let items = model.audit?.items, !items.isEmpty {
+                            Table(items) {
+                                TableColumn("时间（本地）") { Text(DesktopDisplay.localTime($0.createdAt)) }.width(min: 145, ideal: 155)
+                                TableColumn("执行者", value: \.actorLabel).width(min: 80, ideal: 100)
+                                TableColumn("动作", value: \.actionLabel).width(min: 95, ideal: 115)
+                                TableColumn("资源类型", value: \.resourceLabel).width(min: 75, ideal: 95)
                                 TableColumn("脱敏摘要", value: \.summary)
-                            }.frame(minHeight: 260)
-                        }
+                            }.frame(height: tableHeight(rows: items.count, rowHeight: 24, chrome: 32))
+                        } else { Text("暂无审计事件").foregroundStyle(style.secondary) }
                         PageControls(model: model, kind: .audit)
                     } else {
                         if model.isLoading { LoadingRows() }
-                        else {
-                            ScrollView(.horizontal) {
-                                Table(pipeline.items) {
-                                    TableColumn("关联简码", value: \.shortRef).width(95)
-                                    TableColumn("入库时间") { Text(displayTime($0.committedAt)) }.width(140)
-                                    TableColumn("样本 / 睡眠 / 训练") { Text("\($0.sampleCount) / \($0.sleepSegmentCount) / \($0.workoutCount)") }.width(110)
-                                    TableColumn("A2 回执") { StatusBadge(text: $0.a2ReceiptPosted ? "已发布" : "待发布", tone: $0.a2ReceiptPosted ? .info : .warning) }.width(90)
-                                    TableColumn("本地任务") { StatusBadge(text: $0.jobLabel, tone: $0.jobState == "done" ? .healthy : .neutral) }.width(85)
-                                    TableColumn("密文结果") { StatusBadge(text: $0.resultPublished ? "已发布" : "未生成 / 待发布", tone: $0.resultPublished ? .healthy : .neutral) }.width(115)
-                                }.frame(minWidth: 760, minHeight: 260)
+                        else if !pipeline.items.isEmpty {
+                            ViewThatFits(in: .horizontal) {
+                                batchTable(pipeline.items, chrome: 34)
+                                ScrollView(.horizontal) { batchTable(pipeline.items, chrome: 48) }
                             }
-                        }
+                        } else { Text("暂无同步批次").foregroundStyle(style.secondary) }
                         PageControls(model: model, kind: .pipeline)
                     }
                 }
@@ -130,6 +125,21 @@ struct SyncAuditCenterView: View {
             }
         } else if model.isLoading { LoadingRows() }
     }
+    private func batchTable(_ items: [SyncPipelineRow], chrome: CGFloat) -> some View {
+        Table(items) {
+            TableColumn("关联简码", value: \.shortRef).width(95)
+            TableColumn("入库时间（本地）") { Text(DesktopDisplay.localTime($0.committedAt)) }.width(min: 145, ideal: 155)
+            TableColumn("样本 / 睡眠 / 训练") { Text("\($0.sampleCount) / \($0.sleepSegmentCount) / \($0.workoutCount)") }.width(110)
+            TableColumn("A2 回执") { StatusBadge(text: $0.a2ReceiptPosted ? "已发布" : "待发布", tone: $0.a2ReceiptPosted ? .info : .warning) }.width(90)
+            TableColumn("本地任务") { StatusBadge(text: $0.jobLabel, tone: $0.jobState == "done" ? .healthy : .neutral) }.width(85)
+            TableColumn("密文结果") { StatusBadge(text: $0.resultPublished ? "已发布" : "未生成 / 待发布", tone: $0.resultPublished ? .healthy : .neutral) }.width(115)
+        }.frame(minWidth: 760).frame(height: tableHeight(rows: items.count, rowHeight: 29, chrome: chrome))
+    }
+
+    private func tableHeight(rows: Int, rowHeight: CGFloat, chrome: CGFloat) -> CGFloat {
+        min(380, chrome + CGFloat(rows) * rowHeight)
+    }
+
     private func pipelineCard(_ title: String, value: Int, note: String) -> some View {
         Card {
             VStack(alignment: .leading, spacing: 12) {

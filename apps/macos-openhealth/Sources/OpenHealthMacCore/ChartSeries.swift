@@ -27,6 +27,28 @@ public enum ChartSeries {
             return point
         }
     }
+    public static func yDomain(for points: [DisplayChartPoint]) -> ClosedRange<Double> {
+        var minimum = 0.0
+        var maximum = 0.0
+        for point in points {
+            guard let value = point.metric.value else { continue }
+            for bound in [point.minValue, value, point.maxValue].compactMap({ $0 }) where bound.isFinite {
+                minimum = min(minimum, bound)
+                maximum = max(maximum, bound)
+            }
+        }
+        func padded(_ value: Double) -> Double {
+            let result = value * 1.2
+            return result.isFinite ? result : value
+        }
+        if minimum == 0 && maximum == 0 { return 0...1 }
+        return padded(minimum)...padded(maximum)
+    }
+
+    public static func barWidth(plotWidth: Double, pointCount: Int) -> Double {
+        min(36, plotWidth / Double(max(1, pointCount)) * 0.52)
+    }
+
     public static func summary(_ points: [DisplayChartPoint]) -> String {
         let sampleDescription = points.allSatisfy { $0.sampleCount != nil }
             ? "\(points.reduce(0) { $0 + ($1.sampleCount ?? 0) }) 条样本"
@@ -38,32 +60,45 @@ public enum ChartSeries {
 }
 
 public enum LocalDay {
-    private static var formatter: DateFormatter {
+    public static let earliest = "0001-01-01"
+    private static let formatter = gregorianFormatter(timeZone: TimeZone(secondsFromGMT: 0)!, format: "yyyy-MM-dd")
+    private static let earliestDate = formatter.date(from: earliest)!
+    private static let latestDate = formatter.date(from: "9999-12-31")!
+
+    static func gregorianFormatter(timeZone: TimeZone, format: String) -> DateFormatter {
         let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "yyyy-MM-dd"
+        formatter.calendar = Calendar(identifier: .gregorian)
+        // Match the server's proleptic Gregorian dates throughout years 1...9999.
+        formatter.gregorianStartDate = Date.distantPast.addingTimeInterval(-366 * 86_400)
+        formatter.timeZone = timeZone
+        formatter.dateFormat = format
+        formatter.isLenient = false
         return formatter
     }
+
     public static func string(_ date: Date = Date()) -> String {
-        let local = DateFormatter(); local.calendar = Calendar(identifier: .gregorian)
-        local.locale = Locale(identifier: "en_US_POSIX"); local.dateFormat = "yyyy-MM-dd"
-        return local.string(from: date)
+        gregorianFormatter(timeZone: .autoupdatingCurrent, format: "yyyy-MM-dd").string(from: date)
     }
-    public static func adding(_ days: Int, to day: String) -> String {
-        guard let date = formatter.date(from: day) else { return day }
-        return formatter.string(from: date.addingTimeInterval(Double(days) * 86400))
+
+    public static func adding(_ days: Int, to day: String) -> String? {
+        guard let date = utcMidnight(day) else { return nil }
+        let result = date.addingTimeInterval(Double(days) * 86_400)
+        guard (earliestDate...latestDate).contains(result) else { return nil }
+        return formatter.string(from: result)
     }
-    public static func isValid(_ day: String) -> Bool {
-        guard day.range(of: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", options: .regularExpression) != nil else { return false }
-        let dateFormatter = formatter
-        dateFormatter.isLenient = false
-        guard let date = dateFormatter.date(from: day) else { return false }
-        return dateFormatter.string(from: date) == day
+
+    public static func isValid(_ day: String) -> Bool { utcMidnight(day) != nil }
+
+    static func utcMidnight(_ day: String) -> Date? {
+        guard day.wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}/) != nil,
+              day >= earliest,
+              let date = formatter.date(from: day), formatter.string(from: date) == day else { return nil }
+        return date
     }
+
     public static func distance(_ from: String, _ to: String) -> Int? {
-        guard let a = formatter.date(from: from), let b = formatter.date(from: to) else { return nil }
-        return Int(b.timeIntervalSince(a) / 86400)
+        guard let a = utcMidnight(from), let b = utcMidnight(to) else { return nil }
+        return Int(b.timeIntervalSince(a) / 86_400)
     }
 }
