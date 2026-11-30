@@ -8,6 +8,374 @@ import RelaySecurity
 
 @MainActor
 final class RelayAppTests: XCTestCase {
+    func testCancelledReceiptPollDoesNotConsumeCollectionCooldown() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        let source = PersonalHealthFake()
+        let now = Date()
+        try await f.controller.collect(groups: [.sleep], healthStore: source, now: now)
+        _ = try await f.controller.outbox.synchronize(now: now)
+        let model = relayIssueModel(f, source: source, issue: "原读取失败")
+        let queries = source.queries
+        await f.relay.cancelNextPoll()
+        let poll = Task { await model.pollRelayReceipts(now: now + 61) }
+        await poll.value
+        XCTAssertTrue(poll.isCancelled)
+        XCTAssertEqual(source.queries, queries)
+        XCTAssertEqual(model.syncState.relayLocalIssue, "原读取失败")
+        XCTAssertFalse(model.isBusy)
+        await model.retryRelayCollectionIfNeeded(now: now + 62)
+        XCTAssertEqual(source.queries, queries + 1, "cancelled A2 polling must leave the collection cooldown available")
+        XCTAssertNil(model.syncState.relayLocalIssue)
+    }
+
+    func testAutomaticLocalRetryRequiresAuthorizationForEverySelectedGroup() async throws {
+        for states: [HealthDataGroup: AuthorizationGroupState] in [[:], [.sleep: .requested]] {
+            let f = try PersonalRelayFixture()
+            defer { try? FileManager.default.removeItem(at: f.root) }
+            try await f.activate()
+            let source = PersonalHealthFake()
+            let model = relayIssueModel(f, source: source, groups: [.sleep, .heart], issue: "原读取失败",
+                                        authorizationStates: states)
+            XCTAssertFalse(model.hasRequestedAllSelectedGroups)
+            await model.retryRelayCollectionIfNeeded()
+            await model.pollRelayReceipts()
+            await model.syncOnForeground()
+            XCTAssertEqual(source.queries, 0)
+            XCTAssertEqual(model.syncState.relayLocalIssue, "原读取失败")
+            XCTAssertEqual(source.authorizationCalls, 0)
+        }
+    }
+
+    func testForegroundAndUnlockShareCooldownWhileManualSyncCanRetryImmediately() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        let source = PersonalHealthFake()
+        source.queryError = PhoneOutboxError.storageUnavailable
+        let model = relayIssueModel(f, source: source)
+        await model.syncNow()
+        let queries = source.queries
+        let issue = try XCTUnwrap(model.syncState.relayLocalIssue)
+        for _ in 0..<3 {
+            await model.syncOnForeground()
+            await model.retryRelayCollectionIfNeeded()
+            await model.pollRelayReceipts()
+        }
+        XCTAssertEqual(source.queries, queries)
+        XCTAssertEqual(model.syncState.relayLocalIssue, issue)
+        await model.syncNow()
+        XCTAssertEqual(source.queries, queries + 1, "explicit manual sync bypasses only the retry cooldown")
+        await model.retryRelayCollectionIfNeeded(now: Date() + 61)
+        XCTAssertEqual(source.queries, queries + 2)
+    }
+
+    func testWallClockRollbackDoesNotExtendRetryCooldown() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        let source = PersonalHealthFake()
+        source.queryError = PhoneOutboxError.storageUnavailable
+        let model = relayIssueModel(f, source: source)
+        await model.syncNow()
+        let queries = source.queries
+        let rolledBack = Date() - 3600
+        await model.retryRelayCollectionIfNeeded(now: rolledBack)
+        XCTAssertEqual(source.queries, queries + 1)
+        await model.retryRelayCollectionIfNeeded(now: rolledBack)
+        await model.pollRelayReceipts(now: rolledBack + 59)
+        XCTAssertEqual(source.queries, queries + 1)
+        await model.retryRelayCollectionIfNeeded(now: rolledBack + 60)
+        XCTAssertEqual(source.queries, queries + 2)
+        XCTAssertNotNil(model.syncState.relayLocalIssue)
+    }
+
+    func testReceipt503SurvivesSamePollEmptyCollectionRetry() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        let source = PersonalHealthFake()
+        let now = Date()
+        try await f.controller.collect(groups: [.sleep], healthStore: source, now: now)
+        _ = try await f.controller.outbox.synchronize(now: now)
+        let model = relayIssueModel(f, source: source, issue: "原读取失败")
+        await f.relay.failNextPoll()
+        let requests = await f.relay.requestCount
+        let queries = source.queries
+        await model.pollRelayReceipts(now: now + 61)
+        XCTAssertEqual(source.queries, queries + 1, "an empty real HealthKit query can recover the local issue")
+        XCTAssertNil(model.syncState.relayLocalIssue)
+        XCTAssertEqual(model.syncState.errorCategory, .network, "zero-request success must not erase the receipt failure")
+        let after = await f.relay.requestCount
+        XCTAssertEqual(after, requests + 1)
+        await model.pollRelayReceipts(now: now + 122)
+        let recovered = await f.relay.requestCount
+        XCTAssertEqual(recovered, after + 1)
+        XCTAssertNil(model.syncState.errorCategory, "a later real successful receipt request recovers the transport issue")
+    }
+
+    func testPendingRemovalBlocksAutomaticRetryWithoutClearingIssue() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        let source = PersonalHealthFake()
+        let removal = SyncPauseState(paused: true)
+        let model = relayIssueModel(f, source: source, issue: "原读取失败", pendingRemoval: { removal.isPaused() })
+        let initialRequests = await f.relay.requestCount
+        await model.retryRelayCollectionIfNeeded()
+        await model.pollRelayReceipts()
+        await model.syncOnForeground()
+        XCTAssertEqual(source.queries, 0)
+        XCTAssertEqual(model.syncState.relayLocalIssue, "原读取失败")
+        let requests = await f.relay.requestCount
+        XCTAssertEqual(requests, initialRequests)
+        XCTAssertFalse(model.isBusy)
+        removal.setPaused(false)
+        await model.retryRelayCollectionIfNeeded()
+        XCTAssertEqual(source.queries, 1)
+        XCTAssertNil(model.syncState.relayLocalIssue)
+    }
+
+    func testLateTaskCancellationKeepsLocalIssueAfterSafeCheckpointCompletion() async throws {
+        let writes = RelayBatchWriteFailure()
+        let f = try PersonalRelayFixture(writeFailure: writes)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        let source = PersonalHealthFake()
+        let model = relayIssueModel(f, source: source, issue: "原读取失败")
+        let initialRequests = await f.relay.requestCount
+        // Cancel the real task while publishing the checkpoint-cleared batch, after state commit.
+        writes.cancelTask(afterSuccessfulPublishes: 1)
+        let task = Task { await model.retryRelayCollectionIfNeeded() }
+        await task.value
+        XCTAssertTrue(task.isCancelled)
+        XCTAssertEqual(model.syncState.relayLocalIssue, "原读取失败")
+        XCTAssertFalse(model.isBusy)
+        let anchor = try await f.controller.healthState.anchor(for: HKCategoryTypeIdentifier.sleepAnalysis.rawValue)
+        let checkpoints = try await f.controller.outbox.checkpointedIDs()
+        let snapshot = try await f.controller.outbox.snapshot()
+        let requests = await f.relay.requestCount
+        XCTAssertEqual(anchor, HKQueryAnchor(fromValue: 1))
+        XCTAssertTrue(checkpoints.isEmpty)
+        XCTAssertEqual(snapshot.pendingUpload, 1)
+        XCTAssertEqual(requests, initialRequests)
+        XCTAssertTrue(model.canViewResults)
+    }
+
+    func testLocalReadKeychainAndProtectedWriteIssuesSurviveA2EmptyQueueThenRecover() async throws {
+        for failure in 0..<3 {
+            let writes = RelayBatchWriteFailure()
+            let f = try PersonalRelayFixture(writeFailure: writes)
+            defer { try? FileManager.default.removeItem(at: f.root) }
+            try await f.activate()
+            let source = PersonalHealthFake()
+            let now = Date()
+            try await f.controller.collect(groups: [.sleep], healthStore: source, now: now)
+            _ = try await f.controller.outbox.synchronize(now: now)
+            try await f.relay.commit(pairing: XCTUnwrap(f.controller.draft), receiptKey: f.receipt)
+            let model = relayIssueModel(f, source: source, groups: [.heart])
+            if failure == 0 { source.queryError = NSError(domain: HKErrorDomain, code: HKError.errorDatabaseInaccessible.rawValue) }
+            if failure == 1 { f.keys.refuseSignatureLoad = true }
+            if failure == 2 { writes.fail(afterSuccessfulPublishes: 0) }
+            await model.syncNow()
+            let issue = try XCTUnwrap(model.syncState.relayLocalIssue)
+            XCTAssertEqual(model.syncState.relayAwaitingMac, 1)
+            let queries = source.queries
+            source.queryError = nil
+            f.keys.refuseSignatureLoad = false
+            _ = try await f.controller.outbox.synchronize(now: now + 61)
+            // Receipt-only refresh inside the cooldown must not clear an unverified local issue.
+            await model.pollRelayReceipts(now: Date())
+            XCTAssertEqual(model.syncState.relayPendingUpload, 0)
+            XCTAssertEqual(model.syncState.relayAwaitingMac, 0)
+            XCTAssertEqual(model.syncState.relayNeedsAttention, 0)
+            XCTAssertEqual(model.syncState.relayLocalIssue, issue)
+            XCTAssertEqual(source.queries, queries)
+            XCTAssertTrue(model.canViewResults)
+            if failure == 1 { await model.retryRelayCollectionIfNeeded(now: now + 61) }
+            else { await model.pollRelayReceipts(now: now + 61) }
+            XCTAssertGreaterThan(source.queries, queries)
+            XCTAssertNil(model.syncState.relayLocalIssue)
+            XCTAssertEqual(model.syncState.relayNeedsAttention, 0)
+            XCTAssertTrue(model.canViewResults)
+            XCTAssertEqual(source.authorizationCalls, 0)
+        }
+    }
+
+    func testLocalIssueRetryKeepsPersistentFailureAndCancellationAndHonorsCooldown() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        let source = PersonalHealthFake()
+        source.queryError = PhoneOutboxError.storageUnavailable
+        let model = relayIssueModel(f, source: source)
+        await model.syncNow()
+        let issue = try XCTUnwrap(model.syncState.relayLocalIssue)
+        let now = Date() + 61
+        await model.retryRelayCollectionIfNeeded(now: now)
+        XCTAssertEqual(model.syncState.relayLocalIssue, issue)
+        let queries = source.queries
+        await model.retryRelayCollectionIfNeeded(now: now)
+        await model.pollRelayReceipts(now: now + 59)
+        XCTAssertEqual(source.queries, queries)
+        source.queryError = CancellationError()
+        await model.retryRelayCollectionIfNeeded(now: now + 60)
+        XCTAssertEqual(source.queries, queries + 1)
+        XCTAssertEqual(model.syncState.relayLocalIssue, issue)
+        XCTAssertFalse(model.isBusy)
+        source.queryError = nil
+        await model.pollRelayReceipts(now: now + 120)
+        XCTAssertNil(model.syncState.relayLocalIssue)
+    }
+
+    func testCheckpointRecoveryWithoutQueryPreservesLocalIssueUntilNextRealRead() async throws {
+        let writes = RelayBatchWriteFailure()
+        let f = try PersonalRelayFixture(writeFailure: writes)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        let source = PersonalHealthFake()
+        let model = relayIssueModel(f, source: source)
+        // Enqueue succeeds, then clearing the durable checkpoint fails.
+        writes.fail(afterSuccessfulPublishes: 1)
+        await model.syncNow()
+        let issue = try XCTUnwrap(model.syncState.relayLocalIssue)
+        let queries = source.queries
+        let checkpointed = try await f.controller.outbox.checkpointedIDs()
+        XCTAssertEqual(checkpointed.count, 1)
+        let now = Date() + 61
+        await model.retryRelayCollectionIfNeeded(now: now)
+        XCTAssertEqual(source.queries, queries)
+        XCTAssertEqual(model.syncState.relayLocalIssue, issue)
+        let recovered = try await f.controller.outbox.checkpointedIDs()
+        XCTAssertTrue(recovered.isEmpty)
+        await model.pollRelayReceipts(now: now + 60)
+        XCTAssertEqual(source.queries, queries + 1)
+        XCTAssertNil(model.syncState.relayLocalIssue)
+    }
+
+    func testPartialReadFailureKeepsFailedAnchorWhileOtherTypesQueueAndCommit() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        let source = PersonalHealthFake()
+        source.queryError = PhoneOutboxError.storageUnavailable
+        source.failingTypes = [HKCategoryTypeIdentifier.sleepAnalysis.rawValue]
+        let model = relayIssueModel(f, source: source, groups: [.sleep, .heart])
+        await model.syncNow()
+        XCTAssertNotNil(model.syncState.relayLocalIssue)
+        let sleep = try await f.controller.healthState.anchor(for: HKCategoryTypeIdentifier.sleepAnalysis.rawValue)
+        let heart = try await f.controller.healthState.anchor(for: HKQuantityTypeIdentifier.heartRate.rawValue)
+        XCTAssertNil(sleep)
+        XCTAssertEqual(heart, HKQueryAnchor(fromValue: 1))
+        XCTAssertEqual(model.syncState.relayAwaitingMac, 1)
+        source.queryError = nil
+        await model.pollRelayReceipts(now: Date() + 61)
+        XCTAssertNil(model.syncState.relayLocalIssue)
+        let recovered = try await f.controller.healthState.anchor(for: HKCategoryTypeIdentifier.sleepAnalysis.rawValue)
+        XCTAssertEqual(recovered, HKQueryAnchor(fromValue: 1))
+    }
+
+    func testCapacityRetryWaitsForA2AndHonorsPauseProtectionAndPairing() async throws {
+        let f = try PersonalRelayFixture(countLimit: 1)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        let source = PersonalHealthFake()
+        let now = Date()
+        try await f.controller.collect(groups: [.sleep], healthStore: source, now: now)
+        _ = try await f.controller.outbox.synchronize(now: now)
+        var protected = true
+        let model = relayIssueModel(f, source: source, groups: [.heart], protectedDataAvailable: { protected })
+        await model.syncNow()
+        XCTAssertTrue(model.syncState.relayLocalIssue?.contains("容量已满") == true)
+        let queries = source.queries
+        let retryAt = Date() + 61
+        model.setPaused(true)
+        await model.retryRelayCollectionIfNeeded(now: retryAt)
+        await model.pollRelayReceipts(now: retryAt)
+        model.setPaused(false)
+        protected = false
+        await model.retryRelayCollectionIfNeeded(now: retryAt)
+        await model.pollRelayReceipts(now: retryAt)
+        XCTAssertEqual(source.queries, queries)
+        XCTAssertNotNil(model.syncState.relayLocalIssue)
+        protected = true
+        try await f.relay.commit(pairing: XCTUnwrap(f.controller.draft), receiptKey: f.receipt)
+        await model.pollRelayReceipts(now: retryAt)
+        XCTAssertGreaterThan(source.queries, queries)
+        XCTAssertNil(model.syncState.relayLocalIssue)
+        XCTAssertEqual(model.syncState.relayAwaitingMac, 1)
+        XCTAssertEqual(model.syncState.relayNeedsAttention, 0)
+        try await f.controller.disconnect()
+        let unpaired = relayIssueModel(f, source: source, issue: "原读取失败", paired: false)
+        let after = source.queries
+        await unpaired.retryRelayCollectionIfNeeded(now: retryAt + 60)
+        await unpaired.pollRelayReceipts(now: retryAt + 60)
+        XCTAssertEqual(source.queries, after)
+        XCTAssertEqual(unpaired.syncState.relayLocalIssue, "原读取失败")
+    }
+
+    func testConcurrentUnlockAndPollDoNotStartAnotherCollection() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        let source = PersonalHealthFake()
+        let started = expectation(description: "retry query started")
+        let gate = RelayReadGate()
+        source.beforeQuery = { started.fulfill(); await gate.wait() }
+        let model = relayIssueModel(f, source: source, issue: "原读取失败")
+        let retry = Task { await model.retryRelayCollectionIfNeeded() }
+        await fulfillment(of: [started], timeout: 2)
+        XCTAssertTrue(model.isBusy)
+        await model.retryRelayCollectionIfNeeded(now: Date() + 120)
+        await model.pollRelayReceipts(now: Date() + 120)
+        XCTAssertEqual(source.queries, 1)
+        source.beforeQuery = nil
+        await gate.open()
+        await retry.value
+        XCTAssertNil(model.syncState.relayLocalIssue)
+        XCTAssertFalse(model.isBusy)
+    }
+
+    func testSuccessfulLocalRetryDoesNotClearQueueAttentionOrResultEntry() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        let source = PersonalHealthFake()
+        try await f.controller.collect(groups: [.sleep], healthStore: source, now: Date())
+        await f.relay.rejectUploads()
+        do { _ = try await f.controller.outbox.synchronize(); XCTFail("queue must require attention") }
+        catch { XCTAssertEqual(error as? PhoneOutboxError, .relayRejected) }
+        let model = relayIssueModel(f, source: source, issue: "原读取失败")
+        await model.pollRelayReceipts()
+        XCTAssertNil(model.syncState.relayLocalIssue)
+        XCTAssertEqual(model.syncState.relayNeedsAttention, 1)
+        XCTAssertEqual(model.syncState.localPendingCount, 1)
+        XCTAssertTrue(model.canViewResults)
+        let queries = source.queries
+        await model.pollRelayReceipts(now: Date() + 120)
+        await model.retryRelayCollectionIfNeeded(now: Date() + 120)
+        XCTAssertEqual(source.queries, queries, "no local issue means no automatic collection retry")
+    }
+
+    private func relayIssueModel(_ f: PersonalRelayFixture, source: PersonalHealthFake,
+                                 groups: Set<HealthDataGroup> = [.sleep], issue: String? = nil,
+                                 paired: Bool = true,
+                                 authorizationStates: [HealthDataGroup: AuthorizationGroupState]? = nil,
+                                 pendingRemoval: @escaping @Sendable () -> Bool = { false },
+                                 protectedDataAvailable: @escaping @MainActor () -> Bool = { true }) -> AppModel {
+        let initial = SyncViewState(isPaired: paired,
+            authorizationStates: authorizationStates ?? Dictionary(uniqueKeysWithValues: groups.map { ($0, .requested) }),
+            isRelay: true, relayDataMode: .personal, relayLocalIssue: issue)
+        let coordinator = SyncCoordinator(initialState: initial, loadPairing: { nil }, loadSecret: { _ in nil },
+            collect: { _, _ in throw CancellationError() }, synchronizeRemote: { _, _, _ in throw CancellationError() },
+            localPendingCount: { 0 })
+        return AppModel(coordinator: coordinator, initialState: initial, selectedGroups: groups,
+            authorizationRequest: { _ in [:] }, selectionSave: { _ in }, pairingValidate: { _, _ in },
+            pairingCommit: { _, _ in }, retryFailedItems: {}, pendingRemoval: pendingRemoval, personalRelayController: f.controller,
+            relayHealthStore: source, protectedDataAvailable: protectedDataAvailable)
+    }
+
     func testDueUpsertRetryUploadsBeforeNewDeleteDespiteReverseBatchIDs() async throws {
         let initialNow = Date(timeIntervalSince1970: 1_800_000_000)
         let f = try PersonalRelayFixture(now: initialNow)
@@ -1013,7 +1381,8 @@ private final class PersonalRelayFixture {
     let offerText: String
     let controller: RelayPhoneController
 
-    init(mode: RelayDataMode = .personal, now: Date = Date(), withResults: Bool? = nil) throws {
+    init(mode: RelayDataMode = .personal, now: Date = Date(), withResults: Bool? = nil,
+         countLimit: Int = 1000, writeFailure: RelayBatchWriteFailure? = nil) throws {
         var fields = ["protocol": "oha-relay-pairing-v1", "origin": "https://example.invalid",
             "warehouse_id": UUID().uuidString.lowercased(), "pairing_epoch": UUID().uuidString.lowercased(),
             "recipient_key_id": UUID().uuidString.lowercased(), "receipt_key_id": UUID().uuidString.lowercased(),
@@ -1029,9 +1398,10 @@ private final class PersonalRelayFixture {
         let modeRoot = mode == .personal ? root.appendingPathComponent("personal-relay") : root
         var hooks = PhoneFiles.Hooks()
         hooks.simulateCompleteProtection = true
+        hooks.beforePublishing = { _, destination in try writeFailure?.beforePublishing(destination) }
         let server = relay
         let outbox = PhoneOutbox(root: modeRoot.appendingPathComponent("relay-outbox"), keys: keys,
-                                 fileHooks: hooks, resultHooks: hooks) { try await server.send($0) }
+                                 countLimit: countLimit, fileHooks: hooks, resultHooks: hooks) { try await server.send($0) }
         controller = try RelayPhoneController(root: root, mode: mode, keys: keys, outbox: outbox, now: { now })
     }
 
@@ -1046,8 +1416,15 @@ private actor PersonalRelayServer {
     private(set) var uploadedEnvelopes: [Data] = []
     private var receipts: [String: Data] = [:]
     private var shouldFailNextUpload = false
+    private var shouldFailNextPoll = false
+    private var shouldCancelNextPoll = false
+    private var shouldRejectUploads = false
+    private(set) var requestCount = 0
 
     func failNextUpload() { shouldFailNextUpload = true }
+    func failNextPoll() { shouldFailNextPoll = true }
+    func cancelNextPoll() { shouldCancelNextPoll = true }
+    func rejectUploads() { shouldRejectUploads = true }
 
     func commit(pairing: PhonePairing, receiptKey: Curve25519.Signing.PrivateKey) throws {
         for (id, envelope) in envelopes {
@@ -1057,8 +1434,18 @@ private actor PersonalRelayServer {
     }
 
     func send(_ request: URLRequest) throws -> PhoneHTTPResult {
+        requestCount += 1
+        if request.httpBody == nil && shouldCancelNextPoll {
+            shouldCancelNextPoll = false
+            withUnsafeCurrentTask { $0?.cancel() }
+        }
+        if request.httpBody == nil && shouldFailNextPoll {
+            shouldFailNextPoll = false
+            return PhoneHTTPResult(status: 503, body: Data())
+        }
         let id: String
         if let body = request.httpBody {
+            if shouldRejectUploads { return PhoneHTTPResult(status: 422, body: Data()) }
             if shouldFailNextUpload {
                 shouldFailNextUpload = false
                 return PhoneHTTPResult(status: 503, body: Data())
@@ -1089,6 +1476,9 @@ private final class PersonalHealthFake: HealthStorePageReading, @unchecked Senda
     var deleteSteps = false
     var authorizationCalls = 0
     var queries = 0
+    var queryError: Error?
+    var failingTypes: Set<String> = []
+    var beforeQuery: (() async -> Void)?
     var requestedReadTypes: Set<HKObjectType> = []
     let stepUUID = UUID()
     private let start = try! RFC3339Timestamp("2026-11-24T08:00:00Z")
@@ -1104,6 +1494,8 @@ private final class PersonalHealthFake: HealthStorePageReading, @unchecked Senda
     }
     func anchoredChanges(for type: HKSampleType, anchor: HKQueryAnchor?, limit: Int) async throws -> AnchoredChanges {
         queries += 1
+        await beforeQuery?()
+        if let queryError, failingTypes.isEmpty || failingTypes.contains(type.identifier) { throw queryError }
         if deleteSteps && type.identifier == HKQuantityTypeIdentifier.stepCount.rawValue && anchor == HKQueryAnchor(fromValue: 1) {
             return AnchoredChanges(records: [], deletedUUIDs: [stepUUID], newAnchor: HKQueryAnchor(fromValue: 2))
         }
@@ -1157,6 +1549,7 @@ private final class RelayAppKeys: PhoneKeyAccess, @unchecked Sendable {
     private var values: [String: Data] = [:]
     private(set) var saveCount = 0
     var refuseSave = false
+    var refuseSignatureLoad = false
     var count: Int { values.count }
     func saveNew(_ data: Data, warehouseID: String, purpose: RelayKeyPurpose, keyID: String) throws {
         if refuseSave { throw RelayError.unavailableKeychain(errSecInteractionNotAllowed) }
@@ -1164,12 +1557,50 @@ private final class RelayAppKeys: PhoneKeyAccess, @unchecked Sendable {
         values[warehouseID + purpose.rawValue + keyID] = data
     }
     func load(warehouseID: String, purpose: RelayKeyPurpose, keyID: String) throws -> Data {
+        if refuseSignatureLoad && purpose == .deviceSignature { throw RelayError.unavailableKeychain(errSecInteractionNotAllowed) }
         guard let value = values[warehouseID + purpose.rawValue + keyID] else { throw RelayError.unavailableKeychain(errSecItemNotFound) }
         return value
     }
     func delete(warehouseID: String, purpose: RelayKeyPurpose, keyID: String) throws {
         values.removeValue(forKey: warehouseID + purpose.rawValue + keyID)
     }
+}
+
+private final class RelayBatchWriteFailure: @unchecked Sendable {
+    private let lock = NSLock()
+    private var remaining: Int?
+    private var cancelRemaining: Int?
+
+    func fail(afterSuccessfulPublishes count: Int) { lock.withLock { remaining = count } }
+    func cancelTask(afterSuccessfulPublishes count: Int) { lock.withLock { cancelRemaining = count } }
+
+    func beforePublishing(_ destination: URL) throws {
+        guard UUID(uuidString: destination.deletingPathExtension().lastPathComponent) != nil else { return }
+        try lock.withLock {
+            if let count = cancelRemaining {
+                if count == 0 {
+                    cancelRemaining = nil
+                    withUnsafeCurrentTask { $0?.cancel() }
+                } else { cancelRemaining = count - 1 }
+            }
+            guard let count = remaining else { return }
+            if count == 0 {
+                remaining = nil
+                throw PhoneOutboxError.storageUnavailable
+            }
+            remaining = count - 1
+        }
+    }
+}
+
+private actor RelayReadGate {
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var isOpen = false
+    func wait() async {
+        guard !isOpen else { return }
+        await withCheckedContinuation { continuation = $0 }
+    }
+    func open() { isOpen = true; continuation?.resume(); continuation = nil }
 }
 
 #if DEBUG

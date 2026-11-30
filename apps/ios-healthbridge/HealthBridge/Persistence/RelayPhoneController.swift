@@ -364,7 +364,8 @@ final class RelayPhoneController {
         isActive = false
     }
 
-    func collect(groups: Set<HealthDataGroup>, healthStore: any HealthStoreReading, now: Date) async throws {
+    @discardableResult
+    func collect(groups: Set<HealthDataGroup>, healthStore: any HealthStoreReading, now: Date) async throws -> HealthCollectionResult {
         try beginModeOperation()
         defer { endModeOperation() }
         try await requireModeIsolation()
@@ -379,7 +380,7 @@ final class RelayPhoneController {
                     "pairing_epoch": pairing.epoch, "batch_id": batch.batchID, "batch": object]
                 guard try CanonicalJSON.encode(plaintext).count <= 512 * 1024 else { throw PhoneOutboxError.batchTooLarge }
             }, sampleStartDate: try ensurePersonalCutoff(now: now), maxRelayPagesPerType: mode == .personal ? 10 : 1)
-        try await reader.collectIncremental(deviceID: pairing.deviceID, now: now)
+        return try await reader.collectIncremental(deviceID: pairing.deviceID, now: now)
     }
 }
 
