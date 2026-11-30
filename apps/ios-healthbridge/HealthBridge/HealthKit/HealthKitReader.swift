@@ -41,6 +41,13 @@ actor HealthReaderLogger: HealthReaderWarningReporting {
     }
 }
 
+enum HealthCollectionResult: Equatable, Sendable {
+    // Every selected type was queried and its resulting checkpoint safely committed.
+    case queriedSelectedTypes
+    case recoveredCheckpoints
+    case noQuery
+}
+
 actor HealthKitReader {
     private let healthStore: any HealthStoreReading
     private let outboxStore: any HealthBatchEnqueuing
@@ -79,20 +86,21 @@ actor HealthKitReader {
         self.maxRelayPagesPerType = max(1, maxRelayPagesPerType)
     }
 
-    func collectIncremental(deviceID: String, now: Date = Date()) async throws {
+    @discardableResult
+    func collectIncremental(deviceID: String, now: Date = Date()) async throws -> HealthCollectionResult {
         guard !isCollecting else {
-            return
+            return .noQuery
         }
         isCollecting = true
         defer { isCollecting = false }
         try Task.checkCancellation()
         if try await recoverExistingCheckpoints() {
-            return
+            try Task.checkCancellation()
+            return .recoveredCheckpoints
         }
 
         if let preflight = relayBatchPreflight {
-            try await collectRelayPages(deviceID: deviceID, now: now, preflight: preflight)
-            return
+            return try await collectRelayPages(deviceID: deviceID, now: now, preflight: preflight)
         }
 
         var samples: [HealthSamplePayload] = []
@@ -166,17 +174,18 @@ actor HealthKitReader {
             )
             try await stateStore.commit(checkpoint: checkpoint)
             try await outboxStore.markCheckpointCommitted(itemID)
-            return
+            return .queriedSelectedTypes
         }
 
         try Task.checkCancellation()
         try await stateStore.commit(changes: pendingChanges)
+        return selectedTypes.isEmpty ? .noQuery : .queriedSelectedTypes
     }
 
     // Each relay page owns its checkpoint. A failed page never advances that type's anchor.
     // Requery from the old anchor with a smaller limit; never truncate a page and keep its anchor.
     private func collectRelayPages(deviceID: String, now: Date,
-                                   preflight: (IngestBatch) throws -> Void) async throws {
+                                   preflight: (IngestBatch) throws -> Void) async throws -> HealthCollectionResult {
         guard let paged = healthStore as? any HealthStorePageReading else { throw CancellationError() }
         let types = Set(groups.flatMap { HealthDataCatalog.readTypes(for: $0) })
             .sorted { $0.identifier < $1.identifier }
@@ -245,6 +254,8 @@ actor HealthKitReader {
             }
         }
         if let firstFailure { throw firstFailure }
+        try Task.checkCancellation()
+        return types.isEmpty ? .noQuery : .queriedSelectedTypes
     }
 
     private func recoverExistingCheckpoints() async throws -> Bool {
