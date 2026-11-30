@@ -36,7 +36,7 @@ final class WireTests: XCTestCase {
         XCTAssertEqual(stand.rawUnit, "min")
         XCTAssertEqual(stand.normalizedUnit, "h")
         XCTAssertEqual(stand.latestValue, 2) // Already normalized by server: never divide again.
-        XCTAssertTrue(stand.unitExplanation?.contains("min") == true)
+        XCTAssertEqual(stand.unitExplanation, "统一按小时展示，兼容以分钟或小时记录的数据。")
     }
     func testTrendWireBreaksLineAtMissingAndCalendarGap() throws {
         let value = try WireJSON.decode(MetricTrendResponse.self, from: Fixtures.data(Fixtures.trend))
