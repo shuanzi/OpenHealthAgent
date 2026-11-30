@@ -1,0 +1,74 @@
+{
+  "code_baseline": "ea0d4bc80f0ecfdec855fe90a15e2b3869acf621",
+  "scope": "PD-S2A local backend contracts and regression evidence",
+  "files": [
+    {
+      "path": "contracts/local_desktop_read_v2.md",
+      "sha256": "506062205f765b7d92393aeeb28775a72b635bd92a39271861c5c411cfdfc42d"
+    },
+    {
+      "path": "docs/README.md",
+      "sha256": "6349b51cad67371542061187989e2db5b95687233aed7c5bc1d7b09e71e828cc"
+    },
+    {
+      "path": "docs/STATUS.md",
+      "sha256": "f411e8df94abb014088d29ed2d63c5b28446eb07af78ac87e17461b4edb07caf"
+    },
+    {
+      "path": "docs/catalog.yaml",
+      "sha256": "f25ac4e238d9cc11a9cce64717be0ed03e50292c0b352b28a6afff4f86a331d3"
+    },
+    {
+      "path": "docs/decision_links.md",
+      "sha256": "5db8356a639349409a4ae03a577746a7dde53d6b72f50d2b1003aabdf67d5932"
+    },
+    {
+      "path": "docs/decisions/0008-personal-daily-s2-mac-app-and-briefings.md",
+      "sha256": "d75ef0087efb06b09002d90d0003ef79b4518ebbe748c84c62595d89446fbb2c"
+    },
+    {
+      "path": "docs/deployment/relay_mac_processor.md",
+      "sha256": "f2b63371694063a7d93708f83dcfe4e7b87cb1f1f3cdc3aacc40163d0d32bcc7"
+    },
+    {
+      "path": "docs/evidence/pd_s2a_backend_wire_samples.json",
+      "sha256": "4a4ee70ae7e619e1841ce16e42eb2dba5e1ba2dfcfca8f9382ef991d37bd09e5"
+    },
+    {
+      "path": "mvp_task_package/contracts/local_desktop_read_v2.md",
+      "sha256": "506062205f765b7d92393aeeb28775a72b635bd92a39271861c5c411cfdfc42d"
+    },
+    {
+      "path": "scripts/mac_processor_tests/test_desktop_read.py",
+      "sha256": "2646ff9afb1d22a8bb741f5a6b44aa6aff39605cfe17b0f79eb98393522e441e"
+    },
+    {
+      "path": "services/health-server/health_server/ingest.py",
+      "sha256": "6ce6ae9fe0baedce916eeb9d1497ee12acecde6acb4e1312146d174953125fde"
+    },
+    {
+      "path": "services/health-server/health_server/mac_admin.py",
+      "sha256": "fc2b34dde79080deda569fa5913dbf9ee2d819a292aa5ab415203321b7b0cbe8"
+    },
+    {
+      "path": "services/health-server/health_server/mac_api.py",
+      "sha256": "aa1f95df7e142c11227a25990acd34b2a05701bb3dcfe6bf42a6558aea03a2c6"
+    },
+    {
+      "path": "services/health-server/health_server/mac_config.py",
+      "sha256": "9a7c3995605362be9778b7a1c303b64106f6792f8910874dbdec07cf1c51a40a"
+    },
+    {
+      "path": "services/health-server/health_server/mac_desktop_read.py",
+      "sha256": "2d05c13034a99fc1cac6bac44a35a21b03a1da6c325b339f431dfbd80cdf2da6"
+    },
+    {
+      "path": "services/health-server/health_server/mac_runtime.py",
+      "sha256": "48fd66b4a5fa76a2fff498be0adcd5dbc52a62196513000d047ec403999ba60d"
+    },
+    {
+      "path": "services/health-server/health_server/mac_store.py",
+      "sha256": "e0cdc7beb55eb37ac7b90dd4721b689431a5055d490b99c128a7b3700b98172c"
+    }
+  ]
+}

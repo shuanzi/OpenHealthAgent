@@ -13,7 +13,34 @@ from .mac_config import MacConfig,MacConfigError
 from .mac_keys import NativeKeys
 from .mac_relay import MacPuller
 from .mac_store import MacWarehouse
+from .http_protocol import PublicProtocol
 from .relay_runtime import RelayProtocol,runtime_lock
+
+
+class MacLocalProtocol(RelayProtocol):
+    """Keep legacy query rejection; let desktop queries reach its ASGI gate."""
+
+    def data_received(self,data):
+        if self.header is not None:
+            prefix=bytes(self.header)+data[:self.max_header-len(self.header)]
+            line,separator,_=prefix.partition(b'\n')
+            parts=line.removesuffix(b'\r').split(b' ')
+            if separator and len(parts)==3 and parts[1].partition(b'?')[0].startswith(b'/local/v2/'):
+                return PublicProtocol.data_received(self,data)
+        return super().data_received(data)
+
+    def handle_events(self):
+        super().handle_events()
+        if getattr(self,'scope',{}).get('raw_path',b'').startswith(b'/local/v2/'):
+            # Uvicorn prepends its defaults without deduplicating ASGI headers.
+            # Copy only this cycle's list; keep shared defaults and v1 intact.
+            self.cycle.default_headers=[item for item in self.cycle.default_headers if item[0].lower()!=b'cache-control']
+
+
+def local_server_config(app):
+    return uvicorn.Config(app,http=MacLocalProtocol,ws='none',lifespan='off',access_log=False,
+        server_header=False,proxy_headers=False,log_level='critical',timeout_graceful_shutdown=25,
+        headers=[('connection','close'),('cache-control','no-store')])
 
 
 async def run_cycles(puller):
@@ -31,10 +58,8 @@ async def serve(config):
     os.umask(0o077)
     keys=NativeKeys(config.helper,config.warehouse_id,scope='rm3synthetic' if config.synthetic_only else 'personal')
     with runtime_lock(config.root),socket.create_server(('127.0.0.1',config.port)) as listener:
-        warehouse=MacWarehouse(config,keys);puller=MacPuller(warehouse);app=MacAPI(warehouse,puller)
-        server=uvicorn.Server(uvicorn.Config(app,http=RelayProtocol,ws='none',lifespan='off',access_log=False,
-            server_header=False,proxy_headers=False,log_level='critical',timeout_graceful_shutdown=25,
-            headers=[('connection','close'),('cache-control','no-store')]))
+        warehouse=MacWarehouse(config,keys,allow_paused=True);puller=MacPuller(warehouse);app=MacAPI(warehouse,puller)
+        server=uvicorn.Server(local_server_config(app))
         serving=asyncio.create_task(server.serve(sockets=[listener]));pulling=asyncio.create_task(run_cycles(puller))
         loops = [pulling]
         if config.results_enabled:

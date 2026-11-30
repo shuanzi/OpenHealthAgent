@@ -1,0 +1,174 @@
+# 本机桌面只读协议 v2
+
+适用范围为 [ADR 0008](/docs/decisions/0008-personal-daily-s2-mac-app-and-briefings.md) 的 PD-S2A。它仅面向可信本机原生桌面 App，不是 OpenClaw tool，不授权模型、中转服务或其他代理读取 raw samples 或直连 DB。[中转协议](/contracts/post_p6_ciphertext_relay.md)与 `/local/v1/tasks/*` 保持原语义。
+
+## 配置、认证与 HTTP 边界
+
+`desktop-token issue --output <path> [--origin http://127.0.0.1:<port>]` 原子排他创建权限 `0600` 的 JSON 文件，新增凭据且不撤销既有活跃凭据；`rotate --output <path>` 撤销本仓库全部旧桌面凭据并原子替换配置，`revoke` 撤销本仓库全部活跃桌面凭据。全局参数 `--config <owner.json>` 同既有 mac_admin。输出内容固定为：
+
+```json
+{"protocol":"oha-desktop-read-v2","origin":"http://127.0.0.1:18789","token":"<32字节随机值的无填充base64url>","token_id":"<随机UUID>","issued_at":"2026-11-29T00:00:00Z"}
+```
+
+origin 只接受 `http://127.0.0.1:<owner.port>`，无路径、用户信息、query 或 fragment。DB 只存 SHA-256 摘要，`rm3_credentials.purpose='desktop_read'`，token_id 对应 key_id；明文只写配置，不打印到 stdout、日志或 URL。issue 拒绝已存在目标；rotate 失败不返回成功；所有配置更新用同目录临时文件、fsync、原子发布。管理命令仍只在 owner runtime 停止后运行。
+
+签发顺序为：先写入并校验同目录 `0600` 临时配置，fsync 文件与目录；再完成 SQLite 事务与密钥复核，COMMIT 返回后立即记录已提交，再刷新摘要。只有确认提交且刷新成功才继续发布。`issue` 使用 `os.link(staged_path, output_path)` 原子排他硬链接，成功后删除暂存名称；仅 `rotate` 使用 `os.replace` 原子替换。完成发布后 fsync 目录。
+
+| 事务状态 | 暂存与凭据语义 |
+| --- | --- |
+| 未开始（not_started） | 清理已创建的暂存，不改变目标文件或既有凭据；原有效 token 仍有效。 |
+| 明确回滚（rolled_back） | 清理暂存，目标文件保持原字节，既有凭据状态不变；原有效 token 仍有效。 |
+| 已提交（committed） | issue 不撤销旧凭据；rotate 的旧凭据已撤销。提交后摘要刷新或发布失败时，保留尚未发布的合法 `0600` 暂存并输出无敏感值的恢复指引。 |
+| COMMIT 结果未知（unknown） | 不能将后续 rollback 当作 COMMIT 未生效的证明，不推断旧 token 是否有效；保留尚未发布的 `0600` 暂存，输出固定恢复指引。 |
+
+普通提交后刷新/发布失败，或本仓库原配置的轮换中断，可重新执行 `desktop-token rotate --output <原目标路径>` 恢复。**issue 的并发路径冲突另行处理**：硬链接返回 FileExistsError 时保留现有文件不动，拒绝覆盖；选择新的空闲输出路径重新执行 rotate，或先 revoke 后用新路径 issue，绝不向已占用的胜方路径执行 rotate。issue 的冲突不会撤销既有活跃凭据，且本次新增凭据已经提交；提示不含 token、摘要、目标路径或底层异常原文。进程在提交与发布之间中断时也依事务状态采用相应恢复路径。
+
+监听固定 `127.0.0.1`。只允许 GET；其他方法 405。Host 必须为 `127.0.0.1` 或 `localhost`，可带合法端口（1–65535），拒绝缺失、重复或其他 Host（403）。原生 App 不发送 Origin；若携带 Origin，仅允许唯一精确 `http://127.0.0.1:<owner.port>`，其余包括 `null`、localhost 或重复 Origin 为 403。绝不返回 CORS 头，OPTIONS 也不开放。Bearer token 为 32 字节无填充 base64url，worker 和 desktop 凭据双向隔离。
+
+query 大小最多 4096 字节，禁止 `token`、`access_token`、`authorization` 参数（不区分大小写），返回 400；未知、重复参数、非法日期/cursor/布尔值/超限 limit 均 400。只有明确 `true`/`false` 为有效布尔值。v2 所有响应（含错误）精确设置单一 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`。正式 Mac HTTP 协议放行 v2 查询串到 ASGI 校验；`/healthz`、`/local/v1/*` 仍保留原始查询串拒绝行为和响应头，不叠加 v2 头。Relay 协议不变。桌面请求独立限流为每进程每 60 秒 240 次，并发快照最多 4 个；超限 429，不影响 v1 的并发计数。
+
+DB 可读时每次请求实时核验撤销并刷新内存摘要缓存。只有 KeyUnavailable 时才回退缓存；不缓存明文 token 或仓库密钥。已缓存合法 token 的 status 为 200/paused_key，数据端点 503/paused_key；无效 token 始终 401。冷启动无摘要时 fail closed 为 401。其他 DB 错误 503/local_storage_unavailable，不使用缓存绕过撤销。
+
+冷启动时若 KeyUnavailable 导致 owner 绑定未完成，进程保持显式未绑定态。恢复密钥后，首次 v1/v2/消费访问须串行补做完整 pairing、公钥、消费凭据和仓库一致性校验；全部成功后才放行，冲突不因先前暂停被跳过。该启动恢复校验不同于正常桌面只读查询；已绑定后的查询仍使用独立只读快照。
+
+## Wire 类型与共有语义
+
+所有响应字段全部 `snake_case`，下面列出的对象字段均必需，允许 null 仅在明确注明处。`string?`/`number?`/`integer?` 表示该类型或 JSON null；`[]` 是空数组。时间为带偏移 ISO8601，UTC 时间输出 `Z`；日期为严格 `YYYY-MM-DD`。数值有限，不返回 NaN/Infinity。数值状态 `state` 仅为 `positive`（正值）、`natural_zero`（确实有样本的 0/0.0）、`missing`（无有效样本，value=null），绝不用 0 填缺项。
+
+分页共同外层为 `items: array, next_cursor: string?, prev_cursor: string?, limit: integer, has_more: boolean`。按降序 keyset，next 指向更早数据，prev 指向更新数据；has_more 表示存在更早数据。cursor 为有认证加密的无填充 base64url，不含可见整数 ID 或 UUID，绑定路由、筛选条件、方向；重启后失效，客户端从第一页重取。`row_cursor_id`/`short_ref`/`event_ref` 是独立的不可逆不透明 base64url 标识，不可用来获取额外对象。
+
+from/to 为含首尾本地日期；省略表示该方向不按日期截断。days、samples、workouts 省略两个边界时，按全库已入库范围倒序、有界分页，不能默认裁成最近 30 天或 366 天。仅当客户端显式同时传入 from 与 to 时，校验 from<=to 且区间最多 366 天。days 与趋势的显式双边界区间补齐缺失日期（输出上限由 limit 控制）；省略任一边界时，days 采用范围内全库有效事实的已入库日期（包括睡眠归属日），无某指标的日期保留 null；趋势采用全库该指标有效样本的最近 limit 个已入库日后升序返回，避免稀疏指标被其他指标的新日期淹没。完全没有该指标样本时返回空 points。
+
+sleep date 优先于范围；省略 date 与 from/to 时默认最近睡眠归属日，available_dates 提供全库最近最多 365 个可见归属日，更多时在 attribution_rule_note 明确提示并支持 date 显式查询更早日期。单次最多 20000 段，超出返回 503/response_too_large，需缩小日期范围。查询有 5 秒 SQL 预算，超时返回 503/local_storage_unavailable；只读连接用 `query_only=ON`、`temp_store=MEMORY`、`busy_timeout=5000`、`BEGIN DEFERRED`，关闭前重核密钥可用性，不使用 BEGIN IMMEDIATE 或 owner 写锁。
+
+13 项指标顺序与单位：activity 为 steps/count、walking_running_distance_m/m、active_energy_kcal/kcal、exercise_minutes/min、stand_hours/h；heart 为 heart_rate_bpm/bpm、resting_heart_rate_bpm/bpm、hrv_ms/ms、vo2_max_ml_kg_min/ml/kg/min、walking_heart_rate_avg_bpm/bpm；body 为 body_mass_kg/kg、bmi/count、body_fat_percentage/%。activity 累加，其余取日均；heart_rate_bpm 图形为 range，其他 activity 为 bar，其他为 line。距离的明细和趋势均为 m。`stand_hours` 原始 `min` 行按 `/ 60.0` 展示为 h；现有 ingest 已归一化入库 `unit=h` 的行保持，绝不二次除 60。catalog.raw_unit 标示原输入 `min`，raw_unit_note 明确这两种行的口径。
+
+睡眠沿用 summary.py：元数据 affected_dates 的最大日期优先，否则 stored local_date；真实睡眠为 deep/core/rem/asleep 的区间并集，同期重叠不重复计时。七个 stage 均保留，单独分期也合并区间；未观察到的分期分钟数为 null（例如只记录 asleep 时，不能伪造 deep/rem 为 0）。只有 awake/in_bed 等有效段时，asleep_total_minutes 为自然零；没有段时为 missing/null。删除段可显示但不参与有效汇总。无 Workout 行表示 missing/count=null，不推断为自然零。
+
+## 1. GET /local/v2/status
+
+无 query。返回对象：
+
+```text
+runtime_reachable: boolean
+processor_status: "idle"|"ready"|"busy"|"paused_key"|"stopped"|"unknown"
+database_ready: boolean
+has_ingested_data: boolean
+last_ingested_at: string?
+signing_profiles: [{id: string, display_name: string, expires_at: string?, days_remaining: integer?, severity: "healthy"|"warning"|"expired"|"unknown", observed_at: string?}]
+cloud_model_enabled: false
+checked_at: string
+```
+
+signing_profiles 固定按 mac、ios 顺序。owner.json 可选 `signing_profile_paths: {mac: absolute_path, ios: absolute_path}`，未配置时只读 `owner.json` 旁 `signing-profiles/mac.mobileprovision`、`ios.mobileprovision`；支持 plist 或 CMS mobileprovision。实时读取 ExpirationDate，剩余整天 ≤3 为 warning，负数为 expired；不可读或解析失败时三个日期字段均 null、severity=unknown，不造日期。暂停时 has_ingested_data=false、last_ingested_at=null 表示无法确认，须结合 database_ready=false 解读。
+
+## 2. GET /local/v2/overview
+
+可选 date。默认最近有效事实日期，无事实为 null。返回：
+
+```text
+local_date: string?
+brief: {local_date: string, provenance: "local_deterministic", headline: string, summary_paragraphs: [string], generated_at: string, summary_version: string, cloud_audit_ref: null, model_label: null, non_medical_disclaimer: string}?
+kpis: {
+  steps: {state, value: number?, unit: "count", seven_day_avg: number?},
+  sleep_hours: {state, value: number?, unit: "h", stages: {deep_min: number?, core_min: number?, rem_min: number?, asleep_min: number?, awake_min: number?, in_bed_min: number?, unknown_min: number?}},
+  heart_rate: {state, resting_bpm: number?, min_bpm: number?, max_bpm: number?, unit: "bpm"},
+  workouts: {state, count: integer?, total_duration_sec: number?}
+}
+recent_sync: {committed_batches: integer, last_committed_at: string?, a2_receipts_posted: integer, a2_receipts_pending: integer, jobs_queued_or_leased: integer}
+```
+
+七日均值仅平均实际有步数样本的日期；缺项不当作零。brief 是当前短快照的确定性描述，无模型或医疗推断。
+
+## 3. GET /local/v2/days
+
+可选 from/to/cursor/limit，limit 默认 30，上限 90。省略日期边界时对全库已入库日 Keyset 翻页，历史跨度不受 366 天限制；显式同时传入 from/to 时返回区间日历日。返回共有分页外层，每个 item：
+
+```text
+local_date: string, timezone: string?, steps: number?, sleep_hours: number?, resting_heart_rate_bpm: number?, active_energy_kcal: number?, exercise_minutes: number?, workout_count: integer?, quality: "complete"|"partial_missing"|"contains_zero"|"no_data", quality_notes: [string], source_window_summary: string, generated_at: string, version: string
+```
+
+timezone 为样本时区偏移；不明或同日多偏移为 null。quality 以所列六个值判断：全缺 no_data，其余有缺 partial_missing，无缺有零 contains_zero，其余 complete。quality_notes 仅固定低敏缺项名；不输出任意元数据。
+
+## 4. GET /local/v2/metrics/catalog
+
+无 query。返回 `{items: [...]}`，固定 13 项，每项：
+
+```text
+metric_type: string, domain: "activity"|"heart"|"body", display_name: string, normalized_unit: string, raw_unit: string, raw_unit_note: string, aggregation_label: string, latest_state: state, latest_value: number?, latest_local_date: string?, has_any_samples: boolean
+```
+
+latest 指最近有有效非删除样本的日期，latest_value 为当日聚合；完全无有效样本时 missing/null，has_any_samples=false。
+
+## 5. GET /local/v2/metrics/{metric_type}/trend
+
+metric_type 必须是上述白名单（非法 400）。可选 from/to/limit，limit 默认 30，上限 365；未指定完整双边界时，返回全库相应方向内最近 limit 个已入库日（不按最近 30 个日历日截断），“全部已入库”客户端可传 limit=365。返回：
+
+```text
+metric_type: string, display_name: string, normalized_unit: string, raw_unit_note: string, aggregation_label: string, chart_kind: "bar"|"line"|"range", points: [{local_date: string, state, value: number?, min_value: number?, max_value: number?, sample_count: integer}]
+```
+
+points 按日期升序，显式双边界时取区间内最新 limit 个日历日；其他情况取最近 limit 个已入库日。缺失日 sample_count=0、其余数值 null。
+
+## 6. GET /local/v2/metrics/{metric_type}/samples
+
+白名单校验 metric_type；可选 from/to/cursor/limit/include_deleted，limit 默认 50，上限 200。省略日期边界时覆盖该指标全库历史，通过 cursor 完整翻页。排序 `(start_time_utc DESC, id DESC)`。返回共有分页字段，加 `metric_type: string, raw_unit_note: string, total_visible_hint: integer`；items：
+
+```text
+row_cursor_id: string, local_start_time: string, local_date: string, timezone_offset: string?, value: number?, normalized_unit: string, source_name: string, is_deleted: boolean
+```
+
+total_visible_hint 是当前筛选和快照下可见行总数，不承诺跨请求固定。source_name 只来自 health_sources.source_name，缺失用“未标注来源”。
+
+## 7. GET /local/v2/sleep/segments
+
+可选 date/from/to/include_deleted。返回：
+
+```text
+attributed_local_date: string?
+available_dates: [string]
+attribution_rule_note: string
+summary: {state, asleep_total_minutes: number?, in_bed_minutes: number?, awake_minutes: number?, stage_minutes: {awake: number?, rem: number?, core: number?, deep: number?, asleep: number?, in_bed: number?, unknown: number?}}
+segments: [{row_cursor_id: string, stage: "awake"|"rem"|"core"|"deep"|"asleep"|"in_bed"|"unknown", start_time_local: string, end_time_local: string, start_time_utc: string, end_time_utc: string, duration_minutes: number, attributed_local_date: string, source_name: string, is_deleted: boolean}]
+```
+
+available_dates 为全库最近最多 365 个可见归属日，降序；date 模式仍返回全库日期供切换，截断时 attribution_rule_note 说明可显式查询更早日期。多日范围 attributed_local_date=null。开始/结束本地时间按入库内部 metadata._mvp_timezone（兼容既有 _timezone；历史缺失时以 UTC 显示，Workout 的 timezone_offset 为 null，不伪造原偏移），不返回 metadata。
+
+## 8. GET /local/v2/workouts
+
+可选 from/to/workout_type/cursor/limit/include_deleted，limit 默认 50，上限 200。省略日期边界时覆盖全库历史，通过 cursor 完整翻页。workout_type 为有界普通字符串（最长 80），精确匹配，参数化查询。按 start_time_utc/id 降序。返回共有分页字段，加 `available_types: [string]`（范围内最多 100 个排序去重类型）；items：
+
+```text
+row_cursor_id: string, workout_type: string, display_name: string, local_date: string, start_time_local: string, end_time_local: string, timezone_offset: string?, duration_sec: number?, total_energy_kcal: number?, distance_m: number?, avg_heart_rate_bpm: number?, max_heart_rate_bpm: number?, source_name: string, is_deleted: boolean
+```
+
+`duration_sec` 写入继续按整数秒校验并入库；读协议允许 JSON number 或 null，以兼容原生客户端数值解码与历史缺项。样本偏移列与睡眠/训练可选时区元数据若不可识别或格式异常，时间按 UTC 格式化，样本/训练 `timezone_offset=null`，不阻断其他有效行；不返回异常元数据原文。
+
+## 9. GET /local/v2/sync/pipeline
+
+可选 cursor/limit，默认 50，上限 100。返回共有分页字段，加：
+
+```text
+counts: {committed_batches: integer, a2_receipts_posted: integer, a2_receipts_pending: integer, jobs_done: integer, jobs_queued_or_leased: integer, encrypted_results_published: integer}
+a2_disclaimer: string
+cloud_model: {enabled: false, stage_label: string, planned_policy: string}
+items: [{short_ref: string, committed_at: string, sample_count: integer, sleep_segment_count: integer, workout_count: integer, a2_receipt_posted: boolean, job_state: "queued"|"leased"|"done"|"unknown", result_published: boolean}]
+```
+
+按 committed_at/commit_id 降序。A2 仅指可靠入库回执，不代表模型简报已生成；不把 worker context 或 result 内容暴露出来。
+
+## 10. GET /local/v2/audit/events
+
+可选 cursor/limit，默认 50，上限 100。返回共有分页字段，按 created_at/id 降序；items：
+
+```text
+event_ref: string, created_at: string, actor: "mac-owner", action: string, resource_type: string, summary: string
+```
+
+仅允许 relay.batch.commit、relay.device.revoke、relay.credential.revoke、worker.task.claim、worker.task.complete、worker.task.release、relay.result.prepare、relay.result.publish、desktop.token.issue、desktop.token.rotate、desktop.token.revoke 的 mac-owner 事件。resource_type 固定映射为本机入库/凭据/任务/结果类别，summary 固定低敏中文，绝不透传任意正文。
+
+## 严格禁止字段与错误
+
+任何端点不得返回 `external_uuid`、DB 原始 `id`（status profile.id 例外）、`metadata_json`、`source_device`、`source_bundle_id`、`device_id`、`warehouse_id`、`pairing_epoch`、`receipt`、`hash`、`context`、`ciphertext`、`error_message`、凭据摘要、明文 token、数据库路径或密钥标识。只通过白名单 SELECT 与显式对象构造投影；不将原始表行直接转为响应对象，不透传审计 scope/metadata。
+
+错误正文固定 `{error: string}`，状态：400 invalid_request、401 unauthorized、403 forbidden、404 not_found、405 method_not_allowed、429 busy/rate_limited、503 paused_key/local_storage_unavailable/response_too_large。错误不包含输入、SQL 或异常原文。

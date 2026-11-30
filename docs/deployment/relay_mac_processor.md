@@ -99,3 +99,34 @@ python3 scripts/rm3_native_pipeline.py \
 2026-11-09 用户明确将睡眠期间拉取与恢复放到主要功能之后，本轮不再要求该人工动作；2026-11-11 起统一为“用户要求后置”，只在用户恢复该专项后补测，不能因此标记睡眠项通过。完整 RM3 验收另加 `--manual-sleep`：脚本先确认 A1 已入队并暂停本轮 owner，输出 `MANUAL_SLEEP_READY` 后，由操作者让 Mac 真实睡眠约 15 秒并唤醒解锁。只监听 `NSWorkspace.willSleepNotification` / `didWakeNotification`，同时核对 `mach_continuous_time` 与 `mach_absolute_time` 的经过时间差至少 5 秒；因此进程暂停或 GUI 锁屏本身不能满足这一项。脚本不发起睡眠、不改变电源设置、不自动解锁；唤醒后先确认四类 owner key 与 loopback relay 可用，再恢复同一个 owner PID并开始 300 秒入库计时；短暂网络错误继续轮询，永久鉴权失败直接拒绝。随后验证原信封 A2、单次事实和 worker 任务。观察器只存在于验收脚本，不随 owner/worker 运行。
 
 结果先置 RUNNING，失败写 FAIL，不遗留旧 PASS。测试进程和临时数据库清理；本机签名构建、依赖 venv、结果和必要恢复清单保留供复跑。验收脚本不会部署 Railway、安装启动代理或解除电脑锁定。
+
+## PD-S2A 本机桌面只读入口
+
+此节适用 [ADR 0008](../decisions/0008-personal-daily-s2-mac-app-and-briefings.md) 的个人可信桌面范围；上文 RM3 合成验收的授权、停点和历史结论保持原范围。完整配置、安全门禁和十个查询路由见[桌面协议 v2](/contracts/local_desktop_read_v2.md)。本轮不启用模型，不修改手机协议。
+
+在 owner runtime 停止后，用 Python 3.12 和已配置的 Keychain helper 签发独立配置；下列路径均为操作者指定的本机路径，不能使用 worker token 替代：
+
+```bash
+PYTHONPATH=services/health-server python3 -m health_server.mac_admin \
+  --config <owner.json> desktop-token issue --output <desktop-read.json>
+PYTHONPATH=services/health-server python3 -m health_server.mac_admin \
+  --config <owner.json> desktop-token rotate --output <desktop-read.json>
+PYTHONPATH=services/health-server python3 -m health_server.mac_admin \
+  --config <owner.json> desktop-token revoke
+```
+
+配置仅由原生 App 从权限 `0600` 的本机文件加载；不要将 token 复制到终端命令、query、日志或文档。默认 origin 为 `http://127.0.0.1:<owner.port>`，可显式传入相同 `--origin`。issue 通过同目录原子排他硬链接发布，不覆盖目标也不撤销既有活跃凭据；仅 rotate 使用 `os.replace` 替换本仓库桌面配置并撤销全部旧桌面凭据，revoke 撤销该用途全部凭据。owner 恢复后只在 loopback 监听；原有 `/healthz` 和 v1 worker 路由语义保持。
+
+配置仅在 DB 确认提交且摘要刷新完成后发布。事务未开始或明确回滚时清理暂存，原文件和凭据状态不变，原有效 token 仍有效；已提交后刷新/发布失败，或 COMMIT 结果未知时，保留尚未发布的合法 `0600` 暂存并输出无敏感值恢复提示。结果未知不能当作已回滚，也不能推断旧 token 是否仍有效；已提交的 issue 保留旧活跃凭据，已提交的 rotate 则已撤销旧凭据。
+
+普通提交后失败或本仓库原配置轮换中断，保持 owner 停止，可重新执行原目标路径的 `desktop-token rotate --output` 恢复。若 issue 提示“目标路径已被占用”，须保留现有文件不动，改用新的空闲输出路径执行 rotate，或先 revoke 后用新路径 issue；不要对已占用的胜方路径执行 rotate。暂存配置不要打印或上传；恢复成功后可按本机运维流程清除遗留暂存。完整四态与发布规则见桌面协议。
+
+owner.json 可选 `signing_profile_paths`，键为 mac/ios、值为实际 profile 的绝对路径；未配置时读取 owner.json 旁的 `signing-profiles/mac.mobileprovision` 与 `ios.mobileprovision`。只读解析 ExpirationDate，失败展示 unknown/null，不使用历史报告的到期日期。
+
+进程在正常 SQLCipher 访问时刷新活跃凭据摘要；DB 钥匙串锁定后，仅已缓存合法 desktop token 可取得 `status=200, processor_status=paused_key, database_ready=false`，其他数据页 503，错误 token 401。冷启动没有摘要缓存时拒绝认证，须恢复 Keychain 后重试。缓存不持久化，DB 密钥不缓存，也不回退到明文。
+
+冷启动的暂停不会跳过 owner 绑定：解锁后首次仓库访问会串行补做 pairing、公钥、消费凭据与仓库一致性校验，冲突仍拒绝。桌面合法查询参数经专用 Mac HTTP 协议送入 v2 校验；旧 healthz/v1 与 Relay 的拒绝规则保持原样。
+
+`docs/evidence/pd_s2a_backend_wire_samples.json` 是独立临时 SQLCipher 仓库生成的纯合成响应夹具，含空库、删除缺值、历史缺时区及 paused_key；无个人数据、凭据或生产路径，可供 Swift 解码回归。
+
+桌面“全部已入库”模式省略 from/to：日表与明细按全库历史分页，趋势取该指标最近的已入库日期，睡眠默认最新归属日并列全库日期；具体 limit 和显式区间边界统一见桌面协议。
