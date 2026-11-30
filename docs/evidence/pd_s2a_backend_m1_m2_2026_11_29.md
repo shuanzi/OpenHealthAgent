@@ -2,7 +2,7 @@
 evidence_id: pd-s2a-backend-m1-m2-2026-11-29
 work_packages: [PD-S2A]
 checked_at: "2026-11-30"
-code_baseline: ea0d4bc80f0ecfdec855fe90a15e2b3869acf621
+code_baseline: 21e440ea18bcc8fd7d7dca2a3d11bae553e67ac0
 worktree_state: dirty
 change_manifest: docs/evidence/pd_s2a_backend_m1_m2_2026_11_29_manifest.json
 environment: macOS Darwin arm64，原生 CPython 3.12.13，SQLCipher 4.20.0 community，独立测试环境
@@ -14,13 +14,16 @@ commands:
   - command: env PYTHONDONTWRITEBYTECODE=1 PYTEST_ADDOPTS="-p no:cacheprovider" make contract-mirrors
     result: PASS
     exit_code: 0
-  - command: env PYTHONDONTWRITEBYTECODE=1 PYTEST_ADDOPTS="-p no:cacheprovider" python3 scripts/docs_check.py --changed
+  - command: env PYTHONDONTWRITEBYTECODE=1 PYTEST_ADDOPTS="-p no:cacheprovider" python3 -B scripts/docs_check.py --changed
     result: PASS
     exit_code: 0
   - command: env PYTHONDONTWRITEBYTECODE=1 PYTEST_ADDOPTS="-p no:cacheprovider" make health-server-check
     result: PASS
     exit_code: 0
-  - command: env PYTHONDONTWRITEBYTECODE=1 PYTEST_ADDOPTS="-p no:cacheprovider" PYTHONPATH=services/health-server python3 -m pytest -q -c /dev/null --noconftest scripts/mac_processor_tests
+  - command: env PYTHONDONTWRITEBYTECODE=1 PYTEST_ADDOPTS="-p no:cacheprovider" python3 -B -m pytest -q -c /dev/null --noconftest scripts/mac_processor_tests
+    result: PASS
+    exit_code: 0
+  - command: env PYTHONDONTWRITEBYTECODE=1 PYTEST_ADDOPTS="-p no:cacheprovider" python3 -B -m pytest -q -c /dev/null --noconftest <独立评审目录>/test_review53.py
     result: PASS
     exit_code: 0
   - command: git diff --check
@@ -36,7 +39,7 @@ limitations:
   - 原生 SQLCipher 使用实际加密连接；Keychain 暂停使用 MemoryKeys 注入，不冒称实际锁屏验收。
   - 冷启动无摘要时 fail closed；恢复密钥后须先完成 owner 绑定与配置一致性校验。
   - 配置恢复须依据事务状态与失败原因；issue 路径冲突必须保留胜方文件并选择新空闲路径，不向占用路径 rotate；未承诺跨 DB 与文件系统的分布式原子事务。
-  - 缺失或异常的历史时区按 UTC 展示，样本及训练偏移为 null，不能复原未保存的信息。
+  - 缺失或异常的历史时区按 UTC 展示，样本及训练偏移、日汇总时区为 null，不能复原未保存的信息。
 ---
 
 # PD-S2A 后端里程碑 1–2 验收与复审修订
@@ -54,6 +57,9 @@ limitations:
 | Minor 2：2A 运维出处缺失 | ADR 补齐免费 Personal Team 到期前续签、12 月 1 日账单复核和独立分支排查 iOS 提示，明确各自执行范围。 |
 | Minor 3：路径与过程材料 | 删除内部过程稿及入口引用，长期文档使用仓库相对路径和通用环境说明，刷新文件摘要。 |
 | Minor 4：响应头重复或影响旧接口 | v2 仅返回一个 no-store 与一个 nosniff；真实 TCP 与旧协议基线逐项比较 healthz/v1 状态、正文、响应头及查询拒绝。 |
+| PR #53 P2：桌面摘要刷新影响 worker 租约响应 | 写事务仅在 owner 绑定或桌面凭据变更时刷新摘要并传播刷新错误；普通 claim、complete、release、accept 不依赖该刷新。回归覆盖刷新在提交前后出错时仍返回可用租约、重试 204、释放重领、完成与入库；桌面两种撤销入口继续验证回滚和提交后失效。 |
+| PR #53 P3：日汇总透传非法历史偏移 | days 复用样本的严格偏移校验；Z 和合法单一数值偏移原样保留，非法文本、空白、越界或未知偏移为 null，同日多偏移仍为 null。契约仅定义样本偏移，不增加 IANA 名称支持。 |
+| PR #53 复审 Minor：冷启动部分解锁时提前缓存桌面摘要 | 首次绑定提交成功后才填充摘要缓存。回归覆盖收件密钥仍不可用时状态页返回 401，完成绑定后返回 200，随后锁定时返回 200/paused_key。 |
 
 `mac_store.py` 的正常桌面访问使用 mode=ro、query_only、temp_store=MEMORY、busy_timeout=5000 和 BEGIN DEFERRED，独立于 owner 写锁，SQL 预算为 5 秒。桌面凭据仅缓存活跃 SHA-256 摘要，正常 DB 实时核验撤销；仅 KeyUnavailable 允许摘要回退，合法状态页为 200/paused_key、数据页 503、错误 token 401。旧快照不会恢复已观察撤销的摘要。
 
@@ -61,15 +67,18 @@ limitations:
 
 普通提交后失败或原配置轮换中断仍可按原目标路径执行 rotate 恢复；issue 的 FileExistsError 使用专用提示，要求保留现有文件、选择新的空闲输出路径执行 rotate，或先 revoke 后用新路径 issue，不引导覆盖胜方配置。故障与并发测试断言了恢复提示、原文件字节和旧凭据状态；错误提示不输出 token、配置路径或健康信息。
 
+桌面摘要刷新只影响 owner 绑定与桌面凭据 issue、rotate、批量 revoke 或指定 desktop_read 凭据 revoke；普通写事务不触发刷新。桌面变更仍保留四态处理，提交后刷新失败继续清空摘要缓存；撤销回滚保留旧凭据，撤销已提交后即使刷新失败也不能通过暂停缓存继续使用旧凭据。
+
 查询保持三态、13 项指标、七睡眠分期与重叠区间合并；stand_hours 的 min 行除以 60，已归一化 h 行保持。未观察到的睡眠分期为 null。默认日表与明细可分页覆盖全库历史；显式完整区间才校验 366 天，趋势取该指标最近的已入库日。睡眠默认最新归属日，日期列表上限 365 并提示更早日期可显式查询。Workout 时长写入仍为整数秒，读 JSON 为 number/null。
 
 ## 校验结果
 
-所有命令从仓库根目录、在装有项目依赖与原生 SQLCipher 的独立 Python 3.12 环境运行，统一禁用字节码与 pytest 缓存。测试环境不使用默认系统 Python，也不向现有运行环境安装测试包。
+所有命令从仓库根目录、使用原生 Python 3.12 与 SQLCipher 环境运行，统一禁用字节码与 pytest 缓存。pytest 等缺失依赖通过 PYTHONPATH 只读补充自已有验证环境，SQLCipher 仍来自指定原生环境；不使用默认系统 Python，不向现有运行环境安装测试包。外部独立评审探针原地只读执行，其目录内容摘要在运行前后保持一致。
 
 | 检查 | 结果 |
 | --- | --- |
-| 原生 mac_processor_tests 完整套件 | **368 passed，0 failed，0 skipped**；含原有 204 项与桌面 164 项 |
+| 原生 mac_processor_tests 完整套件 | **392 passed，0 failed，0 skipped**；含原有 204 项与桌面 188 项，PR #53 后端退修累计新增 24 项永久回归 |
+| PR #53 外部原探针 test_review53.py | **2 passed，0 failed，0 skipped**；探针及其目录未修改 |
 | make health-server-check | **327 passed，0 failed，0 skipped** |
 | make docs-check | 文档/链接/来源检查通过，检查器 **33 passed**，P0/P6 smoke 通过 |
 | make contract-mirrors | **22 对**镜像字节一致 |

@@ -1,5 +1,5 @@
 {
-  "code_baseline": "ea0d4bc80f0ecfdec855fe90a15e2b3869acf621",
+  "code_baseline": "21e440ea18bcc8fd7d7dca2a3d11bae553e67ac0",
   "scope": "PD-S2A local backend contracts and regression evidence",
   "files": [
     {
@@ -40,7 +40,7 @@
     },
     {
       "path": "scripts/mac_processor_tests/test_desktop_read.py",
-      "sha256": "2646ff9afb1d22a8bb741f5a6b44aa6aff39605cfe17b0f79eb98393522e441e"
+      "sha256": "4b8a2f9bdc48b60e113c64b122c8fedfb07f7b03e4593624db5507fdbaa75aa3"
     },
     {
       "path": "services/health-server/health_server/ingest.py",
@@ -60,7 +60,7 @@
     },
     {
       "path": "services/health-server/health_server/mac_desktop_read.py",
-      "sha256": "2d05c13034a99fc1cac6bac44a35a21b03a1da6c325b339f431dfbd80cdf2da6"
+      "sha256": "9ca1b24a109ef70e038866b54eab71e1986086a56b0f7186a060079c86e38237"
     },
     {
       "path": "services/health-server/health_server/mac_runtime.py",
@@ -68,7 +68,7 @@
     },
     {
       "path": "services/health-server/health_server/mac_store.py",
-      "sha256": "e0cdc7beb55eb37ac7b90dd4721b689431a5055d490b99c128a7b3700b98172c"
+      "sha256": "6c2b72c10f93779a5fad450d8e94b44e6177fb8505b704297c44e887e74c793b"
     }
   ]
 }

@@ -130,7 +130,7 @@ class MacWarehouse:
 
     def _bind_owner(self):
         config=self.config;keys=self.keys
-        with self._transaction() as db:
+        with self._transaction(refresh_desktop=True) as db:
             if config.results_enabled:
                 scope = db.execute('SELECT pairing FROM rm3_result_scope WHERE singleton=1').fetchone()
                 if len(config.pairings) != 1 or scope != (canonical(pairing_mapping(config.pairings[0])),):
@@ -208,13 +208,13 @@ class MacWarehouse:
             raise MacConfigError('private warehouse permissions required')
 
     @contextmanager
-    def transaction(self,*,before_commit=None,attempt=None,outcome=None):
+    def transaction(self,*,before_commit=None,attempt=None,outcome=None,refresh_desktop=False):
         self.ensure_owner_bound()
-        with self._transaction(before_commit=before_commit,attempt=attempt,outcome=outcome) as db:
+        with self._transaction(before_commit=before_commit,attempt=attempt,outcome=outcome,refresh_desktop=refresh_desktop) as db:
             yield db
 
     @contextmanager
-    def _transaction(self,*,before_commit=None,attempt=None,outcome=None):
+    def _transaction(self,*,before_commit=None,attempt=None,outcome=None,refresh_desktop=False):
         outcome=outcome if outcome is not None else TransactionOutcome()
         with self.lock:
             self._check_files()
@@ -225,7 +225,9 @@ class MacWarehouse:
                 version = 2 if self.config.results_enabled else 1
                 if identity!=(version,self.config.warehouse_id,self.config.key_ids['warehouse']):raise MacConflict()
                 db.execute('BEGIN IMMEDIATE')
-                self._refresh_desktop_credentials(db)
+                # Initial binding must commit before its cache can authorize
+                # paused requests.
+                if refresh_desktop and self._owner_bound:self._refresh_desktop_credentials(db)
                 yield db
                 # Recheck availability before committing new work. A denial closes
                 # the connection and rolls back; it never returns an old cached key.
@@ -234,9 +236,9 @@ class MacWarehouse:
                 outcome.commit_started=True
                 db.commit()
                 outcome.committed=True
-                self._refresh_desktop_credentials(db)
+                if refresh_desktop:self._refresh_desktop_credentials(db)
             except BaseException:
-                if outcome.commit_started:
+                if refresh_desktop and outcome.commit_started:
                     # Never retain potentially revoked credentials after an
                     # uncertain COMMIT or a failed post-commit refresh.
                     with self._desktop_lock:self._desktop_digests=()
@@ -324,7 +326,7 @@ class MacWarehouse:
             directory=os.open(output.parent,os.O_RDONLY)
             try:os.fsync(directory)
             finally:os.close(directory)
-            with self.transaction(outcome=outcome) as db:
+            with self.transaction(outcome=outcome,refresh_desktop=True) as db:
                 if rotate:db.execute("UPDATE rm3_credentials SET revoked=1 WHERE purpose='desktop_read' AND revoked=0")
                 db.execute('INSERT INTO rm3_credentials(purpose,key_id,digest) VALUES (?,?,?)',
                            ('desktop_read',key_id,hashlib.sha256(secret).hexdigest()))
@@ -350,7 +352,7 @@ class MacWarehouse:
             if not outcome.commit_started and os.path.exists(name):os.unlink(name)
 
     def revoke_desktop_tokens(self):
-        with self.transaction() as db:
+        with self.transaction(refresh_desktop=True) as db:
             db.execute("UPDATE rm3_credentials SET revoked=1 WHERE purpose='desktop_read' AND revoked=0")
             audit(db,'desktop.token.revoke',int(self.clock()),personal=not self.config.synthetic_only)
 
@@ -478,6 +480,6 @@ class MacWarehouse:
     def revoke_credential(self,purpose,key_id):
         if purpose not in ('consumer','worker','desktop_read'):raise MacConflict()
         valid_uuid(key_id)
-        with self.transaction() as db:
+        with self.transaction(refresh_desktop=purpose=='desktop_read') as db:
             if not db.execute('UPDATE rm3_credentials SET revoked=1 WHERE purpose=? AND key_id=?',(purpose,key_id)).rowcount:raise MacConflict()
             audit(db,'relay.credential.revoke',int(self.clock()),personal=not self.config.synthetic_only)
