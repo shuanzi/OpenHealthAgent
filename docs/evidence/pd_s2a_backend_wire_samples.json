@@ -1,0 +1,653 @@
+{
+  "empty_overview": {
+    "local_date": null,
+    "brief": null,
+    "kpis": {
+      "steps": {
+        "state": "missing",
+        "value": null,
+        "unit": "count",
+        "seven_day_avg": null
+      },
+      "sleep_hours": {
+        "state": "missing",
+        "value": null,
+        "unit": "h",
+        "stages": {
+          "deep_min": null,
+          "core_min": null,
+          "rem_min": null,
+          "asleep_min": null,
+          "awake_min": null,
+          "in_bed_min": null,
+          "unknown_min": null
+        }
+      },
+      "heart_rate": {
+        "state": "missing",
+        "resting_bpm": null,
+        "min_bpm": null,
+        "max_bpm": null,
+        "unit": "bpm"
+      },
+      "workouts": {
+        "state": "missing",
+        "count": null,
+        "total_duration_sec": null
+      }
+    },
+    "recent_sync": {
+      "committed_batches": 0,
+      "a2_receipts_posted": 0,
+      "a2_receipts_pending": 0,
+      "jobs_queued_or_leased": 0,
+      "last_committed_at": null
+    }
+  },
+  "empty_sleep": {
+    "attributed_local_date": null,
+    "available_dates": [],
+    "attribution_rule_note": "沿用 summary.py：affected_dates 最大日期优先，否则使用入库本地日期；重叠真实睡眠区间合并。",
+    "summary": {
+      "state": "missing",
+      "asleep_total_minutes": null,
+      "in_bed_minutes": null,
+      "awake_minutes": null,
+      "stage_minutes": {
+        "awake": null,
+        "rem": null,
+        "core": null,
+        "deep": null,
+        "asleep": null,
+        "in_bed": null,
+        "unknown": null
+      }
+    },
+    "segments": []
+  },
+  "status": {
+    "runtime_reachable": true,
+    "processor_status": "ready",
+    "database_ready": true,
+    "has_ingested_data": true,
+    "last_ingested_at": "2027-01-15T08:00:00Z",
+    "signing_profiles": [
+      {
+        "id": "mac",
+        "display_name": "Mac 签名",
+        "expires_at": null,
+        "days_remaining": null,
+        "severity": "unknown",
+        "observed_at": null
+      },
+      {
+        "id": "ios",
+        "display_name": "iOS 签名",
+        "expires_at": null,
+        "days_remaining": null,
+        "severity": "unknown",
+        "observed_at": null
+      }
+    ],
+    "cloud_model_enabled": false,
+    "checked_at": "2027-01-15T08:00:00Z"
+  },
+  "overview": {
+    "local_date": "2026-11-08",
+    "brief": {
+      "local_date": "2026-11-08",
+      "provenance": "local_deterministic",
+      "headline": "本机健康记录",
+      "summary_paragraphs": [
+        "已记录 1 步。数据仅来自本机已入库记录。"
+      ],
+      "generated_at": "2027-01-15T08:00:00Z",
+      "summary_version": "desktop_read_v2",
+      "cloud_audit_ref": null,
+      "model_label": null,
+      "non_medical_disclaimer": "仅供个人健康记录与自我管理，不构成医疗诊断、用药建议或紧急判断。"
+    },
+    "kpis": {
+      "steps": {
+        "state": "positive",
+        "value": 1.0,
+        "unit": "count",
+        "seven_day_avg": 1.0
+      },
+      "sleep_hours": {
+        "state": "positive",
+        "value": 2.0,
+        "unit": "h",
+        "stages": {
+          "deep_min": 120.0,
+          "core_min": 120.0,
+          "rem_min": 120.0,
+          "asleep_min": 120.0,
+          "awake_min": 120.0,
+          "in_bed_min": 120.0,
+          "unknown_min": 120.0
+        }
+      },
+      "heart_rate": {
+        "state": "positive",
+        "resting_bpm": 7.0,
+        "min_bpm": 6.0,
+        "max_bpm": 6.0,
+        "unit": "bpm"
+      },
+      "workouts": {
+        "state": "positive",
+        "count": 1,
+        "total_duration_sec": 1800.0
+      }
+    },
+    "recent_sync": {
+      "committed_batches": 1,
+      "a2_receipts_posted": 0,
+      "a2_receipts_pending": 1,
+      "jobs_queued_or_leased": 1,
+      "last_committed_at": "2027-01-15T08:00:00Z"
+    }
+  },
+  "days": {
+    "items": [
+      {
+        "local_date": "2026-11-08",
+        "timezone": "+08:00",
+        "steps": 1.0,
+        "sleep_hours": 2.0,
+        "resting_heart_rate_bpm": 7.0,
+        "active_energy_kcal": 3.0,
+        "exercise_minutes": 4.0,
+        "workout_count": 1,
+        "quality": "complete",
+        "quality_notes": [],
+        "source_window_summary": "本地归属日 2026-11-08",
+        "generated_at": "2027-01-15T08:00:00Z",
+        "version": "desktop_read_v2"
+      }
+    ],
+    "next_cursor": null,
+    "prev_cursor": null,
+    "limit": 30,
+    "has_more": false
+  },
+  "catalog": {
+    "items": [
+      {
+        "metric_type": "steps",
+        "domain": "activity",
+        "display_name": "步数",
+        "normalized_unit": "count",
+        "raw_unit": "count",
+        "raw_unit_note": "明细与趋势均使用 count。",
+        "aggregation_label": "每日累计",
+        "latest_state": "positive",
+        "latest_value": 1.0,
+        "latest_local_date": "2026-11-08",
+        "has_any_samples": true
+      },
+      {
+        "metric_type": "walking_running_distance_m",
+        "domain": "activity",
+        "display_name": "步行与跑步距离",
+        "normalized_unit": "m",
+        "raw_unit": "m",
+        "raw_unit_note": "明细与趋势均使用 m。",
+        "aggregation_label": "每日累计",
+        "latest_state": "positive",
+        "latest_value": 2.0,
+        "latest_local_date": "2026-11-08",
+        "has_any_samples": true
+      },
+      {
+        "metric_type": "active_energy_kcal",
+        "domain": "activity",
+        "display_name": "活动能量",
+        "normalized_unit": "kcal",
+        "raw_unit": "kcal",
+        "raw_unit_note": "明细与趋势均使用 kcal。",
+        "aggregation_label": "每日累计",
+        "latest_state": "positive",
+        "latest_value": 3.0,
+        "latest_local_date": "2026-11-08",
+        "has_any_samples": true
+      },
+      {
+        "metric_type": "exercise_minutes",
+        "domain": "activity",
+        "display_name": "锻炼时长",
+        "normalized_unit": "min",
+        "raw_unit": "min",
+        "raw_unit_note": "明细与趋势均使用 min。",
+        "aggregation_label": "每日累计",
+        "latest_state": "positive",
+        "latest_value": 4.0,
+        "latest_local_date": "2026-11-08",
+        "has_any_samples": true
+      },
+      {
+        "metric_type": "stand_hours",
+        "domain": "activity",
+        "display_name": "站立时长",
+        "normalized_unit": "h",
+        "raw_unit": "min",
+        "raw_unit_note": "原始 min 行除以 60.0 为 h；ingest 已归一化为 h 的行保持原值，绝不二次除以 60。",
+        "aggregation_label": "每日累计",
+        "latest_state": "positive",
+        "latest_value": 2.0,
+        "latest_local_date": "2026-11-08",
+        "has_any_samples": true
+      },
+      {
+        "metric_type": "heart_rate_bpm",
+        "domain": "heart",
+        "display_name": "心率",
+        "normalized_unit": "bpm",
+        "raw_unit": "bpm",
+        "raw_unit_note": "明细与趋势均使用 bpm。",
+        "aggregation_label": "每日平均",
+        "latest_state": "positive",
+        "latest_value": 6.0,
+        "latest_local_date": "2026-11-08",
+        "has_any_samples": true
+      },
+      {
+        "metric_type": "resting_heart_rate_bpm",
+        "domain": "heart",
+        "display_name": "静息心率",
+        "normalized_unit": "bpm",
+        "raw_unit": "bpm",
+        "raw_unit_note": "明细与趋势均使用 bpm。",
+        "aggregation_label": "每日平均",
+        "latest_state": "positive",
+        "latest_value": 7.0,
+        "latest_local_date": "2026-11-08",
+        "has_any_samples": true
+      },
+      {
+        "metric_type": "hrv_ms",
+        "domain": "heart",
+        "display_name": "心率变异性",
+        "normalized_unit": "ms",
+        "raw_unit": "ms",
+        "raw_unit_note": "明细与趋势均使用 ms。",
+        "aggregation_label": "每日平均",
+        "latest_state": "positive",
+        "latest_value": 8.0,
+        "latest_local_date": "2026-11-08",
+        "has_any_samples": true
+      },
+      {
+        "metric_type": "vo2_max_ml_kg_min",
+        "domain": "heart",
+        "display_name": "最大摄氧量",
+        "normalized_unit": "ml/kg/min",
+        "raw_unit": "ml/kg/min",
+        "raw_unit_note": "明细与趋势均使用 ml/kg/min。",
+        "aggregation_label": "每日平均",
+        "latest_state": "positive",
+        "latest_value": 9.0,
+        "latest_local_date": "2026-11-08",
+        "has_any_samples": true
+      },
+      {
+        "metric_type": "walking_heart_rate_avg_bpm",
+        "domain": "heart",
+        "display_name": "步行平均心率",
+        "normalized_unit": "bpm",
+        "raw_unit": "bpm",
+        "raw_unit_note": "明细与趋势均使用 bpm。",
+        "aggregation_label": "每日平均",
+        "latest_state": "positive",
+        "latest_value": 10.0,
+        "latest_local_date": "2026-11-08",
+        "has_any_samples": true
+      },
+      {
+        "metric_type": "body_mass_kg",
+        "domain": "body",
+        "display_name": "体重",
+        "normalized_unit": "kg",
+        "raw_unit": "kg",
+        "raw_unit_note": "明细与趋势均使用 kg。",
+        "aggregation_label": "每日平均",
+        "latest_state": "positive",
+        "latest_value": 11.0,
+        "latest_local_date": "2026-11-08",
+        "has_any_samples": true
+      },
+      {
+        "metric_type": "bmi",
+        "domain": "body",
+        "display_name": "身体质量指数",
+        "normalized_unit": "count",
+        "raw_unit": "count",
+        "raw_unit_note": "明细与趋势均使用 count。",
+        "aggregation_label": "每日平均",
+        "latest_state": "positive",
+        "latest_value": 12.0,
+        "latest_local_date": "2026-11-08",
+        "has_any_samples": true
+      },
+      {
+        "metric_type": "body_fat_percentage",
+        "domain": "body",
+        "display_name": "体脂率",
+        "normalized_unit": "%",
+        "raw_unit": "%",
+        "raw_unit_note": "明细与趋势均使用 %。",
+        "aggregation_label": "每日平均",
+        "latest_state": "positive",
+        "latest_value": 13.0,
+        "latest_local_date": "2026-11-08",
+        "has_any_samples": true
+      }
+    ]
+  },
+  "trend": {
+    "metric_type": "steps",
+    "display_name": "步数",
+    "normalized_unit": "count",
+    "raw_unit_note": "明细与趋势均使用 count。",
+    "aggregation_label": "每日累计",
+    "chart_kind": "bar",
+    "points": [
+      {
+        "local_date": "2026-11-08",
+        "state": "positive",
+        "value": 1.0,
+        "min_value": 1.0,
+        "max_value": 1.0,
+        "sample_count": 1
+      }
+    ]
+  },
+  "samples": {
+    "metric_type": "steps",
+    "raw_unit_note": "明细与趋势均使用 count。",
+    "total_visible_hint": 1,
+    "items": [
+      {
+        "row_cursor_id": "eMaNu6xk-_BymGl0e9OnQdtM",
+        "local_start_time": "2026-11-08T07:00:00+08:00",
+        "local_date": "2026-11-08",
+        "timezone_offset": "+08:00",
+        "value": 1.0,
+        "normalized_unit": "count",
+        "source_name": "Synthetic Watch",
+        "is_deleted": false
+      }
+    ],
+    "next_cursor": null,
+    "prev_cursor": null,
+    "limit": 50,
+    "has_more": false
+  },
+  "sleep": {
+    "attributed_local_date": "2026-11-08",
+    "available_dates": [
+      "2026-11-08"
+    ],
+    "attribution_rule_note": "沿用 summary.py：affected_dates 最大日期优先，否则使用入库本地日期；重叠真实睡眠区间合并。",
+    "summary": {
+      "state": "positive",
+      "asleep_total_minutes": 120.0,
+      "in_bed_minutes": 120.0,
+      "awake_minutes": 120.0,
+      "stage_minutes": {
+        "awake": 120.0,
+        "rem": 120.0,
+        "core": 120.0,
+        "deep": 120.0,
+        "asleep": 120.0,
+        "in_bed": 120.0,
+        "unknown": 120.0
+      }
+    },
+    "segments": [
+      {
+        "row_cursor_id": "HLfCjFNWSxqo-JvMjrkSvUmy",
+        "stage": "asleep",
+        "start_time_local": "2026-11-07T23:00:00+08:00",
+        "end_time_local": "2026-11-08T01:00:00+08:00",
+        "start_time_utc": "2026-11-07T15:00:00Z",
+        "end_time_utc": "2026-11-07T17:00:00Z",
+        "duration_minutes": 120.0,
+        "attributed_local_date": "2026-11-08",
+        "source_name": "Synthetic Watch",
+        "is_deleted": false
+      },
+      {
+        "row_cursor_id": "VnDPuiddFNqVyR85QUTrIIUa",
+        "stage": "core",
+        "start_time_local": "2026-11-07T23:00:00+08:00",
+        "end_time_local": "2026-11-08T01:00:00+08:00",
+        "start_time_utc": "2026-11-07T15:00:00Z",
+        "end_time_utc": "2026-11-07T17:00:00Z",
+        "duration_minutes": 120.0,
+        "attributed_local_date": "2026-11-08",
+        "source_name": "Synthetic Watch",
+        "is_deleted": false
+      },
+      {
+        "row_cursor_id": "T2hobTMG1WkD19bN7-9a84QY",
+        "stage": "awake",
+        "start_time_local": "2026-11-07T23:00:00+08:00",
+        "end_time_local": "2026-11-08T01:00:00+08:00",
+        "start_time_utc": "2026-11-07T15:00:00Z",
+        "end_time_utc": "2026-11-07T17:00:00Z",
+        "duration_minutes": 120.0,
+        "attributed_local_date": "2026-11-08",
+        "source_name": "Synthetic Watch",
+        "is_deleted": false
+      },
+      {
+        "row_cursor_id": "ljOXZ2YhIxD8Lm1kr4DBjqDw",
+        "stage": "deep",
+        "start_time_local": "2026-11-07T23:00:00+08:00",
+        "end_time_local": "2026-11-08T01:00:00+08:00",
+        "start_time_utc": "2026-11-07T15:00:00Z",
+        "end_time_utc": "2026-11-07T17:00:00Z",
+        "duration_minutes": 120.0,
+        "attributed_local_date": "2026-11-08",
+        "source_name": "Synthetic Watch",
+        "is_deleted": false
+      },
+      {
+        "row_cursor_id": "h25RfPuv3J4hk5mb_jpz_bbL",
+        "stage": "unknown",
+        "start_time_local": "2026-11-07T23:00:00+08:00",
+        "end_time_local": "2026-11-08T01:00:00+08:00",
+        "start_time_utc": "2026-11-07T15:00:00Z",
+        "end_time_utc": "2026-11-07T17:00:00Z",
+        "duration_minutes": 120.0,
+        "attributed_local_date": "2026-11-08",
+        "source_name": "Synthetic Watch",
+        "is_deleted": false
+      },
+      {
+        "row_cursor_id": "JTgtzvGNHYIWJv1lhmjfDJMh",
+        "stage": "rem",
+        "start_time_local": "2026-11-07T23:00:00+08:00",
+        "end_time_local": "2026-11-08T01:00:00+08:00",
+        "start_time_utc": "2026-11-07T15:00:00Z",
+        "end_time_utc": "2026-11-07T17:00:00Z",
+        "duration_minutes": 120.0,
+        "attributed_local_date": "2026-11-08",
+        "source_name": "Synthetic Watch",
+        "is_deleted": false
+      },
+      {
+        "row_cursor_id": "5i69dLpNEoz39I06m_MqLmQi",
+        "stage": "in_bed",
+        "start_time_local": "2026-11-07T23:00:00+08:00",
+        "end_time_local": "2026-11-08T01:00:00+08:00",
+        "start_time_utc": "2026-11-07T15:00:00Z",
+        "end_time_utc": "2026-11-07T17:00:00Z",
+        "duration_minutes": 120.0,
+        "attributed_local_date": "2026-11-08",
+        "source_name": "Synthetic Watch",
+        "is_deleted": false
+      }
+    ]
+  },
+  "workouts": {
+    "available_types": [
+      "running"
+    ],
+    "items": [
+      {
+        "row_cursor_id": "Ywj3KwAmSJ9kW0IS0jNyELUD",
+        "workout_type": "running",
+        "display_name": "跑步",
+        "local_date": "2026-11-08",
+        "start_time_local": "2026-11-08T07:00:00+08:00",
+        "end_time_local": "2026-11-08T07:30:00+08:00",
+        "timezone_offset": "+08:00",
+        "duration_sec": 1800.0,
+        "total_energy_kcal": 240.5,
+        "distance_m": 3000.0,
+        "avg_heart_rate_bpm": 130.0,
+        "max_heart_rate_bpm": 150.0,
+        "source_name": "Synthetic Watch",
+        "is_deleted": false
+      }
+    ],
+    "next_cursor": null,
+    "prev_cursor": null,
+    "limit": 50,
+    "has_more": false
+  },
+  "pipeline": {
+    "counts": {
+      "committed_batches": 1,
+      "a2_receipts_posted": 0,
+      "a2_receipts_pending": 1,
+      "jobs_done": 0,
+      "jobs_queued_or_leased": 1,
+      "encrypted_results_published": 0
+    },
+    "a2_disclaimer": "A2 仅确认可靠入库，不代表模型简报已生成。",
+    "cloud_model": {
+      "enabled": false,
+      "stage_label": "PD-S2A 零模型",
+      "planned_policy": "PD-S2B 另行接入受控聚合简报。"
+    },
+    "items": [
+      {
+        "short_ref": "deYaADV_vPTTlI_crHzCnTpN",
+        "committed_at": "2027-01-15T08:00:00Z",
+        "sample_count": 13,
+        "sleep_segment_count": 7,
+        "workout_count": 1,
+        "a2_receipt_posted": false,
+        "job_state": "queued",
+        "result_published": false
+      }
+    ],
+    "next_cursor": null,
+    "prev_cursor": null,
+    "limit": 50,
+    "has_more": false
+  },
+  "audit": {
+    "items": [
+      {
+        "event_ref": "etjpKnp7JXFoDGIdkDoxXDxe",
+        "created_at": "2027-01-15T08:00:00Z",
+        "actor": "mac-owner",
+        "action": "relay.batch.commit",
+        "resource_type": "本机入库",
+        "summary": "健康批次已可靠入库"
+      },
+      {
+        "event_ref": "A7rVahg9gnPzMhMkYwih7FdF",
+        "created_at": "2027-01-15T08:00:00Z",
+        "actor": "mac-owner",
+        "action": "desktop.token.issue",
+        "resource_type": "本机凭据",
+        "summary": "桌面只读凭据已签发"
+      }
+    ],
+    "next_cursor": null,
+    "prev_cursor": null,
+    "limit": 50,
+    "has_more": false
+  },
+  "nullable_samples": {
+    "metric_type": "steps",
+    "raw_unit_note": "明细与趋势均使用 count。",
+    "total_visible_hint": 1,
+    "items": [
+      {
+        "row_cursor_id": "eMaNu6xk-_BymGl0e9OnQdtM",
+        "local_start_time": "2026-11-08T07:00:00+08:00",
+        "local_date": "2026-11-08",
+        "timezone_offset": "+08:00",
+        "value": null,
+        "normalized_unit": "count",
+        "source_name": "Synthetic Watch",
+        "is_deleted": true
+      }
+    ],
+    "next_cursor": null,
+    "prev_cursor": null,
+    "limit": 50,
+    "has_more": false
+  },
+  "nullable_workouts": {
+    "available_types": [
+      "running"
+    ],
+    "items": [
+      {
+        "row_cursor_id": "Ywj3KwAmSJ9kW0IS0jNyELUD",
+        "workout_type": "running",
+        "display_name": "跑步",
+        "local_date": "2026-11-08",
+        "start_time_local": "2026-11-07T23:00:00+00:00",
+        "end_time_local": "2026-11-07T23:30:00+00:00",
+        "timezone_offset": null,
+        "duration_sec": null,
+        "total_energy_kcal": 240.5,
+        "distance_m": 3000.0,
+        "avg_heart_rate_bpm": 130.0,
+        "max_heart_rate_bpm": 150.0,
+        "source_name": "Synthetic Watch",
+        "is_deleted": false
+      }
+    ],
+    "next_cursor": null,
+    "prev_cursor": null,
+    "limit": 50,
+    "has_more": false
+  },
+  "paused_status": {
+    "runtime_reachable": true,
+    "processor_status": "paused_key",
+    "database_ready": false,
+    "has_ingested_data": false,
+    "last_ingested_at": null,
+    "signing_profiles": [
+      {
+        "id": "mac",
+        "display_name": "Mac 签名",
+        "expires_at": null,
+        "days_remaining": null,
+        "severity": "unknown",
+        "observed_at": null
+      },
+      {
+        "id": "ios",
+        "display_name": "iOS 签名",
+        "expires_at": null,
+        "days_remaining": null,
+        "severity": "unknown",
+        "observed_at": null
+      }
+    ],
+    "cloud_model_enabled": false,
+    "checked_at": "2027-01-15T08:00:00Z"
+  }
+}

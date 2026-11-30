@@ -1,0 +1,142 @@
+import SwiftUI
+import OpenHealthMacCore
+
+struct WorkoutsView: View {
+    @Environment(\.palette) private var style
+    @Bindable var model: WorkspaceModel
+    let compact: Bool
+    var body: some View {
+        PageHeader(title: "体能训练", subtitle: "本机已入库的训练记录 · 只读浏览")
+        HStack {
+            RangePicker(model: model)
+            Picker("训练类型", selection: Binding(get: { model.workoutType ?? "" }, set: { model.setWorkoutType($0.isEmpty ? nil : $0) })) {
+                Text("全部类型").tag("")
+                ForEach(model.workouts?.availableTypes ?? [], id: \.self) { type in
+                    Text(model.workouts?.items.first { $0.workoutType == type }?.displayName ?? workoutTypeLabel(type)).tag(type)
+                }
+            }.frame(maxWidth: 180)
+            Spacer()
+            Toggle("显示已删除记录", isOn: Binding(get: { model.deletedWorkouts }, set: { model.showDeleted($0, for: .workouts) })).toggleStyle(.checkbox)
+        }
+        HStack(alignment: .top, spacing: 16) {
+            VStack(alignment: .leading, spacing: 12) {
+                if model.isLoading { LoadingRows() }
+                else {
+                    ForEach(model.visibleWorkouts) { workout in
+                        Button { model.selectedWorkout = workout.id } label: {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack { Image(systemName: "figure.run"); Text(workout.displayName).font(.headline).strikethrough(workout.isDeleted) }
+                                Text(displayTime(workout.startTimeLocal)).font(.caption).foregroundStyle(style.secondary)
+                                Text("\(workout.durationSec.map { formatNumber($0 / 60) } ?? "—") 分钟 · \(workout.totalEnergyKcal.map(formatNumber) ?? "—") 千卡").font(.caption)
+                                Text("距离 \(workout.distanceM.map { formatNumber($0 / 1000) } ?? "—") 公里").font(.caption).foregroundStyle(style.secondary)
+                                if workout.isDeleted { StatusBadge(text: "已删除") }
+                            }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
+                                .background(workout.id == model.selectedWorkout ? style.surface : style.canvas, in: RoundedRectangle(cornerRadius: 10))
+                                .overlay(alignment: .leading) { if workout.id == model.selectedWorkout { Rectangle().fill(style.ink).frame(width: 3).padding(.vertical, 12) } }
+                        }.buttonStyle(.plain).accessibilityAddTraits(workout.id == model.selectedWorkout ? .isSelected : [])
+                    }
+                    if model.visibleWorkouts.isEmpty { Text("所选范围暂无训练记录").foregroundStyle(style.tertiary).padding(20) }
+                }
+                PageControls(model: model, kind: .workouts)
+            }.frame(width: 270)
+            Card {
+                if let workout = model.visibleWorkouts.first(where: { $0.id == model.selectedWorkout }) {
+                    VStack(alignment: .leading, spacing: 20) {
+                        Text(workout.displayName).font(.title2.weight(.semibold)).strikethrough(workout.isDeleted)
+                        Text("\(displayTime(workout.startTimeLocal)) – \(displayTime(workout.endTimeLocal))\n\(workout.timezoneOffset.map { "UTC\($0)" } ?? "原始时区偏移未记录") · \(sourceName(workout.sourceName))").font(.caption).foregroundStyle(style.secondary).lineSpacing(4)
+                        LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], alignment: .leading, spacing: 24) {
+                            workoutMetric("总时长", value: workout.durationSec.map { $0 / 60 }, unit: "分钟")
+                            workoutMetric("活动能量", value: workout.totalEnergyKcal, unit: "千卡")
+                            workoutMetric("距离", value: workout.distanceM.map { $0 / 1000 }, unit: "公里")
+                            workoutMetric("平均心率", value: workout.avgHeartRateBpm, unit: "次/分")
+                            workoutMetric("最大心率", value: workout.maxHeartRateBpm, unit: "次/分")
+                            VStack(alignment: .leading, spacing: 8) { Text("记录状态").font(.caption).foregroundStyle(style.secondary); StatusBadge(text: workout.isDeleted ? "已删除" : "有效") }
+                        }
+                    }
+                } else { Text("选择训练查看详情").foregroundStyle(style.tertiary).frame(maxWidth: .infinity, minHeight: 260) }
+            }.frame(minWidth: 420, maxWidth: .infinity)
+        }
+        Text(scopeNote).font(.caption).foregroundStyle(style.secondary)
+    }
+    private func workoutMetric(_ title: String, value: Double?, unit: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.caption).foregroundStyle(style.secondary)
+            MetricValue(value: TriStateMetricValue(value), unit: unit, compact: true)
+            if value == nil { Text("未记录").font(.caption).foregroundStyle(style.tertiary) }
+            if value == 0 { StatusBadge(text: "实测为 0") }
+        }
+    }
+}
+private func workoutTypeLabel(_ type: String) -> String {
+    switch type { case "running": "跑步"; case "cycling": "骑行"; case "walking": "步行"; case "traditional_strength_training": "力量训练"; case "core_training": "核心训练"; default: "其他训练" }
+}
+
+struct SyncAuditCenterView: View {
+    @Environment(\.palette) private var style
+    @Bindable var model: WorkspaceModel
+    let compact: Bool
+    var body: some View {
+        HStack { PageHeader(title: "同步与审计中心", subtitle: "本机同步流水与低敏操作事件 · 只读"); Spacer(); StatusBadge(text: "当前零模型调用") }
+        if let pipeline = model.pipeline {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .topLeading), count: compact ? 2 : 4), spacing: 16) {
+                pipelineCard("已入库批次", value: pipeline.counts.committedBatches, note: "最近 \(displayTime(pipeline.items.first?.committedAt))")
+                pipelineCard("A2 回执已发布", value: pipeline.counts.a2ReceiptsPosted, note: "待发布 \(pipeline.counts.a2ReceiptsPending)")
+                pipelineCard("本地处理任务", value: pipeline.counts.jobsDone, note: "排队或处理中 \(pipeline.counts.jobsQueuedOrLeased)")
+                pipelineCard("密文结果已发布", value: pipeline.counts.encryptedResultsPublished, note: "确定性结果密文")
+            }
+            Text("A2 已发布不代表手机已取回。仅表示本机已发至中转。").font(.caption).foregroundStyle(style.secondary)
+            Card {
+                VStack(alignment: .leading, spacing: 16) {
+                    Picker("流水类型", selection: $model.auditTab) { Text("批次与投递流水").tag(false); Text("脱敏审计日志").tag(true) }.pickerStyle(.segmented).frame(maxWidth: 350)
+                    if model.auditTab {
+                        Text("仅展示低敏操作事件，不含健康原值、密钥或模型提示词。").font(.caption).foregroundStyle(style.secondary)
+                        if model.isLoading { LoadingRows() }
+                        else {
+                            Table(model.audit?.items ?? []) {
+                                TableColumn("时间") { Text(displayTime($0.createdAt)) }.width(min: 130, ideal: 145)
+                                TableColumn("执行者", value: \.actor).width(min: 80, ideal: 100)
+                                TableColumn("动作", value: \.action).width(min: 70, ideal: 100)
+                                TableColumn("资源类型", value: \.resourceType).width(min: 65, ideal: 85)
+                                TableColumn("脱敏摘要", value: \.summary)
+                            }.frame(minHeight: 260)
+                        }
+                        PageControls(model: model, kind: .audit)
+                    } else {
+                        if model.isLoading { LoadingRows() }
+                        else {
+                            ScrollView(.horizontal) {
+                                Table(pipeline.items) {
+                                    TableColumn("关联简码", value: \.shortRef).width(95)
+                                    TableColumn("入库时间") { Text(displayTime($0.committedAt)) }.width(140)
+                                    TableColumn("样本 / 睡眠 / 训练") { Text("\($0.sampleCount) / \($0.sleepSegmentCount) / \($0.workoutCount)") }.width(110)
+                                    TableColumn("A2 回执") { StatusBadge(text: $0.a2ReceiptPosted ? "已发布" : "待发布", tone: $0.a2ReceiptPosted ? .info : .warning) }.width(90)
+                                    TableColumn("本地任务") { StatusBadge(text: $0.jobLabel, tone: $0.jobState == "done" ? .healthy : .neutral) }.width(85)
+                                    TableColumn("密文结果") { StatusBadge(text: $0.resultPublished ? "已发布" : "未生成 / 待发布", tone: $0.resultPublished ? .healthy : .neutral) }.width(115)
+                                }.frame(minWidth: 760, minHeight: 260)
+                            }
+                        }
+                        PageControls(model: model, kind: .pipeline)
+                    }
+                }
+            }
+            Card(secondary: true) {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack { Text("云模型设置").font(.headline); StatusBadge(text: "未启用 · 只读占位"); Spacer(); Image(systemName: "lock.shield") }
+                    Text("云模型开关：未启用（PD-S2A 阶段不可开启）")
+                    Text("外发数据策略：规划中 · 仅白名单脱敏聚合指标，严禁原始样本").foregroundStyle(style.secondary)
+                    Text("规划中 · 兼容 OpenAI Responses API；每日 09:00 AM 自动生成；显式同意开关、单次输出上限与防死循环频次限制、非医疗后审与完整审计日志（暂不启用每日金额硬上限）").foregroundStyle(style.secondary)
+                    if pipeline.cloudModel.enabled { StatusBadge(text: "服务状态与 PD-S2A 零模型契约不一致，请核对后台配置", tone: .danger) }
+                }.font(.callout)
+            }
+        } else if model.isLoading { LoadingRows() }
+    }
+    private func pipelineCard(_ title: String, value: Int, note: String) -> some View {
+        Card {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(title).font(.headline)
+                Text(value.formatted()).font(.system(size: 32, weight: .medium)).monospacedDigit()
+                Text(note).font(.caption).foregroundStyle(style.secondary).frame(minHeight: 30, alignment: .top)
+            }
+        }
+    }
+}

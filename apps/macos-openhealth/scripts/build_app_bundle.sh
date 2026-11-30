@@ -1,0 +1,25 @@
+#!/bin/bash
+set -euo pipefail
+
+# Build caches and app bundles live outside the checkout by default.
+PACKAGE_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SCRATCH_PATH="${OHA_MAC_SCRATCH_PATH:-/tmp/openhealth-mac-build}"
+OUTPUT_DIR="${OHA_MAC_OUTPUT_DIR:-/tmp/openhealth-mac-app}"
+CONFIGURATION="${OHA_MAC_CONFIGURATION:-release}"
+APP_PATH="$OUTPUT_DIR/OpenHealthMac.app"
+
+swift build --package-path "$PACKAGE_ROOT" --scratch-path "$SCRATCH_PATH" -c "$CONFIGURATION" --product OpenHealthMac
+BIN_DIR="$(swift build --package-path "$PACKAGE_ROOT" --scratch-path "$SCRATCH_PATH" -c "$CONFIGURATION" --show-bin-path)"
+mkdir -p "$APP_PATH/Contents/MacOS" "$APP_PATH/Contents/Resources"
+install -m 755 "$BIN_DIR/OpenHealthMac" "$APP_PATH/Contents/MacOS/OpenHealthMac"
+/usr/bin/python3 -c 'import plistlib,sys; plistlib.dump({"CFBundleExecutable":"OpenHealthMac","CFBundleIdentifier":"local.openhealth.mac","CFBundleName":"OpenHealth Mac","CFBundleDisplayName":"OpenHealth Mac","CFBundlePackageType":"APPL","CFBundleShortVersionString":"0.1.0","CFBundleVersion":"1","LSMinimumSystemVersion":"14.0","NSHighResolutionCapable":True,"NSPrincipalClass":"NSApplication","NSAppTransportSecurity":{"NSAllowsLocalNetworking":True}},open(sys.argv[1],"wb"))' "$APP_PATH/Contents/Info.plist"
+/usr/bin/plutil -lint "$APP_PATH/Contents/Info.plist"
+# Ad-hoc signing has no entitlements file and needs no Apple account / Access Group.
+/usr/bin/codesign --force --sign - "$APP_PATH"
+/usr/bin/codesign --verify --deep --strict "$APP_PATH"
+ENTITLEMENTS="$(/usr/bin/codesign -d --entitlements :- "$APP_PATH" 2>/dev/null)"
+if [[ "$ENTITLEMENTS" == *keychain-access-groups* ]]; then
+    printf '%s\n' 'Unexpected Keychain Access Group entitlement; bundle rejected.' >&2
+    exit 1
+fi
+printf 'App bundle: %s\n' "$APP_PATH"
