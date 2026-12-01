@@ -1,0 +1,88 @@
+{
+  "files": [
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/UI/FamilyPairingView.swift",
+      "sha256": "c5b07d09b812018e24662320ec88613d99ac75e05396115f989c9f43bb442e09"
+    },
+    {
+      "path": "apps/macos-openhealth/Sources/OpenHealthMac/FamilyControlView.swift",
+      "sha256": "b06882b6c4fb7693669c41daa6e44be4b6577423eaa8def7008446af9c27d316"
+    },
+    {
+      "path": "apps/macos-openhealth/Sources/OpenHealthMacCore/FamilyWireModels.swift",
+      "sha256": "ad84cd0c216999503e338658d149f6f71d3e091e905f25a962c0b995fbf699e9"
+    },
+    {
+      "path": "apps/macos-openhealth/Tests/OpenHealthMacTests/FamilyAndAgentTests.swift",
+      "sha256": "c4e75e05600241a84ff5468b3b253f300aa30c7473063c8b0270f83db9f5a973"
+    },
+    {
+      "path": "contracts/family_warehouse_and_agent_v1.md",
+      "sha256": "4a6e315ca1979101490c45120f87bdfd24b46b635f604c0b99b7a229e6abc918"
+    },
+    {
+      "path": "docs/STATUS.md",
+      "sha256": "0dcaa429fd87c5435fefa9a5f864a0bbc0c74d7a838accba065ce446832bde9c"
+    },
+    {
+      "path": "docs/catalog.yaml",
+      "sha256": "1c9fe0ca61bf60660b573f83444db8158d8305d1824cebb1045f1653fb04db00"
+    },
+    {
+      "path": "docs/deployment/family_warehouse_and_agent_runbook.md",
+      "sha256": "c3341589992f4a9058a439f8e382b191b4b7e608990dcab2e21024348fb3c239"
+    },
+    {
+      "path": "mvp_task_package/contracts/family_warehouse_and_agent_v1.md",
+      "sha256": "4a6e315ca1979101490c45120f87bdfd24b46b635f604c0b99b7a229e6abc918"
+    },
+    {
+      "path": "packages/relay-security/Sources/RelayPhone/PhoneFamilyPairing.swift",
+      "sha256": "a9215c53dec581d3221bdf47ea8e7050f7ed5b5675bb2af91a8f0fb52d433c44"
+    },
+    {
+      "path": "packages/relay-security/Tests/RelaySecurityTests/FamilyPairingPhoneTests.swift",
+      "sha256": "1dfbe2e921da02067b99108e0a861837130b7aed83669c10022d0f49b865a03f"
+    },
+    {
+      "path": "services/health-server/health_server/mac_admin.py",
+      "sha256": "169dae4d0d8ebc8730e2ac265dfa030477101133235c5aa321e66c965a114a9d"
+    },
+    {
+      "path": "services/health-server/health_server/mac_config.py",
+      "sha256": "a71fb20729adf7828ad5b1c0c0705ccbeafd3fc43d7a614943d21c77700a4a6f"
+    },
+    {
+      "path": "services/health-server/health_server/mac_family_admin.py",
+      "sha256": "920375640859417ba06926ef09294f139cd0eaf1406e4884c81ee018e5bd62bd"
+    },
+    {
+      "path": "services/health-server/health_server/mac_keys.py",
+      "sha256": "dbd03c01e4a627a5d1b86cb0ff85564ef2f52ca1e078d722ee0fd7b52fa17692"
+    },
+    {
+      "path": "services/health-server/health_server/mac_store.py",
+      "sha256": "0699613f152fb226fdf08fe18dd9ae50057ed48576971cf8eb2e8000eee71a20"
+    },
+    {
+      "path": "services/health-server/health_server/relay_admin.py",
+      "sha256": "7a6e85ee1f939c5edcea5e22bd4529352bf1c4100b16768abe5d884c5cf5d660"
+    },
+    {
+      "path": "services/health-server/health_server/relay_config.py",
+      "sha256": "cf68324e5ecac2a743e89bd62583062a1733e7df86834d344fe9c40c9770ed18"
+    },
+    {
+      "path": "services/health-server/health_server/relay_queue.py",
+      "sha256": "ab057a9ca6d127e133030ec1f4173319c3443a88b3dc072efd4c20cad756ea1d"
+    },
+    {
+      "path": "services/health-server/tests/test_fm2_relay_admin.py",
+      "sha256": "8ec006a85d176d871ce0ee9a73db45699fd426d440810a2f428582c18b93642a"
+    },
+    {
+      "path": "services/health-server/tests/test_fm3_personal_agent.py",
+      "sha256": "447fbb6dd9cdf96502fedd52be5f82ab819a98c83d31f363a2ba0bb723630545"
+    }
+  ]
+}

@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .relay_config import parse_pairing
+from .relay_config import parse_pairing, sync_only_mapping
 from .relay_crypto import valid_uuid
 
 
@@ -257,3 +257,22 @@ class MacConfig:
         base=Path(path).resolve().parent/'signing-profiles'
         defaults={name:str(base/(name+'.mobileprovision')) for name in ('mac','ios')}
         return replace(config,signing_profile_paths=defaults|config.signing_profile_paths)
+
+    @classmethod
+    def for_family_upgrade(cls,value):
+        if value['profile']==FAMILY_PERSONAL_PROFILE:
+            return cls.from_mapping(value)
+        if value['profile']!=PERSONAL_RESULTS_PROFILE:
+            raise MacConfigError('personal Mac configuration required')
+        ids=dict(value['key_ids'])
+        admin=ids.pop('admin',None)
+        if 'admin' in value['key_ids'] and valid_uuid(admin) in ids.values():
+            raise MacConfigError('admin key ID conflicts with existing keys')
+        return cls.from_mapping(value|{'key_ids':ids})
+
+    def family_upgrade_mapping(self,value,admin):
+        if self.family:
+            return value
+        key_ids={purpose:self.key_ids[purpose] for purpose in BASE_KEY_PURPOSES-{'worker'}}
+        return value|dict(profile=FAMILY_PERSONAL_PROFILE,key_ids=key_ids|{'admin':admin},
+                          pairings=[sync_only_mapping(pairing) for pairing in self.pairings])

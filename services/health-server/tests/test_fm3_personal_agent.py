@@ -8,10 +8,12 @@ import hmac
 from ipaddress import ip_address
 import json
 import os
+from pathlib import Path
 from queue import Queue
 import socket
 import ssl
 import subprocess
+import sys
 import threading
 import time
 
@@ -41,6 +43,11 @@ SAMPLE_WINDOW = {'start': DAY + 'T06:00:00Z', 'end': DAY + 'T06:00:01Z'}
 RECORD = {'record_type': 'daily_brief', 'local_date': DAY,
           'title': '  Synthetic check  ', 'summary_markdown': 'synthetic record'}
 CLI = ROOT / 'packages/openhealth-agent-skill/bin/openhealth-cli'
+
+
+def run_cli(args, *, env, **options):
+    path = os.pathsep.join((str(Path(sys.executable).parent), env.get("PATH", os.defpath)))
+    return subprocess.run([sys.executable, str(CLI), *args], env=env | {"PATH": path}, **options)
 
 
 def make_member(client, admin, slug='other'):
@@ -429,7 +436,7 @@ def test_cli_stdio_and_runtime_listener(family, tmp_path, monkeypatch):
                     ['samples', 'steps', '--start', SAMPLE_WINDOW['start'], '--end', SAMPLE_WINDOW['end']],
                     ['write-record'], ['list-records', '--limit', '1']]
         for args in commands:
-            result = subprocess.run([str(CLI), *args], env=env, text=True, capture_output=True, timeout=10,
+            result = run_cli(args, env=env, text=True, capture_output=True, timeout=10,
                                     input=json.dumps(RECORD) if args == ['write-record'] else None)
             assert result.returncode == 0, result.stderr
             assert isinstance(json.loads(result.stdout), dict)
@@ -437,19 +444,19 @@ def test_cli_stdio_and_runtime_listener(family, tmp_path, monkeypatch):
         secret.write_text(env['OPENHEALTH_AGENT_TOKEN'] + '\n')
         secret.chmod(0o600)
         no_env = {k: v for k, v in env.items() if k != 'OPENHEALTH_AGENT_TOKEN'}
-        result = subprocess.run([str(CLI), '--token-file', str(secret), 'profile'], env=no_env,
+        result = run_cli(['--token-file', str(secret), 'profile'], env=no_env,
                                 text=True, capture_output=True, timeout=10)
         assert result.returncode == 0 and json.loads(result.stdout)['member_id'] == member
         secret.chmod(0o644)
-        result = subprocess.run([str(CLI), 'profile', '--token-file', str(secret)], env=no_env,
+        result = run_cli(['profile', '--token-file', str(secret)], env=no_env,
                                 text=True, capture_output=True, timeout=10)
         assert result.returncode == 2 and not result.stdout
-        result = subprocess.run([str(CLI), 'profile', '--token', 'plaintext-marker'], env=env,
+        result = run_cli(['profile', '--token', 'plaintext-marker'], env=env,
                                 text=True, capture_output=True, timeout=10)
         assert result.returncode == 2 and 'plaintext-marker' not in result.stderr
 
         def stdio(frames, **environment):
-            result = subprocess.run([str(CLI), 'mcp', '--stdio'], env=env | environment,
+            result = run_cli(['mcp', '--stdio'], env=env | environment,
                                     input=''.join(json.dumps(r) + '\n' for r in frames), text=True,
                                     capture_output=True, timeout=10)
             assert result.returncode == 0
@@ -508,7 +515,7 @@ def test_cli_stdio_and_runtime_listener(family, tmp_path, monkeypatch):
 def test_cli_rejects_plaintext_non_loopback_origin(origin):
     env = dict(os.environ, OPENHEALTH_ORIGIN=origin, OPENHEALTH_AGENT_TOKEN=b64(bytes(32)))
     for command in (['profile'], ['mcp', '--stdio']):
-        result = subprocess.run([str(CLI), *command], env=env, input='', capture_output=True, text=True, timeout=2)
+        result = run_cli(command, env=env, input='', capture_output=True, text=True, timeout=2)
         assert result.returncode == 2 and not result.stdout and 'invalid origin' in result.stderr
 
 
@@ -534,7 +541,7 @@ def test_stdio_http_error_mapping(status,error):
             env = dict(os.environ, OPENHEALTH_ORIGIN=f'http://127.0.0.1:{server.server_port}',
                        OPENHEALTH_AGENT_TOKEN=b64(bytes(32)))
             frame = dict(jsonrpc='2.0', id=1, method='tools/call', params={'name':'get_member_profile'})
-            result = subprocess.run([str(CLI), 'mcp', '--stdio'], env=env, input=json.dumps(frame)+'\n',
+            result = run_cli(['mcp', '--stdio'], env=env, input=json.dumps(frame)+'\n',
                                     capture_output=True, text=True, timeout=5)
             assert result.returncode == 0 and not result.stderr
             reply = json.loads(result.stdout)['result']
@@ -575,7 +582,7 @@ def test_stdio_rejects_duplicate_keys_and_non_utf8_before_business():
         try:
             env = dict(os.environ, OPENHEALTH_ORIGIN=f'http://127.0.0.1:{server.server_port}',
                        OPENHEALTH_AGENT_TOKEN=b64(bytes(32)))
-            result = subprocess.run([str(CLI), 'mcp', '--stdio'], env=env, input=b'\n'.join([*rejected, frame])+b'\n',
+            result = run_cli(['mcp', '--stdio'], env=env, input=b'\n'.join([*rejected, frame])+b'\n',
                                     capture_output=True, timeout=5)
             assert result.returncode == 0 and not result.stderr
             replies = [json.loads(line) for line in result.stdout.splitlines()]

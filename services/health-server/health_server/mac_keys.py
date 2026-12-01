@@ -16,10 +16,17 @@ from cryptography.hazmat.primitives.asymmetric import ed25519, x25519
 from .relay_crypto import b64,unb64,valid_uuid
 
 
+ITEM_NOT_FOUND = -25300  # errSecItemNotFound
+
+
 class KeyUnavailable(Exception):
     def __init__(self,status=None):
         super().__init__('local protected key unavailable')
         self.status=status
+
+    @property
+    def missing(self):
+        return self.status == ITEM_NOT_FOUND
 
 
 PURPOSES = {'warehouse', 'recipient', 'receipt', 'consumer', 'worker', 'result_signing', 'admin'}
@@ -202,7 +209,10 @@ class FileKeys:
 
     def load(self,purpose,key_id):
         with self._directory() as directory:
-            fd=os.open(self._name(purpose,key_id),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=directory)
+            try:
+                fd=os.open(self._name(purpose,key_id),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=directory)
+            except FileNotFoundError:
+                raise KeyUnavailable(ITEM_NOT_FOUND) from None
             with os.fdopen(fd,'rb') as file:
                 self._check_file(file.fileno())
                 key=file.read(33)

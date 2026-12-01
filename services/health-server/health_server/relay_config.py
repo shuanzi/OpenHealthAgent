@@ -41,6 +41,10 @@ def pairing_mapping(pairing):
             for name,value in vars(pairing).items() if name != 'revoked' and value is not None}
 
 
+def sync_only_mapping(pairing):
+    return {k:v for k,v in pairing_mapping(pairing).items() if k not in RESULT_PAIRING_FIELDS}
+
+
 def parse_pairing(value):
     fields={'warehouse_id','device_id','pairing_epoch','recipient_key_id','device_signing_key_id',
             'receipt_key_id','recipient_public','device_public','receipt_public'}
@@ -64,6 +68,10 @@ class RelayConfig:
     admin_key_id: str | None = None
     admin_public_key: bytes | None = None
     warehouse_public: dict = field(default_factory=dict)
+
+    @property
+    def family(self):
+        return not self.synthetic_only and self.admin_key_id is not None
 
     @property
     def version(self):

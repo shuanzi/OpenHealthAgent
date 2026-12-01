@@ -2,9 +2,11 @@ import hashlib
 import json
 import sys
 from contextlib import closing
+from dataclasses import replace
 from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import pytest
@@ -13,21 +15,26 @@ pytest.importorskip('rfc8785')
 pytest.importorskip('pyhpke')
 pytest.importorskip('sqlcipher3')
 
-from cryptography.hazmat.primitives.asymmetric import ed25519
+from anyio.from_thread import start_blocking_portal
+from cryptography.hazmat.primitives.asymmetric import ed25519, x25519
 from starlette.testclient import TestClient
 
 from health_server.mac_api import MacAPI
-from health_server import mac_admin
+from health_server import mac_admin, mac_store, relay_admin
+from health_server.database import ROOT, SCHEMA_PATH, _ensure_schema_migrations
+from health_server.mac_config import FAMILY_PERSONAL_PROFILE, PERSONAL_RESULTS_PROFILE
+from health_server.mac_keys import FileKeys, KeyUnavailable
 from health_server.mac_family_admin import DEVICE_DOMAIN
 from health_server.mac_http import HTTPUnavailable, exchange
 from health_server.mac_relay import MacPuller, RelayClient, RelayUnavailable
-from health_server.mac_store import MacWarehouse
+from health_server.mac_store import MacWarehouse, connect_cipher
 from health_server.relay_api import RelayApp
-from health_server.relay_config import FAMILY_RELAY_PROFILE, RelayConfig, parse_pairing
-from health_server.relay_crypto import RELAY_ADMIN_DOMAIN, b64, canonical, seal_batch, unb64, verify_receipt
-from health_server.relay_queue import RelayQueue
+from health_server.relay_config import FAMILY_RELAY_PROFILE, RelayConfig, RelayConfigError, pairing_mapping, parse_pairing
+from health_server.relay_crypto import RELAY_ADMIN_DOMAIN, b64, canonical, seal_batch, sign_receipt, unb64, verify_receipt
+from health_server.relay_queue import RelayError, RelayQueue
+from health_server.relay_runtime import runtime_lock
 
-from test_fm1_family_warehouse import fact_batch, family, uid
+from test_fm1_family_warehouse import fact_batch, family, pairing_for, uid
 
 
 class RelayEnvironment:
@@ -97,10 +104,477 @@ def device_response(invite,device):
     return response,f'{number:06d}'
 
 
+@pytest.fixture
+def old_results_owner(tmp_path,monkeypatch):
+    key_directory=tmp_path/'keychain'
+    key_directory.mkdir(mode=0o700)
+    keys=FileKeys(key_directory)
+    ids={purpose:uid() for purpose in ('warehouse','recipient','receipt','consumer','worker','result_signing')}
+    for purpose,key_id in ids.items():
+        keys.create(purpose,key_id)
+    root=tmp_path/'warehouse'
+    value=dict(profile=PERSONAL_RESULTS_PROFILE,synthetic_only=False,root=str(root),warehouse_id=uid(),
+               key_ids=ids,consumer_principal_id=uid(),relay_origin='https://relay.example.test',
+               helper='/fixture/MacKeychainBridge',port=18887,pairings=[])
+    base,device=pairing_for(SimpleNamespace(warehouse_id=value['warehouse_id'],key_ids=ids),keys)
+    p=replace(base,result_recipient_key_id=uid(),result_signing_key_id=ids['result_signing'],
+              result_recipient_public=x25519.X25519PrivateKey.generate().public_key().public_bytes_raw(),
+              result_signing_public=keys.public('result_signing',ids['result_signing']))
+    value['pairings']=[pairing_mapping(p)]
+    source=tmp_path/'owner.json'
+    source.write_text(json.dumps(value))
+    root.mkdir(mode=0o700)
+    (root/'.runtime.lock').touch(mode=0o600)
+    path=root/'warehouse.db'
+    path.touch(mode=0o600)
+    # Use the production legacy v2 SQLCipher schema and real pairing material.
+    with closing(connect_cipher(path,keys.load('warehouse',ids['warehouse']),create=True)) as db:
+        db.executescript(SCHEMA_PATH.read_text())
+        _ensure_schema_migrations(db)
+        for schema in ('schema_rm3_mac.sql','schema_rm3_results.sql'):
+            db.executescript((ROOT/'contracts'/schema).read_text())
+        db.execute("INSERT INTO schema_version VALUES ('schema_contract_v2','then')")
+        db.execute('INSERT INTO rm3_identity VALUES (1,2,?,?)',(p.warehouse_id,ids['warehouse']))
+        legacy=canonical(pairing_mapping(p))
+        db.execute('INSERT INTO rm3_result_scope VALUES (1,?)',(legacy,))
+        db.execute('INSERT INTO rm3_pairings VALUES (?,?,?,0)',(p.device_id,p.pairing_epoch,legacy))
+        db.execute("INSERT INTO registered_devices VALUES (?,'Original phone','relay-public','active','then',NULL)",(p.device_id,))
+        db.execute("INSERT INTO rm3_credentials VALUES ('consumer',?,?,0)",
+                   (ids['consumer'],hashlib.sha256(keys.load('consumer',ids['consumer'])).hexdigest()))
+        db.execute("INSERT INTO health_sources VALUES ('watch','Watch',NULL,NULL,'then')")
+        db.execute("INSERT INTO health_samples(id,external_uuid,metric_type,original_type,start_time_utc,end_time_utc,local_date,"
+                   "device_id,value,unit,source_id,created_at,updated_at) "
+                   "VALUES ('historic','previous-steps','steps','steps','2026-10-04T08:00:00Z','2026-10-04T09:00:00Z',"
+                   "'2026-10-04',?,7,'count','watch','then','then')",(p.device_id,))
+        db.execute('INSERT INTO health_daily_summary VALUES (?,?,?,?,?,?)',
+                   ('2026-10-04','{"steps":7}','{}','{}','then','v1'))
+        db.execute('INSERT INTO health_weekly_summary VALUES (?,?,?,?,?,?)',
+                   ('2026-W40','{"totals":{"steps":7}}','{}','{}','then','v1'))
+    # The old profile uses a native provider. Swap only the Keychain boundary.
+    monkeypatch.setattr(mac_admin,'key_provider',lambda *args:keys)
+    monkeypatch.setattr(mac_store,'sys',SimpleNamespace(platform='darwin'))
+    return source,value,p,device,keys
+
+
+def test_upgrade_old_personal_warehouse_and_relay_delivers_original_a2(old_results_owner,tmp_path,monkeypatch,capsys):
+    source,old,p,device,keys=old_results_owner
+    consumer=dict(principal_id=old['consumer_principal_id'],key_id=old['key_ids']['consumer'],
+                  role='consumer',warehouse_id=p.warehouse_id,secret=b64(keys.load('consumer',old['key_ids']['consumer'])))
+    upload=dict(principal_id=uid(),key_id=uid(),role='upload',warehouse_id=p.warehouse_id,
+                device_id=p.device_id,pairing_epoch=p.pairing_epoch,secret=b64(bytes(range(32))))
+    relay_mapping=dict(profile='relay-results-personal',synthetic_only=False,warehouse_id=p.warehouse_id,
+                       volume_id=uid(),pairings=old['pairings'],credentials=[consumer,upload])
+    root=tmp_path/'relay'
+    legacy_cfg=RelayConfig.from_mapping(relay_mapping,root)
+    now=1800000000
+    RelayQueue.initialize(legacy_cfg)
+    queue=RelayQueue(legacy_cfg,clock=lambda:now,free_bytes=lambda:2**30)
+    relay=TestClient(RelayApp(queue),base_url=old['relay_origin'])
+
+    def exchange_relay(url,method,headers,body):
+        result=relay.request(method,urlsplit(url).path,headers=headers,content=body)
+        return result.status_code,result.content,formatdate(now,usegmt=True)
+
+    monkeypatch.setattr('health_server.mac_relay.exchange',exchange_relay)
+    phone=RelayClient(old['relay_origin'],upload['principal_id'],upload['key_id'],
+                      lambda:unb64(upload['secret']),clock=lambda:now)
+    raw=seal_batch(fact_batch(p.device_id,17),p,device)
+    # Seed a committed receipt and a live lease as well as the old phone's
+    # queued A1. Compare all queue bytes before any post-upgrade network call.
+    committed_raw=seal_batch(fact_batch(p.device_id,5),p,device)
+    committed_id=phone.request('POST','/relay/v1/envelopes',committed_raw)['envelope_id']
+    consumer_credential=legacy_cfg.credentials[0]
+    claim=queue.claim(consumer_credential)
+    receipt_key=ed25519.Ed25519PrivateKey.from_private_bytes(keys.load('receipt',p.receipt_key_id))
+    old_receipt=sign_receipt(committed_raw,p,receipt_key,uid())
+    queue.submit_receipt(consumer_credential,committed_id,claim['lease_id'],old_receipt)
+    leased_id=phone.request('POST','/relay/v1/envelopes',seal_batch(fact_batch(p.device_id,6),p,device))['envelope_id']
+    assert queue.claim(consumer_credential)['envelope_id']==leased_id
+    a1=phone.request('POST','/relay/v1/envelopes',raw)
+    assert a1['status']=='queued'
+    envelope=a1['envelope_id']
+
+    with queue.transaction() as db:
+        db.execute('INSERT INTO results VALUES (?,?,?,?)',(committed_id,now+60,'legacy-digest',b'legacy-result'))
+        tables=('envelopes','credentials','nonces','audit','results')
+        original={table:[tuple(row) for row in db.execute(f'SELECT * FROM {table}')] for table in tables}
+
+    output=tmp_path/'family_owner.json'
+    config_args=['mac_admin','--config',str(source),'upgrade-family','--output',str(output)]
+    monkeypatch.setattr(sys,'argv',config_args)
+    mac_admin.main()
+    public=json.loads(capsys.readouterr().out)
+    assert public.keys()=={'status','warehouse_id','admin_key_id','admin_public_key','recipient_key_id',
+                           'recipient_public','receipt_key_id','receipt_public'}
+    assert public['status']=='complete' and len(unb64(public['admin_public_key'],32))==32
+    assert public['admin_key_id'] not in old['key_ids'].values()
+    new=json.loads(output.read_text())
+    assert new['profile']==FAMILY_PERSONAL_PROFILE
+    assert output.stat().st_mode&0o777==0o600 and json.loads(source.read_text())==old
+    expected_pairing={k:v for k,v in pairing_mapping(p).items() if not k.startswith('result_')}
+    assert new['pairings']==[expected_pairing]
+    for args in (config_args,['mac_admin','--config',str(output),'upgrade-family']):
+        monkeypatch.setattr(sys,'argv',args)
+        mac_admin.main()
+        assert json.loads(capsys.readouterr().out)==public
+    assert len(list(keys.directory.glob('admin-*.key')))==1
+
+    token_file=tmp_path/'desktop-admin.json'
+    monkeypatch.setattr(sys,'argv',['mac_admin','--config',str(output),'desktop-admin-token','issue','--output',str(token_file)])
+    mac_admin.main()
+    assert json.loads(capsys.readouterr().out)['status']=='complete'
+    token=json.loads(token_file.read_text())
+    assert token['protocol']=='oha-desktop-admin-v1'
+
+    upgraded=relay_mapping|{k:v for k,v in public.items() if k not in ('status','warehouse_id')}
+    upgraded.update(profile=FAMILY_RELAY_PROFILE,pairings=new['pairings'])
+    family_cfg=RelayConfig.from_mapping(upgraded,root)
+    invalid_configs=(replace(family_cfg,warehouse_id=uid()),replace(family_cfg,volume_id=uid()),
+                     replace(family_cfg,pairings=()),replace(family_cfg,credentials=(family_cfg.credentials[0],)),
+                     replace(family_cfg,pairings=(replace(family_cfg.pairings[0],device_signing_key_id=uid()),)))
+    for invalid in invalid_configs:
+        with pytest.raises(RelayConfigError):
+            RelayQueue(invalid)
+    marker=root/'.initializing'
+    marker.touch()
+    with pytest.raises(RelayConfigError,match='uninitialized'):
+        RelayQueue(family_cfg)
+    marker.unlink()
+    RelayQueue(legacy_cfg)
+    monkeypatch.setenv('OHA_RELAY_CONFIG',json.dumps(upgraded))
+    monkeypatch.setattr(sys,'argv',['relay_admin','--personal','--root',str(root),'upgrade-family'])
+    with runtime_lock(root),pytest.raises(RelayConfigError,match='already running'):
+        relay_admin.main()
+    relay_admin.main()
+    assert json.loads(capsys.readouterr().out)['result']=='complete'
+    relay_admin.main()
+    capsys.readouterr()
+    queue=RelayQueue(family_cfg,clock=lambda:now,free_bytes=lambda:2**30)
+    with queue.transaction() as db:
+        assert tuple(db.execute('SELECT version,warehouse_id,volume_id FROM identity').fetchone())==(4,p.warehouse_id,family_cfg.volume_id)
+        assert tuple(db.execute('SELECT body,revoked FROM pairings').fetchone())==(canonical(expected_pairing),0)
+        assert db.execute('SELECT count(*) FROM admin_revoked_epochs').fetchone()[0]==0
+        for table in tables:
+            rows=[tuple(row) for row in db.execute(f'SELECT * FROM {table}')]
+            assert (rows[:-1] if table=='audit' else rows)==original[table]
+        assert [tuple(row) for row in db.execute("SELECT principal_id,key_id,device_id,epoch FROM audit WHERE action='family_upgraded'")]==[(None,)*4]
+
+    relay.close()
+    relay=TestClient(RelayApp(queue),base_url=old['relay_origin'])
+    try:
+        assert relay.get(f'/relay/v1/envelopes/{committed_id}/result').status_code==404
+        assert phone.request('GET',f'/relay/v1/envelopes/{committed_id}')['receipt']==json.loads(old_receipt)
+        # The prior lease is preserved. It becomes available via the normal
+        # lease timeout, without requiring intervention or replacing A1.
+        now+=121
+        w=MacWarehouse(mac_admin.MacConfig.read(output),keys,clock=lambda:now)
+        with w.read_snapshot() as db:
+            owner,=db.execute("SELECT member_id FROM family_members WHERE is_primary=1").fetchone()
+            assert db.execute('SELECT member_id,value FROM health_samples').fetchall()==[(owner,7)]
+            assert db.execute('SELECT member_id,summary_json FROM health_daily_summary').fetchall()==[(owner,'{"steps":7}')]
+            assert db.execute('SELECT member_id,summary_json FROM health_weekly_summary').fetchall()==[(owner,'{"totals":{"steps":7}}')]
+            assert db.execute('SELECT pairing FROM rm3_result_scope').fetchone()==(canonical(pairing_mapping(p)),)
+        puller=MacPuller(w)
+        assert puller.cycle()==0 and puller.cycle()==0
+        a2=phone.request('GET',f'/relay/v1/envelopes/{envelope}')
+        assert a2['status']=='committed' and a2['envelope_id']==envelope
+        proof=verify_receipt(canonical(a2['receipt']),raw,p)
+        with w.read_snapshot() as db:
+            assert db.execute('SELECT member_id,posted FROM rm3_batches JOIN rm3_receipts USING(commit_id) WHERE commit_id=?',
+                              (proof['commit_id'],)).fetchone()==(owner,1)
+
+        admin={'Authorization':'Bearer '+token['token']}
+        with closing(TestClient(MacAPI(w,puller),base_url='http://127.0.0.1:18887',client=('127.0.0.1',12345))) as local:
+            created=local.post('/local/v2/members',headers=admin,json={'slug':'other','display_name':'Other'})
+            assert created.status_code==201
+            member=created.json()['member_id']
+            enrolled=local.post('/local/v2/pairings/enroll',headers=admin,json=dict(member_id=member,device_display_name='Second phone'))
+            assert enrolled.status_code==201
+            invite=enrolled.json()['invite']
+            response,code=device_response(invite,ed25519.Ed25519PrivateKey.generate())
+            result=local.post('/local/v2/pairings/enroll',headers=admin,
+                              json=dict(member_id=member,device_response=response,confirmation_code=code))
+            assert result.status_code==200 and result.json()['status']=='active'
+        with queue.transaction() as db:
+            assert db.execute('SELECT revoked FROM pairings WHERE device_id=?',(invite['device_id'],)).fetchone()[0]==0
+    finally:
+        relay.close()
+
+
+@pytest.mark.parametrize('fault',['locked','wrong-warehouse','before-commit','publish'])
+def test_mac_upgrade_validates_before_admin_create_and_retries_publish(old_results_owner,tmp_path,monkeypatch,capsys,fault):
+    source,old,_,_,keys=old_results_owner
+    output=tmp_path/'family_owner.json'
+    path=tmp_path/'warehouse'/'warehouse.db'
+    warehouse_key=keys.load('warehouse',old['key_ids']['warehouse'])
+    with monkeypatch.context() as failure:
+        if fault=='locked':
+            load=keys.load
+
+            def locked(purpose,key):
+                if purpose=='consumer':
+                    raise KeyUnavailable(-25308)
+                return load(purpose,key)
+
+            failure.setattr(keys,'load',locked)
+            expected=KeyUnavailable
+        elif fault=='wrong-warehouse':
+            source.write_text(json.dumps(old|{'warehouse_id':uid()}))
+            # Keep the config structurally valid so the rejection comes from
+            # the SQLCipher warehouse identity comparison.
+            mapping=json.loads(source.read_text())
+            mapping['pairings'][0]['warehouse_id']=mapping['warehouse_id']
+            source.write_text(json.dumps(mapping))
+            expected=mac_store.MacConflict
+        elif fault=='before-commit':
+            migrate=mac_store.migrate_v3
+
+            def interrupted(db,*,mac):
+                migrate(db,mac=mac)
+                raise OSError('interrupted before SQLCipher commit')
+
+            failure.setattr(mac_store,'migrate_v3',interrupted)
+            expected=OSError
+        else:
+            def interrupted(*_):
+                raise OSError('interrupted after SQLCipher commit')
+
+            failure.setattr(mac_admin.os,'link',interrupted)
+            expected=OSError
+        with pytest.raises(expected):
+            mac_admin.upgrade_family(source,output)
+    assert not output.exists()
+    admins=list(keys.directory.glob('admin-*.key'))
+    assert len(admins)==int(fault in ('before-commit','publish'))
+    with closing(connect_cipher(path,warehouse_key)) as db:
+        assert db.execute('SELECT version FROM rm3_identity').fetchone()==(3 if fault=='publish' else 2,)
+    source.write_text(json.dumps(old))
+    monkeypatch.setattr(sys,'argv',['mac_admin','--config',str(source),'upgrade-family','--output',str(source)])
+    mac_admin.main()
+    public=json.loads(capsys.readouterr().out)
+    if admins:
+        assert admins[0].stem=='admin-'+public['admin_key_id']
+    assert json.loads(source.read_text())['profile']==FAMILY_PERSONAL_PROFILE
+    assert source.stat().st_mode&0o777==0o600
+
+
+def test_base_v1_queue_automatically_upgrades_without_changing_revocations(family,tmp_path,monkeypatch):
+    w,_,_,_,_,times=family
+    admin=RelayEnvironment(w,tmp_path/'fresh-relay',times,monkeypatch)
+    p,_=pairing_for(w.config,w.keys)
+    upload=dict(principal_id=uid(),key_id=uid(),role='upload',warehouse_id=p.warehouse_id,
+                device_id=p.device_id,pairing_epoch=p.pairing_epoch,secret=b64(bytes(range(32))))
+    keep={'warehouse_id','volume_id','pairings','credentials'}
+    legacy={k:v for k,v in admin.mapping.items() if k in keep}
+    legacy.update(profile='relay-synthetic',synthetic_only=True,pairings=[pairing_mapping(p)],
+                  credentials=[*legacy['credentials'],upload])
+    root=tmp_path/'legacy-v1'
+    cfg=RelayConfig.from_mapping(legacy,root)
+    RelayQueue.initialize(cfg)
+    old=RelayQueue(cfg,clock=lambda:times[0])
+    old.revoke_device(p.device_id,p.pairing_epoch)
+    new=admin.mapping|{'pairings':legacy['pairings'],'credentials':legacy['credentials']}
+    family_cfg=RelayConfig.from_mapping(new,root)
+    for _ in range(2):
+        migrated=RelayQueue(family_cfg,clock=lambda:times[0])
+        with migrated.transaction() as db:
+            assert tuple(db.execute('SELECT version,volume_id FROM identity').fetchone())==(4,cfg.volume_id)
+            assert db.execute('SELECT count(*) FROM admin_revoked_epochs').fetchone()[0]==0
+            assert tuple(db.execute('SELECT device_id,epoch,body,revoked FROM pairings').fetchone())==(
+                p.device_id,p.pairing_epoch,canonical(pairing_mapping(p)),1)
+            assert db.execute('SELECT revoked FROM credentials WHERE key_id=?',(upload['key_id'],)).fetchone()[0]==1
+            assert db.execute('SELECT count(*) FROM audit WHERE action=?',('family_upgraded',)).fetchone()[0]==1
+
+
+@pytest.mark.parametrize('first',['conflict','offline','lost-response'])
+def test_owner_can_revoke_unfinished_enroll_and_repair_same_device(family,tmp_path,monkeypatch,first):
+    w,_,desktop,admin,read,times=family
+    relay=RelayEnvironment(w,tmp_path/'relay',times,monkeypatch)
+    owner=desktop.get('/local/v2/members',headers=read).json()['items'][0]['member_id']
+    enroll='/local/v2/pairings/enroll'
+    request=dict(member_id=owner,device_display_name='Owner phone')
+    invite=desktop.post(enroll,headers=admin,json=request).json()['invite']
+    device,epoch=invite['device_id'],invite['pairing_epoch']
+    details=f'/local/v2/members/{owner}'
+    revoke=f'/local/v2/pairings/{device}/revoke'
+
+    def confirm(invitation):
+        response,code=device_response(invitation,ed25519.Ed25519PrivateKey.generate())
+        return desktop.post(enroll,headers=admin,
+                            json=dict(member_id=owner,device_response=response,confirmation_code=code))
+
+    def state(expected,action):
+        row=desktop.get(details,headers=read).json()['devices'][0]
+        assert (row['status'],row['pending_action'])==(expected,action)
+
+    if first=='conflict':
+        # A different device holds the same credential secret, so Relay
+        # rejects this epoch with a real 409 without inserting its pairing.
+        command=relay.command('enroll',uid(),uid())|dict(
+            upload_secret=invite['upload_secret'],upload_principal_id=uid(),upload_key_id=uid(),
+            device_signing_key_id=uid(),device_signing_public=b64(ed25519.Ed25519PrivateKey.generate().public_key().public_bytes_raw()))
+        assert relay.signed(command).status_code==201
+    relay.offline=first=='offline'
+    relay.drop_response=first=='lost-response'
+    assert confirm(invite).status_code==(409 if first=='conflict' else 202)
+    state('sync_failed' if first=='conflict' else 'pending_enroll','enroll')
+    with w.read_snapshot() as db:
+        enrollment,=db.execute("SELECT request_id FROM rm3_admin_ops WHERE device_id=? AND action='enroll'",(device,)).fetchone()
+    if first=='conflict':
+        with relay.queue.transaction() as db:
+            assert db.execute('SELECT status_code FROM admin_requests WHERE request_id=?',(enrollment,)).fetchone()[0]==409
+    relay.offline=False
+    result=desktop.post(revoke,headers=admin,json={'pairing_epoch':epoch})
+    assert (result.status_code,result.json())==(200,dict(device_id=device,pairing_epoch=epoch,status='revoked'))
+    state('revoked',None)
+    with w.read_snapshot() as db:
+        ops=db.execute('SELECT request_id,action,state,command FROM rm3_admin_ops WHERE device_id=? ORDER BY action',(device,)).fetchall()
+        assert [(action,status,body) for _,action,status,body in ops]==[('enroll','done',None),('revoke','done',None)]
+    with relay.queue.transaction() as db:
+        assert db.execute('SELECT status_code FROM admin_requests WHERE request_id=?',(ops[1][0],)).fetchone()[0]==(
+            200 if first=='lost-response' else 404)
+        previous=db.execute('SELECT revoked FROM pairings WHERE device_id=? AND epoch=?',(device,epoch)).fetchone()
+        assert (tuple(previous) if previous else None)==((1,) if first=='lost-response' else None)
+    next_invite=desktop.post(enroll,headers=admin,json=request|{'device_id':device})
+    assert next_invite.status_code==201
+    invite=next_invite.json()['invite']
+    assert invite['member_id']==owner and invite['device_id']==device and invite['pairing_epoch']!=epoch
+    new_pairing=confirm(invite)
+    assert new_pairing.status_code==200 and new_pairing.json()['status']=='active'
+    state('active',None)
+
+
+def test_timed_out_enroll_cannot_reactivate_epoch_after_confirmed_revoke(family,tmp_path,monkeypatch):
+    w,_,desktop,admin,read,times=family
+    relay=RelayEnvironment(w,tmp_path/'relay',times,monkeypatch)
+    owner=desktop.get('/local/v2/members',headers=read).json()['items'][0]['member_id']
+    enroll='/local/v2/pairings/enroll'
+    request=dict(member_id=owner,device_display_name='Owner phone')
+    invite=desktop.post(enroll,headers=admin,json=request).json()['invite']
+    device,epoch=invite['device_id'],invite['pairing_epoch']
+    details=f'/local/v2/members/{owner}'
+    phone_key=ed25519.Ed25519PrivateKey.generate()
+    response,code=device_response(invite,phone_key)
+    release=threading.Event()
+    finished=threading.Event()
+    late_status=[]
+    manage_pairing=relay.queue.manage_pairing
+
+    def delayed(headers,body,action):
+        if action!='enroll':
+            return manage_pairing(headers,body,action)
+        try:
+            assert release.wait(5)
+            status,result=manage_pairing(headers,body,action)
+            late_status.append(status)
+        except RelayError as error:
+            late_status.append(error.status)
+            raise
+        finally:
+            finished.set()
+        return status,result
+
+    monkeypatch.setattr(relay.queue,'manage_pairing',delayed)
+    wire=[]
+
+    def observe(url,method,headers,body):
+        result=relay.exchange(url,method,headers,body)
+        wire.append(result[0])
+        return result
+
+    monkeypatch.setattr('health_server.mac_relay.exchange',observe)
+    with start_blocking_portal() as portal, closing(TestClient(RelayApp(relay.queue),base_url=w.config.relay_origin)) as http:
+        http.portal=portal
+        relay.relay=http
+        try:
+            # Exercise RelayApp's response deadline and shielded writer.
+            # Only the test deadline and the writer's scheduling are changed.
+            with monkeypatch.context() as short_deadline:
+                short_deadline.setattr('health_server.relay_api.RESPONSE_SECONDS',0.1)
+                pending=desktop.post(enroll,headers=admin,
+                                     json=dict(member_id=owner,device_response=response,confirmation_code=code))
+            assert pending.status_code==202 and wire==[503]
+            current=desktop.get(details,headers=read).json()['devices'][0]
+            assert (current['status'],current['pending_action'])==('pending_enroll','enroll')
+            revoked=desktop.post(f'/local/v2/pairings/{device}/revoke',headers=admin,json={'pairing_epoch':epoch})
+            assert revoked.status_code==200 and revoked.json()['status']=='revoked' and wire[-1]==404
+        finally:
+            release.set()
+            assert finished.wait(5)
+    assert late_status==[409]
+
+    relay.restart()
+    restarted=MacWarehouse(w.config,w.keys,clock=lambda:times[0])
+    with closing(TestClient(MacAPI(restarted,MacPuller(restarted)),base_url='http://127.0.0.1:18887',
+                            client=('127.0.0.1',12345))) as local:
+        current=local.get(details,headers=read).json()['devices'][0]
+        assert (current['device_id'],current['pairing_epoch'],current['status'],current['pending_action'])==(
+            device,epoch,'revoked',None)
+        old_pairing=parse_pairing({k:invite[k] for k in ('warehouse_id','device_id','pairing_epoch',
+            'recipient_key_id','recipient_public','receipt_key_id','receipt_public')}|
+            {'device_signing_key_id':response['device_signing_key_id'],'device_public':response['device_signing_public']})
+        old_phone=RelayClient(invite['relay_origin'],invite['upload_principal_id'],invite['upload_key_id'],
+                              lambda:unb64(invite['upload_secret']),clock=lambda:times[0])
+        raw=seal_batch(fact_batch(device,17),old_pairing,phone_key)
+        with pytest.raises(RelayUnavailable) as denied:
+            old_phone.request('POST','/relay/v1/envelopes',raw)
+        assert denied.value.status==401
+        next_invite=local.post(enroll,headers=admin,json=request|{'device_id':device})
+        assert next_invite.status_code==201
+        new=next_invite.json()['invite']
+        assert new['device_id']==device and new['pairing_epoch']!=epoch
+        response,code=device_response(new,ed25519.Ed25519PrivateKey.generate())
+        active=local.post(enroll,headers=admin,json=dict(member_id=owner,device_response=response,confirmation_code=code))
+        assert (active.status_code,active.json())==(200,dict(device_id=device,pairing_epoch=new['pairing_epoch'],status='active'))
+        current=local.get(details,headers=read).json()['devices'][0]
+        assert (current['device_id'],current['pairing_epoch'],current['status'])==(device,new['pairing_epoch'],'active')
+    with relay.queue.transaction() as db:
+        assert [tuple(row) for row in db.execute('SELECT epoch,revoked FROM pairings WHERE device_id=?',(device,))]==[
+            (new['pairing_epoch'],0)]
+        assert db.execute('SELECT revoked_at FROM admin_revoked_epochs WHERE device_id=? AND epoch=?',
+                          (device,epoch)).fetchone()[0]==times[0]
+        assert db.execute('SELECT 1 FROM credentials WHERE key_id=?',(invite['upload_key_id'],)).fetchone() is None
+        assert db.execute('SELECT count(*) FROM envelopes').fetchone()[0]==0
+
+
+@pytest.mark.parametrize('existing_volume',[False,True])
+def test_late_signed_enroll_is_rejected_after_unknown_epoch_revoke(family,tmp_path,monkeypatch,existing_volume):
+    w,_,_,_,_,times=family
+    relay=RelayEnvironment(w,tmp_path/'relay',times,monkeypatch)
+    device,epoch=uid(),uid()
+    command=relay.command('enroll',device,epoch)|dict(device_signing_key_id=uid(),
+        device_signing_public=b64(ed25519.Ed25519PrivateKey.generate().public_key().public_bytes_raw()),
+        upload_principal_id=uid(),upload_key_id=uid(),upload_secret=b64(bytes(range(32))))
+    revoke=relay.command('revoke',device,epoch)
+    result=relay.signed(revoke)
+    expected=dict(protocol='oha-relay-admin-v1',error='unknown_epoch',request_id=revoke['request_id'],
+                  device_id=device,pairing_epoch=epoch)
+    assert (result.status_code,result.json())==(404,expected)
+    assert result.headers['cache-control']=='no-store'
+    if existing_volume:
+        # Reproduce a v4 family volume written before the tombstone table.
+        with relay.queue.transaction() as db:
+            db.execute('DROP TABLE admin_revoked_epochs')
+    relay.restart()
+    assert relay.signed(command).status_code==409
+    result=relay.signed(revoke|{'nonce':uid()})
+    assert (result.status_code,result.json())==(404,expected)
+    with relay.queue.transaction() as db:
+        assert [tuple(row) for row in db.execute('SELECT * FROM admin_revoked_epochs')]==[(device,epoch,times[0])]
+        assert db.execute('SELECT 1 FROM pairings WHERE device_id=? AND epoch=?',(device,epoch)).fetchone() is None
+        assert db.execute('SELECT 1 FROM credentials WHERE key_id=?',(command['upload_key_id'],)).fetchone() is None
+        assert db.execute('SELECT status_code FROM admin_requests WHERE request_id=?',(command['request_id'],)).fetchone()[0]==409
+    pairing,_=pairing_for(w.config,w.keys)
+    configured=pairing_mapping(replace(pairing,device_id=device,pairing_epoch=epoch))
+    with pytest.raises(RelayConfigError,match='revoked relay epoch'):
+        RelayQueue(RelayConfig.from_mapping(relay.mapping|{'pairings':[configured]},relay.cfg.root))
+    relay.restart()
+    assert relay.signed(command|{'nonce':uid(),'request_id':uid()}).status_code==409
+
+
 def test_relay_admin_idempotency_persistent_nonce_and_revocation(family,tmp_path,monkeypatch):
     w,_,_,_,_,times=family
     rel=RelayEnvironment(w,tmp_path/'relay',times,monkeypatch)
-    cfg=w.config
     device=ed25519.Ed25519PrivateKey.generate()
     command=rel.command('enroll',uid(),uid()) | dict(device_signing_key_id=uid(),
         device_signing_public=b64(device.public_key().public_bytes_raw()),upload_principal_id=uid(),
@@ -115,14 +589,8 @@ def test_relay_admin_idempotency_persistent_nonce_and_revocation(family,tmp_path
     assert rel.signed(early_revoke|{'issued_at':times[0]-301}).status_code==400
     absent=rel.relay.post('/relay/v1/admin/pairings/missing')
     assert (absent.status_code,absent.json())==(404,{'error':'not_found'})
-    missing=rel.signed(early_revoke)
-    assert missing.status_code==404 and missing.headers['cache-control']=='no-store'
-    assert missing.json()==dict(protocol='oha-relay-admin-v1',error='unknown_epoch',
-                                **{key:early_revoke[key] for key in ('request_id','device_id','pairing_epoch')})
     noncanonical=json.dumps(command).encode()
     assert rel.signed(command,raw=noncanonical).status_code==201
-    cached=rel.signed(early_revoke|{'nonce':uid()})
-    assert (cached.status_code,cached.content)==(404,b'{"error":"relay_request_rejected"}')
     rel.restart()
     assert rel.signed(command).status_code==409
     assert rel.signed(command|{'nonce':uid()}).status_code==200

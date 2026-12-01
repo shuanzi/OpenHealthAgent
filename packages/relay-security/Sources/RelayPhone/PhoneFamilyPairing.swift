@@ -144,4 +144,3 @@ public struct PhoneFamilyResponse: Equatable, Sendable {
         confirmationCode = String(format: "%06llu", firstEight % 1_000_000)
     }
 }
-
