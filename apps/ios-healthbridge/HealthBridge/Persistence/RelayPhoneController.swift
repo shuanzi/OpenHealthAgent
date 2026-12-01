@@ -117,7 +117,7 @@ final class RelayPhoneController {
     private var persistedOwner: PhonePairing?
     private let files = ProtectedFileStore()
     var hasIdentity: Bool { draft != nil }
-    var hasRetainedFamilyOwner: Bool { persistedOwner?.family != nil && !isActive }
+    var hasRetainedPersonalOwner: Bool { mode == .personal && persistedOwner != nil && !isActive }
     var hasPendingFamilyDraft: Bool { !isActive && draft?.family != nil && draft != persistedOwner }
 
     init(root: URL, mode: RelayDataMode = .synthetic, keys: any PhoneKeyAccess = PhoneKeychain(),

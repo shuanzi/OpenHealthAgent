@@ -70,7 +70,7 @@ macOS 家庭配置默认使用本机长连接原生 Keychain Broker，每事务�
 2. 执行 `python3 -m health_server.mac_admin --config <旧owner.json> upgrade-family --output <新family_owner.json>`。命令持有 `runtime_lock`，先校验原 warehouse、recipient、receipt 和 consumer 密钥及 SQLCipher 仓库身份，再复用或创建独立管理密钥。Schema v3 与管理密钥绑定在同一仓库事务内提交，原配对沿用原设备、代次、同步公钥和撤销状态，结果回程字段从活动同步绑定移除。历史结果作用域保留。新 owner 配置以 `0600` 原子发布，标准输出仅含 `status="complete"`、`warehouse_id`、`admin_key_id`、`admin_public_key` 与 recipient/receipt 公开绑定。重试沿用原管理密钥和仓库绑定。
 3. 用新 owner 配置执行 `desktop-admin-token issue --output <desktop-admin.json>`。
 4. 把 `OHA_RELAY_CONFIG` 切换为 `relay-family-personal`，使用步骤 2 的 `admin_key_id`、`admin_public_key` 和仓库公开绑定，保留原 `warehouse_id`、`volume_id`、原 consumer、旧手机 upload 凭据及归一化的设备配对。重启 Relay，或在停机的原卷上执行 `python3 -m health_server.relay_admin --personal --root <原queue_dir> upgrade-family`。Relay 仅在原卷和仓库身份匹配时接受 v1 基础队列或 v3 单人结果队列，在单个 `BEGIN IMMEDIATE` 事务内创建管理表及绑定、归一化配对、升级版本并写脱敏审计。所有密文、租约、A2、凭据、nonce 和旧审计保留。旧 `results` 表可留在原卷，家庭 API 停用结果路由。
-5. 启动新版 `mac_runtime`，按原信封 ID 领取旧手机已 A1 的批次，向 Relay 提交原配对可验证的 A2。旧手机收到有效 A2 并排空 Outbox 后，机主可撤销既有设备，再为同一成员和 `device_id` 创建纯同步家庭配对的新代次。
+5. 启动新版 `mac_runtime`，按原信封 ID 领取旧手机已 A1 的批次，向 Relay 提交原配对可验证的 A2。旧手机收到全部有效 A2 后，在 **HealthBridge → 设置 → 断开同步**，保留 HealthKit 的读取位置与首次采集截止时间，勿清除旧配对或删除本机数据。机主在 Mac 撤销既有设备并选择 **重新配对**，为同一成员和 `device_id` 创建家庭新代次。手机直接扫码或粘贴邀请码，核对六位短码，在 Mac 确认后激活，继续增量同步。
 6. 升级事务在提交前遇异常自动回滚。两端均未提交时可恢复旧配置与进程。一端提交后，该端继续使用新版。若另一端未完成，修复后重试。完整命令见[运行手册](/docs/deployment/family_warehouse_and_agent_runbook.md)。
 
 ### 桌面查询与本机管控
@@ -152,6 +152,8 @@ Relay 启动时可选钉住同一仓库的 `admin_key_id`（UUID）和 `admin_pu
 3. 双端将前导零保留到六位，显示 `UInt64BE(SHA256(JCS(response))[0:8]) mod 1000000`；机主比较两屏短码，确认后 Mac 校验邀请成员、期限、匹配指纹和设备私钥持有证明。短码用于当面查错和核对，完整回码与签名用于验证身份。邀请过期或用过即拒绝新绑定。手机无公网自注册接口，Relay 只从 Mac 已验签的管理请求接受该设备公钥。
 4. Mac 在本地持久记录已消费邀请、待激活配对及可恢复管理操作，再签名登记 Relay。Relay 确认活动登记后 Mac 原子激活本地绑定。若网络确认丢失，授权操作按同一 request_id 对账，Mac App 以 pending 明示，重启继续。Mac App 显示 active 后，手机在待配对页点「开始同步」，走首次正常 HTTPS 同步。收件前保持受保护的待配对状态。重复提交同一确认回读已有状态，其他回码不能消费该邀请。明确的远端冲突须在本机显示失败并停止自动登记。提前到达的活动代次在 Mac 待对账期间只允许退避重试，禁止将待激活状态按未知或撤销方式隔离。新手机在首批有效 A2 后确认完成，A1 仍只代表云端收件。
 5. 撤销先在 Mac 停止该设备入库，同事务终结当前代次未确认或失败的登记、清除待登记命令并持久记录撤销操作，再签名同步到 Relay。远端返回 200 `revoked` 或请求绑定完整的 404 `unknown_epoch` 时，结清撤销并显示 `revoked`。其他撤销 404 保持 pending，成员删除继续返回 202 并保留本地成员与事实。待对账命令保存在加密仓库，保持 request_id 并重新签名。机主重试明确失败的撤销时生成新 request_id。主成员和其他成员都可在撤销结清后为同一 `device_id` 创建新 UUID 代次，重配保持原成员归属。已有 Outbox 仅凭有效 A2 释放，未确认批次的改代或重投按[中转协议](/contracts/post_p6_ciphertext_relay.md)处理。
+
+手机须先断开本地活动配对，再接收同设备的新代次邀请。旧个人配对切家庭时，仓库 ID、设备 ID 以及 recipient 和 receipt 的密钥 ID 与公钥必须和旧配对一致，原未确认批次须全部收到有效 A2。已验签且待收尾的 A2 条目可在激活时完成清理。激活使用新代次、新设备签名密钥及新上传凭据，清理旧结果缓存、拒绝记录和结果解密私钥，原 HealthKit 读取位置与首次采集截止时间继续沿用。现有家庭设备重配保持原成员归属，未确认批次可按前述中转协议换代重投。
 
 iOS 家庭配置只显示采集、待上传、A1/A2 和同步错误，移除结果回程入口及查询。`AppIntents`「同步健康数据」走相同同步锁、保护数据检查、Outbox 和退避逻辑，返回已完成、待同步或暂不可用等状态。不得要求后台推送或共享 Keychain 组等免费签名无法使用的能力。真机验收记录快捷指令触发、拒绝授权及受保护数据不可用时的真实结果。
 
