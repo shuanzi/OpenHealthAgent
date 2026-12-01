@@ -1,0 +1,274 @@
+# 家庭单库与 Personal Agent 运行手册
+
+本手册面向机主日常运维与接入外部常驻 Personal Agent（如 Grok Bot、OpenClaw、Hermes 等），对应 [ADR 0009](../decisions/0009-family-single-db-and-personal-agent-v1.md) 与[家庭仓库与 Personal Agent 契约](../../contracts/family_warehouse_and_agent_v1.md)。本仓库代码当前完成本地自动化回归（FM1–FM3 为 `PARTIAL`），现场签名运行、真机快捷指令与实际线上部署需按现场验收补齐，最新状态以 [STATUS](../STATUS.md) 为准。
+
+## 1. 家庭配置 `relay-mac-family-personal` 与原地迁移
+
+### 1.1 Mac Owner 配置结构
+
+`health_server.mac_runtime` 与 `health_server.mac_admin` 使用 `--config <mac_owner.json>` 读取非秘密配置。家庭模式与单人模式的关键差异如下：
+
+- `profile` 固定为 `"relay-mac-family-personal"`，且 `synthetic_only` 必须为 `false`。
+- `key_ids` 固定包含 5 个互异的小写 UUID：`warehouse`、`recipient`、`receipt`、`consumer`、`admin`（移除旧单人合成模式的 `worker`，新增用于签署 Relay 管理请求的 `admin` Ed25519 密钥）。
+- `relay_origin` 必须为 `https://...` origin（禁止路径、query、fragment、userinfo 或明文 HTTP）。
+- `pairings` 允许为空数组 `[]`（新增手机通过 `OpenHealthMac.app` 线上扫码写入数据库）；若从单人库原地升级且保留既有 `pairings`，须与本仓库 UUID、`recipient_key_id`、`receipt_key_id` 一致，且不得携带 `result_signing_key_id`。
+- `helper` 为已签名 `MacKeychainBridge` 可执行文件绝对路径；`keychain_broker` 在家庭配置默认为 `true`（长连接 `--personal-keychain-broker`，单次事务开始与提交前仍各自复核密钥）。若部署在机主物理 Linux 主机，可显式设置 `key_provider: "file"` 并提供位于 `root` 目录之外的 `0700` `key_directory`（省略 `helper`）。
+- 可选扩展字段：`timezone`（IANA 时区名，默认取 `TZ` 或系统时区，回退 `Asia/Shanghai`）、`signing_profile_paths`（`{"mac": "...", "ios": "..."}`，省略时自动查找配置文件旁 `signing-profiles/mac.mobileprovision` 与 `ios.mobileprovision`）、Agent 独立监听与安全边界参数（`agent_listen_host`、`agent_port`、`agent_allowed_hosts`、`agent_allowed_origin`、`agent_tls_certfile`、`agent_tls_keyfile`、`agent_public_origin`）以及 `webhook_allowed_origins`。
+
+示例（非秘密配置模板，UUID 与路径请替换为实际环境值，切勿提交到仓库）：
+
+```json
+{
+  "profile": "relay-mac-family-personal",
+  "synthetic_only": false,
+  "root": "/Users/<user>/Library/Application Support/OpenHealthAgent/family-warehouse",
+  "warehouse_id": "<warehouse-uuid>",
+  "key_ids": {
+    "warehouse": "<warehouse-key-uuid>",
+    "recipient": "<recipient-key-uuid>",
+    "receipt": "<receipt-key-uuid>",
+    "consumer": "<consumer-key-uuid>",
+    "admin": "<admin-key-uuid>"
+  },
+  "consumer_principal_id": "<consumer-principal-uuid>",
+  "relay_origin": "https://<your-relay-host>",
+  "helper": "/Applications/OpenHealthOwner.app/Contents/MacOS/MacKeychainBridge",
+  "port": 18789,
+  "pairings": [],
+  "timezone": "Asia/Shanghai",
+  "keychain_broker": true,
+  "agent_listen_host": "127.0.0.1",
+  "agent_allowed_hosts": ["127.0.0.1", "localhost", "::1"],
+  "webhook_allowed_origins": []
+}
+```
+
+> **Relay 端配套配置**：Relay 的环境变量 `OHA_RELAY_CONFIG` 须使用 `profile: "relay-family-personal"`、`synthetic_only: false`，并同时钉住 `admin_key_id`、`admin_public_key`（32 字节无填充 base64url）以及仓库公钥（`recipient_key_id`、`recipient_public`、`receipt_key_id`、`receipt_public`；当 `pairings` 为空时直接置于 JSON 顶层），其中 `admin_key_id`、`recipient_key_id`、`receipt_key_id` 三者互异且 `admin_public_key != receipt_public`。空队列初始化命令为：
+>
+> ```bash
+> PYTHONPATH=services/health-server python3 -m health_server.relay_admin --personal [--root <queue_dir>] init
+> ```
+
+### 1.2 空库初始化与既有单人环境无损切换
+
+- **新建空库**（在目标 `root` 目录为空且未运行守护进程时执行，若 Keychain 尚未创建 `admin` 密钥会自动生成）：
+  ```bash
+  PYTHONPATH=services/health-server python3 -m health_server.mac_admin \
+    --config <mac_owner.json> init
+  ```
+既有 `relay-mac-results-personal` Mac 与 `relay-results-personal` Relay 按以下顺序切换。命令从仓库根目录执行，并使用已安装服务依赖的 Python。
+
+1. 停止旧 `mac_runtime`。切换前备份本地 SQLCipher 库以及尚未检查点合并的 WAL，保存原 owner 配置。原仓库、数据卷和手机配对继续沿用。
+2. 使用支持 `admin` 密钥的新版签名 helper，执行 Mac 升级。
+
+   ```bash
+   PYTHONPATH=services/health-server python3 -m health_server.mac_admin \
+     --config <旧owner.json> upgrade-family --output <新family_owner.json>
+   ```
+
+   命令独占运行时锁，先验证旧密钥与仓库身份，再复用或补建 `admin` 密钥，完成 Schema v3 迁移并把旧事实、汇总和既有配对归入主成员。新配置以 `0600` 原子发布。标准输出的 `status="complete"` 附带 `warehouse_id`、`admin_key_id`、`admin_public_key` 和 recipient/receipt 公开绑定参数。旧配置需显式指定 `--output`，也可指定原路径做原子替换。对已升级的家庭配置执行 `upgrade-family` 可再次核验。若数据库已提交而配置发布遇到 I/O 错误，使用同一输入重试可复用原 `admin` 密钥。
+3. 用家庭 owner 配置执行 `desktop-admin-token issue --output <desktop-admin.json>` 签发桌面管理凭据，完整命令见第 2 节。
+4. 用步骤 2 的公开参数更新 Relay 的 `OHA_RELAY_CONFIG`，将 profile 改为 `relay-family-personal`。保留原 `warehouse_id`、`volume_id`、`consumer` 与旧手机 `upload` 凭据，把新 owner 配置里的原代次同步配对复制到 Relay 的 `pairings`。重启 Relay 时在原 `queue.db` 自动提交升级，保留 queued、leased、committed 密文或回执、凭据与审计。在停机时也可以用相同环境变量显式执行升级或核验。
+
+   ```bash
+   PYTHONPATH=services/health-server python3 -m health_server.relay_admin \
+     --personal --root <原queue_dir> upgrade-family
+   ```
+
+5. 以新配置启动 `mac_runtime`。它领取原 Relay 队列中已 A1 的批次并签发 A2，未到期的旧租约按原有超时规则处理。旧手机收到全部 A2、Outbox 排空后，在 **HealthBridge → 设置 → 断开同步** 保留 HealthKit 读取位置和首次采集截止时间，请勿选择「清除旧配对」或「删除本机数据」。在 `OpenHealthMac.app` 撤销原设备，待撤销完成后点击 **重新配对**，为同一 `device_id` 生成家庭邀请码。手机在家庭配对页直接扫码或粘贴邀请，在 Mac 核对六位短码并确认，再点 **Mac 已确认，开始同步** 续接增量。家庭模式停用手机结果回程，旧结果表可随原卷保留。
+6. 每端事务在提交前遇到异常会自动回滚。只有两端都还没提交升级时，才可直接恢复旧配置与进程。Mac 库或 Relay 卷一旦提交升级，该端继续使用新版。若另一端失败，修正配置后重试升级。
+
+---
+
+## 2. 签发、轮换与吊销桌面凭据（`desktop-read.json` 与 `desktop-admin.json`）
+
+`OpenHealthMac.app` 通过两个独立回环凭据访问守护进程：只读配置（默认 `~/OpenHealthAgentPersonal/setup/desktop-read.json`，协议 `oha-desktop-read-v2`）与本机家庭管理配置（默认 `~/OpenHealthAgentPersonal/setup/desktop-admin.json`，协议 `oha-desktop-admin-v1`）。可通过环境变量 `OHA_DESKTOP_CONFIG` 与 `OHA_DESKTOP_ADMIN_CONFIG` 覆写路径。
+
+执行所有 `mac_admin` 命令前必须**先停止** `health_server.mac_runtime`（持有 `.runtime.lock`）：
+
+```bash
+# 1. 只读桌面凭据（desktop-token）
+PYTHONPATH=services/health-server python3 -m health_server.mac_admin \
+  --config <mac_owner.json> desktop-token issue \
+  --output ~/OpenHealthAgentPersonal/setup/desktop-read.json
+
+PYTHONPATH=services/health-server python3 -m health_server.mac_admin \
+  --config <mac_owner.json> desktop-token rotate \
+  --output ~/OpenHealthAgentPersonal/setup/desktop-read.json
+
+PYTHONPATH=services/health-server python3 -m health_server.mac_admin \
+  --config <mac_owner.json> desktop-token revoke
+
+# 2. 本机家庭管理凭据（desktop-admin-token，仅家庭配置支持）
+PYTHONPATH=services/health-server python3 -m health_server.mac_admin \
+  --config <mac_owner.json> desktop-admin-token issue \
+  --output ~/OpenHealthAgentPersonal/setup/desktop-admin.json
+
+PYTHONPATH=services/health-server python3 -m health_server.mac_admin \
+  --config <mac_owner.json> desktop-admin-token rotate \
+  --output ~/OpenHealthAgentPersonal/setup/desktop-admin.json
+
+PYTHONPATH=services/health-server python3 -m health_server.mac_admin \
+  --config <mac_owner.json> desktop-admin-token revoke
+```
+
+- `issue` / `rotate` 可选附加 `--origin http://127.0.0.1:<port>`（必须与配置中的 `port` 匹配）。
+- `issue` 通过同目录 `0600` 临时文件与原子硬链接创建，不会覆盖已有文件或撤销既有活跃凭据；若目标路径已存在并报占用，请保留原文件，改用新空闲路径执行 `rotate` 或先 `revoke` 后在新路径 `issue`。`rotate` 会原子替换目标文件并撤销同用途全部旧凭据。
+- 凭据就绪后启动 Mac 守护进程（该进程同时托管回环 `/local/v2/*`、`/agent/v1/*`、Relay 拉取、管理对账与 Webhook 发送器）：
+  ```bash
+  PYTHONPATH=services/health-server python3 -m health_server.mac_runtime \
+    --config <mac_owner.json>
+  ```
+- 若需在守护进程停止时离线撤销设备或 consumer 凭据，可使用：
+  - `python3 -m health_server.mac_admin --config <mac_owner.json> revoke-device <device_id> <pairing_epoch>`
+  - `python3 -m health_server.mac_admin --config <mac_owner.json> revoke-credential consumer <key_id>`
+
+---
+
+## 3. 新增成员、双向扫码绑定新手机与同设备重配
+
+构建并运行桌面端参见 [OpenHealthMac 组件说明](../../apps/macos-openhealth/README.md)。确保同时配置好只读凭据与管理凭据后，打开 `OpenHealthMac.app`，切换至侧边栏 **家庭与管控**（`⌘8`）。
+
+### 3.1 新增家庭成员
+
+1. 在 **家庭成员** 卡片点击 **添加成员**。
+2. 填写 **显示名称**（去空白后 1–80 字符）与 **成员标识** `slug`（1–32 位小写字母、数字或连字符，以字母或数字起止，不可重复），点击 **保存**。
+3. 顶栏下拉选择器可切换当前查看成员；后续概览、趋势、睡眠、训练、审计与简报归档视图均按所选 `member_id` 严格隔离。
+
+### 3.2 双向扫码 + 6 位短码绑定新手机（`oha-family-pair-v1`）
+
+1. **Mac 生成邀请（二维码 A）**：在 **家庭与管控** 选中目标成员，在 **扫码绑定手机** 输入设备名称后点击 **生成邀请**（有效期 10 分钟；如需跨屏复制也可点 **复制邀请 JSON**）。
+2. **手机扫描与生成回码（二维码 B）**：在 iPhone 打开 `HealthBridge`，首次引导选择 **连接家庭健康仓库**，勾选所需健康数据组并点击 **前往系统授权** 完成 HealthKit 只读授权；进入 **家庭配对** 后点击 **扫描 Mac 邀请码**（相机不可用时可点 **粘贴 Mac 邀请码**）。手机在本地 Keychain 生成独立 Ed25519 设备私钥，随后显示设备回码二维码、**复制设备回码** 按钮与 6 位 **配对短码**。
+3. **Mac 核对短码并完成登记**：将手机端完整回码填入 Mac 端 **手机回码 JSON** 输入框，Mac 自动计算并展示 **Mac 短码**。机主当面核对手机与 Mac 两屏显示的 6 位短码完全一致后，在 Mac 输入 6 位短码并点击 **核对短码并提交**。
+4. **Relay 签名登记与激活**：Mac 校验邀请成员、有效期、`invite_sha256` 与 `OHA-FAMILY-DEVICE-v1` 设备签名后，使用 `admin` Ed25519 私钥签名提交 `POST /relay/v1/admin/pairings`。Mac 显示 **设备已激活，可以在手机上开始同步**（状态 `active`）后，在手机点击 **Mac 已确认，开始同步** 即可开始首次同步。若网络波动导致 Mac 端显示 `pending` 或 `sync_failed`，可在 Mac 端等待后台对账自动收敛或点击 **重试同步**。
+
+### 3.3 已撤销设备保持原 `device_id` 重新配对
+
+1. 在手机 **HealthBridge → 设置 → 断开同步**，保留原 `device_id`、HealthKit 读取位置与首次采集截止时间，请勿选择「清除旧配对」或「删除本机数据」。旧个人配对切家庭前须收齐有效 A2 并排空未确认批次。已采用家庭配对的设备可保留未确认批次等待新代次重投。
+2. 在 Mac 的原成员设备列表执行 **撤销配对** 并等待状态收敛为 `revoked`。登记待确认或失败时可用 **重试同步** 或 **撤销配对**。撤销待确认或失败时点 **重试撤销**。主成员的设备也可执行这些操作。
+3. 点击已撤销设备旁的 **重新配对**，沿用原 `device_id` 并生成新的 `pairing_epoch` 与 `upload_secret`。原设备归属同一成员。
+4. 在 iPhone 的家庭配对引导页，或从 **设置 → 更新连接信息** 进入家庭配对，扫码或粘贴新邀请，按 `3.2` 核对六位短码，点 **Mac 已确认，开始同步**。手机从已保存的 HealthKit 位置继续读取，家庭设备先前未确认的批次沿用原批次内容在新代次重投。
+
+---
+
+## 4. iOS「同步健康数据」快捷指令与系统自动化
+
+`HealthBridge` 提供原生 `AppIntents` 动作 **同步健康数据**（`SyncHealthDataIntent`，`openAppWhenRun = false`），无需开启付费开发者账号的后台推送 Entitlement：
+
+1. **前置条件**：手机已完成家庭配对、已授权全部所选 HealthKit 数据组，且未在 **设置** 中开启 **暂停同步**。
+2. **配置系统自动化**：打开 iPhone 系统 **快捷指令** App → **自动化** → **+**（创建个人自动化）：
+   - 选择触发器（例如 **闹钟 → 当起床闹钟停止时**、**充电器 → 已连接** 或 **特定时间**），建议选 **立即运行**（可选关闭运行前确认）。
+   - 添加操作：搜索 **HealthBridge** → 选择 **同步健康数据**。
+3. **运行表现与边界**：
+   - 手机已解锁且数据可访问时，快捷指令复用主同步锁增量读取 HealthKit 并加密上传至 Relay，全部确认后返回“已完成同步，Mac 已确认入库。”（无新数据时提示“已完成同步检查，暂无可见新数据……”；待 Mac 确认时提示“还有待同步或等待 Mac 入库确认的批次……”）。
+   - 若手机处于锁屏或重启首次解锁前，系统受保护存储不可用时直接返回“受保护数据暂不可用，请解锁手机后重试同步。”，不会绕过保护。
+   - **免费签名提醒**：使用 Apple Personal Team 签名时，Mac 与 iOS profile 有效期通常约 7 天；`OpenHealthMac.app` 顶栏会展示剩余天数，请在到期前于 Xcode 重新签名安装。
+
+---
+
+## 5. 对接外部常驻 Personal Agent（MCP / CLI / Webhook / 归档）
+
+### 5.1 签发单成员专属 Agent Token
+
+在 `OpenHealthMac.app` → **家庭与管控** 选中目标成员，在 **Personal Agent 凭证** 卡片：
+
+1. 输入 **凭证名称**（如 `openclaw-main`）。
+2. 默认签发包含 `read:l1`、`read:l2`、`records:read`；如需允许 Agent 写回 `daily_brief` 与 `monitoring_record`，勾选 **允许写入简报与监控记录**（`can_write_records`）；仅在确需原始样本排查时勾选 **允许 L3 窄窗口样本读取**（强制单次 `<= 24` 小时、`<= 200` 行）。
+3. 点击 **签发成员凭证**。32 字节无填充 base64url 明文 Token 仅显示一次，可点 **复制 Token**、**复制 MCP 配置** 或 **复制 CLI 环境变量** 保存到 `0600` 凭据文件或受控环境注入 `OPENHEALTH_AGENT_TOKEN`。每把 Token 永久绑定单一 `member_id`（客户端传 `member_id` / `device_id` / `warehouse_id` 一律被拒 400）；若需收紧权限，撤销旧凭证后重新签发。
+
+### 5.2 三种同源接入方式
+
+三种方式背后共用 `/agent/v1/*` 鉴权、成员隔离与逐次 `audit_log` 审计，完整工具对照见 [Personal Agent 接入指南](../../packages/openhealth-agent-skill/README.md) 与 [SKILL.md](../../packages/openhealth-agent-skill/SKILL.md)。
+
+1. **Streamable HTTP MCP（`POST /agent/v1/mcp`）**
+   - 端点 URL：`<agent_origin>/agent/v1/mcp`（例如默认本机 `http://127.0.0.1:18789/agent/v1/mcp`，跨主机/容器时须为 `https://...`）。
+   - 请求头：`Authorization: Bearer ${OPENHEALTH_AGENT_TOKEN}`、`Content-Type: application/json`。支持 `2025-11-25`（及 `2025-03-26`、`2024-11-05`）单次 JSON 响应模式，不开启 SSE GET 流（`GET /agent/v1/mcp` 返回 405）。
+2. **`stdio` MCP（`openhealth-cli mcp --stdio`）**
+   - 将 [openhealth-cli](../../packages/openhealth-agent-skill/bin/openhealth-cli)（仅依赖 Python 3.9+ 标准库）加入客户端环境：
+     ```json
+     {
+       "mcpServers": {
+         "openhealth": {
+           "command": "/path/to/OpenHealthAgent/packages/openhealth-agent-skill/bin/openhealth-cli",
+           "args": ["mcp", "--stdio", "--token-file", "/path/to/private/agent.token"],
+           "env": {
+             "OPENHEALTH_ORIGIN": "http://127.0.0.1:18789"
+           }
+         }
+       }
+     }
+     ```
+     （也可省略 `--token-file`，由受控运行环境直接注入 `OPENHEALTH_AGENT_TOKEN`。）
+3. **CLI + `SKILL.md`**
+   - 将 `packages/openhealth-agent-skill/SKILL.md` 加载为 Agent Skill，确保凭据文件权限为 `0600`（严禁把明文 Token 写入命令行参数、仓库或模型上下文）：
+     ```bash
+     export OPENHEALTH_ORIGIN="http://127.0.0.1:18789"
+     openhealth-cli --token-file ~/.config/openhealth/agent.token profile
+     openhealth-cli --token-file ~/.config/openhealth/agent.token freshness
+     openhealth-cli --token-file ~/.config/openhealth/agent.token brief-context --date 2026-11-13
+     openhealth-cli --token-file ~/.config/openhealth/agent.token trends steps --from 2026-11-01 --to 2026-11-30 --grain week
+     openhealth-cli --token-file ~/.config/openhealth/agent.token sleep --date 2026-11-13
+     openhealth-cli --token-file ~/.config/openhealth/agent.token workouts --workout-type walking --limit 10
+     # L3 样本（需 Token 已开启 allow_l3_samples，窗口严格 0 < end-start <= 24h，limit <= 200）
+     openhealth-cli --token-file ~/.config/openhealth/agent.token samples steps \
+       --start 2026-11-13T00:00:00Z --end 2026-11-14T00:00:00Z --limit 50
+     ```
+
+### 5.3 容器、独立用户与跨主机强制 HTTPS TLS 门禁
+
+- **同机回环（默认）**：`agent_listen_host: "127.0.0.1"`、`agent_port: null` 时，Agent 与桌面共用主回环端口；若需与桌面分端口，可设置 `agent_port`（如 `18790`），此时独立监听仅暴露 `/healthz` 与 `/agent/v1/*`，不包含 `/local/v2/*`。
+- **容器 / 独立系统用户 / 跨主机访问**：
+  - 当 `agent_listen_host` 超出 `127.0.0.1` / `::1`（例如绑定内网地址、Tailscale IP 或 `0.0.0.0` 以供 Docker 容器经 `host.docker.internal` 访问）时，`MacConfig` **强制要求**提供可加载的 `agent_tls_certfile` 与 `agent_tls_keyfile` 绝对路径，否则拒绝启动。
+  - 须在 `agent_allowed_hosts` 显式列出客户端访问使用的单值 Host（如 `host.docker.internal`、Mac 局域网 IP 或内网域名），禁止通配符、禁止通过反向代理头扩权。若浏览器类客户端携带 `Origin`，还须配置精确匹配的 `agent_allowed_origin`。
+  - 若由受控 HTTPS 反向代理或加密隧道转发到本机回环独立 `agent_port`，应设置 `agent_public_origin: "https://<external-host>"`，签发 Token 生成的配置片段会自动采用该入口。`openhealth-cli` 对非回环（非 `127.0.0.1`、`::1`、`localhost`）地址一律强制要求 `https://`，拒绝明文 HTTP。
+  - Agent 运行容器或独立系统用户绝不挂载 `warehouse.db`、密钥目录、`MacKeychainBridge` 或 `desktop-admin.json`。
+
+### 5.4 配置防抖出站 Webhook
+
+在 `OpenHealthMac.app` → **家庭与管控** → **本地防抖 Webhook** 为成员添加通知目标：
+
+- **事件与防抖**：支持勾选 `daily_sync_updated`（有健康事实变化）、`sleep_ingested`、`workout_ingested`；防抖时间 `debounce_sec` 默认 `60` 秒（允许 `1–3600`），同窗口内按事件类型合并影响日期并持久化队列，不随 Agent 归档写回触发。
+- **目标 URL 与白名单**：公网/受信任 HTTPS 入口须校验系统证书；若接收端位于本机其他端口或容器内网 `http://...`（不得指向守护进程自身端口或链接本地/云元数据地址），必须先在 `mac_owner.json` 的 `webhook_allowed_origins` 显式加入精确 `scheme://host[:port]`。
+- **签名与重试**：勾选 **HMAC 签名** 会生成一次性 32 字节密钥，投递时附带 `X-OHA-Webhook-Signature: v1=<base64url>`（对原始 JSON body 做 HMAC-SHA256）。发送超时 5 秒，遇网络错误、429 或 5xx 至多按 `60`、`300`、`900` 秒重试；投递正文 `oha-agent-webhook-v1` 仅包含 `protocol`、`event_id`、`member_id`、`event_type`、`event_types`、`affected_dates`、`created_at` 元数据，绝不含健康数值或姓名。
+
+### 5.5 写回 `daily_brief` 与 `monitoring_record` 示例
+
+Agent 须已获 `records:write` 权限。支持 `record_type` 为 `"daily_brief"`（每日简报，默认 `record_key: "default"`）或 `"monitoring_record"`（可用稳定 `record_key` 在同日写入多条专项记录）：
+
+```bash
+cat <<'EOF' > /tmp/daily_brief.json
+{
+  "record_type": "daily_brief",
+  "local_date": "2026-11-13",
+  "record_key": "default",
+  "title": "2026-11-13 每日健康简报",
+  "summary_markdown": "今日步数高于 7 日均值，夜间睡眠结构稳定；体脂率今日暂无观测，保留缺项。",
+  "payload_json": {
+    "steps": 8420,
+    "steps_7d_mean": 7150,
+    "missing_metrics": ["body_fat_percentage"]
+  },
+  "model_label": "external-personal-agent"
+}
+EOF
+
+openhealth-cli --token-file ~/.config/openhealth/agent.token write-record --file /tmp/daily_brief.json
+
+# 写回专项监控记录（同日不同 record_key 独立保存）
+cat <<'EOF' > /tmp/monitoring_record.json
+{
+  "record_type": "monitoring_record",
+  "local_date": "2026-11-13",
+  "record_key": "sleep-regularity",
+  "title": "近 7 日睡眠节律观察",
+  "summary_markdown": "过去 7 天入睡时间波动在 35 分钟以内，无连续缺失。",
+  "payload_json": {"window_days": 7, "observed_nights": 7},
+  "model_label": "external-personal-agent"
+}
+EOF
+
+openhealth-cli --token-file ~/.config/openhealth/agent.token write-record --file /tmp/monitoring_record.json
+openhealth-cli --token-file ~/.config/openhealth/agent.token list-records --limit 10
+```
+
+写回内容以 `(member_id, record_type, local_date, record_key)` 幂等 upsert，在 `OpenHealthMac.app` → **简报与记录**（`⌘7`）以纯文本视图只读展示；Agent 建议和简报须严格保持非医疗自我管理边界，不作临床诊断、用药或紧急判断。

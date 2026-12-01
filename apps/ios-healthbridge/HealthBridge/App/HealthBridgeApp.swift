@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import Combine
 
 @main
 struct HealthBridgeApp: App {
@@ -16,7 +17,7 @@ struct HealthBridgeApp: App {
         } else {
             stateName = nil
         }
-        _host = StateObject(wrappedValue: ProtectedAppHost(stateName: stateName))
+        _host = StateObject(wrappedValue: stateName.map { ProtectedAppHost(stateName: $0) } ?? .shared)
     }
 
     var body: some Scene {
@@ -26,11 +27,6 @@ struct HealthBridgeApp: App {
                     host.model.startNetworkMonitoring()
                 }
                 .onDisappear { host.model.stopNetworkMonitoring() }
-                .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
-                    host.reopenProtectedStores()
-                    host.model.scheduleResultCacheExpiry()
-                    Task { await host.model.retryRelayCollectionIfNeeded() }
-                }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
                     host.model.hideProcessingResults()
                     #if DEBUG
@@ -66,16 +62,39 @@ struct HealthBridgeApp: App {
 
 @MainActor
 final class ProtectedAppHost: ObservableObject {
+    static let shared = ProtectedAppHost(stateName: nil)
+    static let lockedSyncMessage = "受保护数据暂不可用，请解锁手机后重试同步。"
     @Published private(set) var model: AppModel
     let isFixture: Bool
     private let build: @MainActor () -> AppModel
     private let dataAvailable: @MainActor () -> Bool
+    private var protectedDataObserver: AnyCancellable?
     init(stateName: String?, build: @escaping @MainActor () -> AppModel = { .production() },
          dataAvailable: @escaping @MainActor () -> Bool = { UIApplication.shared.isProtectedDataAvailable }) {
         isFixture = stateName != nil
         self.build = build
         self.dataAvailable = dataAvailable
         model = stateName.map(AppModel.uiTest(stateName:)) ?? build()
+        if !isFixture {
+            protectedDataObserver = NotificationCenter.default
+                .publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)
+                .sink { [weak self] _ in
+                    Task { @MainActor in await self?.handleProtectedDataAvailable() }
+                }
+        }
+    }
+
+    func syncFromShortcut() async -> String {
+        guard dataAvailable() else { return Self.lockedSyncMessage }
+        reopenProtectedStores()
+        let message = await model.syncFromShortcut()
+        return dataAvailable() ? message : Self.lockedSyncMessage
+    }
+
+    private func handleProtectedDataAvailable() async {
+        reopenProtectedStores()
+        model.scheduleResultCacheExpiry()
+        await model.retryRelayCollectionIfNeeded()
     }
     func reopenProtectedStores() {
         guard !isFixture, !model.isAvailable, dataAvailable() else { return }

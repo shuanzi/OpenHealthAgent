@@ -126,30 +126,53 @@ def runtime_lock(config):
 def provision(config):
     from .database import (ROOT, SCHEMA_PATH, SCHEMA_VERSION, _ensure_schema_migrations,
                            _upsert_registered_devices, utc_now_iso)
+    from .family_schema import execute_ddl, has_table, migrate_v3
+    from .secure_auth import digest
     config.validate()
     root = root_for(config)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     with runtime_lock(config):
-        if any(p.name not in (LOCK, 'db', 'inbox') or p.is_symlink()
-               or (p.name != LOCK and (not p.is_dir() or any(p.iterdir()))) for p in root.iterdir()):
+        marker = root/MARKER
+        resuming = marker.exists() or marker.is_symlink()
+        if resuming and state_for(config).get('status') != 'initializing':
             raise ConfigError('provision requires an empty warehouse')
+        allowed = {LOCK, 'db', 'inbox', MARKER+'.tmp'}
+        if resuming:
+            allowed.add(MARKER)
+        db_files = {'health.db','health.db-journal','health.db-wal','health.db-shm'} if resuming else set()
+        if (any(p.name not in allowed or p.is_symlink() for p in root.iterdir())
+                or ((root/'db').exists() and (not (root/'db').is_dir() or any(
+                    p.name not in db_files or not p.is_file() or p.is_symlink() for p in (root/'db').iterdir())))
+                or ((root/'inbox').exists() and (not (root/'inbox').is_dir() or any((root/'inbox').iterdir())))):
+            raise ConfigError('provision requires an empty or interrupted warehouse')
         (root/'db').mkdir(mode=0o700, exist_ok=True)
         (root/'inbox').mkdir(mode=0o700, exist_ok=True)
-        config.db_path.touch(mode=0o600, exist_ok=False)
-        # A failed provision remains unusable and is never silently overwritten.
-        write_state(config, 'initializing')
+        if not resuming:
+            write_state(config, 'initializing')
+        if not config.db_path.exists():
+            if any(config.db_path.parent.iterdir()):
+                raise ConfigError('interrupted warehouse file unavailable')
+            config.db_path.touch(mode=0o600, exist_ok=False)
         with open_connection(config, creating=True) as db:
-            db.executescript(SCHEMA_PATH.read_text())
-            db.executescript((ROOT/'contracts/schema_rw4_storage.sql').read_text())
-            db.execute('BEGIN IMMEDIATE')
+            db.execute('PRAGMA foreign_keys = OFF')
+            db.execute('BEGIN EXCLUSIVE')
+            if not has_table(db, 'family_members'):
+                execute_ddl(db, SCHEMA_PATH.read_text())
+                execute_ddl(db, (ROOT/'contracts/schema_rw4_storage.sql').read_text())
+            identity = db.execute('SELECT warehouse_id FROM rw4_identity WHERE singleton=1').fetchone()
+            if identity is not None and identity != (config.warehouse_id,):
+                raise ConfigError('warehouse identity mismatch')
             _ensure_schema_migrations(db)
-            db.execute('INSERT INTO schema_version VALUES (?,?)',(SCHEMA_VERSION,utc_now_iso()))
-            db.execute('INSERT INTO rw4_identity VALUES (1,?)',(config.warehouse_id,))
-            _upsert_registered_devices(db, config.allowed_devices.keys())
-            from .secure_auth import digest
-            for device_id, secret in config.allowed_devices.items():
-                db.execute("UPDATE registered_devices SET secret_ref=? WHERE device_id=?",
-                           ("sha256:" + digest(secret), device_id))
+            migrate_v3(db)
+            if identity is None:
+                db.execute('INSERT OR IGNORE INTO schema_version VALUES (?,?)',(SCHEMA_VERSION,utc_now_iso()))
+                db.execute('INSERT INTO rw4_identity VALUES (1,?)',(config.warehouse_id,))
+                _upsert_registered_devices(db, config.allowed_devices.keys())
+                for device_id, secret in config.allowed_devices.items():
+                    db.execute("UPDATE registered_devices SET secret_ref=? WHERE device_id=?",
+                               ("sha256:" + digest(secret), device_id))
+            if db.execute('PRAGMA foreign_key_check').fetchone():
+                raise ConfigError('warehouse schema integrity failure')
         write_state(config, 'active')
 
 

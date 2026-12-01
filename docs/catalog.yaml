@@ -9,6 +9,38 @@ entrypoints:
 - docs/STATUS.md
 - docs/maintenance.md
 documents:
+- path: docs/evidence/fm0_family_contract_2026_12_01.md
+  kind: evidence
+  scope: fm0-family-contract
+  source: contracts/family_warehouse_and_agent_v1.md
+- path: docs/evidence/fm1_fm3_family_agent_automation_2026_12_01.md
+  kind: evidence
+  scope: fm1-fm3-family-agent-automation
+  source: contracts/family_warehouse_and_agent_v1.md
+- path: docs/evidence/pr55_family_upgrade_repair_2026_12_01.md
+  kind: evidence
+  scope: fm1-fm3-pr55-review-fixes
+  source: contracts/family_warehouse_and_agent_v1.md
+- path: docs/decisions/0009-family-single-db-and-personal-agent-v1.md
+  kind: decision
+  scope: family-personal-agent-v1
+  source: docs/decisions/0008-personal-daily-s2-mac-app-and-briefings.md
+- path: docs/deployment/free_relay_options_2026.md
+  kind: reference
+  scope: family-relay-alternatives
+  source: docs/decisions/0009-family-single-db-and-personal-agent-v1.md
+- path: docs/deployment/family_warehouse_and_agent_runbook.md
+  kind: runbook
+  scope: family-personal-agent-v1
+  source: contracts/family_warehouse_and_agent_v1.md
+- path: contracts/family_warehouse_and_agent_v1.md
+  kind: contract
+  scope: family-personal-agent-v1
+  source: docs/decisions/0009-family-single-db-and-personal-agent-v1.md
+- path: mvp_task_package/contracts/family_warehouse_and_agent_v1.md
+  kind: mirror
+  scope: family-personal-agent-v1
+  source: contracts/family_warehouse_and_agent_v1.md
 - path: docs/decisions/0008-personal-daily-s2-mac-app-and-briefings.md
   kind: decision
   scope: pd-s2a-mac-app-and-briefings
@@ -453,6 +485,9 @@ documents:
 - path: apps/ios-healthbridge/README.md
   kind: runbook
   scope: implemented-local-components
+- path: apps/macos-openhealth/README.md
+  kind: runbook
+  scope: implemented-local-components
 - path: packages/openclaw-health/README.md
   kind: runbook
   scope: implemented-local-components
@@ -536,12 +571,17 @@ groups:
 - glob: packages/openclaw-health/workspace/*.md
   kind: runtime
   scope: openclaw-package
+- glob: packages/openhealth-agent-skill/*.md
+  kind: runtime
+  scope: openhealth-agent-package
 mirror_roots:
 - source: contracts
   target: mvp_task_package/contracts
 - source: fixtures
   target: mvp_task_package/fixtures
 mirrors:
+- source: contracts/family_warehouse_and_agent_v1.md
+  target: mvp_task_package/contracts/family_warehouse_and_agent_v1.md
 - source: contracts/local_desktop_read_v2.md
   target: mvp_task_package/contracts/local_desktop_read_v2.md
 - source: fixtures/rm5_usb_credential_v1.json

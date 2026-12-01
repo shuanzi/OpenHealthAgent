@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新于 2026-11-29。**当前主线按 [0007](decisions/0007-personal-daily-v1-scope.md) 收束为 Personal Daily v1 个人自用四阶段路线：PD-S0 减负收口 → PD-S1 真实数据同步闭环（零模型）→ [PD-S2A 本机只读桌面与 PD-S2B 受控云模型简报](decisions/0008-personal-daily-s2-mac-app-and-briefings.md) → PD-S3 按需日常体验。** PR #49 与 PR #50 已合入 `main@64afd03`；机主已于 2026-11-24 明确确定 ADR 0007 待决项：个人 Mac SQLCipher 仓库采用「仅本地存储、磁盘故障后从 Apple Health 重建（不留云端明文副本）」，并授权部署单一长期个人 Railway Relay 与最小只读真实数据实机验收（零模型调用、零 HealthKit 写入、零人工样本注入）。
+更新于 2026-12-01。**当前新增 [家庭单库多成员与 Personal Agent v1](decisions/0009-family-single-db-and-personal-agent-v1.md) 主线。PD-S2A 本机桌面工作台 PR #53 和 #54 已合入（本工作树基线 `084deee`）。PD-S2B 内置模型简报由家庭 Personal Agent 方案替代。** PR #49 与 PR #50 已合入 `main@64afd03`。机主于 2026-11-24 确认个人 Mac SQLCipher 仓库仅本地存储、磁盘故障后从 Apple Health 重建，并授权单一长期个人 Railway Relay 和最小只读真实数据实机验收（零模型调用、零 HealthKit 写入、零人工样本注入）。
 
 2026-11-29 完成 PD-S0 只读续查：旧 RW2 项目已过 48 小时软删窗口且移出活动列表，当前实时用量周期为 Nov 04–Nov 30（当前 Usage $0.76，旧项目本期 Usage $0.70020456，抵扣后 Current Bill $0.00，Trial 剩 5 天），待 2026-11-30 周期结束后核对最终出账，[退役记录](evidence/rw2_retirement_2026_11_23.md)与[2026-11-29 续查](evidence/pd_s1_personal_live_acceptance_2026_11_29.md#pd-s0-2026-11-29-check)保持 PARTIAL。同日完成 PD-S1 主力真机五项个人最小验收实测：跑通四类真实数据闭环、离线断网杀 App 保批次、Mac 退出/重启自动追平云端积压且幂等不翻倍、前台/网络恢复自动触发同步（4 项 PASS）；但已发布结果快照覆盖天数（T0 2 天、T2/T3 1 天）中未自然出现 0 步或 0 睡眠，坚守不写入假数据红线，方案 B 真实自然零值渲染仍为 NOT_OBSERVED，[2026-11-29 个人真实数据实机验收](evidence/pd_s1_personal_live_acceptance_2026_11_29.md)总评记为 PARTIAL。旧全云 RW5/RW6、重型混沌矩阵、临时窗口循环、企业构建合规、P6 公开发布与历史证据回填已按 0007 移出个人日常前置；安全底线保留，旧包未测项不补记通过。
 
@@ -37,13 +37,20 @@
 | RW3 | ACCEPTED | DONE | PASS | [私网持久投递验收](evidence/rw3_persistent_delivery.md)；首个普通接收器和 OpenClaw 通过本地合成验证，当时 Railway 远端基线为 RW2；RW2 已于 2026-11-23 软删退役，RW3 远端已按 [0007](decisions/0007-personal-daily-v1-scope.md)移出个人前置 |
 | RW4 | SUPERSEDED_IN_SCOPE | IN_PROGRESS | PARTIAL | [本地合成验收](evidence/rw4_local_security.md)、[断开后重连修复](evidence/rw4_pairing_reconnect.md)、[测试入口与撤销审计修复](evidence/rw4_test_audit_fixes.md)、[镜像与远端准备](evidence/rw4_remote_preparation.md)、[Trial 例外本地准备](evidence/rw4_trial_preparation.md)；远端 sealed/重部署/平台删除与当前签名 iPhone 未验收，整包尚未完成；部署目标由 [0005](decisions/0005-railway-ciphertext-relay-mac.md)部分替代，原远端工作暂停 |
 | IOS-UI | ACCEPTED | DONE | PASS | [Minna Bank 核心页与合成验证](evidence/ios_minna_swiftui.md)；同步、数据、设置及首次设置/异常流程，小屏和最大字体验证通过；不替代签名 iPhone 验收 |
-| RW5 | SUPERSEDED_IN_SCOPE | NOT_STARTED | NOT_RUN | [0007 个人自用精简路线](decisions/0007-personal-daily-v1-scope.md#四阶段路线图)；旧[云模型工作包](../mvp_task_package/post_p6/railway/RW5_cloud_model.md)保留历史参考，全云执行器与 Egress Proxy 移出个人前置；后续模型按 PD-S2 |
+| RW5 | SUPERSEDED_IN_SCOPE | NOT_STARTED | NOT_RUN | [0007 个人自用精简路线](decisions/0007-personal-daily-v1-scope.md#四阶段路线图)；旧[云模型工作包](../mvp_task_package/post_p6/railway/RW5_cloud_model.md)保留历史参考，全云执行器与 Egress Proxy 移出个人前置；后续 Personal Agent 按 [0009](decisions/0009-family-single-db-and-personal-agent-v1.md) |
 | RW6 | SUPERSEDED_IN_SCOPE | NOT_STARTED | NOT_RUN | [0007 个人自用精简路线](decisions/0007-personal-daily-v1-scope.md#四阶段路线图)；旧[个人数据验收工作包](../mvp_task_package/post_p6/railway/RW6_personal_data_acceptance.md)保留历史参考，全云仓库路线移出个人前置；真实数据按 PD-S1 另行授权与验收 |
 | PD-S0 | ACCEPTED | IN_PROGRESS | PARTIAL | [0007 减负收口](decisions/0007-personal-daily-v1-scope.md#四阶段路线图)、[RW2 退役及清理记录](evidence/rw2_retirement_2026_11_23.md)与[2026-11-29 只读续查](evidence/pd_s1_personal_live_acceptance_2026_11_29.md#pd-s0-2026-11-29-check)；RW2 已过 48 小时软删窗口且移出活动列表，待 2026-11-30 周期结束后复核最终账单出账与停止计费 |
 | PD-S1 | ACCEPTED | IN_PROGRESS | PARTIAL | [2026-11-29 个人真实数据实机验收](evidence/pd_s1_personal_live_acceptance_2026_11_29.md)；四项通过 + #2 真实自然零值未观测，已确认从 Apple Health 重建且零模型调用 |
-| PD-S2A | ACCEPTED | IN_PROGRESS | PARTIAL | [0008](decisions/0008-personal-daily-s2-mac-app-and-briefings.md)、[桌面契约](../contracts/local_desktop_read_v2.md)；[后端里程碑 1–2 自动化通过](evidence/pd_s2a_backend_m1_m2_2026_11_29.md)，零模型；原生 App 及实际集成待验 |
-| PD-S2B | ACCEPTED | NOT_STARTED | NOT_RUN | [0008 受控每日简报](decisions/0008-personal-daily-s2-mac-app-and-briefings.md)；每日 09:00、daily_briefing_v2，未实现或启用 |
-| PD-S2 | ACCEPTED | IN_PROGRESS | PARTIAL | [0007 阶段 2 Mac 受控云模型简报](decisions/0007-personal-daily-v1-scope.md#四阶段路线图)；依赖 PD-S1 |
+| PD-S2A | ACCEPTED | IN_PROGRESS | PARTIAL | [0008](decisions/0008-personal-daily-s2-mac-app-and-briefings.md)、[桌面契约](../contracts/local_desktop_read_v2.md)、[后端里程碑 1–2 证据](evidence/pd_s2a_backend_m1_m2_2026_11_29.md)。原生桌面与后续改进 PR #53/#54 已合入（`93791f4`／`084deee`）。本轮未复验签名 App 或实机集成。 |
+| PD-S2B | SUPERSEDED_IN_SCOPE | NOT_STARTED | NOT_RUN | [0009](decisions/0009-family-single-db-and-personal-agent-v1.md) 撤销内置 Responses 定时简报与 `daily_briefing_v2`；由外部 Personal Agent 负责。 |
+| PD-S2 | SUPERSEDED_IN_SCOPE | IN_PROGRESS | PARTIAL | [0009](decisions/0009-family-single-db-and-personal-agent-v1.md) 仅替代阶段 2 的内置云模型与手机简报路线，PD-S2A 单独保留。 |
+| FM0 | ACCEPTED | DONE | PASS | [FM0 文档验收](evidence/fm0_family_contract_2026_12_01.md)、[0009](decisions/0009-family-single-db-and-personal-agent-v1.md)、[家庭仓库与 Agent 契约](../contracts/family_warehouse_and_agent_v1.md)。 |
+| FM1 | ACCEPTED | IN_PROGRESS | PARTIAL | [单仓库、桌面与运行时](../contracts/family_warehouse_and_agent_v1.md#fm1-单仓库桌面与运行时)的[本地自动化证据](evidence/fm1_fm3_family_agent_automation_2026_12_01.md)。合成密库迁移和桌面读回归通过，签名 App 与系统钥匙串留待现场验收。 |
+| FM2 | ACCEPTED | IN_PROGRESS | PARTIAL | [Relay 在线签名配对与 iOS](../contracts/family_warehouse_and_agent_v1.md#fm2-relay-在线签名配对与-ios)的[本地自动化证据](evidence/fm1_fm3_family_agent_automation_2026_12_01.md)。合成配对、撤销对账及 iOS 模拟器构建通过，签名真机、快捷指令和实际 Relay 部署留待现场验收。 |
+| FM3 | ACCEPTED | IN_PROGRESS | PARTIAL | [Personal Agent 接口](../contracts/family_warehouse_and_agent_v1.md#fm3-personal-agent-接口)的[本地自动化证据](evidence/fm1_fm3_family_agent_automation_2026_12_01.md)。合成 HTTP、MCP、CLI 和 Webhook 回归通过，实际网络入口和外部 Agent 部署留待现场验收。 |
+| FM-RELAY-FREE | PROPOSED | NOT_STARTED | NOT_RUN | [免费中转备选与实测门禁](deployment/free_relay_options_2026.md)。机主延后中转平台切换决策。 |
+
+[PR #55 复验](evidence/pr55_family_upgrade_repair_2026_12_01.md)覆盖旧单人密库和非空 Relay 无损切换、主成员失败配对撤销及 CLI 的解释器继承。
 
 ## 当前四类验收结论
 
@@ -71,6 +78,6 @@
 | 历史窗口清理结论 | [手机结果窗口只读续报](evidence/phone_results_railway_followup_2026_11_23.md)的旧卷实例删除、物理回收及最终账单仍 NOT_VERIFIED，原超窗与整包 PARTIAL 保留；[旧 RM5 窗口](evidence/rm5_final_remote_window.md)亦未证实物理回收与最终账单。后续核实可观察的停机／删除与停止计费，不再向 PaaS 追证物理擦除 |
 | 已移出个人前置的旧路线 | RW3 远端、RW4 云仓库、RW5 全云执行器／Egress Proxy、RW6 全云路线与 MC0/MC1 按 [0007](decisions/0007-personal-daily-v1-scope.md)归档范围处理；不重启旧部署或 6 小时／$1 临时窗口循环，原未验收项不改成通过 |
 | 已移出个人前置的历史与合规项 | P1–P3 历史证据回填、D3、P6 公开发布、企业 Digest Registry／构建零变量隔离／全镜像层审计、重型混沌与 BFU 静默拉取均按 0007 移出个人前置；历史 PARTIAL／NOT READY 与缺证保留 |
-| PD-S2／PD-S3 后续 | PD-S1 后按 [0007](decisions/0007-personal-daily-v1-scope.md#四阶段路线图)推进 Mac 受控聚合云模型日报，再按需补本机备份、launchd 调度及图表；当前零模型，不提前实施 |
+| 家庭路线与 PD-S3 | 家庭实现按 [0009](decisions/0009-family-single-db-and-personal-agent-v1.md) 与 FM1–FM3 验收推进，本机备份和按需运维继续参考 [0007](decisions/0007-personal-daily-v1-scope.md#四阶段路线图)。 |
 
-状态不是批准记录；适用范围以[范围补充](decisions/0001-railway-post-p6-scope.md)、[双入口决策](decisions/0002-railway-dual-entry-monolith.md)、[密文中转决定](decisions/0005-railway-ciphertext-relay-mac.md)、[个人自用精简路线](decisions/0007-personal-daily-v1-scope.md)和用户最新指令为准。
+状态不是批准记录；适用范围以[范围补充](decisions/0001-railway-post-p6-scope.md)、[双入口决策](decisions/0002-railway-dual-entry-monolith.md)、[密文中转决定](decisions/0005-railway-ciphertext-relay-mac.md)、[个人自用精简路线](decisions/0007-personal-daily-v1-scope.md)、[家庭单库与 Personal Agent](decisions/0009-family-single-db-and-personal-agent-v1.md)和用户最新指令为准。

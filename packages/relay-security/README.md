@@ -11,3 +11,11 @@ RelayKeychain 仅使用 Data Protection Keychain、WhenUnlockedThisDeviceOnly、
 RelayCryptoProbe 是测试用可执行程序，只接受显式 synthetic 请求；协议私钥输入走 stdin 内存通道，不进入 argv/env 或文件。Keychain 探针仅创建随机独立合成条目，成功后立即删除，不读取既有身份或真实仓库。它不是部署入口，不是通用私钥导出工具。
 
 本地命令和阻断记录见[RM1 运行说明](../../docs/deployment/relay_mac_local.md)；当前进度以 [STATUS](../../docs/STATUS.md) 为准。
+
+## 家庭配对与长连接 Keychain Broker（ADR 0009）
+
+配合 [ADR 0009](../../docs/decisions/0009-family-single-db-and-personal-agent-v1.md) 与[家庭仓库与 Personal Agent 契约](../../contracts/family_warehouse_and_agent_v1.md)，本包新增以下能力：
+
+- **家庭双向扫码配对协议（`RelayPhone`）**：`Sources/RelayPhone/PhoneFamilyPairing.swift` 实现 `oha-family-pair-v1` 邀请 JCS 解析与有效期校验、`OHA-FAMILY-DEVICE-v1` Ed25519 设备回码签名及 6 位确认短码计算/恢复；对应单测位于 `Tests/RelaySecurityTests/FamilyPairingPhoneTests.swift`。
+- **长连接 Keychain Broker 与管理签名（`MacKeychainBridge`）**：`Sources/MacKeychainBridge/main.swift` 新增 `--personal-keychain-broker`（及 `--synthetic-keychain-broker`）长连接行协议模式，并支持 `admin` 用途的 `OHA-RELAY-ADMIN-v1` 签名动作（由 `NativeBridgeProtocol.swift` 逐条校验）；每次请求仍实时访问 Data Protection Keychain，不缓存私钥。
+- **Swift 回归测试**：运行 `swift test --package-path packages/relay-security`（覆盖 `RelaySecurityTests` 与 `RelayPhoneTests`）。

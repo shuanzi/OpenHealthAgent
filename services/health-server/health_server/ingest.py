@@ -5,7 +5,7 @@ import hashlib
 import json
 import math
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set
@@ -13,6 +13,9 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set
 from .secure_auth import is_secure, require_device
 from .database import INTEGRITY_ERRORS
 from .database import connect, utc_now_iso
+
+
+from .family_schema import primary_member
 
 
 class IngestError(ValueError):
@@ -177,6 +180,8 @@ class IngestResult:
     batch_id: str
     affected_dates: List[str]
     server_time: str
+    changed_metrics: tuple = ()
+    dates_by_metric: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     def as_response(self) -> Dict[str, Any]:
         return {
@@ -266,14 +271,24 @@ def _stored_affected_local_dates(
 
 
 class IngestRepository:
-    def __init__(self, db_path: Path, *, delivery_recipient: Optional[str] = None) -> None:
+    def __init__(self, db_path: Path, *, delivery_recipient: Optional[str] = None, member_id=None, publish_outbox=True) -> None:
         self.delivery_recipient = delivery_recipient
         self.db_path = db_path
+        self.member_id = member_id
+        self.publish_outbox = publish_outbox
+
+    def _member(self, db):
+        return self.member_id or primary_member(db)
 
     def ingest_batch(
         self, payload: Dict[str, Any], *, connection=None,
-        allow_cross_uuid_time_dedup: bool = True,
+        allow_cross_uuid_time_dedup: bool = True, member_id=None,
     ) -> IngestResult:
+        if member_id is not None:
+            repo=IngestRepository(self.db_path, delivery_recipient=self.delivery_recipient,
+                                  member_id=member_id, publish_outbox=self.publish_outbox)
+            return repo.ingest_batch(payload, connection=connection,
+                                     allow_cross_uuid_time_dedup=allow_cross_uuid_time_dedup)
         # The Mac owner supplies its existing SQLCipher transaction so facts,
         # idempotency, jobs and receipt material commit atomically.
         if connection is not None and not connection.in_transaction:
@@ -304,9 +319,9 @@ class IngestRepository:
                 SELECT device_id, source, status, affected_dates_json, received_at
                      , payload_hash
                 FROM ingest_batches
-                WHERE id = ?
+                WHERE member_id = ? AND device_id = ? AND id = ?
                 """,
-                (batch_id,),
+                (self._member(connection), device_id, batch_id),
             ).fetchone()
             if existing:
                 if existing[0] != device_id or existing[1] != source:
@@ -336,43 +351,24 @@ class IngestRepository:
                 return claimed_result
 
             affected_dates_set: Set[str] = set()
-            changed_metrics: Set[str] = set()
-            for sample in samples:
-                self._upsert_sample(
-                    connection,
-                    sample,
-                    batch_id=batch_id,
-                    device_id=device_id,
-                    incoming_sent_at=incoming_sent_at,
-                    allow_cross_uuid_time_dedup=allow_cross_uuid_time_dedup,
-                    now=server_time,
-                    affected_dates=affected_dates_set,
-                    changed_metrics=changed_metrics,
-                )
-            for workout in workouts:
-                self._upsert_workout(
-                    connection,
-                    workout,
-                    batch_id=batch_id,
-                    device_id=device_id,
-                    incoming_sent_at=incoming_sent_at,
-                    allow_cross_uuid_time_dedup=allow_cross_uuid_time_dedup,
-                    now=server_time,
-                    affected_dates=affected_dates_set,
-                    changed_metrics=changed_metrics,
-                )
-            for sleep_segment in sleep_segments:
-                self._upsert_sleep_segment(
-                    connection,
-                    sleep_segment,
-                    batch_id=batch_id,
-                    device_id=device_id,
-                    incoming_sent_at=incoming_sent_at,
-                    allow_cross_uuid_time_dedup=allow_cross_uuid_time_dedup,
-                    now=server_time,
-                    affected_dates=affected_dates_set,
-                    changed_metrics=changed_metrics,
-                )
+            dates_by_metric: dict[str, set[str]] = {}
+            for items, upsert in ((samples,self._upsert_sample),(workouts,self._upsert_workout),
+                                  (sleep_segments,self._upsert_sleep_segment)):
+                for item in items:
+                    dates = set()
+                    metric = upsert(
+                        connection,
+                        item,
+                        batch_id=batch_id,
+                        device_id=device_id,
+                        incoming_sent_at=incoming_sent_at,
+                        allow_cross_uuid_time_dedup=allow_cross_uuid_time_dedup,
+                        now=server_time,
+                        affected_dates=dates,
+                    )
+                    if metric is not None:
+                        affected_dates_set.update(dates)
+                        dates_by_metric.setdefault(metric, set()).update(dates)
 
             affected_dates = sorted(affected_dates_set)
             connection.execute(
@@ -380,35 +376,38 @@ class IngestRepository:
                 UPDATE ingest_batches
                 SET sample_count = ?, workout_count = ?, sleep_segment_count = ?,
                     status = 'accepted', affected_dates_json = ?
-                WHERE id = ?
+                WHERE member_id = ? AND device_id = ? AND id = ?
                 """,
                 (
                     len(samples),
                     len(workouts),
                     len(sleep_segments),
                     json.dumps(affected_dates),
-                    batch_id,
+                    self._member(connection), device_id, batch_id,
                 ),
             )
-            self._write_outbox_events(
-                connection,
-                batch_id=batch_id,
-                device_id=device_id,
-                source=source,
-                counts={
-                    "samples": len(samples),
-                    "workouts": len(workouts),
-                    "sleep_segments": len(sleep_segments),
-                },
-                affected_dates=affected_dates,
-                changed_metrics=sorted(changed_metrics),
-                now=server_time,
-            )
+            if self.publish_outbox:
+                self._write_outbox_events(
+                    connection,
+                    batch_id=batch_id,
+                    device_id=device_id,
+                    source=source,
+                    counts={
+                        "samples": len(samples),
+                        "workouts": len(workouts),
+                        "sleep_segments": len(sleep_segments),
+                    },
+                    affected_dates=affected_dates,
+                    changed_metrics=sorted(dates_by_metric),
+                    now=server_time,
+                )
 
         return IngestResult(
             batch_id=batch_id,
             affected_dates=affected_dates,
             server_time=server_time,
+            changed_metrics=tuple(sorted(dates_by_metric)),
+            dates_by_metric={metric: tuple(sorted(dates)) for metric, dates in dates_by_metric.items()},
         )
 
     def sync_status(self, device_id: str) -> Dict[str, Any]:
@@ -417,11 +416,11 @@ class IngestRepository:
                 """
                 SELECT sent_at, received_at
                 FROM ingest_batches
-                WHERE device_id = ? AND status = 'accepted'
+                WHERE member_id = ? AND device_id = ? AND status = 'accepted'
                 ORDER BY received_at DESC
                 LIMIT 1
                 """,
-                (device_id,),
+                (self._member(connection), device_id),
             ).fetchone()
             pending_rows = connection.execute(
                 "SELECT payload_json FROM event_outbox WHERE status = 'pending'"
@@ -449,13 +448,13 @@ class IngestRepository:
             connection.execute(
                 """
                 INSERT INTO ingest_batches(
-                  id, device_id, source, received_at, sent_at,
+                  member_id, id, device_id, source, received_at, sent_at,
                   sample_count, workout_count, sleep_segment_count,
                   status, affected_dates_json, payload_hash
                 )
-                VALUES (?, ?, ?, ?, ?, 0, 0, 0, 'processing', '[]', ?)
+                VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, 'processing', '[]', ?)
                 """,
-                (batch_id, device_id, source, server_time, sent_at_utc, payload_hash),
+                (self._member(connection), batch_id, device_id, source, server_time, sent_at_utc, payload_hash),
             )
         except INTEGRITY_ERRORS as exc:
             existing = connection.execute(
@@ -463,9 +462,9 @@ class IngestRepository:
                 SELECT device_id, source, status, affected_dates_json, received_at
                      , payload_hash
                 FROM ingest_batches
-                WHERE id = ?
+                WHERE member_id = ? AND device_id = ? AND id = ?
                 """,
-                (batch_id,),
+                (self._member(connection), device_id, batch_id),
             ).fetchone()
             if existing is None:
                 raise
@@ -489,12 +488,14 @@ class IngestRepository:
         connection,
         *,
         existing_batch_id: Optional[str],
+        existing_device_id: str,
         incoming_sent_at: datetime,
     ) -> bool:
         if not existing_batch_id:
             return False
         row = connection.execute(
-            "SELECT sent_at FROM ingest_batches WHERE id = ?", (existing_batch_id,)
+            "SELECT sent_at FROM ingest_batches WHERE member_id = ? AND device_id = ? AND id = ?",
+            (self._member(connection), existing_device_id, existing_batch_id),
         ).fetchone()
         if not row or not row[0]:
             return False
@@ -514,8 +515,7 @@ class IngestRepository:
         allow_cross_uuid_time_dedup: bool,
         now: str,
         affected_dates: Set[str],
-        changed_metrics: Set[str],
-    ) -> None:
+    ) -> Optional[str]:
         external_uuid = _required_text(item, "external_uuid")
         metric_type = _required_text(item, "metric_type")
         if metric_type not in ALLOWED_SAMPLE_METRIC_TYPES:
@@ -526,7 +526,7 @@ class IngestRepository:
             _required_text(item, "start_time"), _required_text(item, "end_time")
         )
         affected_dates.update(affected_local_dates(item["start_time"], item["end_time"]))
-        changed_metrics.add(metric_type)
+        metric=metric_type
         source_id = self._source_id(
             connection,
             _optional_text(item, "source_name"),
@@ -574,18 +574,20 @@ class IngestRepository:
                 row_id=row_id,
                 affected_dates=affected_dates,
             )
-            existing_is_deleted, existing_batch_id = connection.execute(
-                "SELECT is_deleted, last_seen_batch_id FROM health_samples WHERE id = ?",
-                (row_id,),
+            previous = connection.execute(
+                "SELECT is_deleted,last_seen_batch_id,device_id,external_uuid,metric_type,original_type,value,unit,start_time_utc,end_time_utc,local_date,timezone,source_id,device_id,operation,is_deleted,metadata_json FROM health_samples WHERE member_id = ? AND id = ?",
+                (self._member(connection), row_id),
             ).fetchone()
+            existing_is_deleted, existing_batch_id, existing_device_id = previous[:3]
             if operation == "upsert" and (
                 existing_is_deleted == 1 or self._is_older_batch(
                     connection,
                     existing_batch_id=existing_batch_id,
+                    existing_device_id=existing_device_id,
                     incoming_sent_at=incoming_sent_at,
                 )
             ):
-                return  # Preserve tombstones and the latest batch's facts.
+                return metric if self.publish_outbox else None  # Preserve newer facts.
             connection.execute(
                 """
                 UPDATE health_samples
@@ -594,23 +596,24 @@ class IngestRepository:
                     timezone = ?, source_id = ?, device_id = ?, operation = ?,
                     is_deleted = ?, metadata_json = ?, last_seen_batch_id = ?,
                     updated_at = ?
-                WHERE id = ?
+                WHERE member_id = ? AND id = ?
                 """,
-                values + (row_id,),
+                values + (self._member(connection), row_id,),
             )
-            return
+            return metric if self.publish_outbox or previous[3:] != values[:-2] else None
         connection.execute(
             """
             INSERT INTO health_samples(
-              id, external_uuid, metric_type, original_type, value, unit,
+              member_id, id, external_uuid, metric_type, original_type, value, unit,
               start_time_utc, end_time_utc, local_date, timezone, source_id,
               device_id, operation, is_deleted, metadata_json,
               first_seen_batch_id, last_seen_batch_id, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (str(uuid.uuid4()),) + values[:14] + (batch_id, batch_id, now, now),
+            (self._member(connection), str(uuid.uuid4())) + values[:14] + (batch_id, batch_id, now, now),
         )
+        return metric
 
     def _upsert_workout(
         self,
@@ -622,8 +625,7 @@ class IngestRepository:
         allow_cross_uuid_time_dedup: bool,
         now: str,
         affected_dates: Set[str],
-        changed_metrics: Set[str],
-    ) -> None:
+    ) -> Optional[str]:
         external_uuid = _required_text(item, "external_uuid")
         workout_type = _required_text(item, "workout_type")
         operation = _operation(item)
@@ -632,7 +634,7 @@ class IngestRepository:
         )
         item_affected_dates = affected_local_dates(item["start_time"], item["end_time"])
         affected_dates.update(item_affected_dates)
-        changed_metrics.add("workout:%s" % workout_type)
+        metric="workout:%s" % workout_type
         source_id = self._source_id(
             connection,
             _optional_text(item, "source_name"),
@@ -678,18 +680,20 @@ class IngestRepository:
                 row_id=row_id,
                 affected_dates=affected_dates,
             )
-            existing_is_deleted, existing_batch_id = connection.execute(
-                "SELECT is_deleted, last_seen_batch_id FROM health_workouts WHERE id = ?",
-                (row_id,),
+            previous = connection.execute(
+                "SELECT is_deleted,last_seen_batch_id,device_id,external_uuid,workout_type,start_time_utc,end_time_utc,local_date,duration_sec,total_energy_kcal,distance_m,avg_heart_rate,max_heart_rate,source_id,device_id,operation,is_deleted,metadata_json FROM health_workouts WHERE member_id = ? AND id = ?",
+                (self._member(connection), row_id),
             ).fetchone()
+            existing_is_deleted, existing_batch_id, existing_device_id = previous[:3]
             if operation == "upsert" and (
                 existing_is_deleted == 1 or self._is_older_batch(
                     connection,
                     existing_batch_id=existing_batch_id,
+                    existing_device_id=existing_device_id,
                     incoming_sent_at=incoming_sent_at,
                 )
             ):
-                return
+                return metric if self.publish_outbox else None
             connection.execute(
                 """
                 UPDATE health_workouts
@@ -699,24 +703,25 @@ class IngestRepository:
                     max_heart_rate = ?, source_id = ?, device_id = ?,
                     operation = ?, is_deleted = ?, metadata_json = ?,
                     last_seen_batch_id = ?, updated_at = ?
-                WHERE id = ?
+                WHERE member_id = ? AND id = ?
                 """,
-                values + (row_id,),
+                values + (self._member(connection), row_id,),
             )
-            return
+            return metric if self.publish_outbox or previous[3:] != values[:-2] else None
         connection.execute(
             """
             INSERT INTO health_workouts(
-              id, external_uuid, workout_type, start_time_utc, end_time_utc,
+              member_id, id, external_uuid, workout_type, start_time_utc, end_time_utc,
               local_date, duration_sec, total_energy_kcal, distance_m,
               avg_heart_rate, max_heart_rate, source_id, device_id,
               operation, is_deleted, metadata_json, first_seen_batch_id,
               last_seen_batch_id, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (str(uuid.uuid4()),) + values[:15] + (batch_id, batch_id, now, now),
+            (self._member(connection), str(uuid.uuid4())) + values[:15] + (batch_id, batch_id, now, now),
         )
+        return metric
 
     def _upsert_sleep_segment(
         self,
@@ -728,8 +733,7 @@ class IngestRepository:
         allow_cross_uuid_time_dedup: bool,
         now: str,
         affected_dates: Set[str],
-        changed_metrics: Set[str],
-    ) -> None:
+    ) -> Optional[str]:
         external_uuid = _required_text(item, "external_uuid")
         stage = _required_text(item, "stage")
         if stage not in ALLOWED_SLEEP_STAGES:
@@ -740,7 +744,7 @@ class IngestRepository:
         )
         item_affected_dates = affected_local_dates(item["start_time"], item["end_time"])
         affected_dates.update(item_affected_dates)
-        changed_metrics.add("sleep:%s" % stage)
+        metric="sleep:%s" % stage
         source_id = self._source_id(
             connection,
             _optional_text(item, "source_name"),
@@ -781,18 +785,20 @@ class IngestRepository:
                 row_id=row_id,
                 affected_dates=affected_dates,
             )
-            existing_is_deleted, existing_batch_id = connection.execute(
-                "SELECT is_deleted, last_seen_batch_id FROM health_sleep_segments WHERE id = ?",
-                (row_id,),
+            previous = connection.execute(
+                "SELECT is_deleted,last_seen_batch_id,device_id,external_uuid,stage,start_time_utc,end_time_utc,local_date,source_id,device_id,operation,is_deleted,metadata_json FROM health_sleep_segments WHERE member_id = ? AND id = ?",
+                (self._member(connection), row_id),
             ).fetchone()
+            existing_is_deleted, existing_batch_id, existing_device_id = previous[:3]
             if operation == "upsert" and (
                 existing_is_deleted == 1 or self._is_older_batch(
                     connection,
                     existing_batch_id=existing_batch_id,
+                    existing_device_id=existing_device_id,
                     incoming_sent_at=incoming_sent_at,
                 )
             ):
-                return
+                return metric if self.publish_outbox else None
             connection.execute(
                 """
                 UPDATE health_sleep_segments
@@ -800,23 +806,24 @@ class IngestRepository:
                     end_time_utc = ?, local_date = ?, source_id = ?,
                     device_id = ?, operation = ?, is_deleted = ?,
                     metadata_json = ?, last_seen_batch_id = ?, updated_at = ?
-                WHERE id = ?
+                WHERE member_id = ? AND id = ?
                 """,
-                values + (row_id,),
+                values + (self._member(connection), row_id,),
             )
-            return
+            return metric if self.publish_outbox or previous[3:] != values[:-2] else None
         connection.execute(
             """
             INSERT INTO health_sleep_segments(
-              id, external_uuid, stage, start_time_utc, end_time_utc,
+              member_id, id, external_uuid, stage, start_time_utc, end_time_utc,
               local_date, source_id, device_id, operation, is_deleted,
               metadata_json, first_seen_batch_id, last_seen_batch_id,
               created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (str(uuid.uuid4()),) + values[:10] + (batch_id, batch_id, now, now),
+            (self._member(connection), str(uuid.uuid4())) + values[:10] + (batch_id, batch_id, now, now),
         )
+        return metric
 
     def _source_id(
         self,
@@ -826,6 +833,7 @@ class IngestRepository:
         source_bundle_id: Optional[str],
         now: str,
     ) -> Optional[str]:
+        member=self._member(connection)
         if not source_name and not source_device and not source_bundle_id:
             return None
         source_id = str(
@@ -842,11 +850,11 @@ class IngestRepository:
         )
         connection.execute(
             """
-            INSERT INTO health_sources(id, source_name, source_device, source_bundle_id, created_at)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO NOTHING
+            INSERT INTO health_sources(member_id,id, source_name, source_device, source_bundle_id, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(member_id,id) DO NOTHING
             """,
-            (source_id, source_name, source_device, source_bundle_id, now),
+            (member, source_id, source_name, source_device, source_bundle_id, now),
         )
         return source_id
 
@@ -864,9 +872,9 @@ class IngestRepository:
         row = connection.execute(
             """
             SELECT id FROM health_samples
-            WHERE external_uuid = ? AND metric_type = ? AND device_id = ?
+            WHERE member_id = ? AND external_uuid = ? AND metric_type = ? AND device_id = ?
             """,
-            (external_uuid, metric_type, device_id),
+            (self._member(connection), external_uuid, metric_type, device_id),
         ).fetchone()
         if row:
             return row[0]
@@ -901,10 +909,10 @@ class IngestRepository:
         row = connection.execute(
             """
             SELECT id FROM %s
-            WHERE external_uuid = ? AND device_id = ?
+            WHERE member_id = ? AND external_uuid = ? AND device_id = ?
             """
             % table,
-            (external_uuid, device_id),
+            (self._member(connection), external_uuid, device_id),
         ).fetchone()
         if row:
             return row[0]
@@ -913,11 +921,11 @@ class IngestRepository:
         row = connection.execute(
             """
             SELECT id FROM %s
-            WHERE device_id = ? AND %s = ? AND source_id IS ?
+            WHERE member_id = ? AND device_id = ? AND %s = ? AND source_id IS ?
               AND start_time_utc = ? AND end_time_utc = ? AND is_deleted = 0
             """
             % (table, discriminator_column),
-            (device_id, discriminator_value, source_id, start_time_utc, end_time_utc),
+            (self._member(connection), device_id, discriminator_value, source_id, start_time_utc, end_time_utc),
         ).fetchone()
         return row[0] if row else None
 
@@ -933,9 +941,9 @@ class IngestRepository:
                 """
                 SELECT start_time_utc, end_time_utc, timezone
                 FROM health_samples
-                WHERE id = ?
+                WHERE member_id = ? AND id = ?
                 """,
-                (row_id,),
+                (self._member(connection), row_id),
             ).fetchone()
             if row:
                 affected_dates.update(_stored_affected_local_dates(row[0], row[1], row[2]))
@@ -945,10 +953,10 @@ class IngestRepository:
             """
             SELECT local_date, metadata_json
             FROM %s
-            WHERE id = ?
+            WHERE member_id = ? AND id = ?
             """
             % table,
-            (row_id,),
+            (self._member(connection), row_id),
         ).fetchone()
         if not row:
             return

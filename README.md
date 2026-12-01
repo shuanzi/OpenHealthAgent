@@ -4,25 +4,28 @@
 
 恢复开发先看 [当前状态与停点](docs/STATUS.md)，再按 [文档导航](docs/README.md) 阅读 [架构地图](ARCHITECTURE.md)、适用合同和工作包。P0–P6 的历史验收与发布限制见 [阶段索引](mvp_task_package/checklists/PHASE_ACCEPTANCE.md)及 [P6 release gate](docs/p6_release_gate_checklist.md)。
 
-Railway 完全替代 Mac mini 的方向已认可，首轮限定合成数据、零模型调用；具体适用范围见 [决策补充](docs/decisions/0001-railway-post-p6-scope.md)。D0–D2 已合并；本次仅更新[单体双入口＋独立 worker 方案](docs/decisions/0002-railway-dual-entry-monolith.md)，汇报后等待确认再开始 Railway 实施，D3 暂缓。
+演进脉络：以 [STATUS](docs/STATUS.md) 为唯一动态进度入口；现主线在 [0005](docs/decisions/0005-railway-ciphertext-relay-mac.md) 密文中转与 [0007](docs/decisions/0007-personal-daily-v1-scope.md) 个人日常路线上，经 [0008](docs/decisions/0008-personal-daily-s2-mac-app-and-briefings.md)（本机只读桌面工作台 `OpenHealthMac`）升级至 [0009](docs/decisions/0009-family-single-db-and-personal-agent-v1.md)（家庭单 SQLCipher 库 `member_id` 隔离 + 常驻 Personal Agent 同源双模接入）；旧 [0001](docs/decisions/0001-railway-post-p6-scope.md)–[0002](docs/decisions/0002-railway-dual-entry-monolith.md) 全云与 D3 范围保留历史记录。
 
 ## 仓库入口
 
 ```text
-apps/ios-healthbridge/        P5 iOS HealthBridge App
-services/health-server/       P1–P4 本地 health-server 与 OpenClaw API
-packages/openclaw-health/     P4 native OpenClaw plugin、agent、skill 与 worker
-contracts/                    MVP 契约入口
-fixtures/                     MVP 验收 fixture 入口
-docs/                         文档地图、当前状态、设计与 P0–P6 验收证据
-scripts/p0_acceptance.py      P0 仓库与契约 smoke
-scripts/p1_acceptance.py      P1 core store 验收
-scripts/p2_acceptance.py      P2 ingest/outbox 验收
-scripts/p3_acceptance.py      P3 summary/context 验收
-scripts/p4_acceptance.py      P4 package-to-server 组合验收
-scripts/p6_e2e.py             P6 实际 HTTP/server/worker 隔离 E2E
-scripts/p6_diagnostics.py     P6 本地只读诊断 CLI
-scripts/p6_acceptance.py      P6 privacy/release gate 静态验收
+apps/ios-healthbridge/          P5 iOS HealthBridge App
+apps/macos-openhealth/          原生 SwiftUI 家庭与桌面工作台 OpenHealthMac
+services/health-server/         P1–P4 本地 health-server 与 OpenClaw / Relay / Agent API
+packages/openclaw-health/       P4 native OpenClaw plugin、agent、skill 与 worker
+packages/relay-security/        跨端密码学、RelayPhone 与 Mac 钥匙串 Broker
+packages/openhealth-agent-skill/ Personal Agent CLI、MCP stdio 桥与 Skill
+contracts/                      MVP 与后续阶段契约入口
+fixtures/                       MVP 验收 fixture 入口
+docs/                           文档地图、当前状态、设计与 P0–P6 / FM 验收证据
+scripts/p0_acceptance.py        P0 仓库与契约 smoke
+scripts/p1_acceptance.py        P1 core store 验收
+scripts/p2_acceptance.py        P2 ingest/outbox 验收
+scripts/p3_acceptance.py        P3 summary/context 验收
+scripts/p4_acceptance.py        P4 package-to-server 组合验收
+scripts/p6_e2e.py               P6 实际 HTTP/server/worker 隔离 E2E
+scripts/p6_diagnostics.py       P6 本地只读诊断 CLI
+scripts/p6_acceptance.py        P6 privacy/release gate 静态验收
 ```
 
 ## 契约与决策
@@ -35,6 +38,10 @@ scripts/p6_acceptance.py      P6 privacy/release gate 静态验收
 - P6 验收清单：`docs/p6_acceptance_checklist.md`
 - P6 本地运行与删除：`docs/p6_local_runbook.md`
 - P6 release gate：`docs/p6_release_gate_checklist.md`
+- 密文中转与手机回程决策：[0005](docs/decisions/0005-railway-ciphertext-relay-mac.md)、[0006](docs/decisions/0006-relay-phone-results.md)
+- 个人日常与家庭主线决策：[0007](docs/decisions/0007-personal-daily-v1-scope.md)、[0008](docs/decisions/0008-personal-daily-s2-mac-app-and-briefings.md)、[0009](docs/decisions/0009-family-single-db-and-personal-agent-v1.md)
+- 桌面与家庭契约：[本机桌面只读契约](contracts/local_desktop_read_v2.md)、[家庭仓库与 Personal Agent 契约](contracts/family_warehouse_and_agent_v1.md)
+- 家庭运维与中转评估：[家庭配置与 Agent 运行手册](docs/deployment/family_warehouse_and_agent_runbook.md)、[免费中转备选评估](docs/deployment/free_relay_options_2026.md)
 - Railway 全云部署方案（已认可，未实施）：[部署设计](docs/railway_deployment_plan.md)
 - Railway 详细技术文档：[技术设计与架构](docs/railway_technical_design.md)、[实现方案与验收矩阵](docs/railway_implementation_plan.md)
 - Railway 工作包与首轮确认事项：[RW0–RW6](mvp_task_package/post_p6/railway/README.md)

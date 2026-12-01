@@ -1,12 +1,22 @@
 """Native signed Data Protection Keychain bridge. Never cache secret values."""
+from contextlib import contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
 import re
+import select
+import stat
 import subprocess
 import sys
+import threading
+import time
+
+from cryptography.hazmat.primitives.asymmetric import ed25519, x25519
 
 from .relay_crypto import b64,unb64,valid_uuid
+
+
+ITEM_NOT_FOUND = -25300  # errSecItemNotFound
 
 
 class KeyUnavailable(Exception):
@@ -14,12 +24,32 @@ class KeyUnavailable(Exception):
         super().__init__('local protected key unavailable')
         self.status=status
 
+    @property
+    def missing(self):
+        return self.status == ITEM_NOT_FOUND
+
+
+PURPOSES = {'warehouse', 'recipient', 'receipt', 'consumer', 'worker', 'result_signing', 'admin'}
+STATUS = re.compile(rb'keychain unavailable status=(-?\d+)\n')
+
+
+def unique_fields(items):
+    result = {}
+    for name, value in items:
+        if name in result:
+            raise ValueError()
+        result[name] = value
+    return result
+
 
 class NativeKeys:
-    def __init__(self,helper,warehouse_id,*,scope='rm3synthetic'):
+    def __init__(self,helper,warehouse_id,*,scope='rm3synthetic',broker=False):
         valid_uuid(warehouse_id)
         if scope not in ('rm3synthetic','personal'):raise KeyUnavailable()
         self.scope=scope
+        self.broker=broker
+        self._process=None
+        self._lock=threading.Lock()
         self.helper=Path(helper);self.warehouse_id=warehouse_id
         if sys.platform!='darwin' or not self.helper.is_absolute() or not self.helper.is_file() or self.helper.is_symlink():
             raise KeyUnavailable()
@@ -27,62 +57,213 @@ class NativeKeys:
             raise KeyUnavailable()
         app=self.helper.parent.parent.parent
         if app.suffix!='.app':raise KeyUnavailable()
-        verified=subprocess.run(['codesign','--verify','--strict',str(app)],capture_output=True,timeout=15)
-        if verified.returncode:raise KeyUnavailable()
+        try:
+            verified=subprocess.run(['codesign','--verify','--strict',str(app)],capture_output=True,timeout=15)
+        except (OSError,subprocess.TimeoutExpired):
+            raise KeyUnavailable() from None
+        if verified.returncode:
+            raise KeyUnavailable()
+
+    def _close(self):
+        process, self._process = getattr(self,'_process',None), None
+        if process is not None:
+            process.stdin.close()
+            process.stdout.close()
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+
+    def close(self):
+        with self._lock:
+            self._close()
+
+    def _exchange(self, mode, request):
+        if not getattr(self,'broker',False):
+            reply=subprocess.run([str(self.helper),'--'+mode+'-keychain-bridge'],
+                input=request,capture_output=True,timeout=10,env={})
+            if reply.returncode:
+                match=STATUS.fullmatch(reply.stderr)
+                raise KeyUnavailable(int(match[1]) if match else None)
+            if reply.stderr:
+                raise KeyUnavailable()
+            return reply.stdout
+        if self._process is None:
+            self._process=subprocess.Popen([str(self.helper),'--'+mode+'-keychain-broker'],
+                stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=0,env={})
+            os.set_blocking(self._process.stdin.fileno(),False)
+        process=self._process
+        deadline=time.monotonic()+10
+        data=memoryview(request+b'\n')
+        output=bytearray()
+        while data:
+            if not select.select([], [process.stdin], [], max(0,deadline-time.monotonic()))[1]:
+                raise KeyUnavailable()
+            data=data[os.write(process.stdin.fileno(),data):]
+        while len(output)<=4096:
+            if not select.select([process.stdout], [], [], max(0,deadline-time.monotonic()))[0]:
+                raise KeyUnavailable()
+            chunk=os.read(process.stdout.fileno(),4097-len(output))
+            if not chunk:
+                break
+            output.extend(chunk)
+            if b'\n' in output:
+                if output.count(b'\n')==1 and output.endswith(b'\n') and process.poll() is None:
+                    return bytes(output[:-1])
+                break
+        raise KeyUnavailable()
 
     def _call(self,action,purpose,key_id,**fields):
         valid_uuid(key_id)
-        if purpose not in ('warehouse','recipient','receipt','consumer','worker','result_signing'):raise KeyUnavailable()
+        if purpose not in PURPOSES:
+            raise KeyUnavailable()
         mode='synthetic' if self.scope=='rm3synthetic' else 'personal'
         request=dict(action=action,warehouse_id=self.warehouse_id,key_id=key_id,purpose=purpose,**fields)
         request[mode]=True
-        try:
-            result=subprocess.run([str(self.helper),'--'+mode+'-keychain-bridge'],input=json.dumps(request).encode(),
-                capture_output=True,timeout=10,env={})
-            if result.returncode:
-                match=re.fullmatch(rb'keychain unavailable status=(-?\d+)\n',result.stderr)
-                raise KeyUnavailable(int(match[1]) if match else None)
-            if result.stderr or len(result.stdout)>4096:raise KeyUnavailable()
-            def unique(items):
-                obj={}
-                for name,value in items:
-                    if name in obj:raise ValueError()
-                    obj[name]=value
-                return obj
-            value=json.loads(result.stdout,object_pairs_hook=unique)
-            if not isinstance(value,dict):raise KeyUnavailable()
-            return value
-        except (OSError,subprocess.TimeoutExpired,ValueError):raise KeyUnavailable() from None
+        with getattr(self,'_lock',nullcontext()):
+            try:
+                raw=self._exchange(mode,json.dumps(request).encode())
+                if len(raw)>4096:
+                    raise KeyUnavailable()
+                value=json.loads(raw,object_pairs_hook=unique_fields)
+                if not isinstance(value,dict):
+                    raise KeyUnavailable()
+                if 'error' in value:
+                    status=value.get('status')
+                    raise KeyUnavailable(status if type(status) is int else None)
+                field={'create':'created','delete':'deleted','load':'key','public':'public','sign':'signature'}[action]
+                if set(value)!={field}:
+                    raise KeyUnavailable()
+                if action in ('create','delete'):
+                    if value[field] is not True:
+                        raise KeyUnavailable()
+                    return True
+                return unb64(value[field],64 if action=='sign' else 32)
+            except KeyUnavailable:
+                self._close()
+                raise
+            except (OSError,subprocess.TimeoutExpired,ValueError):
+                self._close()
+                raise KeyUnavailable() from None
 
     def load(self,purpose,key_id):
-        try:
-            value=self._call('load',purpose,key_id)
-            if set(value)!={'key'}:raise ValueError()
-            return unb64(value['key'],32)
-        except (ValueError,KeyError,TypeError):raise KeyUnavailable() from None
+        return self._call('load',purpose,key_id)
 
     def create(self,purpose,key_id):
-        value=self._call('create',purpose,key_id)
-        if set(value)!={'created'} or value['created'] is not True:raise KeyUnavailable()
+        self._call('create',purpose,key_id)
 
     def delete(self,purpose,key_id):
-        value=self._call('delete',purpose,key_id)
-        if set(value)!={'deleted'} or value['deleted'] is not True:raise KeyUnavailable()
+        self._call('delete',purpose,key_id)
 
     def public(self,purpose,key_id):
-        try:
-            value=self._call('public',purpose,key_id)
-            if set(value)!={'public'}:raise ValueError()
-            return unb64(value['public'],32)
-        except (ValueError,KeyError,TypeError):raise KeyUnavailable() from None
+        return self._call('public',purpose,key_id)
+
+    def sign_admin(self,key_id,payload):
+        return self._sign('admin',key_id,payload)
 
     def sign_result(self,key_id,payload):
-        if not isinstance(payload,bytes) or not 0 < len(payload) <= 8192:
+        return self._sign('result_signing',key_id,payload)
+
+    def _sign(self,purpose,key_id,payload):
+        if not isinstance(payload,bytes) or not 0<len(payload)<=8192:
             raise KeyUnavailable()
+        return self._call('sign',purpose,key_id,payload=b64(payload))
+
+
+class FileKeys:
+    """Explicit file-backed provider for a service-owned private directory."""
+
+    def __init__(self,directory):
+        self.directory=Path(directory)
+        if not self.directory.is_absolute():
+            raise KeyUnavailable()
+        with self._directory():
+            pass
+
+    @contextmanager
+    def _directory(self):
+        fd=None
         try:
-            reply = self._call('sign','result_signing',key_id,payload=b64(payload))
-            if set(reply) != {'signature'}:
-                raise ValueError()
-            return unb64(reply['signature'],64)
-        except (ValueError,KeyError,TypeError):
+            fd=os.open(self.directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            info=os.fstat(fd)
+            if info.st_uid!=os.geteuid() or stat.S_IMODE(info.st_mode)!=0o700:
+                raise KeyUnavailable()
+            yield fd
+        except OSError:
             raise KeyUnavailable() from None
+        finally:
+            if fd is not None:
+                os.close(fd)
+
+    @staticmethod
+    def _name(purpose,key_id):
+        if purpose not in PURPOSES:
+            raise KeyUnavailable()
+        return purpose+'-'+valid_uuid(key_id)+'.key'
+
+    @staticmethod
+    def _check_file(fd):
+        info=os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode)!=0o600
+                or info.st_uid!=os.geteuid() or info.st_nlink!=1):
+            raise KeyUnavailable()
+
+    def load(self,purpose,key_id):
+        with self._directory() as directory:
+            try:
+                fd=os.open(self._name(purpose,key_id),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=directory)
+            except FileNotFoundError:
+                raise KeyUnavailable(ITEM_NOT_FOUND) from None
+            with os.fdopen(fd,'rb') as file:
+                self._check_file(file.fileno())
+                key=file.read(33)
+                if len(key)!=32:
+                    raise KeyUnavailable()
+                return key
+
+    def create(self,purpose,key_id):
+        name=self._name(purpose,key_id)
+        with self._directory() as directory:
+            fd=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=directory)
+            try:
+                with os.fdopen(fd,'wb') as file:
+                    os.fchmod(file.fileno(),0o600)
+                    file.write(os.urandom(32))
+                    file.flush()
+                    os.fsync(file.fileno())
+                os.fsync(directory)
+            except BaseException:
+                os.unlink(name,dir_fd=directory)
+                raise
+
+    def delete(self,purpose,key_id):
+        with self._directory() as directory:
+            try:
+                fd=os.open(self._name(purpose,key_id),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=directory)
+            except FileNotFoundError:
+                return
+            with os.fdopen(fd,'rb') as file:
+                self._check_file(file.fileno())
+                os.unlink(self._name(purpose,key_id),dir_fd=directory)
+                os.fsync(directory)
+
+    def public(self,purpose,key_id):
+        if purpose=='recipient':
+            kind=x25519.X25519PrivateKey
+        elif purpose in ('receipt','admin','result_signing'):
+            kind=ed25519.Ed25519PrivateKey
+        else:
+            raise KeyUnavailable()
+        return kind.from_private_bytes(self.load(purpose,key_id)).public_key().public_bytes_raw()
+
+    def sign_admin(self,key_id,payload):
+        return ed25519.Ed25519PrivateKey.from_private_bytes(self.load('admin',key_id)).sign(payload)
+
+    def close(self):
+        pass
+
+
+def key_provider(config, native=NativeKeys):
+    if config.key_provider=='file':
+        return FileKeys(config.key_directory)
+    options={'broker':True} if config.keychain_broker else {}
+    return native(config.helper,config.warehouse_id,scope='rm3synthetic' if config.synthetic_only else 'personal',**options)

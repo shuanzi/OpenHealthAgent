@@ -5,6 +5,7 @@ import LocalAuthentication
 public enum RelayKeyPurpose: String, CaseIterable {
     case warehouse, recipient, receipt, deviceSignature, upload, consumer, worker
     case resultRecipient = "result_recipient"
+    case admin
     case resultSigning = "result_signing"
 }
 

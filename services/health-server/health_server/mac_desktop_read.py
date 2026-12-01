@@ -53,7 +53,29 @@ AUDIT_ACTIONS = {
     'desktop.token.issue': ('本机凭据', '桌面只读凭据已签发'),
     'desktop.token.rotate': ('本机凭据', '桌面只读凭据已轮换'),
     'desktop.token.revoke': ('本机凭据', '桌面只读凭据已撤销'),
+    'family.members.write': ('家庭管理', '家庭成员资料已保存'),
+    'family.members.delete': ('家庭管理', '家庭成员删除已受理'),
+    'family.members.delete_complete': ('家庭管理', '家庭成员删除已完成'),
+    'family.pairings.write': ('家庭管理', '设备配对资料已提交'),
+    'family.pairings.revoke': ('家庭管理', '设备撤销已受理'),
+    'family.pairings.retry': ('家庭管理', '设备对账重试已受理'),
+    'family.pairings.enroll.active': ('家庭管理', '设备配对已生效'),
+    'family.pairings.enroll.revoked': ('家庭管理', '设备配对处于撤销状态'),
+    'family.pairings.enroll.failed': ('家庭管理', '设备配对未能生效'),
+    'family.pairings.revoke.revoked': ('家庭管理', '设备撤销已完成'),
+    'family.pairings.revoke.failed': ('家庭管理', '设备撤销未能完成'),
+    'family.agent-tokens.write': ('家庭管理', 'Agent 凭据已签发或撤销'),
+    'family.agent-tokens.revoke': ('家庭管理', 'Agent 凭据已撤销'),
+    'family.webhooks.write': ('家庭管理', 'Webhook 配置已保存'),
+    'family.webhooks.delete': ('家庭管理', 'Webhook 已删除'),
+    'agent.webhook.delivered': ('Agent 通知', 'Webhook 已投递'),
+    'agent.webhook.retry': ('Agent 通知', 'Webhook 投递失败，等待重试'),
+    'agent.webhook.failed': ('Agent 通知', 'Webhook 投递失败'),
+    'agent.webhook.rejected': ('Agent 通知', 'Webhook 目标校验未通过'),
 }
+
+
+from .mac_family_admin import member_details, members, resolve_member
 
 
 class DesktopRequestError(ValueError):
@@ -171,10 +193,12 @@ class MacDesktopRead:
         except Exception:
             raise DesktopRequestError() from None
 
-    def page(self, db, sql, args, route, params, default, maximum):
+    def page(self, db, sql, args, route, params, default, maximum, *, token_id=None):
         limit = limit_value(params, default, maximum)
-        context = json.dumps([route, {k: v for k, v in params.items() if k not in ('cursor', 'limit')}],
+        context = json.dumps([route, db.execute('SELECT desktop_member()').fetchone()[0], {k: v for k, v in params.items() if k not in ('cursor', 'limit')}],
                              sort_keys=True, separators=(',', ':')).encode()
+        if token_id is not None:
+            context += b'\x00' + token_id.encode('ascii')
         direction, key = self._decode_cursor(params['cursor'], context) if 'cursor' in params else ('next', None)
         where = ''
         values = list(args)
@@ -201,7 +225,7 @@ class MacDesktopRead:
         return rows, dict(next_cursor=next_cursor, prev_cursor=prev_cursor, limit=limit, has_more=next_cursor is not None)
 
     def latest(self, db, deleted=False):
-        where = '' if deleted else ' WHERE is_deleted=0'
+        where = ' WHERE member_id=desktop_member()' + ('' if deleted else ' AND is_deleted=0')
         return db.execute('SELECT MAX(d) FROM (' +
                           'SELECT MAX(local_date) d FROM health_samples' + where +
                           ' UNION ALL SELECT MAX(local_date) FROM health_workouts' + where +
@@ -220,29 +244,31 @@ class MacDesktopRead:
         return (' AND ' + ' AND '.join(clauses) if clauses else ''), values
 
     def observed_dates_sql(self):
-        return ('SELECT local_date d FROM health_samples WHERE is_deleted=0 '
-                'UNION SELECT local_date FROM health_workouts WHERE is_deleted=0 '
-                'UNION SELECT desktop_sleep_date(local_date,metadata_json) FROM health_sleep_segments WHERE is_deleted=0')
+        return ('SELECT local_date d FROM health_samples WHERE member_id=desktop_member() AND is_deleted=0 '
+                'UNION SELECT local_date FROM health_workouts WHERE member_id=desktop_member() AND is_deleted=0 '
+                'UNION SELECT desktop_sleep_date(local_date,metadata_json) FROM health_sleep_segments WHERE member_id=desktop_member() AND is_deleted=0')
 
     def _aggregates(self, db, metric, start, end):
         spec = METRIC_MAP[metric]
         value = normalized_expr(metric)
         rows = db.execute(f'SELECT local_date,{spec[5]}({value}),MIN({value}),MAX({value}),COUNT({value}) '
-                          'FROM health_samples WHERE metric_type=? AND is_deleted=0 AND local_date BETWEEN ? AND ? '
+                          'FROM health_samples WHERE member_id=desktop_member() AND metric_type=? AND is_deleted=0 AND local_date BETWEEN ? AND ? '
                           'GROUP BY local_date ORDER BY local_date', (metric, start, end)).fetchall()
         return {row[0]: dict(local_date=row[0], state=state(number(row[1])), value=number(row[1]),
                             min_value=number(row[2]), max_value=number(row[3]), sample_count=row[4]) for row in rows}
 
-    def _sleep_rows(self, db, start, end, deleted=False):
+    def _sleep_rows(self, db, start, end, deleted=False, *, valid_only=False):
         # The caller validated explicit client ranges. Internal whole-history
         # pages may span years and remain bounded by the segment row ceiling.
         clauses, values = [], []
         if start:clauses.append('desktop_sleep_date(s.local_date,s.metadata_json)>=?');values.append(start)
         if end:clauses.append('desktop_sleep_date(s.local_date,s.metadata_json)<=?');values.append(end)
+        if valid_only:
+            clauses.append('agent_utc(s.end_time_utc)>agent_utc(s.start_time_utc)')
         rows = db.execute('SELECT s.id,s.stage,s.start_time_utc,s.end_time_utc,s.local_date,s.metadata_json,'
                           "COALESCE(NULLIF(h.source_name,''),'未标注来源'),s.is_deleted "
-                          'FROM health_sleep_segments s LEFT JOIN health_sources h ON h.id=s.source_id '
-                          'WHERE 1=1 ' + ('AND ' + ' AND '.join(clauses) + ' ' if clauses else '') +
+                          'FROM health_sleep_segments s LEFT JOIN health_sources h ON h.id=s.source_id AND h.member_id=s.member_id '
+                          'WHERE s.member_id=desktop_member() ' + ('AND ' + ' AND '.join(clauses) + ' ' if clauses else '') +
                           ('' if deleted else 'AND s.is_deleted=0 ') +
                           'ORDER BY s.start_time_utc DESC,s.id DESC LIMIT 20001', values).fetchall()
         if len(rows) > 20000:
@@ -266,10 +292,10 @@ class MacDesktopRead:
                     awake_minutes=minutes['awake'], stage_minutes=minutes)
 
     def counts(self, db):
-        batches = db.execute('SELECT COUNT(*),MAX(committed_at) FROM rm3_batches').fetchone()
-        receipts = db.execute('SELECT COALESCE(SUM(posted),0),COUNT(*)-COALESCE(SUM(posted),0) FROM rm3_receipts').fetchone()
-        jobs = db.execute("SELECT COALESCE(SUM(state='done'),0),COALESCE(SUM(state IN ('queued','leased')),0) FROM rm3_jobs").fetchone()
-        published = db.execute('SELECT COUNT(*) FROM rm3_result_deliveries WHERE published=1').fetchone()[0] if self.warehouse.config.results_enabled else 0
+        batches = db.execute('SELECT COUNT(*),MAX(committed_at) FROM rm3_batches WHERE member_id=desktop_member()').fetchone()
+        receipts = db.execute('SELECT COALESCE(SUM(posted),0),COUNT(*)-COALESCE(SUM(posted),0) FROM rm3_receipts r JOIN rm3_batches b ON r.commit_id=b.commit_id WHERE b.member_id=desktop_member()').fetchone()
+        jobs = db.execute("SELECT COALESCE(SUM(state='done'),0),COALESCE(SUM(state IN ('queued','leased')),0) FROM rm3_jobs j JOIN rm3_batches b ON b.commit_id=j.commit_id WHERE b.member_id=desktop_member()").fetchone()
+        published = db.execute('SELECT COUNT(*) FROM rm3_result_deliveries d JOIN rm3_batches b ON b.commit_id=d.commit_id WHERE d.published=1 AND b.member_id=desktop_member()').fetchone()[0] if self.warehouse.has_historical_results else 0
         return dict(committed_batches=batches[0], a2_receipts_posted=receipts[0], a2_receipts_pending=receipts[1],
                     jobs_done=jobs[0], jobs_queued_or_leased=jobs[1], encrypted_results_published=published), iso(batches[1])
 
@@ -306,7 +332,7 @@ class MacDesktopRead:
         if not ready:processor = 'paused_key'
         elif processor == 'stored':processor = 'ready'
         elif processor not in ('idle', 'ready', 'busy', 'paused_key', 'stopped'):processor = 'unknown'
-        count, stamp = db.execute('SELECT COUNT(*),MAX(committed_at) FROM rm3_batches').fetchone() if ready else (0, None)
+        count, stamp = db.execute('SELECT COUNT(*),MAX(committed_at) FROM rm3_batches WHERE member_id=desktop_member()').fetchone() if ready else (0, None)
         return dict(runtime_reachable=True, processor_status=processor, database_ready=ready,
                     has_ingested_data=count > 0, last_ingested_at=iso(stamp), signing_profiles=[],
                     cloud_model_enabled=False, checked_at=self.now)
@@ -314,7 +340,7 @@ class MacDesktopRead:
     def catalog(self, db):
         items = []
         for metric, domain, name, unit, raw, aggregation in METRICS:
-            latest = db.execute('SELECT MAX(local_date) FROM health_samples WHERE metric_type=? AND is_deleted=0 AND value IS NOT NULL', (metric,)).fetchone()[0]
+            latest = db.execute('SELECT MAX(local_date) FROM health_samples WHERE member_id=desktop_member() AND metric_type=? AND is_deleted=0 AND value IS NOT NULL', (metric,)).fetchone()[0]
             aggregate = self._aggregates(db, metric, latest, latest).get(latest) if latest else None
             value = aggregate['value'] if aggregate else None
             items.append(dict(metric_type=metric, domain=domain, display_name=name, normalized_unit=unit, raw_unit=raw,
@@ -324,33 +350,38 @@ class MacDesktopRead:
         return dict(items=items)
 
     def trend(self, db, metric, params):
-        spec = METRIC_MAP[metric]
         clause, args = self.date_filter(params, 'd')
         limit = limit_value(params, 30, 365)
         if 'from' in params and 'to' in params:
             end = params['to']
-            start = max(params['from'], (date.fromisoformat(end) - timedelta(days=limit - 1)).isoformat())
+            start = max(params['from'], date.fromordinal(max(1, date.fromisoformat(end).toordinal() - limit + 1)).isoformat())
             dates = [(date.fromisoformat(start) + timedelta(days=offset)).isoformat()
                      for offset in range((date.fromisoformat(end) - date.fromisoformat(start)).days + 1)]
         else:
             # An infrequently measured metric must remain visible even if other
             # metrics have hundreds of newer dates in the warehouse.
             dates = [row[0] for row in db.execute('SELECT d FROM (SELECT DISTINCT local_date d FROM health_samples '
-                     'WHERE metric_type=? AND is_deleted=0) WHERE 1=1' + clause +
+                     'WHERE member_id=desktop_member() AND metric_type=? AND is_deleted=0) WHERE 1=1' + clause +
                      ' ORDER BY d DESC LIMIT ?', [metric] + args + [limit])][::-1]
         values = self._aggregates(db, metric, dates[0], dates[-1]) if dates else {}
         points = [values.get(stamp, dict(local_date=stamp, state='missing', value=None, min_value=None, max_value=None, sample_count=0)) for stamp in dates]
-        return dict(metric_type=metric, display_name=spec[2], normalized_unit=spec[3], raw_unit_note=STAND_NOTE if metric == 'stand_hours' else '明细与趋势均使用 ' + spec[3] + '。',
+        return {**self.trend_metadata(metric), 'points': points}
+
+    @staticmethod
+    def trend_metadata(metric):
+        spec = METRIC_MAP[metric]
+        return dict(metric_type=metric, display_name=spec[2], normalized_unit=spec[3],
+                    raw_unit_note=STAND_NOTE if metric == 'stand_hours' else '明细与趋势均使用 ' + spec[3] + '。',
                     aggregation_label='每日累计' if spec[5] == 'SUM' else '每日平均',
-                    chart_kind='range' if metric == 'heart_rate_bpm' else ('bar' if spec[1] == 'activity' else 'line'), points=points)
+                    chart_kind='range' if metric == 'heart_rate_bpm' else ('bar' if spec[1] == 'activity' else 'line'))
 
     def samples(self, db, metric, params, route):
         clause, values = self.date_filter(params, 's.local_date')
         deleted = include_deleted(params)
         sql = ('SELECT s.start_time_utc _sort_time,s.id _sort_id,s.local_date,s.timezone,' +
                normalized_expr(metric) + " normalized_value,COALESCE(NULLIF(h.source_name,''),'未标注来源') source_name,s.is_deleted "
-               'FROM health_samples s LEFT JOIN health_sources h ON h.id=s.source_id '
-               'WHERE s.metric_type=?' + clause + ('' if deleted else ' AND s.is_deleted=0'))
+               'FROM health_samples s LEFT JOIN health_sources h ON h.id=s.source_id AND h.member_id=s.member_id '
+               'WHERE s.member_id=desktop_member() AND s.metric_type=?' + clause + ('' if deleted else ' AND s.is_deleted=0'))
         args = [metric] + values
         rows, paging = self.page(db, sql, args, route, params, 50, 200)
         items = [dict(row_cursor_id=self.reference('sample', row['_sort_id']), local_start_time=local_time(row['_sort_time'], row['timezone']),
@@ -364,7 +395,7 @@ class MacDesktopRead:
         start, end = params.get('from'), params.get('to')
         deleted = include_deleted(params)
         dates = [row[0] for row in db.execute('SELECT DISTINCT desktop_sleep_date(local_date,metadata_json) d FROM health_sleep_segments '
-                  + ('' if deleted else 'WHERE is_deleted=0 ') + 'ORDER BY d DESC LIMIT 366')]
+                  + 'WHERE member_id=desktop_member() ' + ('' if deleted else 'AND is_deleted=0 ') + 'ORDER BY d DESC LIMIT 366')]
         truncated = len(dates) > 365
         dates = dates[:365]
         attributed = None
@@ -374,6 +405,12 @@ class MacDesktopRead:
             attributed = dates[0] if dates else None
             if attributed:start = end = attributed
         rows = self._sleep_rows(db, start, end, deleted)
+        items = self.sleep_segments(rows)
+        note = ATTRIBUTION_NOTE + (' 可选日期仅列最近 365 个；更早日期可用 date 显式查询。' if truncated else '')
+        return dict(attributed_local_date=attributed, available_dates=dates, attribution_rule_note=note,
+                    summary=self._sleep_summary(rows), segments=items)
+
+    def sleep_segments(self, rows):
         items = []
         for row in rows:
             offset = optional_offset(metadata(row[5]).get('_mvp_timezone')) or optional_offset(metadata(row[5]).get('_timezone'))
@@ -383,24 +420,23 @@ class MacDesktopRead:
                               end_time_local=local_time(row[3], offset), start_time_utc=iso(row[2]), end_time_utc=iso(row[3]),
                               duration_minutes=max(0, (finish - begin).total_seconds() / 60), attributed_local_date=sleep_date(row[4], row[5]),
                               source_name=row[6], is_deleted=bool(row[7])))
-        note = ATTRIBUTION_NOTE + (' 可选日期仅列最近 365 个；更早日期可用 date 显式查询。' if truncated else '')
-        return dict(attributed_local_date=attributed, available_dates=dates, attribution_rule_note=note,
-                    summary=self._sleep_summary(rows), segments=items)
+        return items
 
-    def workouts(self, db, params, route):
+    def workouts(self, db, params, route, *, token_id=None):
         clause, args = self.date_filter(params, 'w.local_date')
         deleted = include_deleted(params)
         kind = params.get('workout_type')
         if kind is not None and (not kind or len(kind) > 80 or any(ord(c) < 32 for c in kind)):
             raise DesktopRequestError()
-        where = ' WHERE 1=1' + clause + ('' if deleted else ' AND w.is_deleted=0') + ' '
+        where = ' WHERE w.member_id=desktop_member()' + clause + ('' if deleted else ' AND w.is_deleted=0') + ' '
         types = [row[0] for row in db.execute('SELECT DISTINCT w.workout_type FROM health_workouts w' + where + 'ORDER BY w.workout_type LIMIT 100', args)]
         if kind is not None:where += 'AND w.workout_type=?';args.append(kind)
         sql = ('SELECT w.start_time_utc _sort_time,w.id _sort_id,w.workout_type,w.end_time_utc,w.local_date,w.duration_sec,'
                'w.total_energy_kcal,w.distance_m,w.avg_heart_rate,w.max_heart_rate,w.metadata_json,'
                "COALESCE(NULLIF(h.source_name,''),'未标注来源') source_name,w.is_deleted "
-               'FROM health_workouts w LEFT JOIN health_sources h ON h.id=w.source_id' + where)
-        rows, paging = self.page(db, sql, args, route, params, 50, 200)
+               'FROM health_workouts w LEFT JOIN health_sources h ON h.id=w.source_id AND h.member_id=w.member_id' + where)
+        default, maximum = (30, 100) if token_id is not None else (50, 200)
+        rows, paging = self.page(db, sql, args, route, params, default, maximum, token_id=token_id)
         labels = {'running': '跑步', 'walking': '步行', 'cycling': '骑行', 'swimming': '游泳'}
         items = []
         for row in rows:
@@ -417,7 +453,7 @@ class MacDesktopRead:
         metrics = {metric: self._aggregates(db, metric, stamp, stamp).get(stamp, {}).get('value')
                    for metric in ('steps', 'resting_heart_rate_bpm')}
         sleep = self._sleep_summary(self._sleep_rows(db, stamp, stamp))
-        workouts = db.execute('SELECT COUNT(*),SUM(duration_sec) FROM health_workouts WHERE local_date=? AND is_deleted=0', (stamp,)).fetchone()
+        workouts = db.execute('SELECT COUNT(*),SUM(duration_sec) FROM health_workouts WHERE member_id=desktop_member() AND local_date=? AND is_deleted=0', (stamp,)).fetchone()
         metrics['sleep_hours'] = sleep['asleep_total_minutes'] / 60 if sleep['asleep_total_minutes'] is not None else None
         metrics['workout_count'] = workouts[0] if workouts[0] else None
         return metrics, sleep, workouts
@@ -440,10 +476,10 @@ class MacDesktopRead:
         sleep_by_date = {}
         for row in self._sleep_rows(db, page_start, page_end):
             sleep_by_date.setdefault(sleep_date(row[4], row[5]), []).append(row)
-        workouts = dict(db.execute('SELECT local_date,COUNT(*) FROM health_workouts WHERE is_deleted=0 AND local_date BETWEEN ? AND ? '
+        workouts = dict(db.execute('SELECT local_date,COUNT(*) FROM health_workouts WHERE member_id=desktop_member() AND is_deleted=0 AND local_date BETWEEN ? AND ? '
                                    'GROUP BY local_date', (page_start, page_end)))
         offsets_by_date = {}
-        for stamp, offset in db.execute('SELECT local_date,timezone FROM health_samples WHERE is_deleted=0 AND local_date BETWEEN ? AND ? '
+        for stamp, offset in db.execute('SELECT local_date,timezone FROM health_samples WHERE member_id=desktop_member() AND is_deleted=0 AND local_date BETWEEN ? AND ? '
                                         'GROUP BY local_date,timezone', (page_start, page_end)):
             offsets_by_date.setdefault(stamp, []).append(offset)
         for row in rows:
@@ -491,33 +527,87 @@ class MacDesktopRead:
 
     def pipeline(self, db, params, route):
         counts, _ = self.counts(db)
-        published = 'EXISTS(SELECT 1 FROM rm3_result_deliveries d WHERE d.commit_id=b.commit_id AND d.published=1)' if self.warehouse.config.results_enabled else '0'
+        published = 'EXISTS(SELECT 1 FROM rm3_result_deliveries d WHERE d.commit_id=b.commit_id AND d.published=1)' if self.warehouse.has_historical_results else '0'
         sql = ('SELECT b.committed_at _sort_time,b.commit_id _sort_id,i.sample_count,i.sleep_segment_count,i.workout_count,'
                'EXISTS(SELECT 1 FROM rm3_receipts r WHERE r.commit_id=b.commit_id AND r.posted=1) posted,'
                "COALESCE(j.state,'unknown') job_state," + published + ' published '
-               'FROM rm3_batches b LEFT JOIN ingest_batches i ON i.id=b.ingest_id LEFT JOIN rm3_jobs j ON j.commit_id=b.commit_id')
+               'FROM rm3_batches b LEFT JOIN ingest_batches i '
+               'ON i.id=b.ingest_id AND i.member_id=b.member_id AND i.device_id=b.device_id '
+               'LEFT JOIN rm3_jobs j ON j.commit_id=b.commit_id WHERE b.member_id=desktop_member()')
         rows, paging = self.page(db, sql, [], route, params, 50, 100)
         items = [dict(short_ref=self.reference('batch', row['_sort_id']), committed_at=iso(row['_sort_time']),
                       sample_count=row['sample_count'] or 0, sleep_segment_count=row['sleep_segment_count'] or 0, workout_count=row['workout_count'] or 0,
                       a2_receipt_posted=bool(row['posted']), job_state=row['job_state'], result_published=bool(row['published'])) for row in rows]
         return dict(counts=counts, a2_disclaimer='A2 仅确认可靠入库，不代表模型简报已生成。',
-                    cloud_model=dict(enabled=False, stage_label='PD-S2A 零模型', planned_policy='PD-S2B 另行接入受控聚合简报。'), items=items, **paging)
+                    cloud_model=dict(enabled=False, stage_label='家庭仓库' if self.warehouse.config.family else 'PD-S2A 零模型',
+                                     planned_policy='由成员授权 Personal Agent。' if self.warehouse.config.family else 'PD-S2B 另行接入受控聚合简报。'), items=items, **paging)
 
-    def audit(self, db, params, route):
-        actions = tuple(AUDIT_ACTIONS)
-        sql = ("SELECT created_at _sort_time,id _sort_id,action FROM audit_log WHERE actor='mac-owner' AND action IN (" + ','.join('?' for _ in actions) + ')')
-        rows, paging = self.page(db, sql, actions, route, params, 50, 100)
-        items = [dict(event_ref=self.reference('audit', row['_sort_id']), created_at=iso(row['_sort_time']), actor='mac-owner', action=row['action'],
-                      resource_type=AUDIT_ACTIONS[row['action']][0], summary=AUDIT_ACTIONS[row['action']][1]) for row in rows]
+    def audit(self, db, params, route, *, member_filtered=False):
+        from .mcp_server import TOOLS
+
+        actions = AUDIT_ACTIONS.copy()
+        if self.warehouse.config.family:
+            outcomes = {
+                200: '请求成功', 201: '记录已创建', 202: '通知已接收', 400: '请求格式无效',
+                401: '凭据无效', 403: '请求未获授权', 404: '接口或方法不存在',
+                405: '请求方法不受支持', 503: '处理暂不可用',
+            }
+            names = {'mcp', 'unknown'} | {name for tool in TOOLS for name in (tool.name, tool.path)}
+            actions.update({f'agent.{name}.{code}': ('Personal Agent', 'Agent ' + summary)
+                            for name in names for code, summary in outcomes.items()})
+        sql = ("SELECT created_at _sort_time,id _sort_id,actor,action FROM audit_log a "
+               "WHERE actor IN ('mac-owner','agent-token') AND action IN (" + ','.join('?' for _ in actions) + ")")
+        association = "CASE WHEN json_valid(a.scope_json) THEN json_extract(a.scope_json,'$.member_id') END"
+        sql += (" AND (EXISTS (SELECT 1 FROM rm3_batches b WHERE a.resource_type='relay-commit' "
+                "AND b.commit_id=a.resource_id AND b.member_id=desktop_member()) OR "
+                "(a.resource_type<>'relay-commit' AND (" + association + "=desktop_member()")
+        if not member_filtered:
+            sql += " OR (" + association + " IS NULL)"
+        sql += ")))"
+        rows, paging = self.page(db, sql, tuple(actions), route, params, 50, 100)
+        items = [dict(event_ref=self.reference('audit', row['_sort_id']), created_at=iso(row['_sort_time']),
+                      actor=row['actor'], action=row['action'], resource_type=actions[row['action']][0],
+                      summary=actions[row['action']][1]) for row in rows]
         return dict(items=items, **paging)
 
+    def records(self, db, params, route, *, token_id=None):
+        clause,args=self.date_filter(params,'local_date')
+        kind=params.get('record_type')
+        if kind is not None:
+            if kind not in ('daily_brief','monitoring_record'):
+                raise DesktopRequestError()
+            clause+=' AND record_type=?'
+            args.append(kind)
+        sql=('SELECT local_date _sort_time,record_id _sort_id,record_id,record_type,local_date,record_key,title,'
+             'summary_markdown,payload_json,model_label,created_at,updated_at FROM member_agent_records '
+             'WHERE member_id=desktop_member()'+clause)
+        rows,paging=self.page(db,sql,args,route,params,30,100,token_id=token_id)
+        for row in rows:
+            del row['_sort_time'],row['_sort_id']
+            row['payload_json']=json.loads(row['payload_json'])
+        return dict(items=rows,**paging)
+
     def query(self, db, route, params):
-        db.create_function('desktop_sleep_date', 2, sleep_date)
+        db.create_function('desktop_sleep_date',2,sleep_date,deterministic=True)
+        if route.startswith('/local/v2/members/') and route.count('/') == 4:
+            if params:
+                raise DesktopRequestError()
+            return member_details(db, resolve_member(db, route.rsplit('/', 1)[1]))
+        member=params.get('member_id')
+        audit_route = route == '/local/v2/audit/events'
+        if member is not None and route != '/local/v2/members':
+            if not audit_route:
+                params={k:v for k,v in params.items() if k!='member_id'}
+        else:
+            member=None
+        selected=resolve_member(db,member)
+        db.create_function('desktop_member',0,lambda: selected,deterministic=True)
         allowed = {
-            '/local/v2/status': (), '/local/v2/overview': ('date',), '/local/v2/days': ('from', 'to', 'cursor', 'limit'),
+            '/local/v2/status': (), '/local/v2/members': (), '/local/v2/records': ('record_type','from','to','cursor','limit'),
+            '/local/v2/overview': ('date',), '/local/v2/days': ('from', 'to', 'cursor', 'limit'),
             '/local/v2/metrics/catalog': (), '/local/v2/sleep/segments': ('date', 'from', 'to', 'include_deleted'),
             '/local/v2/workouts': ('from', 'to', 'workout_type', 'cursor', 'limit', 'include_deleted'),
-            '/local/v2/sync/pipeline': ('cursor', 'limit'), '/local/v2/audit/events': ('cursor', 'limit'),
+            '/local/v2/sync/pipeline': ('cursor', 'limit'), '/local/v2/audit/events': ('cursor', 'limit', 'member_id'),
         }
         parts = route.split('/')
         if len(parts) == 6 and parts[:4] == ['', 'local', 'v2', 'metrics']:
@@ -528,8 +618,9 @@ class MacDesktopRead:
             return self.trend(db, metric, params) if action == 'trend' else self.samples(db, metric, params, route)
         if route not in allowed:return None
         if set(params) - set(allowed[route]):raise DesktopRequestError()
-        handlers = {'/local/v2/status': lambda: self.status(db), '/local/v2/overview': lambda: self.overview(db, params),
+        handlers = {'/local/v2/status': lambda: self.status(db),
+                    '/local/v2/members': lambda: {'items':members(db)}, '/local/v2/records': lambda: self.records(db,params,route), '/local/v2/overview': lambda: self.overview(db, params),
                     '/local/v2/days': lambda: self.days(db, params, route), '/local/v2/metrics/catalog': lambda: self.catalog(db),
                     '/local/v2/sleep/segments': lambda: self.sleep(db, params), '/local/v2/workouts': lambda: self.workouts(db, params, route),
-                    '/local/v2/sync/pipeline': lambda: self.pipeline(db, params, route), '/local/v2/audit/events': lambda: self.audit(db, params, route)}
+                    '/local/v2/sync/pipeline': lambda: self.pipeline(db, params, route), '/local/v2/audit/events': lambda: self.audit(db, params, route, member_filtered=member is not None)}
         return handlers[route]()

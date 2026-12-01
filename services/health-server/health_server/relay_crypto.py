@@ -156,6 +156,35 @@ def decode_canonical(raw, limit=MAX_BODY):
         raise ProtocolError('noncanonical JSON') from None
 
 
+def decode_object(raw, limit):
+    """Strict JSON object whose signature, if present, covers its JCS form."""
+    if not isinstance(raw,bytes) or len(raw)>limit:
+        raise ProtocolError('invalid body size')
+
+    def pairs(items):
+        result={}
+        for key,value in items:
+            if key in result:
+                raise ProtocolError('duplicate JSON key')
+            result[key]=value
+        return result
+
+    try:
+        result=json.loads(raw.decode('utf-8'),object_pairs_hook=pairs)
+        if not isinstance(result,dict):
+            raise ValueError()
+        canonical(result)
+        return result
+    except (ValueError,UnicodeError,RecursionError):
+        raise ProtocolError('invalid JSON') from None
+
+
+RELAY_ADMIN_DOMAIN=b'OHA-RELAY-ADMIN-v1\n'
+RELAY_ADMIN_PROTOCOL='oha-relay-admin-v1'
+ADMIN_COMMON={'protocol','action','request_id','nonce','issued_at','warehouse_id','device_id','pairing_epoch'}
+ADMIN_ENROLL={'device_signing_key_id','device_signing_public','upload_principal_id','upload_key_id','upload_secret'}
+
+
 def b64(raw):
     return base64.urlsafe_b64encode(raw).rstrip(b'=').decode('ascii')
 

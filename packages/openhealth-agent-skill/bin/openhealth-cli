@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+"""Personal Agent HTTP client and MCP stdio bridge using only Python's stdlib."""
+
+import argparse
+import base64
+from dataclasses import dataclass
+from http.client import HTTPException
+import json
+import os
+import re
+import stat
+import sys
+from urllib.error import HTTPError
+from urllib.parse import quote, urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+
+MAX_BODY = 512 * 1024
+PREFIX = '/agent/v1/'
+VERSIONS = ('2025-11-25', '2025-03-26', '2024-11-05')
+DISCLAIMER = '仅供个人健康记录与自我管理，不构成医疗诊断、用药建议或紧急判断。'
+HTTP_ERRORS = {400: 'invalid_request', 401: 'unauthorized', 403: 'forbidden', 404: 'not_found',
+               409: 'conflict', 429: 'rate_limited', 503: 'local_storage_unavailable'}
+
+# Keep tools/list identical to the server transport. The CLI runs with the
+# standard library alone, including on hosts that do not install health-server.
+DATE = {'type': 'string', 'format': 'date'}
+INSTANT = {'type': 'string', 'format': 'date-time', 'pattern': r'(?:[Zz]|\+00:00)$'}
+METRIC = {'type': 'string', 'enum': [
+    'steps', 'walking_running_distance_m', 'active_energy_kcal', 'exercise_minutes', 'stand_hours',
+    'heart_rate_bpm', 'resting_heart_rate_bpm', 'hrv_ms', 'vo2_max_ml_kg_min', 'walking_heart_rate_avg_bpm',
+    'body_mass_kg', 'bmi', 'body_fat_percentage',
+]}
+KINDS = {'type': 'string', 'enum': ['daily_brief', 'monitoring_record']}
+DATES = {'from': DATE, 'to': DATE}
+
+
+def bounded_limit(default, maximum):
+    return {'type': 'integer', 'minimum': 1, 'maximum': maximum, 'default': default}
+
+
+PAGE = {'cursor': {'type': 'string', 'minLength': 1, 'maxLength': 2048}, 'limit': bounded_limit(30, 100)}
+
+
+@dataclass(frozen=True)
+class Tool:
+    name: str
+    path: str
+    description: str
+    properties: dict
+    required: tuple = ()
+    method: str = 'GET'
+
+    def definition(self):
+        schema = dict(type='object', properties=self.properties, additionalProperties=False)
+        if self.required:
+            schema['required'] = list(self.required)
+        return dict(name=self.name, description=f'{self.description}。{DISCLAIMER}', inputSchema=schema,
+                    annotations={'readOnlyHint': self.method == 'GET', 'idempotentHint': True})
+
+
+TOOLS = (
+    Tool('get_member_profile', 'profile', '查询已授权成员资料及权限', {}),
+    Tool('get_sync_freshness', 'freshness', '查询最近可靠入库时间与有效事实归属日', {}),
+    Tool('get_daily_brief_context', 'brief-context', '查询当日、前一天和 7／28 日基线', {'date': DATE}),
+    Tool('get_metric_trend', 'trends', '按日或 ISO 周查询已授权指标趋势',
+         {'metric_type': METRIC, **DATES, 'limit': bounded_limit(30, 365),
+          'grain': {'type': 'string', 'enum': ['day', 'week'], 'default': 'day'}}, ('metric_type',)),
+    Tool('get_sleep_details', 'sleep', '查询有效睡眠分期与汇总', {'date': DATE}),
+    Tool('list_workouts', 'workouts', '分页查询有效训练摘要',
+         {**DATES, **PAGE, 'workout_type': {'type': 'string', 'minLength': 1, 'maxLength': 80}}),
+    Tool('get_metric_samples', 'samples', '查询 UTC 半开区间内的有效样本，窗口最多 24 小时',
+         {'metric_type': METRIC, 'start': INSTANT, 'end': INSTANT, 'limit': bounded_limit(50, 200)},
+         ('metric_type', 'start', 'end')),
+    Tool('write_member_record', 'records', '创建或更新该成员的 Agent 归档',
+         {'record_type': KINDS, 'local_date': DATE,
+          'record_key': {'type': 'string', 'pattern': r'^[A-Za-z0-9_.-]{1,64}$', 'default': 'default'},
+          'title': {'type': 'string', 'description': '去除首尾空白后 1–160 字符'},
+          'summary_markdown': {'type': 'string', 'maxLength': 16384, 'description': '最多 16384 UTF-8 字节'},
+          'payload_json': {'type': 'object', 'default': {}, 'description': 'JCS 编码后最多 32768 字节'},
+          'model_label': {'type': ['string', 'null'], 'maxLength': 120}},
+         ('record_type', 'local_date', 'title', 'summary_markdown'), 'POST'),
+    Tool('list_member_records', 'records', '分页列举该成员的 Agent 归档',
+         {'record_type': KINDS, **DATES, **PAGE}),
+)
+BY_NAME = {tool.name: tool for tool in TOOLS}
+
+
+class InputError(ValueError):
+    pass
+
+
+class Parser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, allow_abbrev=False, **kwargs)
+
+    def error(self, _message):
+        self.exit(2, 'openhealth-cli: invalid arguments. See --help.\n')
+
+
+class NoRedirects(HTTPRedirectHandler):
+    def redirect_request(self, _request, _file, _code, _message, _headers, _url):
+        return None
+
+
+def parser():
+    root = Parser(description=__doc__)
+    root.add_argument('--token-file', help='read a raw token from a private mode-0600 file')
+    commands = root.add_subparsers(dest='command', required=True)
+
+    def add(command):
+        child = commands.add_parser(command)
+        child.add_argument('--token-file', default=argparse.SUPPRESS, help='override token source with a mode-0600 file')
+        return child
+
+    add('profile')
+    add('freshness')
+    add('brief-context').add_argument('--date')
+    add('sleep').add_argument('--date')
+    trend = add('trends')
+    trend.add_argument('metric_type')
+    trend.add_argument('--grain', choices=('day', 'week'))
+    workouts = add('workouts')
+    workouts.add_argument('--workout-type')
+    records = add('list-records')
+    records.add_argument('--record-type', choices=('daily_brief', 'monitoring_record'))
+    for child in (trend, workouts, records):
+        child.add_argument('--from', dest='from')
+        child.add_argument('--to')
+        child.add_argument('--limit', type=int)
+    for child in (workouts, records):
+        child.add_argument('--cursor')
+    samples = add('samples')
+    samples.add_argument('metric_type')
+    samples.add_argument('--start', required=True)
+    samples.add_argument('--end', required=True)
+    samples.add_argument('--limit', type=int)
+    add('write-record').add_argument('--file', help='JSON record file, or stdin if omitted')
+    add('mcp').add_argument('--stdio', action='store_true', required=True)
+    return root
+
+
+def credential(path):
+    if path is None:
+        value = os.environ.get('OPENHEALTH_AGENT_TOKEN', '')
+    else:
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, 'rb') as source:
+                info = os.fstat(source.fileno())
+                if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or info.st_uid != os.getuid():
+                    raise InputError()
+                value = source.read(64).decode('ascii').removesuffix('\n').removesuffix('\r')
+        except (OSError, UnicodeError):
+            raise InputError() from None
+    if not re.fullmatch(r'[A-Za-z0-9_-]{43}', value):
+        raise InputError()
+    decoded = base64.urlsafe_b64decode(value + '=')
+    if base64.urlsafe_b64encode(decoded).decode('ascii').rstrip('=') != value:
+        raise InputError()
+    return value
+
+
+def origin():
+    value = os.environ.get('OPENHEALTH_ORIGIN', 'http://127.0.0.1:18789')
+    try:
+        if not value.isascii() or any(c.isspace() or ord(c) < 32 or c in '?#\\' for c in value):
+            raise ValueError()
+        url = urlsplit(value)
+        if (url.scheme not in ('https', 'http') or not url.hostname or url.port == 0
+                or url.username is not None or url.password is not None or url.path not in ('', '/')):
+            raise ValueError()
+        if url.scheme == 'http' and url.hostname not in ('127.0.0.1', '::1', 'localhost'):
+            raise ValueError()
+        return value.rstrip('/')
+    except ValueError:
+        raise InputError() from None
+
+
+class Client:
+    def __init__(self, base, token):
+        self.base = base
+        self.token = token
+        self.opener = build_opener(ProxyHandler({}), NoRedirects())
+
+    def request(self, path, *, body=None):
+        headers = {'Authorization': 'Bearer ' + self.token, 'Accept': 'application/json'}
+        if body is not None:
+            headers['Content-Type'] = 'application/json'
+        request = Request(self.base + PREFIX + path, data=body, headers=headers)
+        try:
+            with self.opener.open(request, timeout=20) as response:
+                return response.status, response.read()
+        except HTTPError as error:
+            try:
+                return error.code, error.read(MAX_BODY)
+            finally:
+                error.close()
+
+
+def message(identifier, code, explanation):
+    return dict(jsonrpc='2.0', id=identifier, error=dict(code=code, message=explanation))
+
+
+def emit(result):
+    print(json.dumps(result, ensure_ascii=True, separators=(',', ':')), flush=True)
+
+
+def tool_result(projection, error=False):
+    content = json.dumps(projection, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+    result = dict(content=[dict(type='text', text=content)], isError=error)
+    if not error:
+        result['structuredContent'] = projection
+    return result
+
+
+def call_tool(client, tool, args):
+    types = {'integer': int, 'string': str, 'object': dict, 'null': type(None)}
+    if not isinstance(args, dict) or not set(tool.required) <= args.keys() <= tool.properties.keys():
+        return tool_result({'error': 'invalid_request'}, True)
+    for name, value in args.items():
+        allowed = tool.properties[name]['type']
+        if isinstance(allowed, str):
+            allowed = [allowed]
+        if type(value) not in {types[kind] for kind in allowed}:
+            return tool_result({'error': 'invalid_request'}, True)
+
+    path, body = tool.path, None
+    try:
+        if tool.method == 'POST':
+            body = json.dumps(args, ensure_ascii=True, separators=(',', ':'), allow_nan=False).encode('ascii')
+        else:
+            query = dict(args)
+            if 'metric_type' in query:
+                path += '/' + quote(query.pop('metric_type'), safe='')
+            if query:
+                path += '?' + urlencode(query)
+        status, raw = client.request(path, body=body)
+        if not 200 <= status < 300:
+            code = HTTP_ERRORS.get(status, 'agent_http_error')
+            # A storage failure and an oversized business response both use 503.
+            if status == 503 and raw == b'{"error":"response_too_large"}':
+                code = 'response_too_large'
+            return tool_result({'error': code}, True)
+        projection = json.loads(raw)
+        if not isinstance(projection, dict):
+            raise ValueError()
+        return tool_result(projection)
+    except (HTTPException, OSError):
+        print('openhealth-cli: Agent endpoint unavailable', file=sys.stderr)
+        return tool_result({'error': 'agent_unavailable'}, True)
+    except (ValueError, RecursionError):
+        return tool_result({'error': 'invalid_response'}, True)
+
+
+def handle_rpc(client, request):
+    identifier, method = request.get('id'), request.get('method')
+    if 'id' not in request and isinstance(method, str):
+        return None
+    if (request.get('jsonrpc') != '2.0' or not isinstance(method, str)
+            or type(identifier) not in (str, int) or request.keys()-{'jsonrpc', 'id', 'method', 'params'}):
+        return message(None, -32600, 'Invalid Request')
+    params = request.get('params', {})
+    if not isinstance(params, dict):
+        return message(identifier, -32602, 'Invalid params')
+    if method == 'initialize':
+        version = params.get('protocolVersion')
+        if not isinstance(version, str) or params.keys()-{'protocolVersion', 'clientInfo', 'capabilities', '_meta'}:
+            return message(identifier, -32602, 'Invalid params')
+        result = dict(protocolVersion=version if version in VERSIONS else VERSIONS[0],
+                      capabilities={'tools': {}}, serverInfo={'name': 'openhealth-agent', 'version': '1.0.0'})
+    elif method in ('ping', 'tools/list'):
+        if params.keys()-{'_meta'}:
+            return message(identifier, -32602, 'Invalid params')
+        result = {} if method == 'ping' else {'tools': [tool.definition() for tool in TOOLS]}
+    elif method == 'tools/call':
+        name = params.get('name')
+        tool = BY_NAME.get(name) if isinstance(name, str) else None
+        if tool is None or params.keys()-{'name', 'arguments', '_meta'}:
+            return message(identifier, -32602, 'Invalid tool parameters')
+        result = call_tool(client, tool, params.get('arguments', {}))
+    else:
+        return message(identifier, -32601, 'Method not found')
+    return dict(jsonrpc='2.0', id=identifier, result=result)
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError()
+        result[key] = value
+    return result
+
+
+def reject_constant(_):
+    raise ValueError()
+
+
+def bridge(client):
+    while True:
+        line = sys.stdin.buffer.readline(MAX_BODY + 1)
+        if not line:
+            return 0
+        if len(line) > MAX_BODY:
+            while line and not line.endswith(b'\n'):
+                line = sys.stdin.buffer.readline(MAX_BODY + 1)
+            emit(message(None, -32700, 'Parse error'))
+            continue
+        try:
+            parsed = json.loads(line.decode('utf-8', errors='strict'), object_pairs_hook=unique_object,
+                                parse_constant=reject_constant)
+        except (ValueError, UnicodeError, RecursionError):
+            emit(message(None, -32700, 'Parse error'))
+            continue
+
+        reply = handle_rpc(client, parsed) if isinstance(parsed, dict) else message(None, -32600, 'Invalid Request')
+        if reply is not None:
+            emit(reply)
+
+
+def read_record(path):
+    if path is None:
+        raw = sys.stdin.buffer.read(MAX_BODY + 1)
+    else:
+        with open(path, 'rb') as file:
+            raw = file.read(MAX_BODY + 1)
+    if len(raw) > MAX_BODY:
+        raise InputError()
+    return raw
+
+
+def main():
+    args = vars(parser().parse_args())
+    command = args.pop('command')
+    try:
+        client = Client(origin(), credential(args.pop('token_file')))
+    except InputError:
+        print('openhealth-cli: invalid origin or missing/invalid protected token', file=sys.stderr)
+        return 2
+    if command == 'mcp':
+        return bridge(client)
+
+    body = None
+    path = command
+    try:
+        if command == 'write-record':
+            path, body = 'records', read_record(args.pop('file'))
+        elif command == 'list-records':
+            path = 'records'
+        elif command in ('trends', 'samples'):
+            path += '/' + quote(args.pop('metric_type'), safe='')
+        params = {name: value for name, value in args.items() if value is not None}
+        status, response = client.request(path + ('?' + urlencode(params) if params else ''), body=body)
+    except InputError:
+        print('openhealth-cli: invalid record input', file=sys.stderr)
+        return 2
+    except (HTTPException, OSError, ValueError):
+        print('openhealth-cli: Agent endpoint or local input unavailable', file=sys.stderr)
+        return 1
+    if not 200 <= status < 300:
+        print(f'openhealth-cli: Agent request failed (HTTP {status})', file=sys.stderr)
+        return 1
+    sys.stdout.buffer.write(response + b'\n')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

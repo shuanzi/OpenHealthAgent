@@ -5,10 +5,11 @@
 | 要做什么 | 阅读入口 |
 | --- | --- |
 | 交接到 Agent Home | [2026-11-21 交接快照与接手提示词](handoffs/2026-11-21-agent-home-repi.md)；持续状态仍看 STATUS |
-| 恢复开发 | [状态](STATUS.md) → [0007 个人自用四阶段路线](decisions/0007-personal-daily-v1-scope.md) → [架构地图](../ARCHITECTURE.md) → 当前工作包；[RW2 退役与工作树清理归档](evidence/rw2_retirement_2026_11_23.md)、[PD-S0 续查与 PD-S1 真实数据实机验收](evidence/pd_s1_personal_live_acceptance_2026_11_29.md) |
+| 恢复开发 | [状态](STATUS.md) → [0009 家庭单库与 Personal Agent](decisions/0009-family-single-db-and-personal-agent-v1.md) → [架构地图](../ARCHITECTURE.md) → 当前工作包；[RW2 退役与工作树清理归档](evidence/rw2_retirement_2026_11_23.md)、[PD-S0 续查与 PD-S1 真实数据实机验收](evidence/pd_s1_personal_live_acceptance_2026_11_29.md) |
 | 理解决策和约束 | [决策索引](decision_links.md)、[范围护栏](scope_guardrails.md)、[Railway 范围补充](decisions/0001-railway-post-p6-scope.md)、[双入口决策](decisions/0002-railway-dual-entry-monolith.md)、[0007 个人自用精简路线](decisions/0007-personal-daily-v1-scope.md)、[RW2 退役归档与限制](evidence/rw2_retirement_2026_11_23.md)、[PD-S1 真实数据实机验收与限制](evidence/pd_s1_personal_live_acceptance_2026_11_29.md) |
+| 开发家庭仓库与 Personal Agent | [0009 家庭配置决定](decisions/0009-family-single-db-and-personal-agent-v1.md)、[FM1–FM3 协议及验收](../contracts/family_warehouse_and_agent_v1.md)、[家庭配置与 Agent 运行手册](deployment/family_warehouse_and_agent_runbook.md)、[免费中转备选](deployment/free_relay_options_2026.md) |
 | 修改 API 或数据结构 | 根 [OpenAPI](../contracts/openapi_mvp.yaml)、[schema v1](../contracts/schema_contract_v1.sql) / [v2](../contracts/schema_contract_v2.sql)、[安全护栏](../contracts/security_guardrails.md) |
-| 开发本机桌面工作台 | [0008 决策](decisions/0008-personal-daily-s2-mac-app-and-briefings.md)、[桌面只读契约](../contracts/local_desktop_read_v2.md)、[后端验收记录](evidence/pd_s2a_backend_m1_m2_2026_11_29.md) |
+| 开发本机桌面工作台 | [0008 决策](decisions/0008-personal-daily-s2-mac-app-and-briefings.md)、[桌面只读契约](../contracts/local_desktop_read_v2.md)、[OpenHealthMac 组件说明](../apps/macos-openhealth/README.md)、[后端验收记录](evidence/pd_s2a_backend_m1_m2_2026_11_29.md) |
 | 阅读当前中转目标 | [决定与差异](decisions/0005-railway-ciphertext-relay-mac.md) → [架构与实现](relay_mac_architecture.md) → [中转协议](../contracts/post_p6_ciphertext_relay.md) → [RM 工作包](../mvp_task_package/post_p6/relay_mac/README.md) |
 | 验证 RM1 密码与本地密钥基础 | [原生运行说明](deployment/relay_mac_local.md)、[Swift 基础库](../packages/relay-security/README.md)；Keychain 正向验收按当前状态处理 |
 | 验证 RM3 Mac 入库与 worker | [运行与复跑](deployment/relay_mac_processor.md)、[原生验收进展](evidence/rm3_processor.md) |
@@ -26,7 +27,7 @@
 | 查询验收与发布限制 | [阶段历史索引](../mvp_task_package/checklists/PHASE_ACCEPTANCE.md)、[P6 E2E](p6_e2e_report.md)、[发布门槛](p6_release_gate_checklist.md)、[隐私草案](p6_privacy_security_app_review_draft.md) |
 | 维护文档 | [维护规则](maintenance.md)、[分类与镜像清单](catalog.yaml)、[整理方案历史](documentation_maintenance_plan.md)、[D0 盘点](evidence/d0_inventory.md) |
 
-原三份全云方案保留历史技术依据，密文中转基础由 0005 与 RM 文档维护，个人日常主线及有限替代范围以 [0007](decisions/0007-personal-daily-v1-scope.md)为准。原方案按自然技术文档组织，整理结果见[本次验收记录](evidence/railway_readability_acceptance.md)。双入口设计与后续文字调整的历史记录由 [STATUS](STATUS.md)串联；这些文档检查都不代表 Railway 运行验收。
+原三份全云方案保留历史技术依据，密文中转基础由 0005 与 RM 文档维护，个人日常路线见 [0007](decisions/0007-personal-daily-v1-scope.md)，家庭配置与 PD-S2B 的替代范围见 [0009](decisions/0009-family-single-db-and-personal-agent-v1.md)。原方案按自然技术文档组织，整理结果见[本次验收记录](evidence/railway_readability_acceptance.md)。双入口设计与后续文字调整的历史记录由 [STATUS](STATUS.md)串联；这些文档检查都不代表 Railway 运行验收。
 
 历史文档整理结果见 [D0–D2 验收报告](evidence/d0_d2_acceptance.md)，包含校验、变更摘要与停点。
 

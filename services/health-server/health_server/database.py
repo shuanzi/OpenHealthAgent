@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Iterable
 
 from .config import ConfigError, HealthServerConfig
+from .family_schema import SCHEMA_V3, has_table, migrate_v3, primary_member
 
 
 try:
@@ -56,9 +57,12 @@ def initialize_database(config: HealthServerConfig) -> None:
         config.db_path.parent.mkdir(parents=True, exist_ok=True)
     schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
     with connect(config) as connection:
-        connection.executescript(schema_sql)
-        connection.execute("BEGIN IMMEDIATE")
+        if not has_table(connection,"schema_version"):
+            connection.executescript(schema_sql)
+        connection.execute("PRAGMA foreign_keys = OFF")
+        connection.execute("BEGIN EXCLUSIVE")
         _ensure_schema_migrations(connection)
+        migrate_v3(connection)
         connection.execute(
             """
             INSERT INTO schema_version(version, applied_at)
@@ -120,20 +124,20 @@ def _upsert_registered_devices(connection: sqlite3.Connection, device_ids: Itera
     for device_id in device_ids:
         connection.execute(
             """
-            INSERT INTO registered_devices(device_id, display_name, secret_ref, status, created_at)
-            VALUES (?, ?, ?, 'active', ?)
-            ON CONFLICT(device_id) DO UPDATE SET
+            INSERT INTO registered_devices(member_id, device_id, display_name, secret_ref, status, created_at)
+            VALUES (?, ?, ?, ?, 'active', ?)
+            ON CONFLICT(member_id,device_id) DO UPDATE SET
               secret_ref = excluded.secret_ref,
               status = 'active'
             """,
-            (device_id, device_id, "env:%s" % device_id, utc_now_iso()),
+            (primary_member(connection), device_id, device_id, "env:%s" % device_id, utc_now_iso()),
         )
 
 
-def get_schema_version(db_path: Path) -> str:
+def get_schema_version(db_path: Path, *, physical=False) -> str:
     with connect(db_path) as connection:
         row = connection.execute(
             "SELECT version FROM schema_version WHERE version = ?",
-            (SCHEMA_VERSION,),
+            (SCHEMA_V3 if physical else SCHEMA_VERSION,),
         ).fetchone()
     return row[0] if row else "unknown"
