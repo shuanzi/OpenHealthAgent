@@ -11,10 +11,12 @@ struct FamilyPairingControls: View {
     @State private var scannerPresented = false
     @State private var cameraMessage: String?
     @State private var copied = false
-    @State private var confirmReset = false
 
     var body: some View {
-        if let response = model.familyResponse {
+        if model.syncState.isPaired {
+            Text("请先在设置中点「断开同步」，再扫描或粘贴新邀请。读取位置会保留。")
+                .font(.subheadline)
+        } else if let response = model.familyResponse {
             Text("在 Mac 扫描设备回码，核对两台设备显示的六位短码后确认配对。")
                 .font(.subheadline)
             if let image = qrImage(response.json) {
@@ -47,7 +49,7 @@ struct FamilyPairingControls: View {
             .disabled(model.isBusy || model.requiresRemovalRetry || !model.hasRequestedAllSelectedGroups)
             .accessibilityIdentifier("confirm-family-pairing")
         } else {
-            Text(model.hasRetainedFamilyOwner
+            Text(model.hasRetainedPersonalOwner
                  ? "请让机主在 Mac 撤销旧配对并为原设备选择「重新配对」，再扫描或粘贴新邀请。"
                  : "在 Mac 为家庭成员生成邀请码，再在这部 iPhone 扫码或粘贴。")
                 .font(.subheadline)
@@ -80,24 +82,8 @@ struct FamilyPairingControls: View {
             .disabled(model.isBusy || model.requiresRemovalRetry)
             .accessibilityIdentifier("discard-family-invite")
         }
-        if let count = model.familyReplacementCount {
-            if count > 0 {
-                Text("旧配对仍有 \(count) 批未获 Mac 入库确认。")
-                    .font(.subheadline).foregroundStyle(BridgeStyle.secondary)
-            }
-            Button("清除旧配对…", role: .destructive) { confirmReset = true }
-                .disabled(model.isBusy || model.requiresRemovalRetry)
-        }
         Color.clear.frame(height: 0)
             .accessibilityHidden(true)
-            .alert("清除旧配对？", isPresented: $confirmReset) {
-                Button("取消", role: .cancel) {}
-                Button("清除旧配对", role: .destructive) {
-                    Task { await model.removeLocalData(.deleteLocal) }
-                }
-            } message: {
-                Text("将删除旧配对凭据、本机读取位置和所有未确认批次。Apple 健康、云端和 Mac 仓库中的数据仍保留。")
-            }
             .sheet(isPresented: $scannerPresented) {
                 NavigationStack {
                     FamilyQRScanner(onCode: { invite in

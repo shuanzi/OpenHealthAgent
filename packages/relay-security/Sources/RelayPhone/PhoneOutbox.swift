@@ -212,13 +212,21 @@ public actor PhoneOutbox {
         guard let saved = try control() else { return nil }
         if allowsActive, saved.phase == .active, saved.pairing == pairing { return saved }
         guard saved.phase != .deleting, saved.phase != .disconnecting else { throw PhoneOutboxError.removalPending }
+        guard saved.phase == .inactive else { throw PhoneOutboxError.familyRebindRequiresDisconnect }
         let previous = saved.pairing
-        guard saved.phase == .inactive, let previousFamily = previous.family else {
-            throw PhoneOutboxError.ownerMismatch
-        }
-        guard pairing.warehouseID == previous.warehouseID, pairing.deviceID == previous.deviceID,
-              family.memberID == previousFamily.memberID else {
+        guard pairing.warehouseID == previous.warehouseID, pairing.deviceID == previous.deviceID else {
             throw PhoneOutboxError.familyRebindOwnerMismatch
+        }
+        if let previousFamily = previous.family {
+            guard family.memberID == previousFamily.memberID else { throw PhoneOutboxError.familyRebindOwnerMismatch }
+        } else {
+            guard pairing.recipientKeyID == previous.recipientKeyID, pairing.recipientPublic == previous.recipientPublic,
+                  pairing.receiptKeyID == previous.receiptKeyID, pairing.receiptPublic == previous.receiptPublic else {
+                throw PhoneOutboxError.familyRebindOwnerMismatch
+            }
+            for id in try entryIDs() where try entry(id).verifiedReceipt == nil {
+                throw PhoneOutboxError.familyUpgradeAwaitingA2
+            }
         }
         guard pairing.epoch != previous.epoch, pairing.deviceSigningKeyID != previous.deviceSigningKeyID,
               pairing.devicePublic != previous.devicePublic, pairing.uploadKeyID != previous.uploadKeyID,
@@ -269,6 +277,10 @@ public actor PhoneOutbox {
             }
         }
         try Task.checkCancellation()
+        if let resultKeys = oldPairing.resultKeys {
+            try results.delete(for: oldPairing)
+            try deleteKey(.resultRecipient, pairing: oldPairing, keyID: resultKeys.recipientKeyID)
+        }
         // The old private key has no remaining entries to sign. A retry uses
         // the new draft's key and the old public identity until this commit.
         try deleteKey(.deviceSignature, pairing: oldPairing, keyID: oldPairing.deviceSigningKeyID)
@@ -276,6 +288,7 @@ public actor PhoneOutbox {
         previous.phase = .active
         previous.lastSyncedAt = nil
         try writeControl(previous)
+        resultAuthorizationDenied = false
     }
 
     public func disconnect() throws {

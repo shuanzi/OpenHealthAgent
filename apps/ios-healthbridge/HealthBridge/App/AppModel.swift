@@ -20,7 +20,6 @@ final class AppModel: ObservableObject {
     @Published private(set) var relayEnrollment: String?
     @Published private(set) var relayFingerprint: String?
     @Published private(set) var familyResponse: PhoneFamilyResponse?
-    @Published private(set) var familyReplacementCount: Int?
     @Published private(set) var resultSnapshot: PhoneResultSnapshot?
     @Published private(set) var resultRefreshing = false
     @Published private(set) var resultLoadFailed = false
@@ -203,7 +202,7 @@ final class AppModel: ObservableObject {
     var requiresRemovalRetry: Bool { pendingRemoval() }
 
     var isFamilyRelay: Bool { isRelayMode && relayController?.draft?.family != nil }
-    var hasRetainedFamilyOwner: Bool { relayController?.hasRetainedFamilyOwner == true }
+    var hasRetainedPersonalOwner: Bool { relayController?.hasRetainedPersonalOwner == true }
     var hasPendingFamilyDraft: Bool { relayController?.hasPendingFamilyDraft == true }
 
     var canViewResults: Bool {
@@ -414,7 +413,6 @@ final class AppModel: ObservableObject {
             relayEnrollment = nil
             relayFingerprint = nil
             familyResponse = try? controller?.pendingFamilyResponse()
-            familyReplacementCount = nil
             isRelayMode = true
             syncState.isRelay = true
             syncState.relayDataMode = mode
@@ -585,7 +583,6 @@ final class AppModel: ObservableObject {
             syncState.relayDataMode = relayMode
             if isRelayMode && action == .disconnect { syncState.authorizationStates = relayAuthorizationStates }
             familyResponse = nil
-            familyReplacementCount = nil
             pairingConfiguration = nil
             if action == .deleteLocal {
                 selectedGroups = Set(HealthDataGroup.allCases)
@@ -651,7 +648,6 @@ final class AppModel: ObservableObject {
         guard isAvailable, !isBusy, !pendingRemoval(), protectedDataAvailable(), isRelayMode,
               syncState.relayDataMode == .personal, let relayController else { return }
         pairingOperationActive = true
-        familyReplacementCount = nil
         defer { pairingOperationActive = false }
         do {
             guard await legacyCanSwitch?() == true else {
@@ -664,14 +660,17 @@ final class AppModel: ObservableObject {
             pairingValidationMessage = nil
         } catch PhoneOutboxError.expiredFamilyInvite {
             pairingValidationMessage = "家庭邀请已过期，请在 Mac 生成新邀请码。"
+        } catch PhoneOutboxError.familyRebindRequiresDisconnect {
+            pairingValidationMessage = "请先在设置中点「断开同步」，再使用家庭邀请码。"
+        } catch PhoneOutboxError.familyUpgradeAwaitingA2 {
+            pairingValidationMessage = "旧个人配对仍有未获 Mac 入库确认的批次。请恢复原连接，等全部收到 A2 回执后再断开并切换。"
         } catch PhoneOutboxError.familyRebindOwnerMismatch {
-            pairingValidationMessage = "此邀请属于另一仓库、设备或成员。请让机主在 Mac 为原设备选择「重新配对」，本机队列仍保留。"
+            pairingValidationMessage = "此邀请的仓库、设备、成员或 Mac 公钥与原配对不符。请让机主在 Mac 为原设备选择「重新配对」。"
         } catch PhoneOutboxError.ownerMismatch {
-            if relayController.hasRetainedFamilyOwner {
+            if relayController.hasRetainedPersonalOwner {
                 pairingValidationMessage = "请让机主在 Mac 为原设备签发新代次邀请，再继续同步。"
-            } else if relayController.hasIdentity || syncState.isPaired {
-                familyReplacementCount = try? await relayController.outbox.snapshot().unconfirmedCount
-                pairingValidationMessage = "本机已有配对身份。请先同步并确认旧批次，再清除旧配对。"
+            } else if relayController.hasIdentity {
+                pairingValidationMessage = "本机已有个人配对草稿。请先完成原配对，或在本机数据管理中删除本机数据。"
             } else {
                 pairingValidationMessage = "这个仓库不能用于当前连接方式，请在 Mac 核对邀请。"
             }
@@ -690,7 +689,6 @@ final class AppModel: ObservableObject {
         do {
             try await relayController.discardFamilyDraft()
             familyResponse = nil
-            familyReplacementCount = nil
             pairingValidationMessage = nil
             return true
         } catch {
@@ -715,6 +713,9 @@ final class AppModel: ObservableObject {
             pairingOperationActive = false
             await syncNow()
             return syncState.isPaired
+        } catch PhoneOutboxError.familyUpgradeAwaitingA2 {
+            pairingValidationMessage = "旧个人配对仍有未获 Mac 入库确认的批次。请恢复原连接，等全部收到 A2 回执后再断开并切换。"
+            return false
         } catch {
             pairingValidationMessage = "无法开始家庭同步。请解锁手机，并在 Mac 确认连接已激活。"
             return false

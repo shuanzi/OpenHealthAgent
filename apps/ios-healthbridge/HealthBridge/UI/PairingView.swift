@@ -19,7 +19,7 @@ struct PairingView: View {
         self.model = model
         self.isOnboarding = isOnboarding
         _relayMode = State(initialValue: forceRelay || model.isRelayMode)
-        _familyMode = State(initialValue: preferFamily || model.isFamilyRelay)
+        _familyMode = State(initialValue: preferFamily || model.isFamilyRelay || model.hasRetainedPersonalOwner)
         _serverURL = State(initialValue: model.pairingConfiguration?.serverURL.absoluteString ?? "")
         _deviceID = State(initialValue: model.pairingConfiguration?.deviceID ?? "")
     }

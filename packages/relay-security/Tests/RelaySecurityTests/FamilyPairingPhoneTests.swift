@@ -221,6 +221,136 @@ final class FamilyPairingPhoneTests: XCTestCase {
         XCTAssertEqual(final.map { $0["batch"] as? Data }, before.map { $0["batch"] as? Data })
     }
 
+    func testLegacyResultsPairingUpgradesAfterA2AndRemovesOldResultState() async throws {
+        for interruptedRemoval in [false, true] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let resultRoot = root.appendingPathExtension("results")
+            defer {
+                try? FileManager.default.removeItem(at: root)
+                try? FileManager.default.removeItem(at: resultRoot)
+            }
+            let keys = FamilyTestKeys()
+            let (old, secret) = try legacyPairing(keys: keys)
+            let resultKeys = try XCTUnwrap(old.resultKeys)
+            let relay = FamilyTestRelay(pairing: old, now: now)
+            let oldBatch = UUID().uuidString.lowercased()
+            let outbox = PhoneOutbox(root: root, keys: keys, fileHooks: .init(beforeRemoving: { url in
+                if interruptedRemoval && url.lastPathComponent == oldBatch + ".plist" {
+                    throw PhoneOutboxError.storageUnavailable
+                }
+            }), send: { try await relay.send($0) })
+            try await outbox.activate(old, uploadKey: secret, now: now)
+            try await outbox.enqueue(batch: CanonicalJSON.encode(["batch_id": oldBatch, "device_id": old.deviceID]),
+                                     checkpoint: nil, now: now)
+            let oldA1 = try await outbox.synchronize(now: now)
+            XCTAssertEqual(oldA1.awaitingMac, 1)
+            if interruptedRemoval {
+                await expectError(.storageUnavailable) { _ = try await outbox.synchronize(now: self.now + 61) }
+                XCTAssertNotNil(try storedEntry(oldBatch, in: root)["verifiedReceipt"] as? Data)
+            } else {
+                _ = try await outbox.synchronize(now: now + 61)
+            }
+            let drained = try await outbox.snapshot()
+            XCTAssertEqual(drained.unconfirmedCount, 0)
+            XCTAssertNotNil(drained.lastCommittedAt)
+            let results = PhoneResultStore(root: resultRoot, hooks: .init())
+            XCTAssertEqual(try results.load(for: old, now: now + 62).anchors.count, 1)
+            try results.markDenied(for: old)
+            try await outbox.disconnect()
+            XCTAssertTrue(try results.isDenied(for: old))
+
+            let family = try registeredPairing(keys: keys)
+            let familyRelay = FamilyTestRelay(pairing: family, now: now)
+            let switched = PhoneOutbox(root: root, keys: keys, send: { try await familyRelay.send($0) })
+            XCTAssertFalse(switched.initialIsActive)
+            try await switched.requireFamilyDraft(family)
+            try await switched.activateFamily(family, now: now + 62)
+            let owner = try await switched.activePairing()
+            XCTAssertEqual(owner, family)
+            XCTAssertTrue(try results.load(for: old, now: now + 62).anchors.isEmpty)
+            XCTAssertFalse(try results.isDenied(for: old))
+            XCTAssertThrowsError(try keys.load(warehouseID: old.warehouseID, purpose: .resultRecipient, keyID: resultKeys.recipientKeyID))
+            XCTAssertThrowsError(try keys.load(warehouseID: old.warehouseID, purpose: .deviceSignature, keyID: old.deviceSigningKeyID))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(oldBatch + ".plist").path))
+
+            let reopened = PhoneOutbox(root: root, keys: keys, send: { try await familyRelay.send($0) })
+            XCTAssertEqual(reopened.initialOwner, family)
+            XCTAssertTrue(reopened.initialIsActive)
+            let newBatch = UUID().uuidString.lowercased()
+            try await reopened.enqueue(batch: CanonicalJSON.encode(["batch_id": newBatch, "device_id": family.deviceID]),
+                                       checkpoint: nil, now: now + 62)
+            let newA1 = try await reopened.synchronize(now: now + 62)
+            XCTAssertEqual(newA1.awaitingMac, 1)
+            let newA2 = try await reopened.synchronize(now: now + 123)
+            XCTAssertEqual(newA2.unconfirmedCount, 0)
+            XCTAssertEqual(newA2.committedCount, 1)
+        }
+    }
+
+    func testLegacyUpgradeRejectsActiveUndrainedAndMismatchedOwners() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let keys = FamilyTestKeys()
+        let (old, secret) = try legacyPairing(keys: keys)
+        let family = try registeredPairing(keys: keys)
+        let relay = FamilyTestRelay(pairing: old, now: now)
+        let outbox = PhoneOutbox(root: root, keys: keys, send: { try await relay.send($0) })
+        try await outbox.activate(old, uploadKey: secret, now: now)
+        await expectError(.familyRebindRequiresDisconnect) { try await outbox.requireFamilyDraft(family) }
+        await expectError(.familyRebindRequiresDisconnect) { try await outbox.activateFamily(family) }
+        let id = UUID().uuidString.lowercased()
+        try await outbox.enqueue(batch: CanonicalJSON.encode(["batch_id": id, "device_id": old.deviceID]),
+                                 checkpoint: nil, now: now)
+        let a1 = try await outbox.synchronize(now: now)
+        XCTAssertEqual(a1.awaitingMac, 1)
+        try await outbox.disconnect()
+        let original = try storedEntry(id, in: root)["envelope"] as? Data
+        for field in ["warehouse_id", "device_id", "recipient_key_id", "recipient_public", "receipt_key_id", "receipt_public"] {
+            let value = field.hasSuffix("_public")
+                ? RelayEnvelope.base64(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)
+                : UUID().uuidString.lowercased()
+            let wrong = try registeredPairing(keys: keys, overrides: [field: value])
+            await expectError(.familyRebindOwnerMismatch) { try await outbox.requireFamilyDraft(wrong) }
+        }
+        await expectError(.familyUpgradeAwaitingA2) { try await outbox.requireFamilyDraft(family) }
+        await expectError(.familyUpgradeAwaitingA2) { try await outbox.activateFamily(family) }
+        let owner = try await outbox.owner()
+        XCTAssertEqual(owner, old)
+        let pending = try await outbox.snapshot()
+        XCTAssertEqual(pending.awaitingMac, 1)
+        XCTAssertEqual(try storedEntry(id, in: root)["envelope"] as? Data, original)
+    }
+
+    private func expectError(_ expected: PhoneOutboxError, operation: () async throws -> Void,
+                             file: StaticString = #filePath, line: UInt = #line) async {
+        do {
+            try await operation()
+            XCTFail("Expected \(expected)", file: file, line: line)
+        } catch {
+            XCTAssertEqual(error as? PhoneOutboxError, expected, file: file, line: line)
+        }
+    }
+
+    private func legacyPairing(keys: FamilyTestKeys) throws -> (PhonePairing, Data) {
+        let (_, shared, _) = try fixture()
+        let signing = Curve25519.Signing.PrivateKey(), recipient = Curve25519.KeyAgreement.PrivateKey()
+        let resultKeys = PhoneResultKeys(recipientKeyID: UUID().uuidString.lowercased(),
+            recipientPublic: recipient.publicKey.rawRepresentation, signingKeyID: UUID().uuidString.lowercased(),
+            signingPublic: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)
+        let legacy = try PhonePairing(origin: shared.origin, warehouseID: shared.warehouseID,
+            deviceID: shared.deviceID, epoch: UUID().uuidString.lowercased(), recipientKeyID: shared.recipientKeyID,
+            deviceSigningKeyID: UUID().uuidString.lowercased(), receiptKeyID: shared.receiptKeyID,
+            uploadPrincipalID: UUID().uuidString.lowercased(), uploadKeyID: UUID().uuidString.lowercased(),
+            recipientPublic: shared.recipientPublic, devicePublic: signing.publicKey.rawRepresentation,
+            receiptPublic: shared.receiptPublic, resultKeys: resultKeys)
+        try keys.saveNew(signing.rawRepresentation, warehouseID: legacy.warehouseID,
+                         purpose: .deviceSignature, keyID: legacy.deviceSigningKeyID)
+        try keys.saveNew(recipient.rawRepresentation, warehouseID: legacy.warehouseID,
+                         purpose: .resultRecipient, keyID: resultKeys.recipientKeyID)
+        let upload = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        return (legacy, upload)
+    }
+
     private func registeredPairing(keys: FamilyTestKeys, overrides: [String: String] = [:]) throws -> PhonePairing {
         var fields = try CanonicalJSON.object(Data(invitation.utf8))
         for field in ["invite_id", "upload_key_id", "upload_principal_id"] {
@@ -284,7 +414,9 @@ private actor FamilyTestRelay {
     func send(_ request: URLRequest) throws -> PhoneHTTPResult {
         paths.append(try XCTUnwrap(request.url?.path))
         if request.httpMethod == "POST" { envelope = request.httpBody }
-        let envelope = try XCTUnwrap(envelope)
+        guard let envelope else {
+            return PhoneHTTPResult(status: 404, body: Data(#"{"error":"relay_request_rejected"}"#.utf8))
+        }
         let header = try XCTUnwrap(CanonicalJSON.object(envelope)["header"] as? [String: Any])
         let identifier = try XCTUnwrap(header["envelope_id"] as? String)
         let accepted = Int(now.timeIntervalSince1970)

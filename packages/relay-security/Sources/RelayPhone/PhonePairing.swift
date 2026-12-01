@@ -162,6 +162,8 @@ public enum PhoneOutboxError: Error, Equatable {
     case pairingRequired
     case ownerMismatch
     case familyRebindOwnerMismatch
+    case familyRebindRequiresDisconnect
+    case familyUpgradeAwaitingA2
     case credentialUnavailable
     case busy
     case removalPending
