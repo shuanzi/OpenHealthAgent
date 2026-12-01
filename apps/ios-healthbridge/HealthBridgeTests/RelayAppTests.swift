@@ -2,12 +2,312 @@ import XCTest
 import CryptoKit
 import HealthKit
 import Security
+import UIKit
 @testable import RelayPhone
 import RelaySecurity
 @testable import HealthBridge
 
 @MainActor
 final class RelayAppTests: XCTestCase {
+    func testFamilyPendingPairingResumesAndShortcutUsesTheSameSyncGate() async throws {
+        let now = ISO8601DateFormatter().date(from: "2026-11-25T00:00:00Z")!
+        let f = try PersonalRelayFixture(now: now)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let domain = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let selection = HealthSelectionStore(userDefaults: defaults)
+        let source = PersonalHealthFake()
+        let model = try AppModel.buildProduction(root: f.root, personalRelay: f.controller,
+            healthStore: source, selectionStore: selection, defaults: defaults)
+        let started = await model.startRelaySetup(mode: .personal)
+        XCTAssertTrue(started)
+        XCTAssertTrue(model.updateSelection([.sleep]))
+        await model.requestAuthorization()
+
+        let secret = Data(repeating: 0x61, count: 32)
+        let text = try f.familyInvitation(expiresAt: now + 600, secret: secret)
+        await model.prepareFamilyPairing(invitation: text)
+        let response = try XCTUnwrap(model.familyResponse)
+        XCTAssertTrue(model.isFamilyRelay)
+        XCTAssertFalse(model.syncState.isPaired)
+        XCTAssertEqual(f.keys.saveCount, 2)
+        XCTAssertNil(response.json.range(of: RelayEnvelope.base64(secret)))
+        let draftURL = f.root.appendingPathComponent("personal-relay/relay-setup.json")
+        XCTAssertNil(try Data(contentsOf: draftURL).range(of: Data(RelayEnvelope.base64(secret).utf8)))
+        let reopened = try RelayPhoneController(root: f.root, mode: .personal, keys: f.keys, now: { now })
+        XCTAssertEqual(try reopened.pendingFamilyResponse(), response)
+        let beforeConfirmation = await f.relay.requestCount
+        XCTAssertEqual(beforeConfirmation, 0)
+
+        let paired = await model.activateFamilyPairing()
+        XCTAssertTrue(paired)
+        XCTAssertFalse(model.canViewResults)
+        XCTAssertGreaterThan(model.syncState.relayAwaitingMac, 0)
+        XCTAssertEqual(model.syncState.relayCommittedCount, 0)
+        let pairing = try XCTUnwrap(f.controller.draft)
+        try await f.relay.commit(pairing: pairing, receiptKey: f.receipt)
+        await model.pollRelayReceipts(now: Date() + 61)
+        XCTAssertGreaterThan(model.syncState.relayCommittedCount, 0)
+        XCTAssertEqual(model.syncState.localPendingCount, 0)
+
+        var protectedDataAvailable = false
+        let lockedHost = ProtectedAppHost(stateName: nil, build: { model }, dataAvailable: { protectedDataAvailable })
+        let locked = await lockedHost.syncFromShortcut()
+        XCTAssertEqual(locked, "受保护数据暂不可用，请解锁手机后重试同步。")
+        let unexpectedResume = expectation(description: "unlock must not replay the shortcut")
+        unexpectedResume.isInverted = true
+        source.beforeQuery = { unexpectedResume.fulfill() }
+        protectedDataAvailable = true
+        NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        await fulfillment(of: [unexpectedResume], timeout: 0.2)
+        let beganReading = expectation(description: "manual synchronizer reached HealthKit")
+        let gate = RelayReadGate()
+        source.beforeQuery = { beganReading.fulfill(); await gate.wait() }
+        let manual = Task { await model.syncNow() }
+        await fulfillment(of: [beganReading], timeout: 2)
+        let queries = source.queries
+        let busy = await model.syncFromShortcut()
+        XCTAssertTrue(busy.contains("正在执行其他操作"))
+        XCTAssertEqual(source.queries, queries)
+        source.beforeQuery = nil
+        await gate.open()
+        await manual.value
+        let completed = await model.syncFromShortcut()
+        XCTAssertEqual(completed, "已完成同步检查，暂无可见新数据（若首次使用请确认已在系统设置开启健康读取权限）。")
+    }
+
+    func testDisconnectedFamilyModelReopensSameDeviceDraftAndResumesA1Batch() async throws {
+        let now = Date() - 10
+        let f = try PersonalRelayFixture(now: now)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let domain = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let selection = HealthSelectionStore(userDefaults: defaults)
+        let source = PersonalHealthFake()
+        func model(_ controller: RelayPhoneController) throws -> AppModel {
+            try AppModel.buildProduction(root: f.root, personalRelay: controller, healthStore: source,
+                                         selectionStore: selection, defaults: defaults)
+        }
+        let initial = try model(f.controller)
+        let started = await initial.startRelaySetup(mode: .personal)
+        XCTAssertTrue(started)
+        XCTAssertTrue(initial.updateSelection([.sleep]))
+        await initial.requestAuthorization()
+        await initial.prepareFamilyPairing(invitation: try f.familyInvitation(expiresAt: now + 600))
+        let paired = await initial.activateFamilyPairing()
+        XCTAssertTrue(paired)
+        XCTAssertEqual(initial.syncState.relayAwaitingMac, 1)
+        let original = try XCTUnwrap(f.controller.draft)
+        let family = try XCTUnwrap(original.family)
+        let cutoff = f.controller.initialSyncCutoff
+        let sleep = HKCategoryTypeIdentifier.sleepAnalysis.rawValue
+        let before = try await f.controller.healthState.anchor(for: sleep)
+        XCTAssertNotNil(before)
+        await initial.removeLocalData(.disconnect)
+        XCTAssertFalse(initial.syncState.isPaired)
+        XCTAssertTrue(initial.hasRetainedPersonalOwner)
+        XCTAssertEqual(initial.syncState.localPendingCount, 1)
+        XCTAssertThrowsError(try f.keys.load(warehouseID: original.warehouseID, purpose: .upload, keyID: original.uploadKeyID))
+
+        let reopened = try f.reopen(now: now + 1)
+        let disconnected = try model(reopened)
+        await disconnected.prepareFamilyPairing(invitation: try f.familyInvitation(expiresAt: now + 601, memberID: family.memberID))
+        XCTAssertTrue(disconnected.pairingValidationMessage?.contains("仓库、设备") == true)
+        XCTAssertNil(disconnected.familyResponse)
+        let retained = try await reopened.outbox.snapshot()
+        XCTAssertEqual(retained.awaitingMac, 1)
+        let replacement = try f.familyInvitation(expiresAt: now + 601, memberID: family.memberID, deviceID: original.deviceID)
+        await disconnected.prepareFamilyPairing(invitation: replacement)
+        let response = try XCTUnwrap(disconnected.familyResponse)
+        let prepared = try XCTUnwrap(reopened.draft)
+        XCTAssertEqual(prepared.deviceID, original.deviceID)
+        XCTAssertNotEqual(prepared.epoch, original.epoch)
+        XCTAssertNotEqual(prepared.deviceSigningKeyID, original.deviceSigningKeyID)
+        XCTAssertNotEqual(prepared.uploadKeyID, original.uploadKeyID)
+
+        let restarted = try f.reopen(now: now + 2)
+        let resumed = try model(restarted)
+        XCTAssertEqual(resumed.familyResponse, response)
+        let reactivated = await resumed.activateFamilyPairing()
+        XCTAssertTrue(reactivated)
+        XCTAssertEqual(resumed.syncState.relayAwaitingMac, 1)
+        XCTAssertEqual(restarted.initialSyncCutoff, cutoff)
+        let after = try await restarted.healthState.anchor(for: sleep)
+        XCTAssertEqual(after, before)
+        let uploads = await f.relay.uploadedEnvelopes
+        XCTAssertEqual(uploads.count, 2)
+        let first = try RelayEnvelope.open(XCTUnwrap(uploads.first), pairing: original.cryptoPairing(), key: f.recipient)
+        let second = try RelayEnvelope.open(XCTUnwrap(uploads.last), pairing: prepared.cryptoPairing(), key: f.recipient)
+        XCTAssertEqual(first["batch_id"] as? String, second["batch_id"] as? String)
+        XCTAssertEqual(try CanonicalJSON.encode(XCTUnwrap(first["batch"])), try CanonicalJSON.encode(XCTUnwrap(second["batch"])))
+        try await f.relay.commit(pairing: prepared, receiptKey: f.receipt)
+        await resumed.pollRelayReceipts(now: Date() + 63)
+        XCTAssertEqual(resumed.syncState.relayCommittedCount, 1)
+        XCTAssertEqual(resumed.syncState.localPendingCount, 0)
+    }
+
+    func testLegacyPersonalPhoneDrainsA2AndActivatesFamilyWithPersistentHealthCheckpoint() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-25T00:00:00Z"))
+        let f = try PersonalRelayFixture(now: now, withResults: true)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let domain = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let selection = HealthSelectionStore(userDefaults: defaults)
+        let source = PersonalHealthFake()
+        func model(_ controller: RelayPhoneController) throws -> AppModel {
+            try AppModel.buildProduction(root: f.root, personalRelay: controller, healthStore: source,
+                                         selectionStore: selection, defaults: defaults)
+        }
+
+        let initial = try model(f.controller)
+        let setup = await initial.startRelaySetup(mode: .personal)
+        XCTAssertTrue(setup)
+        XCTAssertTrue(initial.updateSelection([.activity]))
+        await initial.requestAuthorization()
+        initial.previewRelayPairing(offerText: f.offerText)
+        await initial.prepareRelayPairing(offerText: f.offerText, fingerprintVerified: true)
+        let uploadKey = Data(repeating: 0x45, count: 32)
+        let paired = await initial.activateRelayPairing(uploadKey: RelayEnvelope.base64(uploadKey), locallyVerified: true)
+        XCTAssertTrue(paired)
+        let old = try XCTUnwrap(f.controller.draft)
+        let oldResultKeys = try XCTUnwrap(old.resultKeys)
+        let invitation = try f.familyInvitation(expiresAt: now + 600, deviceID: old.deviceID)
+        await initial.prepareFamilyPairing(invitation: invitation)
+        XCTAssertTrue(initial.pairingValidationMessage?.contains("断开同步") == true)
+        XCTAssertNil(initial.familyResponse)
+
+        await initial.syncNow()
+        XCTAssertGreaterThan(initial.syncState.relayAwaitingMac, 0)
+        try await f.relay.commit(pairing: old, receiptKey: f.receipt)
+        await initial.pollRelayReceipts(now: Date() + 61)
+        XCTAssertEqual(initial.syncState.localPendingCount, 0)
+        XCTAssertNotNil(initial.syncState.lastSuccessAt)
+        let step = HKQuantityTypeIdentifier.stepCount.rawValue
+        let oldAnchor = try await f.controller.healthState.anchor(for: step)
+        XCTAssertEqual(oldAnchor, HKQueryAnchor(fromValue: 1))
+        let oldSnapshot = try await f.controller.healthState.snapshot(for: source.stepUUID)
+        XCTAssertNotNil(oldSnapshot)
+        let personalRoot = f.root.appendingPathComponent("personal-relay")
+        let metadata = personalRoot.appendingPathComponent("personal-sync-metadata.json")
+        let state = personalRoot.appendingPathComponent("relay-checkpoints/health-state.json")
+        let originalCutoff = f.controller.initialSyncCutoff
+        let originalMetadata = try Data(contentsOf: metadata)
+        let originalState = try Data(contentsOf: state)
+        let initialUploads = await f.relay.uploadedEnvelopes.count
+
+        await initial.removeLocalData(.disconnect)
+        XCTAssertFalse(initial.syncState.isPaired)
+        XCTAssertTrue(initial.hasRetainedPersonalOwner)
+        XCTAssertEqual(initial.localDataResetVersion, 0)
+        await f.relay.revoke(pairing: old)
+        let staleRequest = try PhoneRelayHTTP.request(pairing: old, uploadKey: uploadKey,
+            envelopeID: UUID().uuidString.lowercased(), envelope: nil, now: now)
+        let rejected = try await f.relay.send(staleRequest)
+        XCTAssertEqual(rejected.status, 401)
+
+        let reopened = try f.reopen(now: now + 1)
+        let rebind = try model(reopened)
+        await rebind.prepareFamilyPairing(invitation: invitation)
+        let response = try XCTUnwrap(rebind.familyResponse)
+        let next = try XCTUnwrap(reopened.draft)
+        XCTAssertEqual(next.deviceID, old.deviceID)
+        XCTAssertNotEqual(next.epoch, old.epoch)
+        XCTAssertEqual(try Data(contentsOf: state), originalState)
+        XCTAssertEqual(try Data(contentsOf: metadata), originalMetadata)
+
+        let restarted = try f.reopen(now: now + 2)
+        let resumed = try model(restarted)
+        XCTAssertEqual(resumed.familyResponse, response)
+        let retainedAnchor = try await restarted.healthState.anchor(for: step)
+        let retainedSnapshot = try await restarted.healthState.snapshot(for: source.stepUUID)
+        XCTAssertEqual(retainedAnchor, oldAnchor)
+        XCTAssertEqual(retainedSnapshot, oldSnapshot)
+        XCTAssertEqual(restarted.initialSyncCutoff, originalCutoff)
+        // This tombstone only appears when HealthKit reads from the retained
+        // step anchor. A fresh read would replay the old upsert and workout.
+        source.deleteSteps = true
+        var stateAtFirstRead: Data?
+        source.beforeQuery = { if stateAtFirstRead == nil { stateAtFirstRead = try? Data(contentsOf: state) } }
+        let activated = await resumed.activateFamilyPairing()
+        XCTAssertTrue(activated)
+        XCTAssertEqual(stateAtFirstRead, originalState)
+        XCTAssertEqual(resumed.localDataResetVersion, 0)
+        XCTAssertEqual(try Data(contentsOf: metadata), originalMetadata)
+        XCTAssertThrowsError(try f.keys.load(warehouseID: old.warehouseID, purpose: .resultRecipient,
+                                             keyID: oldResultKeys.recipientKeyID))
+        let allUploads = await f.relay.uploadedEnvelopes
+        let incremental = Array(allUploads.dropFirst(initialUploads))
+        XCTAssertEqual(incremental.count, 1)
+        let opened = try RelayEnvelope.open(XCTUnwrap(incremental.first), pairing: next.cryptoPairing(), key: f.recipient)
+        let batch = try JSONDecoder().decode(IngestBatch.self, from: CanonicalJSON.encode(XCTUnwrap(opened["batch"])))
+        XCTAssertEqual(batch.samples.map(\.operation), [.delete])
+        XCTAssertEqual(batch.samples.first.flatMap { UUID(uuidString: $0.externalUUID) }, source.stepUUID)
+        XCTAssertTrue(batch.workouts.isEmpty)
+        let advancedAnchor = try await restarted.healthState.anchor(for: step)
+        XCTAssertEqual(advancedAnchor, HKQueryAnchor(fromValue: 2))
+        try await f.relay.commit(pairing: next, receiptKey: f.receipt)
+        await resumed.pollRelayReceipts(now: Date() + 63)
+        XCTAssertEqual(resumed.syncState.relayCommittedCount, 1)
+        XCTAssertEqual(resumed.syncState.localPendingCount, 0)
+    }
+
+    func testFamilyDraftCancelAndReplacementPreserveHealthCheckpointAndHealMissingKey() async throws {
+        let now = Date()
+        let f = try PersonalRelayFixture(now: now)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let domain = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let selection = HealthSelectionStore(userDefaults: defaults)
+        let sleep = HKCategoryTypeIdentifier.sleepAnalysis.rawValue
+        let anchor = HKQueryAnchor(fromValue: 19)
+        try await f.controller.healthState.commit(typeIdentifier: sleep, anchor: anchor, snapshots: [])
+        let expired = try f.familyInvitation(expiresAt: now + 60)
+        let expiredResponse = try await f.controller.prepareFamily(invitation: expired)
+        let reopened = try f.reopen(now: now + 61)
+        let model = try AppModel.buildProduction(root: f.root, personalRelay: reopened, healthStore: PersonalHealthFake(),
+                                                 selectionStore: selection, defaults: defaults)
+        XCTAssertEqual(model.familyResponse, expiredResponse)
+        await model.prepareFamilyPairing(invitation: expired)
+        XCTAssertTrue(model.pairingValidationMessage?.contains("已过期") == true)
+        let updated = try f.familyInvitation(expiresAt: now + 600)
+        await model.prepareFamilyPairing(invitation: updated)
+        let updatedResponse = try XCTUnwrap(model.familyResponse)
+        XCTAssertNotEqual(updatedResponse, expiredResponse)
+        XCTAssertEqual(f.keys.count, 2)
+
+        let discarded = await model.discardFamilyDraft()
+        XCTAssertTrue(discarded)
+        XCTAssertFalse(model.hasPendingFamilyDraft)
+        XCTAssertNil(model.familyResponse)
+        XCTAssertNil(reopened.draft)
+        XCTAssertEqual(f.keys.count, 0)
+        let preserved = try await reopened.healthState.anchor(for: sleep)
+        XCTAssertEqual(preserved, anchor)
+
+        f.keys.refuseSave = true
+        await model.prepareFamilyPairing(invitation: updated)
+        f.keys.refuseSave = false
+        let partial = try XCTUnwrap(reopened.draft)
+        XCTAssertTrue(model.hasPendingFamilyDraft)
+        XCTAssertNil(model.familyResponse)
+        XCTAssertEqual(f.keys.count, 0)
+        let restarted = try f.reopen(now: now + 62)
+        let healed = try await restarted.prepareFamily(invitation: updated)
+        XCTAssertEqual(f.keys.count, 2)
+        XCTAssertNotEqual(restarted.draft?.deviceSigningKeyID, partial.deviceSigningKeyID)
+        let openedAgain = try f.reopen(now: now + 63)
+        XCTAssertEqual(try openedAgain.pendingFamilyResponse(), healed)
+        let rescanned = try await openedAgain.prepareFamily(invitation: updated)
+        XCTAssertEqual(rescanned, healed)
+        XCTAssertEqual(f.keys.count, 2)
+        let anchorAfterRestart = try await openedAgain.healthState.anchor(for: sleep)
+        XCTAssertEqual(anchorAfterRestart, anchor)
+    }
+
     func testCancelledReceiptPollDoesNotConsumeCollectionCooldown() async throws {
         let f = try PersonalRelayFixture()
         defer { try? FileManager.default.removeItem(at: f.root) }
@@ -1409,6 +1709,30 @@ private final class PersonalRelayFixture {
         _ = try await controller.prepare(offer: offer)
         try await controller.activate(uploadKey: RelayEnvelope.base64(Data(repeating: 0x45, count: 32)))
     }
+
+    func familyInvitation(expiresAt: Date, memberID: String = UUID().uuidString.lowercased(),
+                          deviceID: String = UUID().uuidString.lowercased(),
+                          secret: Data = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }) throws -> String {
+        let fields: [String: Any] = [
+            "protocol": "oha-family-pair-v1", "kind": "invite", "invite_id": UUID().uuidString.lowercased(),
+            "expires_at": Int(expiresAt.timeIntervalSince1970), "relay_origin": offer.origin.absoluteString,
+            "warehouse_id": offer.warehouseID, "member_id": memberID, "pairing_epoch": UUID().uuidString.lowercased(),
+            "device_id": deviceID, "upload_principal_id": UUID().uuidString.lowercased(),
+            "upload_key_id": UUID().uuidString.lowercased(), "upload_secret": RelayEnvelope.base64(secret),
+            "recipient_key_id": offer.recipientKeyID, "recipient_public": RelayEnvelope.base64(offer.recipientPublic),
+            "receipt_key_id": offer.receiptKeyID, "receipt_public": RelayEnvelope.base64(offer.receiptPublic)
+        ]
+        return String(decoding: try CanonicalJSON.encode(fields), as: UTF8.self)
+    }
+
+    func reopen(now: Date) throws -> RelayPhoneController {
+        let server = relay
+        var hooks = PhoneFiles.Hooks()
+        hooks.simulateCompleteProtection = true
+        let outbox = PhoneOutbox(root: root.appendingPathComponent("personal-relay/relay-outbox"), keys: keys,
+                                 fileHooks: hooks, resultHooks: hooks) { try await server.send($0) }
+        return try RelayPhoneController(root: root, mode: .personal, keys: keys, outbox: outbox, now: { now })
+    }
 }
 
 private actor PersonalRelayServer {
@@ -1419,15 +1743,19 @@ private actor PersonalRelayServer {
     private var shouldFailNextPoll = false
     private var shouldCancelNextPoll = false
     private var shouldRejectUploads = false
+    private var revokedUploadKeys: Set<String> = []
     private(set) var requestCount = 0
 
     func failNextUpload() { shouldFailNextUpload = true }
     func failNextPoll() { shouldFailNextPoll = true }
     func cancelNextPoll() { shouldCancelNextPoll = true }
     func rejectUploads() { shouldRejectUploads = true }
+    func revoke(pairing: PhonePairing) { revokedUploadKeys.insert(pairing.uploadKeyID) }
 
     func commit(pairing: PhonePairing, receiptKey: Curve25519.Signing.PrivateKey) throws {
         for (id, envelope) in envelopes {
+            let header = try XCTUnwrap(CanonicalJSON.object(envelope)["header"] as? [String: String])
+            guard header["pairing_epoch"] == pairing.epoch else { continue }
             receipts[id] = try RelayEnvelope.signReceipt(envelope, pairing: pairing.cryptoPairing(), key: receiptKey,
                                                          commitID: UUID().uuidString.lowercased())
         }
@@ -1435,6 +1763,9 @@ private actor PersonalRelayServer {
 
     func send(_ request: URLRequest) throws -> PhoneHTTPResult {
         requestCount += 1
+        if let keyID = request.value(forHTTPHeaderField: "X-Relay-Key-Id"), revokedUploadKeys.contains(keyID) {
+            return PhoneHTTPResult(status: 401, body: Data(#"{"error":"relay_request_rejected"}"#.utf8))
+        }
         if request.httpBody == nil && shouldCancelNextPoll {
             shouldCancelNextPoll = false
             withUnsafeCurrentTask { $0?.cancel() }

@@ -54,6 +54,8 @@ struct SyncViewState: Equatable, Sendable {
     var relayPendingUpload = 0
     var relayAwaitingMac = 0
     var relayNeedsAttention = 0
+    var relayCommittedCount: UInt64 = 0
+    var relayLastSyncedAt: Date?
     var relayLocalIssue: String?
 
     var errorText: String? {

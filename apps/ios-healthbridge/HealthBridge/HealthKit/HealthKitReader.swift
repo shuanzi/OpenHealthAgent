@@ -43,7 +43,7 @@ actor HealthReaderLogger: HealthReaderWarningReporting {
 
 enum HealthCollectionResult: Equatable, Sendable {
     // Every selected type was queried and its resulting checkpoint safely committed.
-    case queriedSelectedTypes
+    case queriedSelectedTypes(hasNewData: Bool)
     case recoveredCheckpoints
     case noQuery
 }
@@ -174,12 +174,12 @@ actor HealthKitReader {
             )
             try await stateStore.commit(checkpoint: checkpoint)
             try await outboxStore.markCheckpointCommitted(itemID)
-            return .queriedSelectedTypes
+            return .queriedSelectedTypes(hasNewData: true)
         }
 
         try Task.checkCancellation()
         try await stateStore.commit(changes: pendingChanges)
-        return selectedTypes.isEmpty ? .noQuery : .queriedSelectedTypes
+        return selectedTypes.isEmpty ? .noQuery : .queriedSelectedTypes(hasNewData: false)
     }
 
     // Each relay page owns its checkpoint. A failed page never advances that type's anchor.
@@ -190,6 +190,7 @@ actor HealthKitReader {
         let types = Set(groups.flatMap { HealthDataCatalog.readTypes(for: $0) })
             .sorted { $0.identifier < $1.identifier }
         var firstFailure: Error?
+        var hasNewData = false
         for type in types {
             try Task.checkCancellation()
             do {
@@ -242,6 +243,7 @@ actor HealthKitReader {
                         let id = try await outboxStore.enqueue(batch: batch, checkpoint: checkpoint, now: now)
                         try await stateStore.commit(checkpoint: checkpoint)
                         try await outboxStore.markCheckpointCommitted(id)
+                        hasNewData = true
                     }
                     committedPages += 1
                     guard changes.records.count == limit || !changes.deletedUUIDs.isEmpty else { break }
@@ -255,7 +257,7 @@ actor HealthKitReader {
         }
         if let firstFailure { throw firstFailure }
         try Task.checkCancellation()
-        return types.isEmpty ? .noQuery : .queriedSelectedTypes
+        return types.isEmpty ? .noQuery : .queriedSelectedTypes(hasNewData: hasNewData)
     }
 
     private func recoverExistingCheckpoints() async throws -> Bool {

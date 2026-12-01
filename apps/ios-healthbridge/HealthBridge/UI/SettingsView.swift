@@ -18,8 +18,9 @@ struct SettingsView: View {
                     HStack(spacing: 14) {
                         BridgeIcon(name: "laptopcomputer")
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("本地健康服务").font(.headline)
-                            Text(model.syncState.isPaired ? "已配对" : "未配对")
+                            Text(model.isFamilyRelay ? "家庭健康仓库" : "本地健康服务").font(.headline)
+                            Text(model.isFamilyRelay && model.syncState.isPaired && model.syncState.relayCommittedCount == 0
+                                 ? "等待首次 Mac 入库确认" : (model.syncState.isPaired ? "已配对" : "未配对"))
                                 .font(.subheadline).foregroundStyle(BridgeStyle.secondary)
                         }
                     }
@@ -39,7 +40,8 @@ struct SettingsView: View {
                     Text("数据与隐私").font(.headline).accessibilityAddTraits(.isHeader)
                     Label("只读 Apple 健康", systemImage: "heart")
                     Label("密钥保存在本机", systemImage: "lock")
-                    Label("前台与手动同步", systemImage: "arrow.up.arrow.down")
+                    Label(model.isFamilyRelay ? "支持「同步健康数据」快捷指令" : "前台与手动同步",
+                          systemImage: "arrow.up.arrow.down")
                 }
                 BridgePrivacyControls(model: model)
             }.padding(20)
@@ -85,7 +87,11 @@ struct BridgePrivacyControls: View {
                  ? (model.isRelayMode
                     ? "将清除本机配对、凭据、缓存和所有未获 Mac 入库回执的批次（包括云端已收件），这些本机数据将丢失且可能无法补回。不会删除 Apple 健康、云端或 Mac 仓库数据。"
                     : "将清除本机配对、凭据、缓存及所有待上传和失败队列，未上传数据会丢失。不会删除 Apple 健康或服务端数据。")
-                 : "将停止同步并移除活动传输凭据，保留未确认队列及其签名身份。云端和 Mac 数据保留，远端凭据需另行撤销。")
+                 : (model.isFamilyRelay
+                    ? "将停止同步并移除本机上传凭据，保留读取位置和未确认批次。恢复时请让机主在 Mac 撤销旧配对，并为原设备选择「重新配对」。"
+                    : (model.isRelayMode && model.syncState.relayDataMode == .personal
+                       ? "将停止同步并移除本机上传凭据，保留读取位置和未确认批次。切换家庭配对前，请确认旧批次已全部收到 Mac 入库回执。"
+                       : "将停止同步并移除活动传输凭据，保留未确认队列及其签名身份。云端和 Mac 数据保留，远端凭据需另行撤销。")))
         }
     }
 }

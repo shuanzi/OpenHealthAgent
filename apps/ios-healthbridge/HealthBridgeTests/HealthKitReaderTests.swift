@@ -34,7 +34,7 @@ final class HealthKitReaderTests: XCTestCase {
             let reader = HealthKitReader(healthStore: source, outboxStore: ReaderOutboxFake(),
                 stateStore: state, groups: [.sleep], relayBatchPreflight: relay ? { _ in } : nil)
             let queried = try await reader.collectIncremental(deviceID: "device-1", now: instant)
-            XCTAssertEqual(queried, .queriedSelectedTypes)
+            XCTAssertEqual(queried, .queriedSelectedTypes(hasNewData: true))
             XCTAssertEqual(source.sleepLimits, [100])
             let commits = await state.batchCommitCount
             XCTAssertEqual(commits, 1)
@@ -78,7 +78,7 @@ final class HealthKitReaderTests: XCTestCase {
         XCTAssertEqual(recovered, .recoveredCheckpoints)
         XCTAssertEqual(source.sleepLimits, [100])
         let queried = try await reader.collectIncremental(deviceID: "device-1", now: instant)
-        XCTAssertEqual(queried, .queriedSelectedTypes)
+        XCTAssertEqual(queried, .queriedSelectedTypes(hasNewData: true))
         XCTAssertEqual(source.sleepLimits, [100, 100])
     }
 

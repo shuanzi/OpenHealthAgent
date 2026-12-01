@@ -60,6 +60,7 @@ struct SyncStatusView: View {
         if state.relayNeedsAttention > 0 || state.relayLocalIssue != nil { return "需处理" }
         if state.relayPendingUpload > 0 { return "待上传" }
         if state.relayAwaitingMac > 0 { return "云端已收件，等待 Mac" }
+        if model.isFamilyRelay && state.relayCommittedCount == 0 { return "等待首次 Mac 入库确认" }
         return state.lastSuccessAt == nil ? "可以同步" : "Mac 已入库"
     }
 
@@ -81,7 +82,7 @@ struct SyncStatusView: View {
                     if phase == .paused || phase == .failed(.network) {
                         Text("待上传数据保留在本机").font(.subheadline)
                             .foregroundStyle(BridgeStyle.secondary)
-                    } else if let date = model.syncState.lastSuccessAt {
+                    } else if !model.isFamilyRelay, let date = model.syncState.lastSuccessAt {
                         Text(date.formatted(date: .abbreviated, time: .shortened))
                             .font(.subheadline).foregroundStyle(BridgeStyle.secondary)
                             .accessibilityLabel(model.syncState.isRelay ? "上次入库确认：\(date.formatted())" : "上次上传成功：\(date.formatted())")
@@ -93,17 +94,28 @@ struct SyncStatusView: View {
                             in: RoundedRectangle(cornerRadius: 24))
                 if model.syncState.isRelay {
                     VStack(alignment: .leading, spacing: 12) {
-                        Text(model.syncState.relayDataMode == .personal
+                        Text(model.isFamilyRelay ? "家庭健康仓库 · 只读采集" : model.syncState.relayDataMode == .personal
                              ? "密文中转 · 个人健康数据（只读）" : "密文中转 · 仅合成数据").font(.headline)
                             .accessibilityIdentifier("relay-mode-badge")
                         Text("待上传：\(model.syncState.relayPendingUpload)").accessibilityIdentifier("relay-pending-count")
-                        Text("云端已收件，等待 Mac：\(model.syncState.relayAwaitingMac)").accessibilityIdentifier("relay-awaiting-count")
+                        Text(model.isFamilyRelay ? "云端已收件（A1），等待 Mac：\(model.syncState.relayAwaitingMac)"
+                             : "云端已收件，等待 Mac：\(model.syncState.relayAwaitingMac)")
+                            .accessibilityIdentifier("relay-awaiting-count")
                         Text("需处理：\(model.syncState.relayNeedsAttention)").accessibilityIdentifier("relay-attention-count")
-                        if !model.canViewResults {
-                            Text("分析更新时间：暂不可用").foregroundStyle(BridgeStyle.secondary)
+                        if model.isFamilyRelay {
+                            Text("Mac 已可靠入库（A2）：\(model.syncState.relayCommittedCount) 批")
+                                .accessibilityIdentifier("relay-committed-count")
+                            let date = model.syncState.relayLastSyncedAt ?? model.syncState.lastSuccessAt
+                            Text("最近同步：\(date?.formatted(date: .abbreviated, time: .shortened) ?? "尚未同步")")
+                                .foregroundStyle(BridgeStyle.secondary)
+                                .accessibilityIdentifier("relay-last-sync")
+                        } else {
+                            if !model.canViewResults {
+                                Text("分析更新时间：暂不可用").foregroundStyle(BridgeStyle.secondary)
+                            }
+                            Text("Mac 入库回执不代表分析已完成。未确认批次保留在本机。")
+                                .font(.caption).foregroundStyle(BridgeStyle.secondary)
                         }
-                        Text("Mac 入库回执不代表分析已完成。未确认批次保留在本机。")
-                            .font(.caption).foregroundStyle(BridgeStyle.secondary)
                     }.accessibilityElement(children: .contain).accessibilityIdentifier("relay-queue-state")
                 } else { queueSummary }
                 if model.canViewResults {
@@ -153,6 +165,9 @@ struct SyncStatusView: View {
         .sheet(isPresented: $resultsPresented, onDismiss: model.hideProcessingResults) {
             NavigationStack { RelayResultsView(model: model) }
         }
+        .onChange(of: model.canViewResults) { _, available in
+            if !available { resultsPresented = false }
+        }
     }
 
     private var queueSummary: some View {
@@ -189,10 +204,13 @@ struct SyncStatusView: View {
             HStack(spacing: 12) {
                 Button { Task { if retry { await model.retryFailed() } else { await model.syncNow() } } } label: {
                     if model.syncState.isSyncing { ProgressView("正在同步…").tint(.white) }
-                    else { Label(needsRemediation ? "修复后重试" : (retry ? "重试失败项" : "立即同步"), systemImage: "arrow.triangle.2.circlepath") }
+                    else {
+                        Label(model.isFamilyRelay ? "立即同步" : (needsRemediation ? "修复后重试" : (retry ? "重试失败项" : "立即同步")),
+                              systemImage: "arrow.triangle.2.circlepath")
+                    }
                 }
                 .buttonStyle(BridgeButtonStyle()).disabled(model.isBusy || model.requiresRemovalRetry)
-                .accessibilityIdentifier(retry ? "retry-failed-button" : "manual-sync-button")
+                .accessibilityIdentifier(retry && !model.isFamilyRelay ? "retry-failed-button" : "manual-sync-button")
                 if needsRemediation {
                     BridgeInfoButton(title: "处理同步问题", text: "已停止自动重试。请先修复本地服务版本、配置或批次冲突，再点“修复后重试”。修复前保留队列，不要更换设备标识。", identifier: "sync-recovery-info")
                 }

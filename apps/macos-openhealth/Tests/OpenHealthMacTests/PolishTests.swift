@@ -272,6 +272,9 @@ private actor DelayedSleepTransport: DesktopTransport {
 
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let url = try XCTUnwrap(request.url)
+        if url.path == "/local/v2/members" {
+            return (Data(), try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)))
+        }
         let date = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "date" }?.value
         if date == "2026-11-28" {
             await withCheckedContinuation { continuation in
@@ -310,6 +313,9 @@ private actor SelectionTransport: DesktopTransport {
 
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let url = try XCTUnwrap(request.url)
+        if url.path == "/local/v2/members" {
+            return (Data(), try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)))
+        }
         let path = url.path
         let query = Dictionary(uniqueKeysWithValues: (URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? [])
             .compactMap { item in item.value.map { (item.name, $0) } })

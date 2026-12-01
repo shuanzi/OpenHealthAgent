@@ -30,12 +30,15 @@ public struct PhonePairing: Codable, Equatable, Sendable {
     public let devicePublic: Data
     public let receiptPublic: Data
     public let resultKeys: PhoneResultKeys?
+    public let family: PhoneFamilyBinding?
+    public var resultsEnabled: Bool { resultKeys != nil }
 
     public init(
         origin: URL, warehouseID: String, deviceID: String, epoch: String,
         recipientKeyID: String, deviceSigningKeyID: String, receiptKeyID: String,
         uploadPrincipalID: String, uploadKeyID: String, recipientPublic: Data,
         devicePublic: Data, receiptPublic: Data, resultKeys: PhoneResultKeys? = nil,
+        family: PhoneFamilyBinding? = nil,
         allowLoopbackHTTP: Bool = false
     ) throws {
         self.origin = try Self.normalizedOrigin(origin, allowLoopbackHTTP: allowLoopbackHTTP)
@@ -51,6 +54,7 @@ public struct PhonePairing: Codable, Equatable, Sendable {
         self.devicePublic = devicePublic
         self.receiptPublic = receiptPublic
         self.resultKeys = resultKeys
+        self.family = family
         try validate(allowLoopbackHTTP: allowLoopbackHTTP)
     }
 
@@ -60,6 +64,10 @@ public struct PhonePairing: Codable, Equatable, Sendable {
             throw PhoneOutboxError.invalidPairing
         }
         _ = try cryptoPairing()
+        if let family {
+            guard !resultsEnabled else { throw PhoneOutboxError.invalidPairing }
+            try family.validate()
+        }
         if let resultKeys {
             let ids = Set([recipientKeyID, receiptKeyID, deviceSigningKeyID, uploadKeyID,
                            resultKeys.recipientKeyID, resultKeys.signingKeyID])
@@ -111,7 +119,7 @@ public struct PhonePairing: Codable, Equatable, Sendable {
             && epoch == other.epoch && recipientKeyID == other.recipientKeyID
             && deviceSigningKeyID == other.deviceSigningKeyID && receiptKeyID == other.receiptKeyID
             && recipientPublic == other.recipientPublic && devicePublic == other.devicePublic
-            && receiptPublic == other.receiptPublic && resultKeys == other.resultKeys
+            && receiptPublic == other.receiptPublic && resultKeys == other.resultKeys && family == other.family
     }
 
     func resultPairing(_ keys: PhoneResultKeys) throws -> RelayResultPairing {
@@ -150,8 +158,12 @@ public enum PhoneOutboxError: Error, Equatable {
     case batchTooLarge
     case invalidBatch
     case invalidPairing
+    case expiredFamilyInvite
     case pairingRequired
     case ownerMismatch
+    case familyRebindOwnerMismatch
+    case familyRebindRequiresDisconnect
+    case familyUpgradeAwaitingA2
     case credentialUnavailable
     case busy
     case removalPending

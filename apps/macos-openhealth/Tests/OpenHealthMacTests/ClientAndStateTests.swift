@@ -14,8 +14,10 @@ actor FixtureTransport: DesktopTransport {
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         requests.append(request)
         if failure { throw URLError(.timedOut, userInfo: [NSLocalizedDescriptionKey: Fixtures.token]) }
-        let data = Fixtures.data(responses[request.url!.path] ?? "{}")
-        return (data, HTTPURLResponse(url: request.url!, statusCode: statusCodesByPath[request.url!.path] ?? statusCode, httpVersion: nil, headerFields: nil)!)
+        let path = request.url!.path
+        let data = Fixtures.data(responses[path] ?? "{}")
+        let defaultStatus = path == "/local/v2/members" && responses[path] == nil ? 404 : statusCode
+        return (data, HTTPURLResponse(url: request.url!, statusCode: statusCodesByPath[path] ?? defaultStatus, httpVersion: nil, headerFields: nil)!)
     }
 }
 
@@ -27,6 +29,7 @@ private actor RestartedCursorTransport: DesktopTransport {
         let text: String
         let code: Int
         if url.path == "/local/v2/status" { text = Fixtures.status; code = 200 }
+        else if url.path == "/local/v2/members" { text = "{}"; code = 404 }
         else if cursor != nil {
             rejectedCursorCount += 1
             text = #"{"error":"invalid_request"}"#; code = 400
@@ -175,7 +178,7 @@ final class PaginationTests: XCTestCase {
         XCTAssertTrue(model.isEmptyWarehouse)
         XCTAssertNil(model.overview)
         let requests = await transport.requests
-        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(requests.compactMap { $0.url?.path }, ["/local/v2/status", "/local/v2/members"])
     }
     func testUnreadablePausedStatusStopsBeforeReadingData() async throws {
         let status = Fixtures.status.replacingOccurrences(of: "\"idle\"", with: "\"paused_key\"")
@@ -250,7 +253,7 @@ final class PaginationTests: XCTestCase {
             XCTAssertEqual(model.phase, .ready(hasIngestedData: true))
         }
         let paths = await transport.requests.compactMap { $0.url?.path }
-        XCTAssertEqual(Set(paths).count, 10)
+        XCTAssertEqual(Set(paths.filter { $0 != "/local/v2/members" }).count, 10)
     }
     func testOfflineAuthAndConfigurationAreDistinctPhases() async throws {
         let config = try DesktopConfig(protocolName: "oha-desktop-read-v2", origin: "http://127.0.0.1:18789", token: Fixtures.token)

@@ -4,6 +4,7 @@ struct OnboardingView: View {
     @ObservedObject var model: AppModel
     @State private var step: Step
     @State private var managementPresented = false
+    @State private var familySetup = false
     private enum Step { case welcome, selection, pairing }
 
     init(model: AppModel) {
@@ -19,7 +20,8 @@ struct OnboardingView: View {
                 case .welcome: welcome
                 case .selection:
                     HealthSelectionView(model: model, onNext: { step = .pairing })
-                case .pairing: PairingView(model: model, isOnboarding: true, forceRelay: model.isRelayMode)
+                case .pairing:
+                    PairingView(model: model, isOnboarding: true, forceRelay: model.isRelayMode, preferFamily: familySetup)
                 }
             }
             .toolbar {
@@ -54,6 +56,7 @@ struct OnboardingView: View {
         }
         .onChange(of: model.localDataResetVersion) { _, _ in
             step = .welcome
+            familySetup = false
             managementPresented = false
         }
     }
@@ -75,13 +78,23 @@ struct OnboardingView: View {
                 Label("只读 Apple 健康", systemImage: "heart").font(.headline)
                 Label("连接本地服务", systemImage: "checkmark.shield").font(.headline)
                 Label("随时暂停", systemImage: "hand.raised").font(.headline)
+                Button("连接家庭健康仓库") {
+                    Task {
+                        if await model.startRelaySetup(mode: .personal) {
+                            familySetup = true
+                            step = .selection
+                        }
+                    }
+                }
+                .buttonStyle(BridgeButtonStyle()).disabled(model.isBusy || model.requiresRemovalRetry)
+                .accessibilityIdentifier("start-family-relay")
                 Button("配置个人密文中转（只读 Apple 健康）") {
-                    Task { if await model.startRelaySetup(mode: .personal) { step = .selection } }
+                    Task { if await model.startRelaySetup(mode: .personal) { familySetup = false; step = .selection } }
                 }
                     .buttonStyle(BridgeButtonStyle()).disabled(model.isBusy || model.requiresRemovalRetry)
                     .accessibilityIdentifier("start-personal-relay")
                 Button("配置密文中转（仅合成数据）") {
-                    Task { if await model.startRelaySetup(mode: .synthetic) { step = .pairing } }
+                    Task { if await model.startRelaySetup(mode: .synthetic) { familySetup = false; step = .pairing } }
                 }
                     .buttonStyle(BridgeButtonStyle()).disabled(model.isBusy || model.requiresRemovalRetry)
                     .accessibilityIdentifier("start-synthetic-relay")
@@ -97,7 +110,7 @@ struct OnboardingView: View {
             }.padding(20)
         }
         .safeAreaInset(edge: .bottom) {
-            Button { if model.startDirectSetup() { step = .selection } } label: { Label("开始设置", systemImage: "arrow.right") }
+            Button { if model.startDirectSetup() { familySetup = false; step = .selection } } label: { Label("开始设置", systemImage: "arrow.right") }
                 .buttonStyle(BridgeButtonStyle())
                 .disabled(model.isBusy || model.requiresRemovalRetry)
                 .accessibilityIdentifier("start-setup")

@@ -27,6 +27,8 @@
 	</dict>
 	<key>NSHealthShareUsageDescription</key>
 	<string>HealthBridge 需要读取您的健康数据，以在本地生成健康摘要和同步状态。</string>
+	<key>NSCameraUsageDescription</key>
+	<string>HealthBridge 使用相机扫描 Mac 上的家庭配对二维码。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>HealthBridge 需要访问本地网络，以连接您的本地 health-server。</string>
 	<key>UIApplicationSceneManifest</key>

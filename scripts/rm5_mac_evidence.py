@@ -45,8 +45,9 @@ def readonly(config, keys):
         if not cipher or db.execute('PRAGMA journal_mode').fetchone()[0] != 'wal':
             raise MacConfigError('SQLCipher WAL required')
         db.execute('BEGIN')
-        if db.execute('SELECT version,warehouse_id,db_key_id FROM rm3_identity WHERE singleton=1').fetchone() != (
-                2 if config.results_enabled else 1, config.warehouse_id, config.key_ids['warehouse']):
+        identity=db.execute('SELECT version,warehouse_id,db_key_id FROM rm3_identity WHERE singleton=1').fetchone()
+        if (identity is None or identity[0] not in (2 if config.results_enabled else 1,3)
+                or identity[1:]!=(config.warehouse_id,config.key_ids['warehouse'])):
             raise MacConfigError('Warehouse identity mismatch')
         yield db
     finally:

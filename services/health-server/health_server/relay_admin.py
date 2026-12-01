@@ -7,6 +7,7 @@ import sys
 
 from .relay_config import RelayConfig, RelayConfigError, RAILWAY_QUEUE_ROOT
 from .relay_queue import RelayQueue
+from .relay_runtime import runtime_lock
 
 
 def main():
@@ -17,6 +18,7 @@ def main():
     parser.add_argument('--root',type=Path,default=RAILWAY_QUEUE_ROOT)
     sub=parser.add_subparsers(dest='action',required=True)
     sub.add_parser('init')
+    sub.add_parser('upgrade-family')
     token=sub.add_parser('revoke-credential');token.add_argument('principal_id');token.add_argument('key_id')
     device=sub.add_parser('revoke-device');device.add_argument('device_id');device.add_argument('pairing_epoch')
     retry=sub.add_parser('retry-quarantined');retry.add_argument('envelope_id')
@@ -26,6 +28,11 @@ def main():
         raise RelayConfigError('relay administration mode mismatch')
     os.umask(0o077)
     if args.action=='init':RelayQueue.initialize(config)
+    elif args.action=='upgrade-family':
+        if not config.family:
+            raise RelayConfigError('family relay configuration required')
+        with runtime_lock(config.root):
+            RelayQueue(config)
     else:
         queue=RelayQueue(config)
         if args.action=='revoke-credential':queue.revoke_credential(args.principal_id,args.key_id)

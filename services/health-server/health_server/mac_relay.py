@@ -10,14 +10,19 @@ import uuid
 from .ingest import IngestValidationError,IngestConflictError
 from .mac_config import MacConfigError,relay_origin
 from .mac_keys import KeyUnavailable
-from .mac_store import IntakeAttempt,MacConflict,driver,LeaseExpired
+from .mac_store import IntakeAttempt,MacConflict,driver,LeaseExpired,PairingPending
 from .mac_http import exchange,HTTPUnavailable
-from .relay_crypto import b64,canonical,valid_uuid,ProtocolError
+from .relay_crypto import (b64,canonical,valid_uuid,ProtocolError,decode_object,
+                           RELAY_ADMIN_DOMAIN,RELAY_ADMIN_PROTOCOL)
 
 
 class RelayUnavailable(Exception):
     def __init__(self,status=None):
         super().__init__('relay operation unavailable');self.status=status
+
+
+class RelayAdminPairingNotFound(RelayUnavailable):
+    """The pinned Relay's authenticated revoke found no matching epoch."""
 
 
 def is_transient_storage_error(error):
@@ -68,10 +73,45 @@ class RelayClient:
 
 
 
+class RelayAdminClient:
+    def __init__(self,warehouse):
+        self.warehouse=warehouse
+
+    def request(self,command):
+        w=self.warehouse
+        cfg=w.config
+        action=command['action']
+        if action not in ('enroll','revoke'):
+            raise RelayUnavailable()
+        path='/relay/v1/admin/pairings'+('/revoke' if action=='revoke' else '')
+        key_id=cfg.key_ids['admin']
+        w.credential('admin')
+        body=canonical(command | {'protocol':RELAY_ADMIN_PROTOCOL,'warehouse_id':cfg.warehouse_id,
+                                  'nonce':str(uuid.uuid4()),'issued_at':int(w.clock())})
+        sig=w.keys.sign_admin(key_id,RELAY_ADMIN_DOMAIN+body)
+        headers={'X-OHA-Admin-Key-Id':key_id,'X-OHA-Admin-Signature':b64(sig),'Content-Type':'application/json'}
+        fields=('request_id','device_id','pairing_epoch')
+        try:
+            status,raw,_=exchange(cfg.relay_origin+path,'POST',headers,body)
+            if action=='revoke' and status==404:
+                expected=dict(protocol=RELAY_ADMIN_PROTOCOL,error='unknown_epoch',**{field:command[field] for field in fields})
+                if decode_object(raw,8192)==expected:
+                    raise RelayAdminPairingNotFound(status)
+            if status not in (200,201):
+                raise RelayUnavailable(status)
+            result=decode_object(raw,8192)
+            if (set(result)!=set(fields)|{'status'} or any(result[k]!=command[k] for k in fields)
+                    or result['status'] not in ('active','revoked')):
+                raise ValueError()
+            return result
+        except (HTTPUnavailable,OSError,ValueError,TypeError):
+            raise RelayUnavailable() from None
+
+
 class MacPuller:
     def __init__(self,warehouse,client=None):
         self.warehouse=warehouse;cfg=warehouse.config
-        self.client=client or RelayClient(cfg.relay_origin,cfg.consumer_principal_id,cfg.key_ids['consumer'],lambda:warehouse.credential('consumer'))
+        self.client=client or RelayClient(cfg.relay_origin,cfg.consumer_principal_id,cfg.key_ids['consumer'],lambda:warehouse.credential('consumer'),clock=warehouse.clock)
         self.pending=None;self.committed=False;self.failures=0;self.state='starting'
 
     def ready(self):
@@ -143,6 +183,8 @@ class MacPuller:
             return 0
         except KeyUnavailable:
             self.release_after_failure(attempt,'key_unavailable','paused_key')
+        except PairingPending:
+            self.release_after_failure(attempt,'pairing_pending','pairing_pending')
         except LeaseExpired:
             self.pending=None;self.state='lease_retry'
         except (ProtocolError,IngestValidationError,IngestConflictError,MacConflict):

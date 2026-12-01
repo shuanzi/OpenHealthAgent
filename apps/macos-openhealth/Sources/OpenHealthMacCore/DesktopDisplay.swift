@@ -70,6 +70,7 @@ extension AuditEventRow {
         case "relay_worker": "本地同步"
         case "mac_owner", "mac-owner", "owner": "本机服务"
         case "mac_admin": "本机管理"
+        case "agent-token", "agent_token": "Personal Agent"
         default: "其他执行者"
         }
     }
@@ -89,8 +90,51 @@ extension AuditEventRow {
         case "desktop.token.revoke": "撤销桌面凭据"
         case "relay.device.revoke": "撤销设备配对"
         case "relay.credential.revoke": "撤销访问凭据"
-        default: "其他操作"
+        case "desktop.admin_token.issue": "签发桌面管理凭据"
+        case "desktop.admin_token.rotate": "轮换桌面管理凭据"
+        case "desktop.admin_token.revoke": "撤销桌面管理凭据"
+        case "family.members.write": "保存家庭成员"
+        case "family.members.delete": "受理家庭成员删除"
+        case "family.members.delete_complete": "完成家庭成员删除"
+        case "family.pairings.write": "提交设备配对"
+        case "family.pairings.revoke": "受理配对撤销"
+        case "family.pairings.enroll.active": "激活设备配对"
+        case "family.pairings.enroll.revoked", "family.pairings.revoke.revoked": "撤销设备配对"
+        case "family.pairings.enroll.failed": "设备配对失败"
+        case "family.pairings.revoke.failed": "配对撤销失败"
+        case "family.agent-tokens.write": "管理 Agent 凭据"
+        case "family.agent-tokens.revoke": "撤销 Agent 凭据"
+        case "family.webhooks.write": "保存 Webhook"
+        case "family.webhooks.delete": "删除 Webhook"
+        case "agent.webhook.delivered": "Webhook 已投递"
+        case "agent.webhook.retry": "Webhook 等待重试"
+        case "agent.webhook.failed": "Webhook 投递失败"
+        case "agent.webhook.rejected": "Webhook 目标被拒绝"
+        default: otherActionLabel
         }
+    }
+
+    private var otherActionLabel: String {
+        if action.hasPrefix("family.") { return "家庭管理操作" }
+        guard action.hasPrefix("agent.") else { return "其他操作" }
+        let parts = action.split(separator: ".")
+        guard parts.count == 3 else { return "Agent 调用" }
+        let operation = switch parts[1] {
+        case "profile", "get_member_profile": "查询成员资料"
+        case "freshness", "get_sync_freshness": "查询同步新鲜度"
+        case "brief-context", "get_daily_brief_context": "查询简报上下文"
+        case "trends", "get_metric_trend": "查询指标趋势"
+        case "sleep", "get_sleep_details": "查询睡眠分期"
+        case "workouts", "list_workouts": "查询体能训练"
+        case "samples", "get_metric_samples": "查询点级样本"
+        case "write_member_record": "写入 Agent 记录"
+        case "records" where parts[2] == "201": "创建 Agent 记录"
+        case "records", "list_member_records": "访问 Agent 归档"
+        case "mcp": "调用 MCP"
+        default: "Agent 调用"
+        }
+        if let status = Int(parts[2]), status >= 400 { return operation + "失败" }
+        return operation
     }
 
     public var resourceLabel: String {
@@ -103,6 +147,9 @@ extension AuditEventRow {
         case "sleep": "睡眠分期"
         case "workouts": "体能训练"
         case "pipeline": "同步流水"
+        case "members": "家庭成员"
+        case "records": "Agent 归档"
+        case "家庭管理", "Agent 通知", "Personal Agent": resourceType
         case "本机入库", "本机凭据", "本机任务", "本机结果", "A2 回执", "密文结果": resourceType
         default: "其他资源"
         }

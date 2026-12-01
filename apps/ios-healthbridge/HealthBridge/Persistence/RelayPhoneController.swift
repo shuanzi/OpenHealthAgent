@@ -103,6 +103,7 @@ final class RelayPhoneController {
     let healthState: HealthStateStore
     private let keys: any PhoneKeyAccess
     private let draftURL: URL
+    private let familyResponseURL: URL
     private let otherDraftURL: URL
     private let otherOutbox: PhoneOutbox
     private let metadataURL: URL
@@ -113,8 +114,11 @@ final class RelayPhoneController {
     private(set) var initialSyncCutoff: Date?
     private(set) var draft: PhonePairing?
     private(set) var isActive: Bool
+    private var persistedOwner: PhonePairing?
     private let files = ProtectedFileStore()
     var hasIdentity: Bool { draft != nil }
+    var hasRetainedPersonalOwner: Bool { mode == .personal && persistedOwner != nil && !isActive }
+    var hasPendingFamilyDraft: Bool { !isActive && draft?.family != nil && draft != persistedOwner }
 
     init(root: URL, mode: RelayDataMode = .synthetic, keys: any PhoneKeyAccess = PhoneKeychain(),
          outbox: PhoneOutbox? = nil, personalLookbackDays: Int = defaultPersonalLookbackDays,
@@ -132,10 +136,12 @@ final class RelayPhoneController {
         otherDraftURL = otherRoot.appendingPathComponent("relay-setup.json")
         otherOutbox = PhoneOutbox(root: otherRoot.appendingPathComponent("relay-outbox"), keys: keys)
         draftURL = modeRoot.appendingPathComponent("relay-setup.json")
+        familyResponseURL = modeRoot.appendingPathComponent("family-response.json")
         metadataURL = modeRoot.appendingPathComponent("personal-sync-metadata.json")
         healthState = try HealthStateStore(root: modeRoot.appendingPathComponent("relay-checkpoints"))
         self.outbox = outbox ?? PhoneOutbox(root: modeRoot.appendingPathComponent("relay-outbox"), keys: keys)
         isActive = self.outbox.initialIsActive
+        persistedOwner = self.outbox.initialOwner
         if mode == .personal, FileManager.default.fileExists(atPath: metadataURL.path) {
             initialSyncCutoff = try JSONDecoder().decode(PersonalSyncMetadata.self,
                                                         from: Data(contentsOf: metadataURL)).initialSyncCutoff
@@ -225,6 +231,7 @@ final class RelayPhoneController {
         try checkWarehouseMode(offer.warehouseID)
         try await requireModeIsolation()
         let persistedOwner = try await outbox.owner()
+        guard (draft ?? persistedOwner)?.family == nil else { throw PhoneOutboxError.ownerMismatch }
         let pairing: PhonePairing
         let key: Curve25519.Signing.PrivateKey?
         let resultKey: Curve25519.KeyAgreement.PrivateKey?
@@ -281,11 +288,130 @@ final class RelayPhoneController {
         return try enrollment()
     }
 
+    func prepareFamily(invitation text: String) async throws -> PhoneFamilyResponse {
+        try beginModeOperation()
+        defer { endModeOperation() }
+        guard mode == .personal else { throw PhoneOutboxError.invalidPairing }
+        let invite = try PhoneFamilyInvite(text: text, now: now())
+        try await requireModeIsolation()
+        let owner = try await outbox.owner()
+        let previousDraft = draft == owner ? nil : draft
+        guard previousDraft == nil || previousDraft?.family != nil else { throw PhoneOutboxError.ownerMismatch }
+
+        var savedSigningKey: Data?
+        if let previousDraft,
+           try invite.pairing(signingKeyID: previousDraft.deviceSigningKeyID, signingPublic: previousDraft.devicePublic) == previousDraft {
+            try await outbox.requireFamilyDraft(previousDraft)
+            do {
+                savedSigningKey = try keys.load(warehouseID: previousDraft.warehouseID, purpose: .deviceSignature,
+                                               keyID: previousDraft.deviceSigningKeyID)
+            } catch RelayError.unavailableKeychain(errSecItemNotFound) {
+                // A draft can survive an interruption before the key is created.
+            }
+        }
+
+        let pairing: PhonePairing
+        let signingKey: Data
+        if let previousDraft, let savedSigningKey {
+            guard try Curve25519.Signing.PrivateKey(rawRepresentation: savedSigningKey).publicKey.rawRepresentation
+                == previousDraft.devicePublic else {
+                throw PhoneOutboxError.credentialUnavailable
+            }
+            pairing = previousDraft
+            signingKey = savedSigningKey
+            try checkWarehouseMode(pairing.warehouseID)
+        } else {
+            let generated = Curve25519.Signing.PrivateKey()
+            signingKey = generated.rawRepresentation
+            pairing = try invite.pairing(signingKeyID: UUID().uuidString.lowercased(),
+                                         signingPublic: generated.publicKey.rawRepresentation)
+            try await outbox.requireFamilyDraft(pairing)
+            try checkWarehouseMode(pairing.warehouseID)
+            if let previousDraft { try removeFamilyDraft(previousDraft, retaining: owner) }
+            try bindWarehouse(pairing.warehouseID)
+            // Journal the identities first so interrupted setup can be cleared safely.
+            try files.write(JSONEncoder().encode(pairing), to: draftURL)
+            draft = pairing
+            try keys.saveNew(signingKey, warehouseID: pairing.warehouseID, purpose: .deviceSignature,
+                             keyID: pairing.deviceSigningKeyID)
+        }
+        guard signingKey != invite.uploadSecret else { throw PhoneOutboxError.credentialUnavailable }
+        do {
+            let saved = try keys.load(warehouseID: pairing.warehouseID, purpose: .upload, keyID: pairing.uploadKeyID)
+            guard saved == invite.uploadSecret else { throw PhoneOutboxError.credentialUnavailable }
+        } catch RelayError.unavailableKeychain(errSecItemNotFound) {
+            try keys.saveNew(invite.uploadSecret, warehouseID: pairing.warehouseID, purpose: .upload,
+                             keyID: pairing.uploadKeyID)
+        }
+        if let response = try storedFamilyResponse(for: pairing) { return response }
+        // CryptoKit can randomize the proof. Publish the exact response before
+        // showing it so a restart keeps the same code and Mac enrollment digest.
+        let response = try PhoneFamilyResponse(pairing: pairing, privateKey: signingKey)
+        try files.write(Data(response.json.utf8), to: familyResponseURL)
+        return response
+    }
+
+    func discardFamilyDraft() async throws {
+        try beginModeOperation()
+        defer { endModeOperation() }
+        let owner = try await outbox.owner()
+        guard let draft, draft.family != nil, owner != draft else { return }
+        try await outbox.requireFamilyDraft(draft)
+        try removeFamilyDraft(draft, retaining: owner)
+    }
+
+    private func removeFamilyDraft(_ pairing: PhonePairing, retaining owner: PhonePairing?) throws {
+        // Only the candidate credentials and response belong to this operation.
+        guard pairing.deviceSigningKeyID != owner?.deviceSigningKeyID,
+              pairing.uploadKeyID != owner?.uploadKeyID else { throw PhoneOutboxError.ownerMismatch }
+        try keys.delete(warehouseID: pairing.warehouseID, purpose: .upload, keyID: pairing.uploadKeyID)
+        try keys.delete(warehouseID: pairing.warehouseID, purpose: .deviceSignature, keyID: pairing.deviceSigningKeyID)
+        if FileManager.default.fileExists(atPath: familyResponseURL.path) {
+            try FileManager.default.removeItem(at: familyResponseURL)
+        }
+        try FileManager.default.removeItem(at: draftURL)
+        draft = owner
+    }
+
+    func pendingFamilyResponse() throws -> PhoneFamilyResponse? {
+        guard hasPendingFamilyDraft, let draft else { return nil }
+        let upload = try keys.load(warehouseID: draft.warehouseID, purpose: .upload, keyID: draft.uploadKeyID)
+        let signing = try keys.load(warehouseID: draft.warehouseID, purpose: .deviceSignature, keyID: draft.deviceSigningKeyID)
+        guard upload.count == 32, upload != signing else { throw PhoneOutboxError.credentialUnavailable }
+        guard try Curve25519.Signing.PrivateKey(rawRepresentation: signing).publicKey.rawRepresentation == draft.devicePublic else {
+            throw PhoneOutboxError.credentialUnavailable
+        }
+        return try storedFamilyResponse(for: draft)
+    }
+
+    private func storedFamilyResponse(for pairing: PhonePairing) throws -> PhoneFamilyResponse? {
+        do {
+            let data = try Data(contentsOf: familyResponseURL)
+            return try PhoneFamilyResponse(pairing: pairing, persistedJSON: data)
+        } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
+            return nil
+        }
+    }
+
+    func activateFamily() async throws {
+        try beginModeOperation()
+        defer { endModeOperation() }
+        try await requireModeIsolation()
+        guard let draft, draft.family != nil else { throw PhoneOutboxError.pairingRequired }
+        _ = try ensurePersonalCutoff(now: now())
+        try await outbox.activateFamily(draft, now: now())
+        persistedOwner = draft
+        isActive = true
+        try? FileManager.default.removeItem(at: familyResponseURL)
+    }
+
     func renewTransportRegistration() async throws -> String {
         try beginModeOperation()
         defer { endModeOperation() }
         try await requireModeIsolation()
-        guard try await outbox.canRenewTransportRegistration(), let old = draft else { throw PhoneOutboxError.busy }
+        guard try await outbox.canRenewTransportRegistration(), let old = draft, old.family == nil else {
+            throw PhoneOutboxError.busy
+        }
         let updated = try PhonePairing(origin: old.origin, warehouseID: old.warehouseID, deviceID: old.deviceID,
             epoch: old.epoch, recipientKeyID: old.recipientKeyID, deviceSigningKeyID: old.deviceSigningKeyID,
             receiptKeyID: old.receiptKeyID, uploadPrincipalID: UUID().uuidString.lowercased(),
@@ -320,6 +446,7 @@ final class RelayPhoneController {
         guard let draft else { throw PhoneOutboxError.pairingRequired }
         let secret = try RelayEnvelope.unbase64(uploadKey, length: 32)
         try await outbox.activate(draft, uploadKey: secret)
+        persistedOwner = draft
         isActive = true
     }
 
@@ -345,6 +472,9 @@ final class RelayPhoneController {
                 } catch RelayError.unavailableKeychain(errSecItemNotFound) {}
             }
         }
+        if FileManager.default.fileExists(atPath: familyResponseURL.path) {
+            try FileManager.default.removeItem(at: familyResponseURL)
+        }
         if FileManager.default.fileExists(atPath: draftURL.path) { try FileManager.default.removeItem(at: draftURL) }
         if mode == .personal, FileManager.default.fileExists(atPath: metadataURL.path) {
             try FileManager.default.removeItem(at: metadataURL)
@@ -354,13 +484,15 @@ final class RelayPhoneController {
             for staged in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             where staged.pathExtension == "tmp" &&
                 (staged.lastPathComponent.hasPrefix(".personal-sync-metadata.json.") ||
-                 staged.lastPathComponent.hasPrefix(".relay-setup.json.")) {
+                 staged.lastPathComponent.hasPrefix(".relay-setup.json.") ||
+                 staged.lastPathComponent.hasPrefix(".family-response.json.")) {
                 try FileManager.default.removeItem(at: staged)
             }
         }
         // The warehouse-to-mode ledger intentionally survives all local health-data cleanup.
         initialSyncCutoff = nil
         draft = nil
+        persistedOwner = nil
         isActive = false
     }
 

@@ -19,6 +19,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var isRelayMode = false
     @Published private(set) var relayEnrollment: String?
     @Published private(set) var relayFingerprint: String?
+    @Published private(set) var familyResponse: PhoneFamilyResponse?
     @Published private(set) var resultSnapshot: PhoneResultSnapshot?
     @Published private(set) var resultRefreshing = false
     @Published private(set) var resultLoadFailed = false
@@ -199,6 +200,10 @@ final class AppModel: ObservableObject {
     }
 
     var requiresRemovalRetry: Bool { pendingRemoval() }
+
+    var isFamilyRelay: Bool { isRelayMode && relayController?.draft?.family != nil }
+    var hasRetainedPersonalOwner: Bool { relayController?.hasRetainedPersonalOwner == true }
+    var hasPendingFamilyDraft: Bool { relayController?.hasPendingFamilyDraft == true }
 
     var canViewResults: Bool {
         isRelayMode && syncState.isPaired && !removalActive && !pendingRemoval()
@@ -407,6 +412,7 @@ final class AppModel: ObservableObject {
             #endif
             relayEnrollment = nil
             relayFingerprint = nil
+            familyResponse = try? controller?.pendingFamilyResponse()
             isRelayMode = true
             syncState.isRelay = true
             syncState.relayDataMode = mode
@@ -487,6 +493,29 @@ final class AppModel: ObservableObject {
         await sync(trigger: .manual)
     }
 
+    func syncFromShortcut() async -> String {
+        guard protectedDataAvailable() else { return ProtectedAppHost.lockedSyncMessage }
+        guard isAvailable else { return "受保护的本机存储暂不可用，请稍后重试" }
+        guard isFamilyRelay, syncState.isPaired else { return "请先在 HealthBridge 完成家庭配对" }
+        guard hasRequestedAllSelectedGroups else { return "请先在 HealthBridge 确认 Apple 健康读取权限" }
+        guard !syncState.isPaused, !pendingRemoval() else { return "同步已暂停，请在 HealthBridge 恢复同步" }
+        guard !isBusy else { return "HealthBridge 正在执行其他操作，请稍后查看同步状态" }
+        let collection = await sync(trigger: .manual)
+        guard protectedDataAvailable() else { return ProtectedAppHost.lockedSyncMessage }
+        if syncState.relayLocalIssue != nil { return "读取健康数据暂未完成，请在 HealthBridge 查看同步状态" }
+        if syncState.errorCategory != nil || syncState.localPendingCount > 0 {
+            return "还有待同步或等待 Mac 入库确认的批次，请在 HealthBridge 查看进度"
+        }
+        switch collection {
+        case .queriedSelectedTypes(hasNewData: false):
+            return "已完成同步检查，暂无可见新数据（若首次使用请确认已在系统设置开启健康读取权限）。"
+        case .queriedSelectedTypes(hasNewData: true):
+            return "已完成同步，Mac 已确认入库。"
+        default:
+            return "同步检查完成，当前没有待确认的批次"
+        }
+    }
+
     func syncOnForeground() async {
         scheduleResultCacheExpiry()
         await sync(trigger: .foreground)
@@ -553,6 +582,7 @@ final class AppModel: ObservableObject {
             syncState = await coordinator.currentState()
             syncState.relayDataMode = relayMode
             if isRelayMode && action == .disconnect { syncState.authorizationStates = relayAuthorizationStates }
+            familyResponse = nil
             pairingConfiguration = nil
             if action == .deleteLocal {
                 selectedGroups = Set(HealthDataGroup.allCases)
@@ -570,10 +600,11 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func sync(trigger: SyncTrigger) async {
+    @discardableResult
+    private func sync(trigger: SyncTrigger) async -> HealthCollectionResult? {
         #if DEBUG
         if trigger != .manual,
-           queueObservation.map({ $0.blocksAutomaticUpload || $0.testsResults }) == true { return }
+           queueObservation.map({ $0.blocksAutomaticUpload || $0.testsResults }) == true { return nil }
         #endif
         guard isAvailable,
               !pendingRemoval(), !removalActive,
@@ -581,11 +612,11 @@ final class AppModel: ObservableObject {
               !authorizationOperationActive,
               !syncOperationActive,
               hasRequestedAllSelectedGroups else {
-            return
+            return nil
         }
         if isRelayMode, trigger != .manual, syncState.relayLocalIssue != nil {
             await pollRelayReceipts()
-            return
+            return nil
         }
         syncOperationActive = true
         syncState.isSyncing = !syncState.isPaused
@@ -594,8 +625,9 @@ final class AppModel: ObservableObject {
             syncOperationActive = false
             syncState.isSyncing = false
         }
-        if isRelayMode { await synchronizeRelay() }
-        else { syncState = await coordinator.sync(trigger: trigger) }
+        if isRelayMode { return await synchronizeRelay() }
+        syncState = await coordinator.sync(trigger: trigger)
+        return nil
     }
 
     func previewRelayPairing(offerText: String) {
@@ -610,6 +642,84 @@ final class AppModel: ObservableObject {
         }
         do { relayFingerprint = try RelayMacOffer(text: offerText).fingerprint; pairingValidationMessage = nil }
         catch { pairingValidationMessage = "配对文件无效。请从 Mac 取得规范 JSON 文件。" }
+    }
+
+    func prepareFamilyPairing(invitation: String) async {
+        guard isAvailable, !isBusy, !pendingRemoval(), protectedDataAvailable(), isRelayMode,
+              syncState.relayDataMode == .personal, let relayController else { return }
+        pairingOperationActive = true
+        defer { pairingOperationActive = false }
+        do {
+            guard await legacyCanSwitch?() == true else {
+                pairingValidationMessage = "请先完成或清除原有直连队列，并断开原连接。"
+                return
+            }
+            familyResponse = try await relayController.prepareFamily(invitation: invitation)
+            relayEnrollment = nil
+            relayFingerprint = nil
+            pairingValidationMessage = nil
+        } catch PhoneOutboxError.expiredFamilyInvite {
+            pairingValidationMessage = "家庭邀请已过期，请在 Mac 生成新邀请码。"
+        } catch PhoneOutboxError.familyRebindRequiresDisconnect {
+            pairingValidationMessage = "请先在设置中点「断开同步」，再使用家庭邀请码。"
+        } catch PhoneOutboxError.familyUpgradeAwaitingA2 {
+            pairingValidationMessage = "旧个人配对仍有未获 Mac 入库确认的批次。请恢复原连接，等全部收到 A2 回执后再断开并切换。"
+        } catch PhoneOutboxError.familyRebindOwnerMismatch {
+            pairingValidationMessage = "此邀请的仓库、设备、成员或 Mac 公钥与原配对不符。请让机主在 Mac 为原设备选择「重新配对」。"
+        } catch PhoneOutboxError.ownerMismatch {
+            if relayController.hasRetainedPersonalOwner {
+                pairingValidationMessage = "请让机主在 Mac 为原设备签发新代次邀请，再继续同步。"
+            } else if relayController.hasIdentity {
+                pairingValidationMessage = "本机已有个人配对草稿。请先完成原配对，或在本机数据管理中删除本机数据。"
+            } else {
+                pairingValidationMessage = "这个仓库不能用于当前连接方式，请在 Mac 核对邀请。"
+            }
+        } catch {
+            familyResponse = try? relayController.pendingFamilyResponse()
+            pairingValidationMessage = (error as? RelayModeError)?.errorDescription
+                ?? "无法读取或保存家庭邀请。请核对 Mac 上的邀请码，或重新生成邀请。"
+        }
+    }
+
+    func discardFamilyDraft() async -> Bool {
+        guard isAvailable, !isBusy, !pendingRemoval(), protectedDataAvailable(),
+              let relayController, relayController.hasPendingFamilyDraft else { return false }
+        pairingOperationActive = true
+        defer { pairingOperationActive = false }
+        do {
+            try await relayController.discardFamilyDraft()
+            familyResponse = nil
+            pairingValidationMessage = nil
+            return true
+        } catch {
+            familyResponse = try? relayController.pendingFamilyResponse()
+            pairingValidationMessage = "暂时无法放弃当前邀请。请解锁手机后重试。"
+            return false
+        }
+    }
+
+    @discardableResult
+    func activateFamilyPairing() async -> Bool {
+        guard isAvailable, !isBusy, !pendingRemoval(), protectedDataAvailable(), familyResponse != nil,
+              let relayController, hasRequestedAllSelectedGroups else { return false }
+        pairingOperationActive = true
+        defer { pairingOperationActive = false }
+        do {
+            try await relayController.activateFamily()
+            familyResponse = nil
+            pairingValidationMessage = nil
+            setPaused(false)
+            await refreshRelayState()
+            pairingOperationActive = false
+            await syncNow()
+            return syncState.isPaired
+        } catch PhoneOutboxError.familyUpgradeAwaitingA2 {
+            pairingValidationMessage = "旧个人配对仍有未获 Mac 入库确认的批次。请恢复原连接，等全部收到 A2 回执后再断开并切换。"
+            return false
+        } catch {
+            pairingValidationMessage = "无法开始家庭同步。请解锁手机，并在 Mac 确认连接已激活。"
+            return false
+        }
     }
 
     func prepareRelayPairing(offerText: String, fingerprintVerified: Bool) async {
@@ -694,6 +804,8 @@ final class AppModel: ObservableObject {
             syncState.relayPendingUpload = snapshot.pendingUpload
             syncState.relayAwaitingMac = snapshot.awaitingMac
             syncState.relayNeedsAttention = snapshot.needsAttention
+            syncState.relayCommittedCount = snapshot.committedCount
+            syncState.relayLastSyncedAt = snapshot.lastSyncedAt
             syncState.lastSuccessAt = snapshot.lastCommittedAt
         } catch { syncState.errorCategory = .unknown }
     }
@@ -737,13 +849,15 @@ final class AppModel: ObservableObject {
         await synchronizeRelay(now: now, synchronizeRemote: synchronizeRemote)
     }
 
-    private func synchronizeRelay(collect: Bool = true, now: Date? = nil, synchronizeRemote: Bool = true) async {
-        guard let relayController, protectedDataAvailable() else { return }
+    @discardableResult
+    private func synchronizeRelay(collect: Bool = true, now: Date? = nil, synchronizeRemote: Bool = true) async -> HealthCollectionResult? {
+        guard let relayController, protectedDataAvailable() else { return nil }
         if synchronizeRemote { syncState.errorCategory = nil }
         await refreshRelayState()
-        guard !syncState.isPaused, syncState.isPaired, protectedDataAvailable() else { return }
+        guard !syncState.isPaused, syncState.isPaired, protectedDataAvailable() else { return nil }
+        var collection: HealthCollectionResult?
         if collect {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return nil }
             let collectionNow = now ?? Date()
             lastRelayCollectionAttemptAt = collectionNow
             do {
@@ -756,13 +870,14 @@ final class AppModel: ObservableObject {
                     ? relayHealthStore : SyntheticRelayHealthStore()
                 let result = try await relayController.collect(groups: groups, healthStore: store, now: collectionNow)
                 try Task.checkCancellation()
-                if result == .queriedSelectedTypes { syncState.relayLocalIssue = nil }
+                collection = result
+                if case .queriedSelectedTypes = result { syncState.relayLocalIssue = nil }
                 await refreshRelayState() // Publish durable queued batches before beginning HTTP.
                 #if DEBUG
                 if syncState.relayPendingUpload > 0 { try await queueObservation?.waitForUpload() }
                 #endif
             }
-            catch is CancellationError { return }
+            catch is CancellationError { return nil }
             catch {
                 switch error as? PhoneOutboxError {
                 case .capacity: syncState.relayLocalIssue = "本机队列容量已满，采集暂停；旧批次保留，等待 Mac 回执后可继续。"
@@ -772,10 +887,10 @@ final class AppModel: ObservableObject {
             }
         }
         #if DEBUG
-        if queueObservation?.blocksAutomaticUpload == true { return }
+        if queueObservation?.blocksAutomaticUpload == true { return collection }
         #endif
-        guard synchronizeRemote else { await refreshRelayState(); return }
-        guard !syncState.isPaused, protectedDataAvailable() else { await refreshRelayState(); return }
+        guard synchronizeRemote else { await refreshRelayState(); return collection }
+        guard !syncState.isPaused, protectedDataAvailable() else { await refreshRelayState(); return collection }
         // The UI prevents removal/pairing during a pass. Pausing stops the next request.
         do {
             _ = try await relayController.outbox.synchronize(shouldContinue: { [coordinator] in
@@ -786,6 +901,7 @@ final class AppModel: ObservableObject {
             if await relayController.outbox.processingResultsAuthorizationDenied() { hideProcessingResults() }
         }
         await refreshRelayState()
+        return collection
     }
 
     var hasRequestedAllSelectedGroups: Bool {
@@ -955,6 +1071,7 @@ extension AppModel {
         syncState.isRelay = true
         syncState.relayDataMode = mode
         syncState.isPaired = isPaired
+        familyResponse = try? relayController?.pendingFamilyResponse()
         if mode == .synthetic {
             syncState.authorizationStates = Dictionary(uniqueKeysWithValues: selectedGroups.map { ($0, .requested) })
         }

@@ -7,7 +7,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response
 
 from .relay_crypto import MAX_RESULT, ProtocolError, canonical, decode_canonical
-from .relay_queue import RelayError
+from .relay_queue import AdminPairingNotFound, RelayError
 
 BODY_SECONDS=15
 RESPONSE_SECONDS=30
@@ -25,6 +25,10 @@ RESULT_ROUTES = [
     (RESULT_PATH, 'POST', 'consumer', 'publish_result'),
     (RESULT_PATH, 'GET', 'upload', 'get_result'),
 ]
+ADMIN_ROUTES=[
+    (re.compile(rb'/relay/v1/admin/pairings'),'POST','admin','enroll'),
+    (re.compile(rb'/relay/v1/admin/pairings/revoke'),'POST','admin','revoke'),
+]
 NO_CACHE = {'Cache-Control': 'no-store'}
 
 
@@ -41,11 +45,18 @@ class RelayApp:
 
     @property
     def routes(self):
-        return ROUTES + RESULT_ROUTES if self.queue.config.results_enabled else ROUTES
+        return (ROUTES + (RESULT_ROUTES if self.queue.config.results_enabled else [])
+                + (ADMIN_ROUTES if self.queue.config.admin_key_id else []))
 
     def _dispatch(self,route,scope,body):
         match,method,role,action=route
         try:
+            if role=='admin':
+                media=[v for k,v in scope['headers'] if k.lower()==b'content-type']
+                if len(media)!=1 or media[0].split(b';',1)[0].strip().lower()!=b'application/json':
+                    raise RelayError(400)
+                status,value=self.queue.manage_pairing(scope['headers'],body,action)
+                return JSONResponse(value,status_code=status,headers=NO_CACHE)
             credential=self.queue.authenticate(scope['headers'],method,scope['raw_path'],body,role)
             if action=='enqueue':
                 status,value=self.queue.enqueue(credential,body)
@@ -72,6 +83,8 @@ class RelayApp:
                 if set(obj)!={'reason'} or not isinstance(obj['reason'],str):raise RelayError(400)
                 status,value=200,self.queue.release(credential,match.group(1).decode(),obj['reason'])
             return JSONResponse(value,status_code=status)
+        except AdminPairingNotFound as error:
+            return JSONResponse(error.body,status_code=error.status,headers=NO_CACHE)
         except RelayError as error:return error_response(error.status)
         except ProtocolError:return error_response(400)
         except (sqlite3.Error,OSError):return error_response(507)
@@ -102,12 +115,14 @@ class RelayApp:
                         break
             response = error_response(405 if known_path else 404)
         if route is None:
-            if RESULT_PATH.fullmatch(path):
+            if response.status_code==404:
+                response=JSONResponse({'error':'not_found'},status_code=404)
+            if RESULT_PATH.fullmatch(path) or path.startswith(b'/relay/v1/admin/'):
                 response.headers.update(NO_CACHE)
             return await response(scope,receive,send)
         if self.in_flight>=4:
             response = error_response(429)
-            if RESULT_PATH.fullmatch(path):
+            if RESULT_PATH.fullmatch(path) or path.startswith(b'/relay/v1/admin/'):
                 response.headers.update(NO_CACHE)
             return await response(scope, receive, send)
         self.in_flight+=1
@@ -139,6 +154,6 @@ class RelayApp:
             response = error_response(503 if job else 408)
         finally:
             if job is None:self.in_flight-=1
-        if RESULT_PATH.fullmatch(path):
+        if RESULT_PATH.fullmatch(path) or path.startswith(b'/relay/v1/admin/'):
             response.headers.update(NO_CACHE)
         await response(scope, receive, send)
