@@ -197,6 +197,8 @@ final class PaginationTests: XCTestCase {
         XCTAssertEqual(model.page(.samples).pageNumber, 2)
         model.showDeleted(true, for: .samples)
         XCTAssertEqual(model.page(.samples).pageNumber, 1)
+        XCTAssertTrue(model.visibleSamples.isEmpty)
+        await model.refresh()
         XCTAssertEqual(model.visibleSamples.count, 2)
         model.setRange(.all)
         XCTAssertNil(model.query().from); XCTAssertNil(model.query().to)

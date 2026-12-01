@@ -88,7 +88,7 @@ struct RootShellView: View {
                     Button { model.section = section } label: {
                         HStack(spacing: 10) {
                             Image(systemName: section.symbol).frame(width: 18).foregroundStyle(selected ? .white : style.secondary)
-                            Text(section.rawValue).foregroundStyle(selected ? style.volt : style.ink)
+                            Text(section.rawValue).foregroundStyle(selected ? .white : style.ink)
                             Spacer(minLength: 0)
                             Text("⌘\(index + 1)").font(.caption2).foregroundStyle(selected ? .white.opacity(0.65) : style.tertiary)
                         }.padding(.horizontal, 12).frame(height: 40)
@@ -148,8 +148,9 @@ struct SystemStatusBannerBar: View {
             if case .ready = model.phase {
                 let profiles = model.status?.signingProfiles ?? []
                 let remaining = profiles.compactMap(\.daysRemaining).min()
-                let expired = profiles.contains { $0.severity == .expired } || (remaining.map { $0 < 0 } ?? false)
-                StatusBadge(text: expired ? "签名已过期" : remaining.map { "签名 \($0) 天" } ?? "签名待核验",
+                let expired = profiles.contains(where: \.isExpired)
+                let label = expired ? "签名已过期" : remaining.map { $0 == 0 ? "签名不足 1 天" : "签名 \($0) 天" } ?? "签名待核验"
+                StatusBadge(text: label,
                             tone: expired ? .danger : remaining.map { $0 <= 3 ? .warning : .neutral } ?? .neutral)
                     .help(signingSummary(profiles))
                 InfoButton(title: "签名有效期", text: signingSummary(profiles))
@@ -164,7 +165,9 @@ struct SystemStatusBannerBar: View {
 }
 private func signingSummary(_ profiles: [SigningProfileStatus]) -> String {
     if profiles.isEmpty { return "到期时间待核验。请按项目续签指引核对 Mac 与 iPhone 签名。" }
-    return profiles.map { "\($0.displayName)：\($0.daysRemaining.map { "剩余 \($0) 天" } ?? "到期时间待核验")\n到期：\(displayTime($0.expiresAt))\n核验：\(displayTime($0.observedAt))" }.joined(separator: "\n\n")
+    return profiles.map { profile in
+        "\(profile.displayName)：\(profile.remainingLabel)\n到期（本地时间）：\(DesktopDisplay.localTime(profile.expiresAt, seconds: true))\n核验：\(DesktopDisplay.localTime(profile.observedAt, seconds: true))"
+    }.joined(separator: "\n\n")
 }
 struct SigningWarningView: View {
     let profiles: [SigningProfileStatus]
@@ -172,15 +175,15 @@ struct SigningWarningView: View {
     var body: some View {
         let warnings = profiles.filter(\.needsAttention)
         if !warnings.isEmpty {
-            Card(secondary: true) {
+            let expired = warnings.contains(where: \.isExpired)
+            Card(secondary: true, verticalPadding: expanded ? 12 : 3) {
                 DisclosureGroup(isExpanded: $expanded) {
                     Text(signingSummary(warnings)).font(.caption).padding(.top, 8)
                 } label: {
                     HStack {
                         Image(systemName: "exclamationmark.triangle")
-                        StatusBadge(text: warnings.contains { $0.severity == .expired || ($0.daysRemaining ?? 1) < 0 } ? "签名已过期" : "签名即将到期",
-                                    tone: warnings.contains { $0.severity == .expired || ($0.daysRemaining ?? 1) < 0 } ? .danger : .warning)
-                        Text(warnings.map { "\($0.displayName) \($0.daysRemaining.map { "\($0) 天" } ?? "待核验")" }.joined(separator: " · ")).lineLimit(1)
+                        StatusBadge(text: expired ? "签名已过期" : "签名即将到期", tone: expired ? .danger : .warning)
+                        Text(warnings.map { "\($0.displayName)\($0.remainingLabel)" }.joined(separator: " · ")).lineLimit(1)
                         Spacer()
                         InfoButton(title: "查看续签指引", text: "1. 确认 Mac 与 iPhone 已解锁。\n2. 按项目续签指引，在 Xcode 中重新签名 Mac 密钥桥、后台处理程序与 HealthBridge。\n3. 等待后台自动恢复，再点击刷新。\n\n此处仅核对状态，不修改签名或后台进程；已有健康记录完整保留。")
                     }
@@ -212,7 +215,15 @@ struct RecoveryView: View {
                     Image(systemName: model.phase == .pausedKey ? "lock.shield" : "exclamationmark.circle").font(.system(size: 34))
                     Text(title).font(.title.weight(.semibold))
                     Text(detail).lineSpacing(6).fixedSize(horizontal: false, vertical: true)
-                    Button("重新检测连接") { model.requestRefresh() }.controlSize(.large)
+                    if model.phase == .requestFailed && model.section == .sleep {
+                        SleepDateControls(model: model, compact: true)
+                    }
+                    HStack {
+                        Button(model.phase == .requestFailed ? "重试当前查询" : "重新检测连接") { model.requestRefresh() }
+                        if let recovery = model.requestRecovery {
+                            Button(recovery.rawValue) { model.resetFailedRequest() }
+                        }
+                    }.controlSize(.large).disabled(model.isLoading)
                     if model.phase == .pausedKey {
                         DisclosureGroup("技术状态摘要") { Text("paused_key").font(.caption) }
                     }
@@ -252,6 +263,6 @@ struct RangePicker: View {
     var body: some View {
         Picker("时间范围", selection: Binding(get: { model.range }, set: model.setRange)) {
             ForEach(TimeRange.allCases) { Text($0.rawValue).tag($0) }
-        }.pickerStyle(.segmented).frame(maxWidth: 320).controlSize(.regular)
+        }.pickerStyle(.segmented).frame(maxWidth: 360).controlSize(.regular)
     }
 }

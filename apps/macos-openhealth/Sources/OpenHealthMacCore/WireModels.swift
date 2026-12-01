@@ -55,7 +55,14 @@ public struct SigningProfileStatus: Decodable, Equatable, Identifiable, Sendable
     public let daysRemaining: Int?
     public let severity: SigningSeverity
     public let observedAt: String?
-    public var needsAttention: Bool { severity == .expired || severity == .warning || (daysRemaining.map { $0 <= 3 } ?? false) }
+    public var isExpired: Bool { severity == .expired || (daysRemaining ?? 0) < 0 }
+    public var needsAttention: Bool { isExpired || severity == .warning || (daysRemaining.map { $0 <= 3 } ?? false) }
+    public var remainingLabel: String {
+        if isExpired { return "已过期" }
+        guard let daysRemaining else { return "到期时间待核验" }
+        if daysRemaining == 0 { return "不足 1 天" }
+        return "剩余 \(daysRemaining) 天"
+    }
 }
 public struct SystemStatusModel: Decodable, Equatable, Sendable {
     public let runtimeReachable: Bool
@@ -93,6 +100,7 @@ public struct SleepKPI: Decodable, Equatable, Sendable {
     public var metric: TriStateMetricValue<Double> { state.classify(value) }
 }
 public struct HeartKPI: Decodable, Equatable, Sendable {
+    public static let metricType = HealthMetricType.restingHeartRateBpm
     public let state: MetricState, restingBpm: Double?, minBpm: Double?, maxBpm: Double?, unit: String
     public var metric: TriStateMetricValue<Double> { state.classify(restingBpm) }
 }
@@ -146,7 +154,7 @@ public struct MetricCatalogItem: Decodable, Equatable, Identifiable, Sendable {
     public var metric: TriStateMetricValue<Double> { latestState.classify(latestValue) }
     public var unitExplanation: String? {
         if metricType == .standHours {
-            return rawUnitNote ?? "站立时长的入库原始单位为 min，已按服务端口径归一化为 \(normalizedUnit)。"
+            return "统一按小时展示，兼容以分钟或小时记录的数据。"
         }
         return rawUnitNote
     }
@@ -208,6 +216,8 @@ public struct WorkoutRow: Decodable, Equatable, Identifiable, Sendable {
     public let startTimeLocal: String, endTimeLocal: String, timezoneOffset: String?
     public let durationSec: Double?, totalEnergyKcal: Double?, distanceM: Double?, avgHeartRateBpm: Double?, maxHeartRateBpm: Double?
     public let sourceName: String?, isDeleted: Bool
+    public var displayType: String { WorkoutTypeLabel.text(for: workoutType) }
+    public var distanceLabel: String? { distanceM.map { "\(DesktopDisplay.number($0 / 1000)) 公里" } }
 }
 public struct WorkoutsResponse: Decodable, Equatable, Sendable {
     public let availableTypes: [String], items: [WorkoutRow], nextCursor: String?, prevCursor: String?, limit: Int, hasMore: Bool

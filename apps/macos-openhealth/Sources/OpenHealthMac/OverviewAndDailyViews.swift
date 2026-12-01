@@ -5,15 +5,21 @@ struct OverviewDashboardView: View {
     let model: WorkspaceModel
     let compact: Bool
     var body: some View {
-        PageHeader(title: "今日概览", subtitle: "\(model.overview?.localDate ?? model.overviewSelectedDate ?? "尚无已入库日期") · 本机已入库数据")
-        if let overview = model.overview {
+        let overview = model.overviewForSelection
+        HStack {
+            PageHeader(title: model.overviewHeading,
+                       subtitle: "\(model.overviewSelectedDate ?? overview?.localDate ?? "日期待确认") · 本机已入库数据")
+            Spacer()
+            overviewNavigation(date: overview?.localDate)
+        }
+        if let overview {
             Card(secondary: true, radius: 20) {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack { Text("每日健康简报").font(.headline); Spacer(); StatusBadge(text: "本地确定性摘要 · 零模型调用") }
                     if let brief = overview.brief, brief.provenance == "local_deterministic" {
                         Text(brief.headline).font(.title2.weight(.semibold))
                         ForEach(Array(brief.summaryParagraphs.enumerated()), id: \.offset) { _, paragraph in Text(paragraph).lineSpacing(5) }
-                        Text("生成于 \(displayTime(brief.generatedAt)) · \(brief.summaryVersion)").font(.caption).foregroundStyle(.secondary)
+                        Text("生成于 \(DesktopDisplay.localTime(brief.generatedAt))（本地时间） · 本地只读摘要").font(.caption).foregroundStyle(.secondary)
                         DisclosureGroup("受控云模型简报预留") {
                             Text("未启用。模型档位、脱敏聚合范围、审计追踪与确定性摘要回退将在后续阶段单独确认。").font(.caption).foregroundStyle(.secondary)
                         }
@@ -26,21 +32,47 @@ struct OverviewDashboardView: View {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .topLeading), count: compact ? 2 : 4), spacing: 16) {
                 kpi("步数", value: overview.kpis.steps.metric, unit: displayUnit(overview.kpis.steps.unit, metric: .steps),
                     foot: "近 7 日已记录均值 \(overview.kpis.steps.sevenDayAvg.map(formatNumber) ?? "—")") { model.selectMetric(.steps); model.section = .metrics }
-                kpi("睡眠", value: overview.kpis.sleepHours.metric, unit: displayUnit(overview.kpis.sleepHours.unit), foot: "查看 7 分期记录 →", sleep: overview.kpis.sleepHours.stages) { model.section = .sleep }
+                kpi("睡眠", value: overview.kpis.sleepHours.metric, unit: displayUnit(overview.kpis.sleepHours.unit), foot: "查看 7 分期记录 →", sleep: overview.kpis.sleepHours.stages) { model.openSleep(for: overview.localDate) }
                 kpi("静息心率", value: overview.kpis.heartRate.metric, unit: displayUnit(overview.kpis.heartRate.unit),
-                    foot: "全天 \(overview.kpis.heartRate.minBpm.map(formatNumber) ?? "—")–\(overview.kpis.heartRate.maxBpm.map(formatNumber) ?? "—")") { model.selectMetric(.heartRateBpm); model.section = .metrics }
+                    foot: "全天 \(overview.kpis.heartRate.minBpm.map(formatNumber) ?? "—")–\(overview.kpis.heartRate.maxBpm.map(formatNumber) ?? "—")") { model.selectMetric(HeartKPI.metricType); model.section = .metrics }
                 kpi("体能训练", value: overview.kpis.workouts.metric, unit: "次",
                     foot: "总时长 \(overview.kpis.workouts.totalDurationSec.map { formatNumber($0 / 60) } ?? "—") 分钟") { model.section = .workouts }
+            }
+            if !overview.kpis.sleepHours.stages.structure.parts.isEmpty {
+                Text(SleepStructure.note).font(.caption).foregroundStyle(.secondary)
             }
             Card {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack { Text("最近同步").font(.headline); Spacer(); Button("查看同步与审计 →") { model.section = .syncAudit } }
-                    Text("最近入库 \(displayTime(overview.recentSync.lastCommittedAt)) · 已入库 \(overview.recentSync.committedBatches) 批 · A2 已发布 \(overview.recentSync.a2ReceiptsPosted) · 待处理 \(overview.recentSync.jobsQueuedOrLeased)")
+                    Text("最近入库（本地时间） \(DesktopDisplay.localTime(overview.recentSync.lastCommittedAt)) · 已入库 \(overview.recentSync.committedBatches) 批 · A2 已发布 \(overview.recentSync.a2ReceiptsPosted) · 待处理 \(overview.recentSync.jobsQueuedOrLeased)")
                     Text("A2 已发布不代表手机已取回").font(.caption).foregroundStyle(.secondary)
                 }
             }
-        } else if model.isLoading { LoadingRows() }
+        } else {
+            Card {
+                ProgressView("正在加载概览…").frame(maxWidth: .infinity, minHeight: 160)
+            }
+        }
     }
+
+    private func overviewNavigation(date: String?) -> some View {
+        let day = model.overviewSelectedDate ?? date
+        let previous = model.previousOverviewDate
+        let next = day.flatMap { LocalDay.adding(1, to: $0) }.flatMap { $0 <= model.today ? $0 : nil }
+        return HStack(spacing: 8) {
+            Button {
+                if let previous { model.setOverviewDate(previous) }
+            } label: { Image(systemName: "chevron.left").frame(width: 26, height: 26) }
+            .accessibilityLabel("概览前一天").disabled(previous == nil || model.isLoading)
+            Button {
+                if let next { model.setOverviewDate(next) }
+            } label: { Image(systemName: "chevron.right").frame(width: 26, height: 26) }
+            .accessibilityLabel("概览后一天").disabled(next == nil || model.isLoading)
+            Button("最新") { model.setOverviewDate(nil) }
+                .accessibilityLabel("最新已入库概览").disabled(model.overviewSelectedDate == nil || model.isLoading)
+        }
+    }
+
     private func kpi(_ title: String, value: TriStateMetricValue<Double>, unit: String, foot: String, sleep: SleepStagesSummary? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Card {
@@ -50,7 +82,16 @@ struct OverviewDashboardView: View {
                     MetricValue(value: value, unit: unit, large: true, compact: true)
                     if value.isZero { StatusBadge(text: "实测为 0") }
                     if value.isMissing { Text("暂无数据").font(.caption).foregroundStyle(.secondary) }
-                    if let sleep, !value.isMissing { OverviewSleepBar(stages: sleep) }
+                    if let sleep, !value.isMissing {
+                        let structure = sleep.structure
+                        VStack(alignment: .leading, spacing: 5) {
+                            SleepStructureBar(structure: structure, height: 6)
+                            if structure.unclassifiedMinutes != nil || structure.parts.contains(where: { $0.stage == .asleep }) {
+                                Text(structure.unclassifiedMinutes == nil ? "含未细分睡眠" : "未细分睡眠另见睡眠页")
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                     Text(foot).font(.caption).foregroundStyle(.secondary).lineLimit(2).frame(minHeight: 30, alignment: .top)
                 }.frame(maxWidth: .infinity, minHeight: 170, alignment: .topLeading)
             }
@@ -58,32 +99,11 @@ struct OverviewDashboardView: View {
     }
 }
 
-private struct OverviewSleepBar: View {
-    @Environment(\.palette) private var style
-    let stages: SleepStagesSummary
-    private var values: [(SleepStage, Double)] {
-        [(.awake, stages.awakeMin), (.rem, stages.remMin), (.core, stages.coreMin), (.deep, stages.deepMin),
-         (.asleep, stages.asleepMin), (.inBed, stages.inBedMin), (.unknown, stages.unknownMin)]
-            .compactMap { stage, value in value.flatMap { $0 > 0 ? (stage, $0) : nil } }
-    }
-    var body: some View {
-        GeometryReader { geometry in
-            let total = values.reduce(0) { $0 + $1.1 }
-            HStack(spacing: 1) {
-                ForEach(values, id: \.0) { stage, value in
-                    ZStack {
-                        style.stage(stage)
-                        if stage == .asleep || stage == .unknown { HatchSlot(doubleHatch: stage == .unknown) }
-                    }.frame(width: max(1, (geometry.size.width - 7) * value / max(total, 1)))
-                }
-            }.clipShape(RoundedRectangle(cornerRadius: 3))
-        }.frame(height: 6).accessibilityHidden(true)
-    }
-}
-
 struct DailyTrendsView: View {
     @Bindable var model: WorkspaceModel
     let compact: Bool
+    private var rangeLoading: Bool { model.isLoading || model.daysForRange == nil }
+
     var body: some View {
         PageHeader(title: "每日汇总与趋势", subtitle: "按本地日历日期汇总 · \(scopeNote)")
         HStack {
@@ -95,7 +115,13 @@ struct DailyTrendsView: View {
         Card {
             VStack(alignment: .leading, spacing: 12) {
                 Text(model.dailyMetric.rawValue).font(.headline)
-                TriStateChart(points: ChartSeries.points(from: model.days, metric: model.dailyMetric), unit: model.dailyMetric.unit, selectedDate: $model.selectedDay)
+                if rangeLoading {
+                    ProgressView("正在加载所选范围的趋势…")
+                        .frame(maxWidth: .infinity, minHeight: 262)
+                } else {
+                    TriStateChart(points: ChartSeries.points(from: model.days, metric: model.dailyMetric),
+                                  unit: model.dailyMetric.unit, selectedDate: $model.selectedDay)
+                }
             }
         }
         if compact { dailyTable; dayInspector }
@@ -105,7 +131,7 @@ struct DailyTrendsView: View {
         Card {
             VStack(alignment: .leading, spacing: 12) {
                 Text("每日汇总").font(.headline)
-                if model.isLoading { LoadingRows() }
+                if rangeLoading { LoadingRows() }
                 else {
                     ScrollView(.horizontal) {
                         Table(model.days, selection: $model.selectedDay) {
@@ -125,23 +151,33 @@ struct DailyTrendsView: View {
     }
     @ViewBuilder private var dayInspector: some View {
         Card(secondary: true) {
-            if let day = model.days.first(where: { $0.id == model.selectedDay }) {
+            if rangeLoading {
+                Text("正在加载日期详情…").foregroundStyle(.secondary)
+            } else if let day = model.days.first(where: { $0.id == model.selectedDay }) {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(day.localDate).font(.headline)
                     Text(day.timezone ?? "时区未标注").font(.caption).foregroundStyle(.secondary)
-                    MetricValue(value: TriStateMetricValue(day.steps), unit: "步")
-                    MetricValue(value: TriStateMetricValue(day.sleepHours), unit: "小时")
-                    MetricValue(value: TriStateMetricValue(day.restingHeartRateBpm), unit: "次/分")
-                    MetricValue(value: TriStateMetricValue(day.activeEnergyKcal), unit: "千卡")
-                    MetricValue(value: TriStateMetricValue(day.exerciseMinutes), unit: "锻炼分钟")
-                    MetricValue(value: TriStateMetricValue(day.workoutCount), unit: "次训练")
+                    inspectorMetric("步数", value: day.steps, unit: "步")
+                    inspectorMetric("实际睡眠", value: day.sleepHours, unit: "小时")
+                    inspectorMetric("静息心率", value: day.restingHeartRateBpm, unit: "次/分")
+                    inspectorMetric("活动能量", value: day.activeEnergyKcal, unit: "千卡")
+                    inspectorMetric("锻炼时长", value: day.exerciseMinutes, unit: "分钟")
+                    inspectorMetric("体能训练", value: day.workoutCount, unit: "次")
                     Divider(); Text(qualityLabel(day.quality)).font(.headline)
-                    ForEach(Array(day.qualityNotes.enumerated()), id: \.offset) { _, note in Text(note).font(.caption) }
+                    ForEach(Array(day.qualityNotes.enumerated()), id: \.offset) { _, note in Text(DesktopDisplay.qualityNote(note)).font(.caption) }
                     Text(day.sourceWindowSummary ?? "来源覆盖窗口未标注").font(.caption)
                     Text("生成于 \(displayTime(day.generatedAt)) · \(day.version)").font(.caption).foregroundStyle(.secondary)
                 }
             } else { Text("选择日期查看详情").foregroundStyle(.secondary) }
         }
+    }
+
+    private func inspectorMetric(_ title: String, value: Double?, unit: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(title).foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            MetricValue(value: TriStateMetricValue(value), unit: unit)
+        }.accessibilityElement(children: .combine)
     }
 }
 private func qualityLabel(_ value: String) -> String {
