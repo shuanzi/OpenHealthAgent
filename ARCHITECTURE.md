@@ -38,6 +38,33 @@ flowchart LR
 
 完整边界、架构差异与源码修改映射见[新架构方案](docs/relay_mac_architecture.md)，密钥/两级确认/期限见[中转协议](contracts/post_p6_ciphertext_relay.md)，后续按 [RM 工作包](mvp_task_package/post_p6/relay_mac/README.md)另行实施。原四服务两卷准备暂停，以下保留已实现的全云路线背景。
 
+## 家庭单库与常驻 Personal Agent 实现
+
+[ADR 0009](docs/decisions/0009-family-single-db-and-personal-agent-v1.md) 确立 `relay-mac-family-personal` 家庭单库与外部常驻 Personal Agent 架构，取代原 PD-S2B 内置云模型定时简报路线。本节记录 `FM0–FM3` 已实现源码模块与数据流；Schema v3、授权边界与验收条件见[家庭仓库与 Agent 契约](contracts/family_warehouse_and_agent_v1.md)，操作流程见[家庭配置与 Agent 运行手册](docs/deployment/family_warehouse_and_agent_runbook.md)，实施进度与待现场验收项见 [STATUS](docs/STATUS.md)。
+
+```mermaid
+flowchart LR
+    IOS["iPhone HealthBridge / SyncHealthDataIntent"] -->|oha-family-pair-v1 双向扫码与短码| MACUI["OpenHealthMac 桌面管控台"]
+    MACUI -->|Ed25519 oha-relay-admin-v1| RELAY["零明文 Relay 队列"]
+    IOS -->|HPKE 密文上行 / A2 确认释放| RELAY
+    RELAY -->|MacPuller 拉取并写回 A2| OWNER["Mac Owner (mac_runtime + Keychain Broker)"]
+    OWNER -->|Schema v3 member_id 隔离 + 进程内派生| DB[(单 SQLCipher 仓库)]
+    DB -->|/local/v2/* desktop_read + desktop_admin| MACUI
+    DB -->|/agent/v1/* + MCP + CLI/Skill| AGENT["外部常驻 Personal Agent"]
+    OWNER -->|oha-agent-webhook-v1 防抖元数据通知| AGENT
+    AGENT -->|write-record: daily_brief / monitoring_record| DB
+```
+
+- **数据流摘要**：家庭成员手机通过 `PhoneFamilyPairing` 与 `OpenHealthMac` 完成 `oha-family-pair-v1` 双向扫码及 6 位短码确认后，Mac 用独立 `admin` Ed25519 私钥向 Relay 签发 `oha-relay-admin-v1` 设备与独立 upload 凭据登记；手机在收到 Mac 签发的 A2 回执前保留受保护 Outbox，且停用 `0006` 加密结果回程，支持通过 `SyncHealthDataIntent` 快捷指令触发同步。Mac `mac_runtime` 通过长连接原生 Keychain Broker（或 Linux 显式文件提供器）按事务复核密钥，在单个 SQLCipher Schema v3 库内按 `member_id` 隔离入库并在同事务内完成派生汇总更新与 Webhook 候选累积（移除 `MacSyntheticWorker` 依赖）；外部 Personal Agent 仅持单成员绑定 Token，经 `/agent/v1/*`、Streamable HTTP MCP、CLI / `stdio` MCP 访问授权数据并写回个人归档，由 `OpenHealthMac` 以纯文本只读呈现。
+
+| 模块组 | 已实现入口 | 职责与隔离边界 |
+| --- | --- | --- |
+| 单库 Schema v3 与原地迁移 | [family_schema](services/health-server/health_server/family_schema.py)、[database](services/health-server/health_server/database.py)、[ingest](services/health-server/health_server/ingest.py)、[summary](services/health-server/health_server/summary.py) | `family_members` 等 9+1 张家庭与队列控制表；事务内原地升级 v1/v2 单人库归入 `owner`；`member_id` 隔离事实、`(member_id, device_id, id)` 批次去重及入库进程内日/周/基线刷新 |
+| 本机家庭管控与在线配对对账 | [mac_family_admin](services/health-server/health_server/mac_family_admin.py)、[relay_queue](services/health-server/health_server/relay_queue.py)、[PhoneFamilyPairing](packages/relay-security/Sources/RelayPhone/PhoneFamilyPairing.swift) | 成员增删改、`oha-family-pair-v1` 邀请生成与签名验证、`rm3_admin_ops` 五态持久对账与 `unknown_epoch` 区分、Relay 钉住 `admin_public_key` 签名登记/撤销（不接收 `member_id`） |
+| 长连接 Keychain Broker 与可移植密钥层 | [mac_keys](services/health-server/health_server/mac_keys.py)、[MacKeychainBridge](packages/relay-security/Sources/MacKeychainBridge/main.swift) | `--personal-keychain-broker` 长连接管道与 `FileKeys` 目录密钥提供器；支持 `admin` 用途 `OHA-RELAY-ADMIN-v1` 签名；每事务开始与提交前仍复核密钥、不缓存秘密 |
+| Personal Agent 同源 API、MCP、CLI/Skill 与防抖 Webhook | [mac_agent_api](services/health-server/health_server/mac_agent_api.py)、[mcp_server](services/health-server/health_server/mcp_server.py)、[mac_webhooks](services/health-server/health_server/mac_webhooks.py)、[openhealth-agent-skill](packages/openhealth-agent-skill/README.md) | Token 单成员绑定、L1/L2/L3 与 `records` 作用域及指标白名单、非回环强制 TLS 监听、`POST /agent/v1/mcp` 与 `openhealth-cli mcp --stdio` 九工具同源、防抖仅元数据 Webhook（含 DNS 绑定校验与 HMAC-SHA256） |
+| macOS 桌面管控台与 iOS 快捷指令 | [FamilyControlView](apps/macos-openhealth/Sources/OpenHealthMac/FamilyControlView.swift)、[AgentRecordsView](apps/macos-openhealth/Sources/OpenHealthMac/AgentRecordsView.swift)、[SyncHealthDataIntent](apps/ios-healthbridge/HealthBridge/Intents/SyncHealthDataIntent.swift) | `OpenHealthMac` 顶栏单成员切换、成员/设备扫码/Token/Webhook 管控（`desktop_admin`）及不可信 Markdown 纯文本归档展示；iOS `AppIntents`「同步健康数据」复用受保护 Outbox 与锁屏检查 |
+
 ## 原全云路线与实现差距
 
 Railway 目标是 health-server 单体双入口、独立确定性 worker 和 server 独占 Volume，共两个服务。公共/内部路由分开注册，业务与初始化共享，首轮合成数据、零模型调用。具体拓扑与参数只在[技术设计](docs/railway_technical_design.md)维护，接口修改与验证映射在[实现方案](docs/railway_implementation_plan.md)。

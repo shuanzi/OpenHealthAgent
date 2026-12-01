@@ -42,3 +42,13 @@ python3 -m pytest services/health-server/tests
 
 
 RM3 的独立合成 Mac owner、SQLCipher 原子入库和本机任务 API 见 [运行说明](../../docs/deployment/relay_mac_processor.md)。该入口不复用旧云端 mobile API；当前原生门禁状态见 [验收记录](../../docs/evidence/rm3_processor.md)。
+
+## 家庭单库与 Personal Agent（ADR 0009）
+
+[ADR 0009](../../docs/decisions/0009-family-single-db-and-personal-agent-v1.md) 新增家庭配置 `relay-mac-family-personal`（协议见[家庭仓库与 Personal Agent 契约](../../contracts/family_warehouse_and_agent_v1.md)，操作流程见[家庭配置与 Agent 运行手册](../../docs/deployment/family_warehouse_and_agent_runbook.md)）：
+
+- **Schema v3 与原地迁移**：`health_server/family_schema.py`、`database.py`、`ingest.py` 与 `summary.py` 支持单个 SQLCipher 库按 `member_id` 隔离事实/批次/汇总、将已有单人库事务内原地升级并归入默认 `owner` 主成员，并在入库进程内同步刷新派生摘要（不再依赖 `MacSyntheticWorker`）。
+- **家庭管理与 Relay 在线配对**：`health_server/mac_family_admin.py` 与 `mac_admin.py` 新增 `desktop-admin-token` 签发/轮换/吊销与 `/local/v2/*` 成员、设备、Token、Webhook 管理；`relay_queue.py` 与 `relay_api.py` 新增钉住 Mac `admin` Ed25519 公钥的 `/relay/v1/admin/pairings` 与 `/relay/v1/admin/pairings/revoke`（含 `unknown_epoch` 区分）。
+- **Personal Agent 同源接口与防抖通知**：`health_server/mac_agent_api.py` 与 `mcp_server.py` 提供单成员 Token 绑定的 `/agent/v1/*` HTTP 与 Streamable HTTP MCP 入口（支持非回环强制 TLS 监听与 Host 白名单）；`mac_webhooks.py` 提供事务内防抖累积与带 DNS 校验的 HMAC-SHA256 仅元数据出站投递。
+- **可移植密钥层**：`health_server/mac_keys.py` 支持家庭模式默认长连接 Keychain Broker（`--personal-keychain-broker`）与预留 Linux 主机的受控目录 `FileKeys` 提供器。
+- **家庭回归测试入口**：`services/health-server/tests/test_fm1_family_warehouse.py`、`test_fm2_relay_admin.py` 与 `test_fm3_personal_agent.py`。

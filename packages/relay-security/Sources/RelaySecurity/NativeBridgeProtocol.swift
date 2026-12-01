@@ -42,18 +42,23 @@ public struct NativeBridgeRequest {
               let warehouse=obj["warehouse_id"] as? String,RelayEnvelope.validUUID(warehouse),
               let key=obj["key_id"] as? String,RelayEnvelope.validUUID(key),
               let name=obj["purpose"] as? String,let purpose=RelayKeyPurpose(rawValue:name),
-              [.warehouse,.recipient,.receipt,.consumer,.worker,.resultSigning].contains(purpose),
+              [.warehouse,.recipient,.receipt,.consumer,.worker,.resultSigning,.admin].contains(purpose),
               !(action=="load" && purpose == .resultSigning),
-              !(action=="public" && ![.recipient,.receipt,.resultSigning].contains(purpose)) else { throw RelayError.invalidProtocol }
+              !(action=="public" && ![.recipient,.receipt,.resultSigning,.admin].contains(purpose)) else { throw RelayError.invalidProtocol }
         if action=="sign" {
-            guard purpose == .resultSigning else { throw RelayError.invalidProtocol }
+            guard purpose == .resultSigning || purpose == .admin else { throw RelayError.invalidProtocol }
             let payload=try RelayEnvelope.unbase64(obj["payload"])
-            let domain=Data("OHA-RELAY-RESULT-ENVELOPE-v1\n".utf8)
+            let domain=Data((purpose == .admin ? "OHA-RELAY-ADMIN-v1\n" : "OHA-RELAY-RESULT-ENVELOPE-v1\n").utf8)
             guard payload.count<=8192,payload.starts(with:domain) else { throw RelayError.invalidProtocol }
             let body=try CanonicalJSON.object(Data(payload.dropFirst(domain.count)),limit:8192)
-            guard Set(body.keys)==Set(["header","enc","ciphertext"]),let header=body["header"] as? [String:Any],
-                  header["result_signing_key_id"] as? String==key,header["warehouse_id"] as? String==warehouse else {
-                throw RelayError.invalidProtocol
+            if purpose == .admin {
+                guard body["warehouse_id"] as? String == warehouse,
+                      body["protocol"] as? String == "oha-relay-admin-v1" else { throw RelayError.invalidProtocol }
+            } else {
+                guard Set(body.keys)==Set(["header","enc","ciphertext"]),let header=body["header"] as? [String:Any],
+                      header["result_signing_key_id"] as? String==key,header["warehouse_id"] as? String==warehouse else {
+                    throw RelayError.invalidProtocol
+                }
             }
             self.payload=payload
         } else { payload=nil }

@@ -31,7 +31,7 @@ import XCTest
         XCTAssertNotNil(model.workouts)
         XCTAssertNotNil(model.pipeline)
         let paths = await transport.requests.compactMap { $0.url?.path }
-        XCTAssertEqual(Set(paths).count, 10)
+        XCTAssertEqual(Set(paths.filter { $0 != "/local/v2/members" }).count, 10)
     }
 
     func testDataEndpoint503PausedKeyStillShowsGlobalRecoveryCard() async throws {
@@ -46,7 +46,7 @@ import XCTest
             XCTAssertNil(model.processorRestrictionNotice)
             XCTAssertNil(model.overview)
             let requests = await transport.requests
-            XCTAssertEqual(requests.count, 2)
+            XCTAssertEqual(requests.compactMap { $0.url?.path }, ["/local/v2/status", "/local/v2/members", "/local/v2/overview"])
         }
     }
 
@@ -64,7 +64,9 @@ import XCTest
         await model.refresh()
         XCTAssertNil(model.selectedSleepDate)
         XCTAssertEqual(model.displayedSleepDate, "2018-02-10")
-        let requests = await transport.requests.filter { $0.url?.path != "/local/v2/status" }
+        let requests = await transport.requests.filter {
+            $0.url?.path == "/local/v2/overview" || $0.url?.path == "/local/v2/sleep/segments"
+        }
         XCTAssertEqual(requests.count, 2)
         for request in requests {
             let names = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.map(\.name) ?? []

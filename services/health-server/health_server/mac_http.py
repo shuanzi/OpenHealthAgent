@@ -39,7 +39,14 @@ def main():
             raw=response.read(2*1024*1024+1)
             if len(raw)>2*1024*1024:raise ValueError()
             value={'status':response.status,'body':base64.b64encode(raw).decode(),'date':response.headers.get('Date')}
-    except urllib.error.HTTPError as error:value={'status':error.code,'body':'','date':None}
+    except urllib.error.HTTPError as error:
+        with error:
+            raw=b''
+            if (error.code==404 and obj['method']=='POST'
+                    and request.selector=='/relay/v1/admin/pairings/revoke'
+                    and error.headers.get_content_type()=='application/json'):
+                raw=error.read(8193)
+            value={'status':error.code,'body':base64.b64encode(raw).decode(),'date':None}
     sys.stdout.write(json.dumps(value))
 
 

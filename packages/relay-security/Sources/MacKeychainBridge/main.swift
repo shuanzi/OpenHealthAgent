@@ -5,9 +5,8 @@ import CryptoKit
 import Darwin
 import RelaySecurity
 
-do {
-    let data=FileHandle.standardInput.readData(ofLength:12289)
-    let request=try NativeBridgeRequest(arguments:CommandLine.arguments,data:data)
+func run(_ data: Data, arguments: [String]) throws -> Data {
+    let request=try NativeBridgeRequest(arguments:arguments,data:data)
     try request.validateOutputFileDescriptor(STDOUT_FILENO)
     let warehouse=request.warehouseID,keyID=request.keyID,purpose=request.purpose
     let group=try NativeKeychainGroups.group(purpose == .worker ? "worker" : "owner",scope:request.scope)
@@ -17,7 +16,7 @@ do {
     case "create":
         let key:Data
         if purpose == .recipient { key=Curve25519.KeyAgreement.PrivateKey().rawRepresentation }
-        else if purpose == .receipt || purpose == .resultSigning { key=Curve25519.Signing.PrivateKey().rawRepresentation }
+        else if purpose == .receipt || purpose == .resultSigning || purpose == .admin { key=Curve25519.Signing.PrivateKey().rawRepresentation }
         else { key=SymmetricKey(size:.bits256).withUnsafeBytes { Data($0) } }
         try store.saveNew(key,purpose:purpose,keyID:keyID)
         response["created"]=true
@@ -27,7 +26,7 @@ do {
         let key=try store.load(purpose:purpose,keyID:keyID)
         if purpose == .recipient {
             response["public"]=RelayEnvelope.base64(try Curve25519.KeyAgreement.PrivateKey(rawRepresentation:key).publicKey.rawRepresentation)
-        } else if purpose == .receipt || purpose == .resultSigning {
+        } else if purpose == .receipt || purpose == .resultSigning || purpose == .admin {
             response["public"]=RelayEnvelope.base64(try Curve25519.Signing.PrivateKey(rawRepresentation:key).publicKey.rawRepresentation)
         } else { throw RelayError.invalidProtocol }
     case "sign":
@@ -40,7 +39,30 @@ do {
         response["deleted"]=true
     default:throw RelayError.invalidProtocol
     }
-    FileHandle.standardOutput.write(try request.encodeResponse(response))
+    return try request.encodeResponse(response)
+}
+
+let arguments = CommandLine.arguments
+if arguments.count == 2 && ["--personal-keychain-broker", "--synthetic-keychain-broker"].contains(arguments[1]) {
+    let bridgeArguments = [arguments[0], arguments[1].replacingOccurrences(of: "-broker", with: "-bridge")]
+    while let line = readLine() {
+        let response: Data
+        do {
+            response = try run(Data(line.utf8), arguments: bridgeArguments)
+        } catch RelayError.unavailableKeychain(let status) {
+            response = Data("{\"error\":\"keychain_unavailable\",\"status\":\(status)}".utf8)
+        } catch {
+            response = Data("{\"error\":\"invalid_request\"}".utf8)
+        }
+        FileHandle.standardOutput.write(response + Data([0x0a]))
+        fflush(stdout)
+    }
+    exit(0)
+}
+
+do {
+    let data = FileHandle.standardInput.readData(ofLength:12289)
+    FileHandle.standardOutput.write(try run(data, arguments: arguments))
 } catch RelayError.unavailableKeychain(let status) {
     FileHandle.standardError.write(Data("keychain unavailable status=\(status)\n".utf8))
     exit(2)

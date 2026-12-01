@@ -3,9 +3,10 @@ import Observation
 
 public enum DesktopSection: String, CaseIterable, Identifiable, Sendable {
     case overview = "概览", daily = "每日汇总", metrics = "全部指标", sleep = "睡眠分期", workouts = "体能训练", syncAudit = "同步与审计"
+    case agentRecords = "简报与记录", familyControl = "家庭与管控"
     public var id: String { rawValue }
     public var symbol: String {
-        switch self { case .overview: "square.grid.2x2"; case .daily: "chart.bar.xaxis"; case .metrics: "waveform.path.ecg"; case .sleep: "moon.zzz"; case .workouts: "figure.run"; case .syncAudit: "arrow.triangle.2.circlepath" }
+        switch self { case .overview: "square.grid.2x2"; case .daily: "chart.bar.xaxis"; case .metrics: "waveform.path.ecg"; case .sleep: "moon.zzz"; case .workouts: "figure.run"; case .syncAudit: "arrow.triangle.2.circlepath"; case .agentRecords: "doc.text"; case .familyControl: "person.2" }
     }
 }
 public enum DesktopConnectionPhase: Equatable, Sendable {
@@ -21,7 +22,7 @@ public enum TimeRange: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
     public var dayCount: Int? { switch self { case .week: 7; case .fortnight: 14; case .month: 30; case .all: nil } }
 }
-public enum PageKind: Hashable, Sendable { case days, samples, workouts, pipeline, audit }
+public enum PageKind: Hashable, Sendable { case days, samples, workouts, pipeline, audit, records }
 public struct PaginationState: Equatable, Sendable {
     public private(set) var cursor: String?
     public private(set) var nextCursor: String?
@@ -88,6 +89,18 @@ public final class WorkspaceModel {
     public private(set) var workouts: WorkoutsResponse?
     public private(set) var pipeline: SyncPipelineResponse?
     public private(set) var audit: KeysetPage<AuditEventRow>?
+    public private(set) var familyDirectory: [FamilyMember] = []
+    public var members: [FamilyMember] { familyDirectory.filter { !$0.deleting } }
+    public private(set) var selectedMemberId: String?
+    public private(set) var supportsFamily = false
+    public private(set) var memberDetails: FamilyMemberDetails?
+    public private(set) var memberDetailsUnavailable = false
+    public private(set) var recordType: AgentRecordType?
+    public private(set) var records: KeysetPage<AgentRecord>?
+    public var selectedRecordId: String?
+    public private(set) var isSubmittingFamilyChange = false
+    public private(set) var adminConfigurationError: DesktopAdminError?
+    private var adminClient: DesktopAdminClient?
     private var pages: [PageKind: PaginationState] = [:]
     private var daysQuery: DesktopQuery?
     private var loadedMetricsQuery: MetricsQueryKey?
@@ -96,19 +109,57 @@ public final class WorkspaceModel {
     private var loadedSleepDate: String?
     @ObservationIgnored private let now: @MainActor () -> Date
     @ObservationIgnored private let clientProvider: @Sendable () throws -> DesktopClient
+    @ObservationIgnored private let adminClientProvider: @Sendable () throws -> DesktopAdminClient
     @ObservationIgnored private var loadGeneration = 0
 
     public init(
         now: @escaping @MainActor () -> Date = { Date() },
-        clientProvider: @escaping @Sendable () throws -> DesktopClient = { try DesktopClient(config: DesktopConfig.load()) }
+        clientProvider: @escaping @Sendable () throws -> DesktopClient = { try DesktopClient(config: DesktopConfig.load()) },
+        adminClientProvider: @escaping @Sendable () throws -> DesktopAdminClient = { try DesktopAdminClient(config: DesktopAdminConfig.load()) }
     ) {
         self.now = now
         self.clientProvider = clientProvider
+        self.adminClientProvider = adminClientProvider
         rangeEndDate = LocalDay.string(now())
     }
     public var today: String { LocalDay.string(now()) }
     public var loadKey: String { "\(section.id):\(revision)" }
     public var isEmptyWarehouse: Bool { phase == .ready(hasIngestedData: false) }
+    public var runtimeOnline: Bool {
+        switch phase {
+        case .ready, .authInvalid, .pausedKey: true
+        case .requestFailed: status?.runtimeReachable == true
+        default: false
+        }
+    }
+    public var runtimeLabel: String {
+        switch phase {
+        case .connecting: "正在检测"
+        case .runtimeOffline: "Runtime 离线"
+        case .configurationInvalid: "Runtime 尚未检测"
+        default: runtimeOnline ? "Runtime 在线" : "Runtime 状态未知"
+        }
+    }
+    public var selectedMember: FamilyMember? { members.first { $0.id == selectedMemberId } }
+    public var lastIngestedAt: String? {
+        if let selectedMember { return selectedMember.lastIngestedAt }
+        return supportsFamily ? nil : status?.lastIngestedAt
+    }
+
+    public var canManageFamily: Bool { adminClient != nil && selectedMember != nil }
+    public func managementClient() throws -> DesktopAdminClient {
+        guard let adminClient else { throw adminConfigurationError ?? DesktopAdminError.configurationMissing }
+        return adminClient
+    }
+
+    public func beginFamilyChange() -> Bool {
+        guard canManageFamily, !isSubmittingFamilyChange else { return false }
+        isSubmittingFamilyChange = true
+        return true
+    }
+    public func endFamilyChange() { isSubmittingFamilyChange = false }
+
+    public var selectedRecord: AgentRecord? { records?.items.first { $0.id == selectedRecordId } }
     public var processorRestrictionNotice: String? {
         guard case .ready = phase, status?.databaseReady == true, status?.processorStatus == .pausedKey else { return nil }
         return "后台处理暂受限（paused_key），当前仍可浏览已入库数据"
@@ -155,6 +206,7 @@ public final class WorkspaceModel {
         case .daily where customRange || page(.days).cursor != nil: return .clearFilters
         case .metrics where customRange || selectedMetric != .steps || deletedSamples || page(.samples).cursor != nil: return .clearFilters
         case .workouts where customRange || workoutType != nil || deletedWorkouts || page(.workouts).cursor != nil: return .clearFilters
+        case .agentRecords where recordType != nil || page(.records).cursor != nil: return .clearFilters
         default: return nil
         }
     }
@@ -176,6 +228,10 @@ public final class WorkspaceModel {
                 selectedMetric = .steps
                 deletedSamples = false
             }
+            if section == .agentRecords {
+                recordType = nil
+                resetRecords()
+            }
             if section == .workouts {
                 workoutType = nil
                 deletedWorkouts = false
@@ -187,6 +243,56 @@ public final class WorkspaceModel {
 
     public func page(_ kind: PageKind) -> PaginationState { pages[kind] ?? PaginationState() }
     public func requestRefresh() { revision += 1 }
+    public func selectMember(_ memberId: String) {
+        guard !isSubmittingFamilyChange, selectedMemberId != memberId, members.contains(where: { $0.id == memberId }) else { return }
+        loadGeneration += 1
+        clearMemberSnapshots()
+        selectedMemberId = memberId
+        phase = .connecting
+        error = nil
+        isLoading = false
+        requestRefresh()
+    }
+
+    public func setRecordType(_ value: AgentRecordType?) {
+        guard recordType != value else { return }
+        recordType = value
+        resetRecords()
+        requestRefresh()
+    }
+
+    private func resetRecords() {
+        records = nil
+        selectedRecordId = nil
+        pages[.records] = nil
+    }
+
+    private func clearMemberSnapshots() {
+        overview = nil
+        days = []
+        catalog = []
+        trend = nil
+        samples = nil
+        sleep = nil
+        workouts = nil
+        pipeline = nil
+        audit = nil
+        memberDetails = nil
+        memberDetailsUnavailable = false
+        resetRecords()
+        pages.removeAll()
+        daysQuery = nil
+        loadedMetricsQuery = nil
+        loadedWorkoutsQuery = nil
+        loadedOverviewDate = nil
+        loadedSleepDate = nil
+        overviewSelectedDate = nil
+        selectedSleepDate = nil
+        selectedDay = nil
+        selectedWorkout = nil
+        workoutType = nil
+    }
+
     public func setRange(_ value: TimeRange) {
         let changedDay = updateAutomaticRangeEnd()
         guard value != range else {
@@ -260,14 +366,20 @@ public final class WorkspaceModel {
         let changedDay = updateAutomaticRangeEnd()
         var state = page(kind)
         let moves = forward ? state.next() : state.previous()
-        if moves { pages[kind] = state }
+        if moves {
+            pages[kind] = state
+            if kind == .records { records = nil; selectedRecordId = nil }
+        }
         if moves || changedDay { requestRefresh() }
     }
     private var dateRangeQuery: DesktopQuery {
         DesktopQuery(from: range.dayCount.map { LocalDay.adding(1 - $0, to: rangeEndDate) ?? LocalDay.earliest },
-                     to: range == .all ? nil : rangeEndDate)
+                     to: range == .all ? nil : rangeEndDate, memberId: selectedMemberId)
     }
     public func query(for kind: PageKind? = nil) -> DesktopQuery {
+        if kind == .records {
+            return DesktopQuery(cursor: page(.records).cursor, limit: 30, memberId: selectedMemberId, recordType: recordType?.rawValue)
+        }
         var query = dateRangeQuery
         query.cursor = kind.flatMap { page($0).cursor }
         switch kind {
@@ -308,6 +420,41 @@ public final class WorkspaceModel {
         }
     }
 
+    private func updateFamily(client: DesktopClient, generation: Int, key: String) async throws {
+        let directory = try await Self.optionalEndpoint { try await client.fetch(FamilyMembersResponse.self, .members) }
+        try Task.checkCancellation()
+        guard generation == loadGeneration, key == loadKey else { throw CancellationError() }
+
+        let items = directory?.items ?? []
+        if directory != nil {
+            guard items.allSatisfy({ FamilyIdentifier.isUUID($0.id) }),
+                  Set(items.map(\.id)).count == items.count,
+                  items.filter(\.isPrimary).count == 1,
+                  !items.contains(where: { $0.isPrimary && $0.deleting }) else { throw DesktopError.invalidResponse }
+        }
+        let member = items.first { $0.id == selectedMemberId && !$0.deleting } ?? items.first(where: \.isPrimary)
+        if selectedMemberId != member?.id { clearMemberSnapshots() }
+        familyDirectory = items
+        selectedMemberId = member?.id
+        supportsFamily = directory != nil
+        adminClient = nil
+        adminConfigurationError = nil
+        if supportsFamily {
+            do {
+                let admin = try adminClientProvider()
+                guard admin.origin == client.origin else { throw DesktopAdminError.originMismatch }
+                adminClient = admin
+            } catch {
+                adminConfigurationError = error as? DesktopAdminError ?? .configurationInvalid
+            }
+        }
+    }
+
+    private static func optionalEndpoint<T>(_ request: () async throws -> T) async throws -> T? {
+        do { return try await request() }
+        catch DesktopError.notFound { return nil }
+    }
+
     public func refresh() async {
         updateAutomaticRangeEnd()
         loadGeneration += 1
@@ -315,7 +462,7 @@ public final class WorkspaceModel {
         let key = loadKey
         let target = section
         isLoading = true; error = nil
-        for kind in [PageKind.days, .samples, .workouts, .pipeline, .audit] {
+        for kind in [PageKind.days, .samples, .workouts, .pipeline, .audit, .records] {
             var page = page(kind); page.begin(); pages[kind] = page
         }
         defer {
@@ -326,7 +473,16 @@ public final class WorkspaceModel {
         }
         do {
             let client = try clientProvider()
-            let status = try await client.fetch(SystemStatusModel.self, .status)
+            let status: SystemStatusModel
+            var familyUpdated = false
+            do {
+                status = try await client.fetch(SystemStatusModel.self, .status, query: DesktopQuery(memberId: selectedMemberId))
+            } catch DesktopError.notFound {
+                // A member may have been deleted since the last directory read.
+                try await updateFamily(client: client, generation: generation, key: key)
+                familyUpdated = true
+                status = try await client.fetch(SystemStatusModel.self, .status, query: DesktopQuery(memberId: selectedMemberId))
+            }
             try Task.checkCancellation()
             guard generation == loadGeneration, key == loadKey else { return }
             self.status = status
@@ -334,12 +490,14 @@ public final class WorkspaceModel {
             if !status.databaseReady {
                 throw status.processorStatus == .pausedKey ? DesktopError.pausedKey : DesktopError.serviceUnavailable
             }
-            phase = .ready(hasIngestedData: status.hasIngestedData)
-            guard status.hasIngestedData || target == .syncAudit else { return }
+            if !familyUpdated { try await updateFamily(client: client, generation: generation, key: key) }
+            let hasData = selectedMember.map { $0.lastIngestedAt != nil } ?? status.hasIngestedData
+            phase = .ready(hasIngestedData: hasData)
+            guard hasData || target == .syncAudit || target == .agentRecords || target == .familyControl else { return }
             switch target {
             case .overview:
                 let date = overviewSelectedDate
-                let result = try await client.fetch(OverviewResponse.self, .overview, query: DesktopQuery(date: date))
+                let result = try await client.fetch(OverviewResponse.self, .overview, query: DesktopQuery(date: date, memberId: selectedMemberId))
                 try Task.checkCancellation()
                 guard generation == loadGeneration, key == loadKey else { return }
                 loadedOverviewDate = date
@@ -353,7 +511,7 @@ public final class WorkspaceModel {
                 if !days.contains(where: { $0.id == selectedDay }) { selectedDay = days.first?.id }
                 finishPage(.days, next: result.nextCursor, hasMore: result.hasMore, count: result.items.count)
             case .metrics:
-                let items = try await client.fetch(MetricCatalogResponse.self, .catalog)
+                let items = try await client.fetch(MetricCatalogResponse.self, .catalog, query: DesktopQuery(memberId: selectedMemberId))
                 try Task.checkCancellation()
                 guard generation == loadGeneration, key == loadKey else { return }
                 let trend = try await client.fetch(MetricTrendResponse.self, .trend(selectedMetric), query: trendQuery())
@@ -366,7 +524,7 @@ public final class WorkspaceModel {
                 finishPage(.samples, next: samples.nextCursor, hasMore: samples.hasMore, count: samples.items.count)
             case .sleep:
                 let date = selectedSleepDate
-                let result = try await client.fetch(SleepResponse.self, .sleep, query: DesktopQuery(date: date, includeDeleted: deletedSleep))
+                let result = try await client.fetch(SleepResponse.self, .sleep, query: DesktopQuery(date: date, includeDeleted: deletedSleep, memberId: selectedMemberId))
                 try Task.checkCancellation()
                 guard generation == loadGeneration, key == loadKey else { return }
                 loadedSleepDate = date
@@ -389,6 +547,29 @@ public final class WorkspaceModel {
                 self.pipeline = pipeline; self.audit = audit
                 finishPage(.pipeline, next: pipeline.nextCursor, hasMore: pipeline.hasMore, count: pipeline.items.count)
                 finishPage(.audit, next: audit.nextCursor, hasMore: audit.hasMore, count: audit.items.count)
+            case .agentRecords:
+                guard supportsFamily else { return }
+                let result = try await Self.optionalEndpoint {
+                    try await fetchPage(KeysetPage<AgentRecord>.self, .records, kind: .records, client: client)
+                }
+                try Task.checkCancellation()
+                guard generation == loadGeneration, key == loadKey else { return }
+                records = result
+                if !((result?.items ?? []).contains { $0.id == selectedRecordId }) {
+                    selectedRecordId = result?.items.first?.id
+                }
+                if let result {
+                    finishPage(.records, next: result.nextCursor, hasMore: result.hasMore, count: result.items.count)
+                }
+            case .familyControl:
+                guard let memberId = selectedMemberId else { return }
+                let details = try await Self.optionalEndpoint {
+                    try await client.fetch(FamilyMemberDetails.self, .member(memberId))
+                }
+                try Task.checkCancellation()
+                guard generation == loadGeneration, key == loadKey else { return }
+                memberDetails = details ?? .empty
+                memberDetailsUnavailable = details == nil
             }
         } catch is CancellationError { return }
         catch {

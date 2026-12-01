@@ -114,17 +114,36 @@ struct SyncAuditCenterView: View {
                     }
                 }
             }
-            Card(secondary: true) {
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack { Text("云模型设置").font(.headline); StatusBadge(text: "未启用 · 只读占位"); Spacer(); Image(systemName: "lock.shield") }
-                    Text("云模型开关：未启用（PD-S2A 阶段不可开启）")
-                    Text("外发数据策略：规划中 · 仅白名单脱敏聚合指标，严禁原始样本").foregroundStyle(style.secondary)
-                    Text("规划中 · 兼容 OpenAI Responses API；每日 09:00 AM 自动生成；显式同意开关、单次输出上限与防死循环频次限制、非医疗后审与完整审计日志（暂不启用每日金额硬上限）").foregroundStyle(style.secondary)
-                    if pipeline.cloudModel.enabled { StatusBadge(text: "服务状态与 PD-S2A 零模型契约不一致，请核对后台配置", tone: .danger) }
-                }.font(.callout)
+            if model.supportsFamily {
+                Card(secondary: true) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Personal Agent").font(.headline)
+                        Text("在家庭与管控中授权成员专属凭据，并在简报与记录中浏览 Agent 归档。")
+                            .font(.callout).foregroundStyle(style.secondary)
+                        HStack {
+                            Button("管理凭据") { model.section = .familyControl }
+                            Button("浏览记录") { model.section = .agentRecords }
+                        }
+                    }
+                }
+            } else {
+                legacyModelSettings(pipeline)
             }
         } else if model.isLoading { LoadingRows() }
     }
+
+    private func legacyModelSettings(_ pipeline: SyncPipelineResponse) -> some View {
+        Card(secondary: true) {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack { Text("云模型设置").font(.headline); StatusBadge(text: "未启用 · 只读占位"); Spacer(); Image(systemName: "lock.shield") }
+                Text("云模型开关：未启用（PD-S2A 阶段不可开启）")
+                Text("外发数据策略：规划中 · 仅白名单脱敏聚合指标，严禁原始样本").foregroundStyle(style.secondary)
+                Text("规划中 · 兼容 OpenAI Responses API；每日 09:00 AM 自动生成；显式同意开关、单次输出上限与防死循环频次限制、非医疗后审与完整审计日志（暂不启用每日金额硬上限）").foregroundStyle(style.secondary)
+                if pipeline.cloudModel.enabled { StatusBadge(text: "服务状态与 PD-S2A 零模型契约不一致，请核对后台配置", tone: .danger) }
+            }.font(.callout)
+        }
+    }
+
     private func batchTable(_ items: [SyncPipelineRow], chrome: CGFloat) -> some View {
         Table(items) {
             TableColumn("关联简码", value: \.shortRef).width(95)

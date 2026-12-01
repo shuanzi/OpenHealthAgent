@@ -7,6 +7,7 @@ struct PairingView: View {
     @State private var deviceID: String
     @State private var secret = ""
     @State private var relayMode: Bool
+    @State private var familyMode: Bool
     @State private var offer = ""
     @State private var verified = false
     @State private var fingerprintVerified = false
@@ -14,24 +15,40 @@ struct PairingView: View {
     @Environment(\.dismiss) private var dismiss
     private enum Field: Hashable { case server, device, secret }
 
-    init(model: AppModel, isOnboarding: Bool = false, forceRelay: Bool = false) {
+    init(model: AppModel, isOnboarding: Bool = false, forceRelay: Bool = false, preferFamily: Bool = false) {
         self.model = model
         self.isOnboarding = isOnboarding
         _relayMode = State(initialValue: forceRelay || model.isRelayMode)
+        _familyMode = State(initialValue: preferFamily || model.isFamilyRelay)
         _serverURL = State(initialValue: model.pairingConfiguration?.serverURL.absoluteString ?? "")
         _deviceID = State(initialValue: model.pairingConfiguration?.deviceID ?? "")
     }
+
+    private var showsFamily: Bool { relayMode && (familyMode || model.isFamilyRelay) }
 
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    BridgeHeader(title: relayMode ? "连接密文中转" : "连接本地服务", help: BridgeHelp.pairing, identifier: "pairing-title")
+                    BridgeHeader(title: showsFamily ? "家庭配对" : (relayMode ? "连接密文中转" : "连接本地服务"),
+                                 help: showsFamily ? "请与 Mac 机主当面核对家庭配对短码。" : BridgeHelp.pairing,
+                                 identifier: "pairing-title")
                     Picker("连接方式", selection: $relayMode) {
                         Text("本地直连").tag(false)
                         Text("密文中转").tag(true)
                     }.pickerStyle(.segmented).disabled(model.isBusy)
-                    if relayMode {
+                    if showsFamily {
+                        FamilyPairingControls(model: model, finish: dismissAfterPairing)
+                        if !model.isFamilyRelay {
+                            Button("使用个人配对文件") { familyMode = false }.disabled(model.isBusy)
+                        }
+                    } else if relayMode {
+                        if model.syncState.relayDataMode == .personal {
+                            Button("使用家庭邀请码") {
+                                secret = ""; familyMode = true
+                                model.previewRelayPairing(offerText: "")
+                            }.disabled(model.isBusy)
+                        }
                         Text(model.syncState.relayDataMode == .personal
                              ? "个人真实数据模式（只读 Apple 健康，首次同步默认拉取近 14 天）。请从可信本地通道取得个人 Mac 配对文件，并核对指纹。"
                              : "仅用于本轮合成验收。请从可信本地通道取得 Mac 配对文件，并核对指纹。")
@@ -111,6 +128,7 @@ struct PairingView: View {
                 }.padding(20)
             }
             .scrollDismissesKeyboard(.interactively)
+            if !showsFamily {
             Button {
                 focused = nil
                 let submittedSecret = secret
@@ -131,6 +149,7 @@ struct PairingView: View {
             .disabled(model.isBusy || model.requiresRemovalRetry || secret.isEmpty || (relayMode ? (!verified || model.relayEnrollment == nil) : (serverURL.isEmpty || deviceID.isEmpty)))
             .accessibilityIdentifier("save-pairing-button")
             .padding(20).background(BridgeStyle.background)
+            }
         }
         .onChange(of: offer) { _, _ in verified = false; fingerprintVerified = false; model.previewRelayPairing(offerText: offer) }
         .onChange(of: relayMode) { _, relay in
@@ -145,6 +164,7 @@ struct PairingView: View {
             serverURL = ""; deviceID = ""; secret = ""; offer = ""
             verified = false; fingerprintVerified = false; focused = nil
             relayMode = model.isRelayMode
+            familyMode = false
             if !isOnboarding { dismiss() }
         }
         #if DEBUG

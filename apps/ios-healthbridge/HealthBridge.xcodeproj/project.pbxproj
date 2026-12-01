@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		F20000000000000000000001 /* SyncHealthDataIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000002 /* SyncHealthDataIntent.swift */; };
+		F20000000000000000000003 /* FamilyPairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000004 /* FamilyPairingView.swift */; };
 		A10000000000000000000001 /* HealthKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A10000000000000000000002 /* HealthKit.framework */; };
 		A10000000000000000000003 /* AppShellTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000004 /* AppShellTests.swift */; };
 		A10000000000000000000005 /* HealthBridgeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000006 /* HealthBridgeUITests.swift */; };
@@ -76,6 +78,8 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		F20000000000000000000002 /* SyncHealthDataIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncHealthDataIntent.swift; sourceTree = "<group>"; };
+		F20000000000000000000004 /* FamilyPairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FamilyPairingView.swift; sourceTree = "<group>"; };
 		A10000000000000000000002 /* HealthKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = HealthKit.framework; path = System/Library/Frameworks/HealthKit.framework; sourceTree = SDKROOT; };
 		A10000000000000000000004 /* AppShellTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppShellTests.swift; sourceTree = "<group>"; };
 		A10000000000000000000006 /* HealthBridgeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthBridgeUITests.swift; sourceTree = "<group>"; };
@@ -177,6 +181,7 @@
 				A1000000000000000000004D /* Persistence */,
 				A10000000000000000000040 /* HealthKit */,
 				A10000000000000000000058 /* Sync */,
+				F20000000000000000000005 /* Intents */,
 				A10000000000000000000034 /* UI */,
 				A1000000000000000000000B /* Info.plist */,
 				A1000000000000000000000C /* HealthBridge.entitlements */,
@@ -193,12 +198,21 @@
 			path = App;
 			sourceTree = "<group>";
 		};
+		F20000000000000000000005 /* Intents */ = {
+			isa = PBXGroup;
+			children = (
+				F20000000000000000000002 /* SyncHealthDataIntent.swift */,
+			);
+			path = Intents;
+			sourceTree = "<group>";
+		};
 		A10000000000000000000034 /* UI */ = {
 			isa = PBXGroup;
 			children = (
 				A10000000000000000000032 /* RootView.swift */,
 				A10000000000000000000076 /* OnboardingView.swift */,
 				A10000000000000000000078 /* PairingView.swift */,
+				F20000000000000000000004 /* FamilyPairingView.swift */,
 				A1000000000000000000007A /* SyncStatusView.swift */,
 				B10000000000000000000006 /* SettingsView.swift */,
 				B10000000000000000000004 /* HealthDataView.swift */,
@@ -443,6 +457,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				A1000000000000000000002F /* HealthBridgeApp.swift in Sources */,
+				F20000000000000000000001 /* SyncHealthDataIntent.swift in Sources */,
+				F20000000000000000000003 /* FamilyPairingView.swift in Sources */,
 				A10000000000000000000031 /* RootView.swift in Sources */,
 				A10000000000000000000039 /* IngestModels.swift in Sources */,
 				A1000000000000000000003B /* HealthDataCatalog.swift in Sources */,

@@ -105,3 +105,11 @@ PYTHONPATH=services/health-server python3 -m uvicorn health_server.app:app \
 - 配对只接受显式本地主机 URL；loopback、LAN 与 `.local` 可使用本地 HTTP，`.ts.net` 强制 HTTPS，重定向被拒绝。
 - Outbox 和 HealthKit anchor/index 使用 complete file protection 并排除备份。
 - P5 不注册 BGTask；同步触发仅限 App 前台、手动操作和 App 运行期间的网络恢复。
+
+## 家庭健康仓库与快捷指令（ADR 0009）
+
+[ADR 0009](../../docs/decisions/0009-family-single-db-and-personal-agent-v1.md) 在保持 Apple Personal Team 免费签名与 HealthKit 只读边界下新增家庭成员接入能力（详见[家庭仓库与 Personal Agent 契约](../../contracts/family_warehouse_and_agent_v1.md)与[家庭配置与 Agent 运行手册](../../docs/deployment/family_warehouse_and_agent_runbook.md)）：
+
+- **引导与双向扫码配对**：引导页新增“连接家庭健康仓库”，经只读 HealthKit 授权后进入 `UI/FamilyPairingView.swift`，通过 `oha-family-pair-v1` 扫描或粘贴 Mac 邀请码、在本地 Keychain 生成独立 Ed25519 设备私钥并展示设备回码二维码与 6 位配对短码；支持已撤销设备保留原 `device_id` 重新配对。
+- **家庭同步状态边界**：家庭模式继续保留受保护 Outbox、A1 云端收件与 Mac A2 确认释放计数，下线并隐藏 [0006](../../docs/decisions/0006-relay-phone-results.md) 的手机端业务结果回程展示。
+- **快捷指令自动化入口**：`Intents/SyncHealthDataIntent.swift` 提供「同步健康数据」`AppIntent` 与 `AppShortcutsProvider`，复用主同步锁、受保护数据可用性检查、Outbox 与退避逻辑，供系统快捷指令自动化（如闹钟停止或充电时）调用；锁屏或受保护数据不可用时直接返回真实受限提示，不使用付费专属后台推送或共享 Keychain 组。

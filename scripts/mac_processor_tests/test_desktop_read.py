@@ -349,7 +349,7 @@ def test_large_heart_rate_uses_sql_aggregation_and_bounded_samples(desktop):
     batch = data_batch(batch);batch['samples'] = [item for item in batch['samples'] if item['metric_type'] == 'heart_rate_bpm']
     ingest(desktop, batch)
     with w.transaction() as db:
-        sql = 'INSERT INTO health_samples SELECT ?,?,metric_type,original_type,?,unit,start_time_utc,end_time_utc,local_date,timezone,source_id,device_id,operation,is_deleted,metadata_json,first_seen_batch_id,last_seen_batch_id,created_at,updated_at FROM health_samples WHERE id=?'
+        sql = 'INSERT INTO health_samples(id,external_uuid,metric_type,original_type,value,unit,start_time_utc,end_time_utc,local_date,timezone,source_id,device_id,operation,is_deleted,metadata_json,first_seen_batch_id,last_seen_batch_id,created_at,updated_at) SELECT ?,?,metric_type,original_type,?,unit,start_time_utc,end_time_utc,local_date,timezone,source_id,device_id,operation,is_deleted,metadata_json,first_seen_batch_id,last_seen_batch_id,created_at,updated_at FROM health_samples WHERE id=?'
         original = db.execute('SELECT id FROM health_samples').fetchone()[0]
         db.executemany(sql, [(uid(), uid(), 60 + index % 100, original) for index in range(20000)])
     trend = get(client, 'metrics/heart_rate_bpm/trend', params={'from': '2026-11-08', 'to': '2026-11-08'})
@@ -635,7 +635,7 @@ def test_sparse_metric_history_is_not_hidden_by_other_metrics_newer_dates(histor
     w, _, _, client, _, _, _, _, _ = desktop
     with w.transaction() as db:
         original = db.execute("SELECT id FROM health_samples WHERE metric_type='steps' LIMIT 1").fetchone()[0]
-        sql = 'INSERT INTO health_samples SELECT ?,?,\'heart_rate_bpm\',original_type,60,\'bpm\',start_time_utc,end_time_utc,?,timezone,source_id,device_id,operation,is_deleted,metadata_json,first_seen_batch_id,last_seen_batch_id,created_at,updated_at FROM health_samples WHERE id=?'
+        sql = 'INSERT INTO health_samples(id,external_uuid,metric_type,original_type,value,unit,start_time_utc,end_time_utc,local_date,timezone,source_id,device_id,operation,is_deleted,metadata_json,first_seen_batch_id,last_seen_batch_id,created_at,updated_at) SELECT ?,?,\'heart_rate_bpm\',original_type,60,\'bpm\',start_time_utc,end_time_utc,?,timezone,source_id,device_id,operation,is_deleted,metadata_json,first_seen_batch_id,last_seen_batch_id,created_at,updated_at FROM health_samples WHERE id=?'
         db.executemany(sql, [(uid(), uid(), (datetime(2027, 1, 1) + timedelta(days=offset)).date().isoformat(), original) for offset in range(400)])
     points = get(client, 'metrics/steps/trend', params={'limit': 365}).json()['points']
     assert [point['local_date'] for point in points] == dates
@@ -750,7 +750,7 @@ def test_real_tcp_cursor_limit_deleted_and_ingest_concurrency(desktop):
         assert get(client,'metrics/steps/samples').json()['total_visible_hint']==2
         with w.transaction() as db:
             original=db.execute("SELECT id FROM health_samples WHERE metric_type='heart_rate_bpm' LIMIT 1").fetchone()[0]
-            sql='INSERT INTO health_samples SELECT ?,?,metric_type,original_type,value,unit,start_time_utc,end_time_utc,local_date,timezone,source_id,device_id,operation,is_deleted,metadata_json,first_seen_batch_id,last_seen_batch_id,created_at,updated_at FROM health_samples WHERE id=?'
+            sql='INSERT INTO health_samples(id,external_uuid,metric_type,original_type,value,unit,start_time_utc,end_time_utc,local_date,timezone,source_id,device_id,operation,is_deleted,metadata_json,first_seen_batch_id,last_seen_batch_id,created_at,updated_at) SELECT ?,?,metric_type,original_type,value,unit,start_time_utc,end_time_utc,local_date,timezone,source_id,device_id,operation,is_deleted,metadata_json,first_seen_batch_id,last_seen_batch_id,created_at,updated_at FROM health_samples WHERE id=?'
             db.executemany(sql,[(uid(),uid(),original) for _ in range(250)])
         with ThreadPoolExecutor(max_workers=2) as pool:
             with w.read_snapshot():

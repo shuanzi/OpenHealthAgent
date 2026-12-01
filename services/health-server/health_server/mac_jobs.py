@@ -6,7 +6,7 @@ import uuid
 from .database import utc_now_iso
 from .mac_store import MacConflict,audit
 from .relay_crypto import canonical,valid_uuid
-from .summary import SummaryRepository,SUMMARY_VERSION
+from .summary import SummaryRepository
 
 
 def deterministic_result(context,*,personal=False):
@@ -29,16 +29,11 @@ class MacJobs:
             if w.config.results_enabled:
                 w.require_result_source(db,w.config.pairings[0].device_id)
             dates=json.loads(row[1]);daily=[]
-            summaries=SummaryRepository(w.db_path,w.config.root/'unused-inbox')
+            summaries=SummaryRepository(w.db_path,w.config.root/'unused-inbox',connection=db)
             generated=utc_now_iso()
             for date in dates:
-                metrics=summaries._daily_metrics(db,date)
-                summary={'date':date,'metrics':metrics,'recent_workouts':summaries._daily_workouts(db,date)}
-                quality=summaries._data_quality(metrics)
-                db.execute('INSERT INTO health_daily_summary(local_date,summary_json,source_window_json,data_quality_json,generated_at,version) VALUES (?,?,?,?,?,?) '
-                    'ON CONFLICT(local_date) DO UPDATE SET summary_json=excluded.summary_json,source_window_json=excluded.source_window_json,data_quality_json=excluded.data_quality_json,generated_at=excluded.generated_at,version=excluded.version',
-                    (date,json.dumps(summary),json.dumps({'local_date':date}),json.dumps(quality),generated,SUMMARY_VERSION))
-                daily.append({'date':date,'metrics':metrics})
+                built=summaries.rebuild_daily_summary(date,now=generated)
+                daily.append({'date':date,'metrics':built['summary']['metrics']})
             context={'protocol':'oha-local-context-v1','allowed_scope':'summary','daily_metrics':daily[-7:]}
             lease=str(uuid.uuid4())
             db.execute("UPDATE rm3_jobs SET state='leased',attempts=attempts+1,lease_id=?,lease_until=?,context=? WHERE id=?",(lease,now+120,canonical(context),row[0]))

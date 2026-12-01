@@ -8,6 +8,8 @@ public struct PhoneOutboxSnapshot: Equatable, Sendable {
     public let awaitingMac: Int
     public let needsAttention: Int
     public let lastCommittedAt: Date?
+    public let committedCount: UInt64
+    public let lastSyncedAt: Date?
 
     public var unconfirmedCount: Int { pendingUpload + awaitingMac + needsAttention }
 }
@@ -22,6 +24,13 @@ public actor PhoneOutbox {
         var phase: Phase
         var lastCommittedAt: Date?
         var nextSequence: UInt64?
+        var familyReceipts: FamilyReceipts?
+        var lastSyncedAt: Date?
+    }
+
+    private struct FamilyReceipts: Codable {
+        let count: UInt64
+        let lastBatchID: String
     }
 
     private enum Attention: String, Codable {
@@ -131,6 +140,7 @@ public actor PhoneOutbox {
     public func activate(_ pairing: PhonePairing, uploadKey: Data, now: Date = Date()) async throws {
         try requireIdle()
         try pairing.validate(allowLoopbackHTTP: allowLoopbackHTTP)
+        guard pairing.family == nil else { throw PhoneOutboxError.invalidPairing }
         guard uploadKey.count == 32 else { throw PhoneOutboxError.credentialUnavailable }
 
         let saved = try control()
@@ -188,6 +198,84 @@ public actor PhoneOutbox {
         candidate.phase = .active
         try writeControl(candidate)
         resultAuthorizationDenied = false
+    }
+
+    /// Check a new invitation against any inactive identity before saving draft credentials.
+    public func requireFamilyDraft(_ pairing: PhonePairing) throws {
+        try requireIdle()
+        _ = try familyActivationSource(for: pairing, allowsActive: false)
+    }
+
+    private func familyActivationSource(for pairing: PhonePairing, allowsActive: Bool) throws -> Control? {
+        try pairing.validate(allowLoopbackHTTP: allowLoopbackHTTP)
+        guard let family = pairing.family else { throw PhoneOutboxError.invalidPairing }
+        guard let saved = try control() else { return nil }
+        if allowsActive, saved.phase == .active, saved.pairing == pairing { return saved }
+        guard saved.phase != .deleting, saved.phase != .disconnecting else { throw PhoneOutboxError.removalPending }
+        let previous = saved.pairing
+        guard saved.phase == .inactive, let previousFamily = previous.family else {
+            throw PhoneOutboxError.ownerMismatch
+        }
+        guard pairing.warehouseID == previous.warehouseID, pairing.deviceID == previous.deviceID,
+              family.memberID == previousFamily.memberID else {
+            throw PhoneOutboxError.familyRebindOwnerMismatch
+        }
+        guard pairing.epoch != previous.epoch, pairing.deviceSigningKeyID != previous.deviceSigningKeyID,
+              pairing.devicePublic != previous.devicePublic, pairing.uploadKeyID != previous.uploadKeyID,
+              pairing.uploadPrincipalID != previous.uploadPrincipalID else {
+            throw PhoneOutboxError.ownerMismatch
+        }
+        return saved
+    }
+
+    /// Called only after the owner confirms Mac has activated the invitation.
+    public func activateFamily(_ pairing: PhonePairing, now: Date = Date()) throws {
+        try requireIdle()
+        let saved = try familyActivationSource(for: pairing, allowsActive: true)
+        let signingKey = try signingKey(for: pairing)
+        guard try loadUploadKey(for: pairing) != signingKey.rawRepresentation else {
+            throw PhoneOutboxError.credentialUnavailable
+        }
+        if saved?.phase == .active { return }
+        try files.discardInterruptedWrites()
+        guard var previous = saved else {
+            try writeControl(Control(pairing: pairing, phase: .active))
+            return
+        }
+
+        // Keep the durable owner inactive until every atomic entry rewrite succeeds.
+        // The new signature identifies entries already rewritten by an interrupted attempt.
+        let oldPairing = previous.pairing
+        let crypto = try pairing.cryptoPairing()
+        var ids = try entryIDs()
+        if let last = previous.familyReceipts?.lastBatchID, let index = ids.firstIndex(of: last) {
+            ids.remove(at: index)
+            ids.insert(last, at: 0)
+        }
+        for id in ids {
+            try Task.checkCancellation()
+            var pending = try entry(id)
+            if pending.verifiedReceipt != nil {
+                guard pending.checkpoint == nil else { throw PhoneOutboxError.storageUnavailable }
+                try finishAcknowledged(pending, control: &previous, now: now)
+            } else if (try? verifyEnvelopeBinding(pending, pairing: crypto)) == nil {
+                let (_, body, batchID) = try canonicalBatch(pending.batch, pairing: pairing)
+                guard batchID == id, pending.createdEnvelopes < Int.max else {
+                    throw PhoneOutboxError.storageUnavailable
+                }
+                pending.retryWindowBase = pending.createdEnvelopes
+                try replaceEnvelope(&pending, body: body, pairing: pairing, now: now)
+                try writeEntry(pending)
+            }
+        }
+        try Task.checkCancellation()
+        // The old private key has no remaining entries to sign. A retry uses
+        // the new draft's key and the old public identity until this commit.
+        try deleteKey(.deviceSignature, pairing: oldPairing, keyID: oldPairing.deviceSigningKeyID)
+        previous.pairing = pairing
+        previous.phase = .active
+        previous.lastSyncedAt = nil
+        try writeControl(previous)
     }
 
     public func disconnect() throws {
@@ -301,7 +389,11 @@ public actor PhoneOutbox {
             pending.checkpoint = nil
             try writeEntry(pending)
         }
-        if pending.verifiedReceipt != nil { try finishAcknowledged(pending, control: &saved, now: Date()) }
+        if pending.verifiedReceipt != nil {
+            // Avoid changing the family count while synchronize holds its control snapshot.
+            if saved.pairing.family != nil && syncing { return }
+            try finishAcknowledged(pending, control: &saved, now: Date())
+        }
     }
 
     public func snapshot() throws -> PhoneOutboxSnapshot {
@@ -323,7 +415,8 @@ public actor PhoneOutbox {
             }
         }
         return PhoneOutboxSnapshot(pendingUpload: pendingUpload, awaitingMac: awaitingMac,
-                                   needsAttention: needsAttention, lastCommittedAt: lastCommittedAt)
+                                   needsAttention: needsAttention, lastCommittedAt: lastCommittedAt,
+                                   committedCount: saved?.familyReceipts?.count ?? 0, lastSyncedAt: saved?.lastSyncedAt)
     }
 
     /// The explicit user action starts a new renewal allowance for exhausted batches.
@@ -359,7 +452,10 @@ public actor PhoneOutbox {
         let ready = try entryIDs().compactMap { id -> (id: String, next: Date, sequence: UInt64)? in
             let pending = try entry(id)
             guard pending.checkpoint == nil else { return nil }
-            if pending.verifiedReceipt != nil { return (id, .distantPast, pending.sequence ?? 0) }
+            if pending.verifiedReceipt != nil {
+                let order = id == saved.familyReceipts?.lastBatchID ? 0 : pending.sequence ?? 0
+                return (id, .distantPast, order)
+            }
             return pending.attention == nil || pending.attention == .quarantined ? (id, pending.nextAttemptAt, pending.sequence ?? 0) : nil
         }.sorted { ($0.next, $0.sequence, $0.id) < ($1.next, $1.sequence, $1.id) }
         for item in ready {
@@ -394,6 +490,10 @@ public actor PhoneOutbox {
             try Task.checkCancellation()
             guard shouldContinue() else { break }
             try apply(response, to: &pending, control: &saved, now: requestTime, shouldContinue: shouldContinue)
+            if saved.pairing.family != nil, [200, 202].contains(response.status), shouldContinue() {
+                saved.lastSyncedAt = requestTime
+                try writeControl(saved)
+            }
         }
         return try snapshot()
     }
@@ -407,7 +507,7 @@ public actor PhoneOutbox {
             do {
                 status = try PhoneRelayStatus.decode(response, envelopeID: pending.envelopeID,
                                                      envelope: pending.envelope, polling: pending.accepted,
-                                                     resultEnabled: saved.pairing.resultKeys != nil)
+                                                     resultEnabled: saved.pairing.resultsEnabled)
                 if case .committed(let receipt) = status {
                     try verifyReceipt(receipt, entry: pending, pairing: saved.pairing)
                 }
@@ -454,6 +554,12 @@ public actor PhoneOutbox {
             try postpone(&pending, now: now, retryAfter: response.retryAfter)
             throw PhoneOutboxError.transportUnavailable
         }
+        if response.status == 401, saved.pairing.family != nil, saved.lastSyncedAt == nil {
+            // The owner may have started the phone before Mac's registration settled.
+            // Keep the batch eligible for a backed-off retry until the first receipt.
+            try postpone(&pending, now: now, retryAfter: response.retryAfter)
+            throw PhoneOutboxError.relayRejected
+        }
         let denied = response.status == 401 && saved.pairing.resultKeys != nil
         if denied {
             // Hide results as soon as revocation/authorization denial is known.
@@ -473,8 +579,13 @@ public actor PhoneOutbox {
             return
         }
         let body = try CanonicalJSON.object(pending.batch, limit: Self.plaintextLimit)
-        let (id, envelope) = try makeEnvelope(body, pairing: pairing)
+        try replaceEnvelope(&pending, body: body, pairing: pairing, now: now)
         guard shouldContinue() else { return }
+        try writeEntry(pending)
+    }
+
+    private func replaceEnvelope(_ pending: inout Entry, body: [String: Any], pairing: PhonePairing, now: Date) throws {
+        let (id, envelope) = try makeEnvelope(body, pairing: pairing)
         pending.envelopeID = id
         pending.envelope = envelope
         pending.createdEnvelopes += 1
@@ -483,7 +594,6 @@ public actor PhoneOutbox {
         pending.missingSince = nil
         pending.transientFailures = 0
         pending.nextAttemptAt = now
-        try writeEntry(pending)
     }
 
     private func postpone(_ pending: inout Entry, now: Date, retryAfter: TimeInterval? = nil) throws {
@@ -512,12 +622,36 @@ public actor PhoneOutbox {
                                confirmedAt: at, for: saved.pairing, now: max(now, at))
         }
         guard shouldContinue() else { return }
-        if saved.lastCommittedAt.map({ $0 < at }) ?? true {
+        if saved.pairing.family != nil {
+            try countFamilyReceipt(pending, at: at, control: &saved)
+        } else if saved.lastCommittedAt.map({ $0 < at }) ?? true {
             saved.lastCommittedAt = at
             try writeControl(saved)
         }
         guard shouldContinue() else { return }
         try files.remove(Self.fileName(pending.id))
+    }
+
+    private func countFamilyReceipt(_ pending: Entry, at: Date, control saved: inout Control) throws {
+        if let previous = saved.familyReceipts {
+            guard previous.lastBatchID != pending.id else { return }
+            guard RelayEnvelope.validUUID(previous.lastBatchID) else { throw PhoneOutboxError.storageUnavailable }
+            // A prior pass may have persisted the count but stopped before deleting
+            // that entry. Finish it before replacing the idempotency marker.
+            if try entryIDs().contains(previous.lastBatchID) {
+                let counted = try entry(previous.lastBatchID)
+                guard let receipt = counted.verifiedReceipt, counted.checkpoint == nil else {
+                    throw PhoneOutboxError.storageUnavailable
+                }
+                try verifyReceipt(receipt, entry: counted, pairing: saved.pairing)
+                try files.remove(Self.fileName(counted.id))
+            }
+        }
+        let count = saved.familyReceipts?.count ?? 0
+        guard count < UInt64.max else { throw PhoneOutboxError.storageUnavailable }
+        saved.familyReceipts = FamilyReceipts(count: count + 1, lastBatchID: pending.id)
+        saved.lastCommittedAt = max(saved.lastCommittedAt ?? at, at)
+        try writeControl(saved)
     }
 
     @discardableResult

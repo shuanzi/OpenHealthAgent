@@ -1,0 +1,36 @@
+{
+  "files": [
+    {
+      "path": "ARCHITECTURE.md",
+      "sha256": "bbbdfaa27a2f735e90559b0f064753ec84476ef53c24608557a0864c67aa498b"
+    },
+    {
+      "path": "contracts/family_warehouse_and_agent_v1.md",
+      "sha256": "7f9e300f4fecd76902fac6721b33f8234e82261fb0e3df78e22fbfc4431002fd"
+    },
+    {
+      "path": "docs/README.md",
+      "sha256": "97699105cac7f22ff0b5efe51dc296a71d1703286ece56827575ae584576c33e"
+    },
+    {
+      "path": "docs/STATUS.md",
+      "sha256": "e6c2c2557c640653e096cbd48f35ec36fcfa89a9dbdff2077fd0b73d068458f2"
+    },
+    {
+      "path": "docs/catalog.yaml",
+      "sha256": "b76e4df69e3d2f257f86e47bda116326cd8289194de78c85b64b712ba875b7a1"
+    },
+    {
+      "path": "docs/decisions/0009-family-single-db-and-personal-agent-v1.md",
+      "sha256": "e7cb8852a31c1d85ffd3cf5b8349e4663ed5216b4a5965f3e65e504331b40564"
+    },
+    {
+      "path": "docs/deployment/free_relay_options_2026.md",
+      "sha256": "ee5c62d87e1d7f92d9bb9a676a6238e240679855c18f7246776d098b9234a27f"
+    },
+    {
+      "path": "mvp_task_package/contracts/family_warehouse_and_agent_v1.md",
+      "sha256": "7f9e300f4fecd76902fac6721b33f8234e82261fb0e3df78e22fbfc4431002fd"
+    }
+  ]
+}

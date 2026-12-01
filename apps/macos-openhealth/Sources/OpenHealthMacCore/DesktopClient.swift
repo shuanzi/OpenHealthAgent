@@ -1,7 +1,7 @@
 import Foundation
 
 public enum DesktopError: Error, Equatable, LocalizedError, Sendable {
-    case configurationMissing, configurationInvalid, runtimeOffline, authInvalid, pausedKey, invalidResponse, serviceUnavailable, invalidCursor
+    case configurationMissing, configurationInvalid, runtimeOffline, authInvalid, pausedKey, invalidResponse, serviceUnavailable, invalidCursor, notFound
     public var errorDescription: String? {
         switch self {
         case .configurationMissing: "尚未找到本机桌面只读配置。请完成桌面只读授权后重试。"
@@ -12,6 +12,7 @@ public enum DesktopError: Error, Equatable, LocalizedError, Sendable {
         case .invalidResponse: "本机服务返回的数据格式不符合桌面读取契约。"
         case .serviceUnavailable: "本机健康服务暂时无法完成只读请求。请稍后刷新。"
         case .invalidCursor: "分页信息已失效，请从第一页重新读取。"
+        case .notFound: "本机服务未找到此资源。"
         }
     }
 }
@@ -24,16 +25,20 @@ public struct DesktopConfig: Sendable, CustomStringConvertible, CustomDebugStrin
     public var customMirror: Mirror { Mirror(self, children: ["authorization": "已隐藏"]) }
 
     public init(protocolName: String, origin: String, token: String) throws {
-        guard protocolName == "oha-desktop-read-v2",
-              let parts = URLComponents(string: origin), parts.scheme == "http",
+        guard protocolName == "oha-desktop-read-v2" else { throw DesktopError.configurationInvalid }
+        self.origin = try Self.validatedOrigin(origin, token: token)
+        self.token = token
+    }
+
+    static func validatedOrigin(_ origin: String, token: String) throws -> URL {
+        guard let parts = URLComponents(string: origin), parts.scheme == "http",
               parts.host == "127.0.0.1", parts.percentEncodedHost == "127.0.0.1",
               let port = parts.port, (1...65535).contains(port),
               parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
               parts.percentEncodedPath.isEmpty,
               let url = parts.url, Self.isValidToken(token)
         else { throw DesktopError.configurationInvalid }
-        self.origin = url
-        self.token = token
+        return url
     }
 
     private static func isValidToken(_ token: String) -> Bool {
@@ -60,11 +65,8 @@ public struct DesktopConfig: Sendable, CustomStringConvertible, CustomDebugStrin
         return try decode(data)
     }
     public static func decode(_ data: Data) throws -> DesktopConfig {
-        struct ConfigWire: Decodable {
-            let `protocol`: String, origin: String, token: String, tokenId: String, issuedAt: String
-        }
         do {
-            let wire = try WireJSON.decode(ConfigWire.self, from: data)
+            let wire = try WireJSON.decode(DesktopConfigWire.self, from: data)
             return try DesktopConfig(protocolName: wire.protocol, origin: wire.origin, token: wire.token)
         } catch { throw DesktopError.configurationInvalid }
     }
@@ -73,22 +75,33 @@ public struct DesktopConfig: Sendable, CustomStringConvertible, CustomDebugStrin
     }
 }
 
+struct DesktopConfigWire: Decodable {
+    let `protocol`: String, origin: String, token: String, tokenId: String, issuedAt: String
+}
+
 public struct DesktopQuery: Equatable, Sendable {
     public var from: String?, to: String?, date: String?, cursor: String?, workoutType: String?
+    public var memberId: String? = nil, recordType: String? = nil
     public var limit: Int = 50
     public var includeDeleted: Bool = false
     public init(from: String? = nil, to: String? = nil, date: String? = nil, cursor: String? = nil,
-                workoutType: String? = nil, limit: Int = 50, includeDeleted: Bool = false) {
+                workoutType: String? = nil, limit: Int = 50, includeDeleted: Bool = false,
+                memberId: String? = nil, recordType: String? = nil) {
         self.from = from; self.to = to; self.date = date; self.cursor = cursor
+        self.memberId = memberId; self.recordType = recordType
         self.workoutType = workoutType; self.limit = min(max(limit, 1), 365); self.includeDeleted = includeDeleted
     }
 }
 
 public enum DesktopEndpoint: Equatable, Sendable {
     case status, overview, days, catalog, trend(HealthMetricType), samples(HealthMetricType), sleep, workouts, pipeline, audit
+    case members, member(String), records
     public var path: String {
         switch self {
         case .status: "/local/v2/status"; case .overview: "/local/v2/overview"; case .days: "/local/v2/days"
+        case .members: "/local/v2/members"
+        case .member(let id): "/local/v2/members/\(id)"
+        case .records: "/local/v2/records"
         case .catalog: "/local/v2/metrics/catalog"
         case .trend(let metric): "/local/v2/metrics/\(metric.rawValue)/trend"
         case .samples(let metric): "/local/v2/metrics/\(metric.rawValue)/samples"
@@ -100,7 +113,10 @@ public enum DesktopEndpoint: Equatable, Sendable {
         var items: [URLQueryItem] = []
         func add(_ key: String, _ value: String?) { if let value { items.append(URLQueryItem(name: key, value: value)) } }
         switch self {
-        case .status, .catalog: break
+        case .status, .members, .member, .catalog: break
+        case .records:
+            add("record_type", q.recordType); add("from", q.from); add("to", q.to)
+            add("cursor", q.cursor); add("limit", String(min(max(q.limit, 1), 100)))
         case .overview: add("date", q.date)
         case .sleep: add("date", q.date); add("include_deleted", q.includeDeleted.description)
         case .days, .trend, .samples, .workouts:
@@ -111,6 +127,12 @@ public enum DesktopEndpoint: Equatable, Sendable {
             if case .samples = self { add("include_deleted", q.includeDeleted.description) }
             if case .workouts = self { add("include_deleted", q.includeDeleted.description); add("workout_type", q.workoutType) }
         case .pipeline, .audit: add("cursor", q.cursor); add("limit", String(min(max(q.limit, 1), 100)))
+        }
+        switch self {
+        case .status:
+            if let memberId = q.memberId, !memberId.isEmpty { add("member_id", memberId) }
+        case .members, .member: break
+        default: add("member_id", q.memberId)
         }
         return items
     }
@@ -149,12 +171,14 @@ public final class URLSessionDesktopTransport: DesktopTransport, Sendable {
 
 public struct DesktopClient: Sendable {
     private let config: DesktopConfig
+    public var origin: URL { config.origin }
     private let transport: any DesktopTransport
     public init(config: DesktopConfig, transport: any DesktopTransport = URLSessionDesktopTransport()) {
         self.config = config; self.transport = transport
     }
     public func request(for endpoint: DesktopEndpoint, query: DesktopQuery = DesktopQuery()) throws -> URLRequest {
         guard var parts = URLComponents(url: config.origin, resolvingAgainstBaseURL: false) else { throw DesktopError.configurationInvalid }
+        if case .member(let id) = endpoint, !FamilyIdentifier.isUUID(id) { throw DesktopError.invalidResponse }
         parts.path = endpoint.path
         let items = endpoint.queryItems(query)
         parts.queryItems = items.isEmpty ? nil : items
@@ -176,14 +200,26 @@ public struct DesktopClient: Sendable {
         catch is CancellationError { throw CancellationError() }
         catch let error as DesktopError { throw error }
         catch { throw DesktopError.runtimeOffline } // Never propagate URLSession errors or response bodies.
+        if endpoint == .status, query.memberId?.isEmpty == false, response.statusCode == 400 {
+            // Legacy runtimes reject all parameters on status.
+            try Task.checkCancellation()
+            return try await fetch(type, .status)
+        }
         if response.statusCode == 401 || response.statusCode == 403 { throw DesktopError.authInvalid }
+        if response.statusCode == 404 {
+            switch endpoint {
+            case .members, .member, .records: throw DesktopError.notFound
+            case .status where query.memberId?.isEmpty == false: throw DesktopError.notFound
+            default: break
+            }
+        }
         if response.statusCode == 400, query.cursor != nil { throw DesktopError.invalidCursor }
         if response.statusCode == 503, Self.containsPausedKey(data) { throw DesktopError.pausedKey }
         guard (200..<300).contains(response.statusCode) else { throw DesktopError.serviceUnavailable }
         do { return try WireJSON.decode(type, from: data) }
         catch { throw DesktopError.invalidResponse }
     }
-    private static func containsPausedKey(_ data: Data) -> Bool {
+    static func containsPausedKey(_ data: Data) -> Bool {
         guard let json = try? JSONSerialization.jsonObject(with: data) else { return false }
         func contains(_ object: Any) -> Bool {
             if let code = object as? String { return code == "paused_key" }

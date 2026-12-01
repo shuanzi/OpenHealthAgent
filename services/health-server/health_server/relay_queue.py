@@ -11,11 +11,13 @@ import sqlite3
 import time
 import uuid
 
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-from .relay_config import RelayConfigError, pairing_mapping, parse_pairing
-from .relay_crypto import (MAX_RESULT, RESULT_TTL, ProtocolError, RECEIPT_DOMAIN,
-                           RECEIPT_FIELDS, b64, canonical, decode_canonical, unb64,
+from .relay_config import Credential, RelayConfigError, pairing_mapping, parse_pairing
+from .relay_crypto import (ADMIN_COMMON, ADMIN_ENROLL, RELAY_ADMIN_DOMAIN, RELAY_ADMIN_PROTOCOL,
+                           MAX_RESULT, RESULT_TTL, Pairing, ProtocolError, RECEIPT_DOMAIN,
+                           RECEIPT_FIELDS, b64, canonical, decode_canonical, decode_object, unb64, validate_signing_public,
                            valid_uuid, verify_envelope, verify_result)
 
 TTL=72*3600
@@ -49,10 +51,35 @@ CREATE INDEX results_expiry ON results(expires_at);
 '''
 
 
+ADMIN_SCHEMA = """
+CREATE TABLE admin_binding(singleton INTEGER PRIMARY KEY CHECK(singleton=1), body BLOB NOT NULL);
+CREATE TABLE admin_requests(request_id TEXT PRIMARY KEY, digest TEXT NOT NULL, status_code INTEGER NOT NULL);
+CREATE TABLE admin_upload_secrets(
+    principal_id TEXT NOT NULL, key_id TEXT NOT NULL, secret BLOB NOT NULL,
+    PRIMARY KEY(principal_id,key_id),
+    FOREIGN KEY(principal_id,key_id) REFERENCES credentials(principal_id,key_id)
+);
+"""
+
+
+def admin_binding(config):
+    return canonical({'admin_key_id':config.admin_key_id,'admin_public_key':b64(config.admin_public_key)}
+        | {k:(b64(v) if isinstance(v,bytes) else v) for k,v in config.warehouse_public.items()})
+
+
 class RelayError(Exception):
     def __init__(self,status):
         super().__init__('relay request rejected')
         self.status=status
+
+
+class AdminPairingNotFound(RelayError):
+    """An authenticated revoke found no pairing at the requested epoch."""
+
+    def __init__(self,request_id,device_id,pairing_epoch):
+        super().__init__(404)
+        self.body=dict(protocol=RELAY_ADMIN_PROTOCOL,error='unknown_epoch',request_id=request_id,
+                       device_id=device_id,pairing_epoch=pairing_epoch)
 
 
 class RelayQueue:
@@ -69,13 +96,19 @@ class RelayQueue:
             expected_tables = {'identity', 'pairings', 'credentials', 'nonces', 'envelopes', 'audit'}
             if config.results_enabled:
                 expected_tables.add('results')
+            if config.admin_key_id:
+                expected_tables.update({'admin_binding','admin_requests','admin_upload_secrets'})
             if tables != expected_tables:
                 raise RelayConfigError('invalid relay schema')
-            version = 3 if not config.synthetic_only else (2 if config.results_enabled else 1)
+            version = config.version
             identity=db.execute('SELECT version,warehouse_id,volume_id FROM identity WHERE singleton=1').fetchone()
             if identity is None or tuple(identity)!=(version,config.warehouse_id,config.volume_id):
                 raise RelayConfigError('relay volume identity mismatch')
-            if not config.synthetic_only:
+            if config.admin_key_id:
+                binding=db.execute('SELECT body FROM admin_binding WHERE singleton=1').fetchone()
+                if binding is None or binding[0]!=admin_binding(config):
+                    raise RelayConfigError('relay admin binding mismatch')
+            if not config.synthetic_only and not config.admin_key_id:
                 pairing = config.pairings[0]
                 bound = db.execute('SELECT device_id,epoch,body FROM pairings').fetchall()
                 expected = (pairing.device_id,pairing.pairing_epoch,canonical(pairing_mapping(pairing)))
@@ -85,6 +118,10 @@ class RelayQueue:
                 body=canonical(pairing_mapping(p))
                 old=db.execute('SELECT body FROM pairings WHERE device_id=? AND epoch=?',(p.device_id,p.pairing_epoch)).fetchone()
                 if old is not None and old[0]!=body:raise RelayConfigError('pairing binding changed')
+                if config.admin_key_id and old is None and db.execute(
+                    'SELECT 1 FROM pairings WHERE device_id=? AND revoked=0',(p.device_id,),
+                ).fetchone():
+                    raise RelayConfigError('active relay device binding conflict')
                 db.execute('INSERT OR IGNORE INTO pairings(device_id,epoch,body) VALUES (?,?,?)',(p.device_id,p.pairing_epoch,body))
             historical=[json.loads(row[0]) for row in db.execute('SELECT binding FROM credentials')]
             for c in config.credentials:
@@ -115,7 +152,10 @@ class RelayQueue:
             db.executescript(SCHEMA)
             if config.results_enabled:
                 db.executescript(RESULT_SCHEMA)
-            version = 3 if not config.synthetic_only else (2 if config.results_enabled else 1)
+            if config.admin_key_id:
+                db.executescript(ADMIN_SCHEMA)
+                db.execute('INSERT INTO admin_binding VALUES (1,?)',(admin_binding(config),))
+            version = config.version
             db.execute('INSERT INTO identity VALUES (1,?,?,?)',(version,config.warehouse_id,config.volume_id))
             db.commit();db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
         finally:db.close()
@@ -169,11 +209,20 @@ class RelayQueue:
             if not re.fullmatch(r'[1-9][0-9]{0,11}',stamp):raise ValueError()
             now=int(self.clock())
             if abs(now-int(stamp))>300:raise ValueError()
-            c=next(c for c in self.config.credentials if (c.principal_id,c.key_id)==(principal,key_id))
             message='\n'.join(['OHA-RELAY-HTTP-v1',method,path.decode('ascii'),principal,key_id,stamp,nonce,hashlib.sha256(body).hexdigest()]).encode()
-            if not hmac.compare_digest(unb64(signature,32),hmac.digest(c.secret,message,'sha256')):raise ValueError()
+            incoming=unb64(signature,32)
         except (ValueError,UnicodeError,StopIteration,KeyError):raise RelayError(401) from None
         with self.transaction() as db:
+            c=next((c for c in self.config.credentials if (c.principal_id,c.key_id)==(principal,key_id)),None)
+            if c is None and role=='upload' and self.config.admin_key_id:
+                dynamic=db.execute('SELECT c.binding,s.secret FROM credentials c JOIN admin_upload_secrets s '
+                                   'USING(principal_id,key_id) WHERE c.principal_id=? AND c.key_id=? AND c.revoked=0',
+                                   (principal,key_id)).fetchone()
+                if dynamic:
+                    binding=json.loads(dynamic[0])
+                    c=Credential(**{k:v for k,v in binding.items() if k!='secret_digest'},secret=dynamic[1])
+            if c is None or not hmac.compare_digest(incoming,hmac.digest(c.secret,message,'sha256')):
+                raise RelayError(401)
             self._authorize(db,c,role)
             now=int(self.clock())
             if abs(now-int(stamp))>300:raise RelayError(401)
@@ -184,6 +233,99 @@ class RelayQueue:
             if count >= (60 if role=='upload' else 120):raise RelayError(429)
             db.execute('INSERT INTO nonces VALUES (?,?,?,?,?)',(principal,key_id,nonce,rate_scope,now))
         return c
+
+    def manage_pairing(self, headers, raw, action):
+        cfg=self.config
+        obj=decode_object(raw,8192)
+        extras=ADMIN_ENROLL if action=='enroll' else set()
+        if (set(obj)!=ADMIN_COMMON|extras or obj['protocol']!=RELAY_ADMIN_PROTOCOL
+                or obj['action']!=action or type(obj['issued_at']) is not int
+                or abs(int(self.clock())-obj['issued_at'])>300):
+            raise RelayError(400)
+        for field in {'request_id','nonce','warehouse_id','device_id','pairing_epoch'}:
+            valid_uuid(obj[field])
+        if action=='enroll':
+            for field in ('device_signing_key_id','upload_principal_id','upload_key_id'):
+                valid_uuid(obj[field])
+            device_public=unb64(obj['device_signing_public'],32)
+            validate_signing_public(device_public)
+            secret=unb64(obj['upload_secret'],32)
+        def header(name):
+            values=[v for k,v in headers if k.lower()==name]
+            if len(values)!=1:
+                raise RelayError(401)
+            return values[0].decode('ascii')
+        try:
+            if (header(b'x-oha-admin-key-id')!=cfg.admin_key_id
+                    or obj['warehouse_id']!=cfg.warehouse_id):
+                raise RelayError(401)
+            signature=unb64(header(b'x-oha-admin-signature'),64)
+            ed25519.Ed25519PublicKey.from_public_bytes(cfg.admin_public_key).verify(
+                signature,RELAY_ADMIN_DOMAIN+canonical(obj))
+        except (ValueError,UnicodeError,InvalidSignature):
+            raise RelayError(401) from None
+
+        request=obj['request_id'];device=obj['device_id'];epoch=obj['pairing_epoch']
+        digest=hashlib.sha256(canonical({k:v for k,v in obj.items() if k not in ('nonce','issued_at')})).hexdigest()
+        with self.transaction() as db:
+            now=int(self.clock())
+            if abs(now-obj['issued_at'])>300:
+                raise RelayError(400)
+            db.execute('DELETE FROM nonces WHERE accepted_at<?',(now-600,))
+            nonce_key=(cfg.warehouse_id,cfg.admin_key_id,obj['nonce'])
+            if db.execute('SELECT 1 FROM nonces WHERE principal_id=? AND key_id=? AND nonce=?',nonce_key).fetchone():
+                raise RelayError(409)
+            db.execute('INSERT INTO nonces VALUES (?,?,?,?,?)',(*nonce_key,'admin',now))
+            prior=db.execute('SELECT digest,status_code FROM admin_requests WHERE request_id=?',(request,)).fetchone()
+            row=db.execute('SELECT body,revoked FROM pairings WHERE device_id=? AND epoch=?',(device,epoch)).fetchone()
+            code=200
+            if prior:
+                if prior[0]!=digest:
+                    code=409
+                elif prior[1]>=400:
+                    code=prior[1]
+            elif action=='revoke':
+                if row is None:
+                    code=404
+                else:
+                    self._revoke_pairing(db,device,epoch)
+            else:
+                p=Pairing(warehouse_id=cfg.warehouse_id,device_id=device,pairing_epoch=epoch,
+                          device_signing_key_id=obj['device_signing_key_id'],device_public=device_public,
+                          **cfg.warehouse_public)
+                p.validate()
+                c=Credential(obj['upload_principal_id'],obj['upload_key_id'],'upload',cfg.warehouse_id,secret,device,epoch)
+                bindings=[json.loads(r[0]) for r in db.execute('SELECT binding FROM credentials')]
+                clash=any(c.binding['secret_digest']==b['secret_digest'] or
+                          (c.principal_id,c.key_id)==(b['principal_id'],b['key_id']) for b in bindings)
+                if row or clash or db.execute('SELECT 1 FROM pairings WHERE device_id=? AND revoked=0',(device,)).fetchone():
+                    code=409
+                else:
+                    db.execute('INSERT INTO pairings(device_id,epoch,body) VALUES (?,?,?)',
+                               (device,epoch,canonical(pairing_mapping(p))))
+                    db.execute('INSERT INTO credentials(principal_id,key_id,binding) VALUES (?,?,?)',
+                               (c.principal_id,c.key_id,canonical(c.binding)))
+                    db.execute('INSERT INTO admin_upload_secrets VALUES (?,?,?)',(c.principal_id,c.key_id,secret))
+                    code=201
+            if prior is None:
+                db.execute('INSERT INTO admin_requests VALUES (?,?,?)',(request,digest,code))
+            db.execute('INSERT INTO audit(action,key_id,device_id,epoch,at) VALUES (?,?,?,?,?)',
+                       ('admin.'+action+'.'+str(code),cfg.admin_key_id,device,epoch,now))
+        if code==404 and action=='revoke' and row is None:
+            raise AdminPairingNotFound(request,device,epoch)
+        if code>=400:
+            raise RelayError(code)
+        return code,dict(request_id=request,device_id=device,pairing_epoch=epoch,
+                         status='revoked' if action=='revoke' or (row and row['revoked']) else 'active')
+
+    def _revoke_pairing(self,db,device,epoch):
+        db.execute('UPDATE pairings SET revoked=1 WHERE device_id=? AND epoch=?',(device,epoch))
+        keys=[(r[0],r[1]) for r in db.execute(
+            "SELECT principal_id,key_id FROM credentials WHERE json_extract(CAST(binding AS TEXT),'$.device_id')=? "
+            "AND json_extract(CAST(binding AS TEXT),'$.pairing_epoch')=?",(device,epoch))]
+        db.executemany('UPDATE credentials SET revoked=1 WHERE principal_id=? AND key_id=?',keys)
+        if self.config.admin_key_id:
+            db.executemany('DELETE FROM admin_upload_secrets WHERE principal_id=? AND key_id=?',keys)
 
     def revoke_credential(self,principal_id,key_id):
         valid_uuid(principal_id);valid_uuid(key_id)
@@ -197,6 +339,7 @@ class RelayQueue:
         with self.transaction() as db:
             updated=db.execute('UPDATE pairings SET revoked=1 WHERE device_id=? AND epoch=?',(device_id,epoch)).rowcount
             if not updated:raise RelayError(404)
+            self._revoke_pairing(db,device_id,epoch)
             if self.config.results_enabled:
                 db.execute('UPDATE results SET body=NULL WHERE body IS NOT NULL AND envelope_id IN '
                            '(SELECT id FROM envelopes WHERE device_id=? AND epoch=?)', (device_id, epoch))
@@ -273,7 +416,7 @@ class RelayQueue:
             now=int(self.clock())
             scope = ''
             params = (now,now)
-            if not self.config.synthetic_only:
+            if not self.config.synthetic_only and not self.config.admin_key_id:
                 pairing = self.config.pairings[0]
                 scope = ' AND e.device_id=? AND e.epoch=?'
                 params += (pairing.device_id,pairing.pairing_epoch)
@@ -394,7 +537,10 @@ class RelayQueue:
 
     def release(self,c,lease_id,reason):
         valid_uuid(lease_id)
-        if reason not in {'transient_storage','key_unavailable','invalid_envelope','revoked_device','batch_conflict'}:raise RelayError(400)
+        retry_reasons={'transient_storage','key_unavailable'}
+        pending=bool(self.config.admin_key_id and reason=='pairing_pending')
+        if reason not in retry_reasons|{'invalid_envelope','revoked_device','batch_conflict'} and not pending:
+            raise RelayError(400)
         with self.transaction() as db:
             now=int(self.clock())
             self._authorize(db,c,'consumer');self._sweep(db,now)
@@ -403,9 +549,10 @@ class RelayQueue:
             now=int(self.clock())
             if row['expires_at']<=now:raise RelayError(410)
             if row['lease_until']<=now:raise RelayError(409)
-            quarantine=reason not in {'transient_storage','key_unavailable'} or row['attempts']>=8
-            db.execute('UPDATE envelopes SET state=?,lease_id=NULL,lease_until=NULL,available_at=? WHERE id=?',
-                       ('quarantined' if quarantine else 'queued',now+min(300,2**row['attempts']),row['id']))
+            quarantine=not pending and (reason not in retry_reasons or row['attempts']>=8)
+            db.execute('UPDATE envelopes SET state=?,lease_id=NULL,lease_until=NULL,available_at=?,attempts=? WHERE id=?',
+                       ('quarantined' if quarantine else 'queued',now+(300 if pending else min(300,2**row['attempts'])),
+                        row['attempts']-int(pending),row['id']))
             return self._status(db.execute('SELECT * FROM envelopes WHERE id=?',(row['id'],)).fetchone())
 
     def retry_quarantined(self,eid):

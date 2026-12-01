@@ -71,18 +71,19 @@ private struct CoreTabsView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             HStack(spacing: 0) {
                 ForEach(CoreTab.allCases, id: \.self) { item in
+                    let title = model.isFamilyRelay && item == .data ? "读取范围" : item.rawValue
                     Button { tab = item } label: {
                         VStack(spacing: 5) {
                             Image(systemName: item.icon).font(.system(size: 21))
                                 .foregroundStyle(tab == item ? .white : Color(white: 0.627))
-                            Text(item.rawValue).font(.caption2.weight(.semibold))
+                            Text(title).font(.caption2.weight(.semibold))
                                 .foregroundStyle(tab == item ? BridgeStyle.selected : Color(white: 0.627))
                         }
                         .frame(maxWidth: .infinity, minHeight: 48)
                         .padding(.vertical, 8).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(item.rawValue)
+                    .accessibilityLabel(title)
                     .accessibilityAddTraits(tab == item ? .isSelected : [])
                     .accessibilityIdentifier(item.identifier)
                 }
