@@ -209,6 +209,17 @@ class MacWarehouse:
             db.execute('UPDATE rm3_pairings SET body=? WHERE member_id=? AND device_id=? AND epoch=?',
                        (canonical(sync_only_mapping(pairing)),member,device,epoch))
 
+    @staticmethod
+    def _validate_pairing_rows(db):
+        active=[]
+        for device,epoch,body,revoked in db.execute('SELECT device_id,epoch,body,revoked FROM rm3_pairings'):
+            pairing=parse_pairing(json.loads(body))
+            if (device,epoch)!=(pairing.device_id,pairing.pairing_epoch):
+                raise MacConflict()
+            if revoked==0:
+                active.append(pairing)
+        return active
+
     @classmethod
     def verify_family_upgrade_source(cls,config,keys):
         """Verify the existing keys and warehouse before allocating an admin key."""
@@ -232,8 +243,7 @@ class MacWarehouse:
                     db.execute('SELECT pairing FROM rm3_result_scope WHERE singleton=1').fetchone()
                     !=(canonical(pairing_mapping(config.pairings[0])),)):
                 raise MacConflict()
-            active=[parse_pairing(json.loads(body)) for (body,) in
-                    db.execute('SELECT body FROM rm3_pairings WHERE revoked=0')]
+            active=cls._validate_pairing_rows(db)
             for pairing in (*active,*config.pairings):
                 if (pairing.warehouse_id!=config.warehouse_id or pairing.recipient_key_id!=config.key_ids['recipient']
                         or pairing.receipt_key_id!=config.key_ids['receipt'] or pairing.recipient_public!=recipient
@@ -326,8 +336,7 @@ class MacWarehouse:
                     old_version=2 if has_table(db,'rm3_result_scope') else 1
                     if identity[0] not in (old_version,3):
                         raise MacConflict()
-                    for (body,) in db.execute('SELECT body FROM rm3_pairings'):
-                        parse_pairing(json.loads(body))
+                    self._validate_pairing_rows(db)
                     _ensure_schema_migrations(db)
                     migrate_v3(db,mac=True)
                     db.execute('UPDATE rm3_identity SET version=3 WHERE singleton=1')

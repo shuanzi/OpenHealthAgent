@@ -123,6 +123,35 @@ def ensure_webhook_delivery_schema(db):
             db.execute(f'ALTER TABLE {table} ADD COLUMN event_dates_json TEXT')
 
 
+def ensure_legacy_revoked_ops(db, *, member=None, device=None):
+    # Relay dependencies are optional for the plain SQLite warehouse.
+    from .relay_crypto import ProtocolError, canonical, valid_uuid
+
+    query = (
+        'SELECT p.member_id,p.device_id,p.epoch FROM rm3_pairings p WHERE p.revoked=1 AND NOT EXISTS ('
+        'SELECT 1 FROM rm3_admin_ops o WHERE o.member_id=p.member_id AND o.device_id=p.device_id AND o.epoch=p.epoch '
+        # A new family enrollment also starts with revoked=1 until Relay confirms it.
+        "AND (o.action='revoke' OR (o.action='enroll' AND o.state<>'done')))"
+    )
+    params = ()
+    if member is not None:
+        query += ' AND p.member_id=?'
+        params += (member,)
+    if device is not None:
+        query += ' AND p.device_id=?'
+        params += (device,)
+    for member_id, device_id, epoch in db.execute(query, params).fetchall():
+        try:
+            valid_uuid(device_id)
+            valid_uuid(epoch)
+        except ProtocolError:
+            raise ConfigError('invalid revoked pairing identifiers') from None
+        request = str(uuid.uuid4())
+        command = dict(action='revoke', request_id=request, device_id=device_id, pairing_epoch=epoch)
+        db.execute("INSERT INTO rm3_admin_ops VALUES (?,?,?,?,'revoke',?,'pending')",
+                   (request, member_id, device_id, epoch, canonical(command)))
+
+
 def has_table(db, table):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is not None
 
@@ -266,6 +295,7 @@ def migrate_v3(db, *, mac=False):
         _upgrade_batch_keys(db,mac=mac)
         if mac:
             ensure_webhook_delivery_schema(db)
+            ensure_legacy_revoked_ops(db)
         if db.execute('PRAGMA foreign_key_check').fetchone():
             raise ConfigError('schema v3 foreign-key validation failed')
         return
@@ -283,6 +313,8 @@ def migrate_v3(db, *, mac=False):
     for table,keys in (OWNED|(RM3_OWNED if mac else {})).items():
         _rebuild(db,table,keys,owner)
     bind_owner_devices(db,owner,now)
+    if mac:
+        ensure_legacy_revoked_ops(db)
     if primary_member(db)!=owner or db.execute('PRAGMA foreign_key_check').fetchone():
         raise ConfigError('schema v3 foreign-key validation failed')
     db.execute('INSERT INTO schema_version VALUES (?,?)',(SCHEMA_V3,now))

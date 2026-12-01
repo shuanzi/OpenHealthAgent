@@ -73,6 +73,10 @@
       "sha256": "51b6e13037d823781981d3ca89c0af94ddb44845c01f44428859b8e981fbf6de"
     },
     {
+      "path": "services/health-server/health_server/family_schema.py",
+      "sha256": "326a62d460c720f33b33feb816480bb55faacd6ed4f574fc81118649d4161abb"
+    },
+    {
       "path": "services/health-server/health_server/mac_admin.py",
       "sha256": "169dae4d0d8ebc8730e2ac265dfa030477101133235c5aa321e66c965a114a9d"
     },
@@ -82,7 +86,7 @@
     },
     {
       "path": "services/health-server/health_server/mac_family_admin.py",
-      "sha256": "920375640859417ba06926ef09294f139cd0eaf1406e4884c81ee018e5bd62bd"
+      "sha256": "2ee551bc9ff77399cd9080bee34667bc9c0ad3843603b036b32c8d8a2dca47e7"
     },
     {
       "path": "services/health-server/health_server/mac_keys.py",
@@ -90,7 +94,7 @@
     },
     {
       "path": "services/health-server/health_server/mac_store.py",
-      "sha256": "0699613f152fb226fdf08fe18dd9ae50057ed48576971cf8eb2e8000eee71a20"
+      "sha256": "52279e0e7287ceee6841620f444081dda5e831bf1d22ba177e277c92192dee3b"
     },
     {
       "path": "services/health-server/health_server/relay_admin.py",
@@ -106,7 +110,7 @@
     },
     {
       "path": "services/health-server/tests/test_fm2_relay_admin.py",
-      "sha256": "8ec006a85d176d871ce0ee9a73db45699fd426d440810a2f428582c18b93642a"
+      "sha256": "079a8165dcfb228418682077fc2701b2e37de93068689316b331a436919c2ce5"
     },
     {
       "path": "services/health-server/tests/test_fm3_personal_agent.py",

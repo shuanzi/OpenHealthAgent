@@ -1,7 +1,7 @@
 ---
 evidence_id: pr55-family-upgrade-repair-2026-12-01
 work_packages: [FM1, FM2, FM3]
-checked_at: '2026-12-01T15:41:00+08:00'
+checked_at: '2026-12-01T17:03:43+08:00'
 code_baseline: 1e4917e7a58c4de41cbea0866f012e7df7a84af3
 worktree_state: dirty
 change_manifest: docs/evidence/pr55_family_upgrade_repair_2026_12_01_manifest.json
@@ -9,6 +9,9 @@ environment: macOS arm64，Python 3.12.13 隔离环境，原生 sqlcipher3
 data_class: 合成健康批次、临时 SQLCipher、进程内 Relay、回环 TLS、模拟器内注入的 HealthKit 读取记录
 commands:
   - command: make contract-mirrors && make docs-check
+    result: PASS
+    exit_code: 0
+  - command: pytest services/health-server/tests/test_fm2_relay_admin.py services/health-server/tests/test_fm1_family_warehouse.py
     result: PASS
     exit_code: 0
   - command: python3 -m pytest services/health-server/tests scripts/test_rw3_private_protocol.py -q --ignore=services/health-server/tests/test_rw4_storage.py
@@ -55,17 +58,24 @@ P2 以真实 Relay 凭据冲突返回 409、Relay 离线、以及登记成功后
 
 旧个人结果配对手机收齐 A2 后可断开并直接使用家庭邀请码。Swift 包回归验证了旧、新两代次各自的 A1/A2、A2 已验签但未删条目的恢复、旧结果记录和密钥清理，以及活动配对、未收齐 A2 或身份及传输公钥不匹配时拒绝切换。iOS 模拟器走旧个人配对、A2 排空、断开与原凭据撤销、同设备家庭导入及重启激活。测试读取原 checkpoint、样本快照与首次采集截止时间，确认新代次首次读取沿用这些状态，并上传一条断开期间的增量删除记录，再收到新代次 A2。
 
+行内评论 `discussion_r4750869422` 涉及旧单人库的已撤销代次。首次升级和既有 v3 启动事务为缺失的合法历史代次补建待对账撤销。仍在等待登记或登记失败的家庭代次保留原登记操作。当前撤销与成员删除也覆盖缺失的历史撤销操作。
+
+以旧个人结果模式 SQLCipher 复验，仅有历史已撤销代次的设备在首次重配时即时对账。Relay 分别返回 200 `revoked` 或 404 `unknown_epoch`，两条路径均沿用原设备 ID 取得 201 邀请并激活为 200 `active`。Relay 离线期间重配返回 409，设备详情显示 `pending_revoke`，恢复后重试返回 200 `revoked`。兼有活跃与历史代次的设备在撤销当前代次前显示 `active`。当前代次撤销完成后，仍有历史失败时显示 `sync_failed`，以当前代次重试会为失败的历史撤销换发请求 ID，并保留待确认操作的原请求 ID。成员删除等待历史撤销确认后才完成。
+
+复审补充了历史配对的标识校验。旧库升级预检和 Mac 仓库启动均核对 `rm3_pairings` 的 `device_id`、`epoch` 与配对正文，发现不一致时以 `MacConflict` 拒绝。历史撤销补建遇到非法标识时抛出 `ConfigError`。新增一项参数化回归，分别覆盖设备 ID 不一致、代次不一致和代次为非 UUID。三个用例在修复前均复现升级放行，修复后均验证 v2 升级预检拒绝且未创建管理密钥，以及 v3 重开拒绝且未写入撤销操作。
+
 | 验证 | 结果 |
 | --- | --- |
 | 契约镜像与文档门禁 | 23 对镜像、33 项检查器测试、P0/P6 检查通过 |
-| health-server 与 RW3 私有协议 | 前轮 382 项通过，含 3 个乱序与兼容用例 |
+| FM1 家庭仓库与 FM2 Relay 管理 | 本轮 45 项通过，含 3 个历史配对标识损坏变体 |
+| health-server 与 RW3 私有协议 | 前轮 390 项通过，含 8 项历史撤销回归 |
 | RW4 Storage 与桌面只读 | 前轮 204 项通过 |
 | Relay 队列与个人 profile | 前轮 130 项通过 |
-| RelaySecurity 与 RelayPhone | 52 项通过 |
-| OpenHealthMac | 90 项通过 |
-| iOS 26.4 模拟器 RelayAppTests 配对专项 | 3 项通过，包含旧个人配对保位点切换 |
+| RelaySecurity 与 RelayPhone | 前轮 52 项通过 |
+| OpenHealthMac | 前轮 90 项通过，已 reset |
+| iOS 26.4 模拟器 RelayAppTests 配对专项 | 前轮 3 项通过，包含旧个人配对保位点切换 |
 | 相对 `main` 的差异空白检查 | 通过，零输出 |
 
-前轮 Python 通过隔离环境解释器执行，Agent CLI 子进程显式沿用测试解释器和对应的 PATH，TLS 回归通过。两组 Python 输出各有一条 Starlette TestClient 弃用提示。本轮复跑 Swift、iOS 配对专项、文档与差异空白门禁，两个 Swift 包均已 reset，临时 DerivedData 已清理。
+本轮 Python 使用包含原生 SQLCipher 的 Python 3.12.13 隔离环境，FM1/FM2 测试输出一条 Starlette TestClient 弃用提示。RelaySecurity Swift 包清理和 iOS 临时 DerivedData 清理见前轮复验记录。
 
-[本轮文件清单](pr55_family_upgrade_repair_2026_12_01_manifest.json)记录相对 PR 提交的修复路径与 SHA-256。原自动化验收报告与清单作为历史证据保留。现场工作包状态见 [STATUS](../STATUS.md)。
+[本轮文件清单](pr55_family_upgrade_repair_2026_12_01_manifest.json)记录相对 `1e4917e7a58c4de41cbea0866f012e7df7a84af3` 的修复路径与 SHA-256，涵盖本次迁移、管理接口与回归测试。原自动化验收报告与清单作为历史证据保留。现场工作包状态见 [STATUS](../STATUS.md)。
