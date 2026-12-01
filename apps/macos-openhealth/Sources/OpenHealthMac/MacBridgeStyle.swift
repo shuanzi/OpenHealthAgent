@@ -15,6 +15,9 @@ struct MacBridgeStyle {
     var secondary: Color { Color(hex: dark ? (highContrast ? 0xC7C7CC : 0xA1A1A6) : (highContrast ? 0x3F3F3F : 0x5B5B5B)) }
     var tertiary: Color { Color(hex: dark ? (highContrast ? 0xAEAEB2 : 0x727278) : (highContrast ? 0x5B5B5B : 0x8A8A8A)) }
     var line: Color { Color(hex: dark ? (highContrast ? 0x8E8E93 : 0x2C2C30) : (highContrast ? 0x5B5B5B : 0xDCDCDC)) }
+    var chartGrid: Color { dark && !highContrast ? Color(hex: 0x47474F) : line }
+    var hatchInk: Color { tertiary.opacity(dark || highContrast ? 0.85 : 0.5) }
+    var hatchBorder: Color { dark && !highContrast ? Color(hex: 0x94949C) : tertiary }
     var selected: Color { Color(hex: dark ? 0x242428 : 0x000000) }
     var volt: Color { Color(hex: 0xF5FD50) }
     var borderWidth: CGFloat { highContrast ? 1.5 : 1 }
@@ -57,9 +60,10 @@ struct Card<Content: View>: View {
     @Environment(\.palette) private var style
     var secondary = false
     var radius: CGFloat = 14
+    var verticalPadding: CGFloat = 20
     @ViewBuilder let content: Content
     var body: some View {
-        content.frame(maxWidth: .infinity, alignment: .leading).padding(20)
+        content.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.vertical, verticalPadding)
             .background(secondary ? style.surface : style.elevated, in: RoundedRectangle(cornerRadius: radius))
             .overlay(RoundedRectangle(cornerRadius: radius).stroke(style.line, lineWidth: style.borderWidth))
     }
@@ -108,7 +112,7 @@ struct MetricValue: View {
     }
 }
 func formatNumber(_ value: Double) -> String {
-    value.formatted(.number.precision(.fractionLength(0...2)).locale(Locale(identifier: "zh_CN")))
+    DesktopDisplay.number(value)
 }
 func displayUnit(_ unit: String, metric: HealthMetricType? = nil) -> String {
     switch unit {
@@ -123,11 +127,7 @@ func displayUnit(_ unit: String, metric: HealthMetricType? = nil) -> String {
     default: unit
     }
 }
-func displayTime(_ value: String?) -> String {
-    guard let value, !value.isEmpty else { return "—" }
-    // Preserve the server's local wall clock and offset; never reinterpret it in the Mac timezone.
-    return String(value.replacingOccurrences(of: "T", with: " ").prefix(16)) + (value.hasSuffix("Z") ? " UTC" : "")
-}
+func displayTime(_ value: String?) -> String { DesktopDisplay.recordedTime(value) }
 func sourceName(_ value: String?) -> String { value.flatMap { $0.isEmpty ? nil : $0 } ?? "未标注来源" }
 
 struct TriStateLegend: View {
