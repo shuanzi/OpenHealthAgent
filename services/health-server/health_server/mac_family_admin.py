@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-from .family_schema import primary_member
+from .family_schema import ensure_legacy_revoked_ops, primary_member
 from .mac_keys import KeyUnavailable
 from .mac_relay import RelayAdminClient, RelayAdminPairingNotFound, RelayUnavailable
 from .mac_store import audit, driver, MacConflict
@@ -119,9 +119,12 @@ def member_details(db, member):
              created_at=created, revoked_at=revoked)
         for device, name, epoch, status, created, revoked, action, state in db.execute(
             'SELECT d.device_id,d.display_name,d.pairing_epoch,d.status,d.created_at,d.revoked_at,o.action,o.state '
-            'FROM member_devices d LEFT JOIN rm3_admin_ops o ON o.request_id=('
+            'FROM member_devices d LEFT JOIN rm3_admin_ops o ON o.request_id=COALESCE(('
             'SELECT request_id FROM rm3_admin_ops WHERE member_id=d.member_id AND device_id=d.device_id '
-            "AND epoch=d.pairing_epoch AND state<>'done' ORDER BY rowid DESC LIMIT 1) "
+            "AND epoch=d.pairing_epoch AND state<>'done' ORDER BY rowid DESC LIMIT 1), ("
+            'SELECT request_id FROM rm3_admin_ops WHERE member_id=d.member_id AND device_id=d.device_id '
+            "AND d.status='revoked' AND action='revoke' AND state<>'done' "
+            "ORDER BY (state='failed') DESC,rowid DESC LIMIT 1)) "
             'WHERE d.member_id=? ORDER BY d.created_at,d.device_id', (member,))
     ]
     result['agent_tokens'] = [
@@ -156,6 +159,17 @@ class MacFamilyAdmin:
         parts=path.split('/')[3:]
         now=int(self.warehouse.clock())
         with self.lock:
+            if parts==['pairings','enroll'] and 'device_response' not in body and 'device_id' in body:
+                with self.warehouse.read_snapshot() as db:
+                    self.warehouse.authorize_desktop_admin(db,token)
+                    fields(body,{'member_id','device_display_name','device_id'})
+                    member=resolve_member(db,valid_uuid(body['member_id']))
+                    device=valid_uuid(body['device_id'])
+                    text(body['device_display_name'])
+                    revoked=db.execute("SELECT 1 FROM member_devices WHERE member_id=? AND device_id=? AND status='revoked'",
+                                       (member,device)).fetchone()
+                if revoked:
+                    self._reconcile_ops(member,device=device,action='revoke')
             with self.warehouse.transaction() as db:
                 self.warehouse.authorize_desktop_admin(db,token)
                 member=body.get('member_id')
@@ -173,7 +187,8 @@ class MacFamilyAdmin:
                     device,epoch=valid_uuid(parts[1]),valid_uuid(body['pairing_epoch'])
                     member=self.pairing_owner(db,device,epoch)
                     if parts[2]=='retry':
-                        result=self.stage_retry(db,device,epoch,member)
+                        current_revoked=self._current_revoked(db,member,device,epoch)
+                        result=self.stage_retry(db,device,epoch,member,current_revoked=current_revoked)
                     else:
                         result=self.stage_revoke(db,device,epoch,now)
                 elif parts==['agent-tokens']:
@@ -202,9 +217,12 @@ class MacFamilyAdmin:
                 return self.finish_delete(parts[1])
             request=result[1]
             if parts[-1]=='retry':
-                self._reconcile_ops(device=device,epoch=epoch)
+                self._reconcile_ops(member,device=device,epoch=None if current_revoked else epoch)
                 return self.operation_result(request, retry=True)
-            self._settle(request)
+            if parts[-1]=='revoke':
+                self._reconcile_ops(member,device=device,action='revoke')
+            else:
+                self._settle(request)
             return self.operation_result(request)
 
     def save_member(self,db,body,now):
@@ -338,40 +356,58 @@ class MacFamilyAdmin:
                 return 200,dict(device_id=device,pairing_epoch=epoch,status='revoked')
             raise AdminError(404)
         member=row[0]
-        previous=db.execute("SELECT request_id,state FROM rm3_admin_ops WHERE device_id=? AND epoch=? AND action='revoke'",
-                            (device,epoch)).fetchone()
         db.execute('UPDATE rm3_pairings SET revoked=1 WHERE member_id=? AND device_id=? AND epoch=?',(member,device,epoch))
         db.execute("UPDATE member_devices SET status='revoked',revoked_at=COALESCE(revoked_at,?) "
                    'WHERE member_id=? AND device_id=? AND pairing_epoch=?',(stamp(now),member,device,epoch))
         self._cancel_enroll(db,member,device,epoch)
-        if previous:
-            if previous[1]=='failed':
-                return self.stage_retry(db,device,epoch,member)
-            return 202,previous[0]
-        request=uid()
-        self._stage(db,member,dict(action='revoke',request_id=request,device_id=device,pairing_epoch=epoch))
+        ensure_legacy_revoked_ops(db,member=member,device=device)
+        request,state=db.execute(
+            "SELECT request_id,state FROM rm3_admin_ops WHERE member_id=? AND device_id=? AND epoch=? AND action='revoke'",
+            (member,device,epoch),
+        ).fetchone()
+        if state=='failed':
+            request=self._retry_revoke(db,request,device,epoch)
         return 202,request
 
-    def stage_retry(self,db,device,epoch,member):
+    @staticmethod
+    def _current_revoked(db,member,device,epoch):
+        return db.execute(
+            "SELECT 1 FROM member_devices WHERE member_id=? AND device_id=? AND pairing_epoch=? AND status='revoked'",
+            (member,device,epoch),
+        ).fetchone() is not None
+
+    @staticmethod
+    def _retry_revoke(db,request,device,epoch):
+        # Failed revokes may have been recorded by Relay. Pending commands
+        # keep their ID until that first outcome is known.
+        new_request=uid()
+        command=canonical(dict(action='revoke',request_id=new_request,device_id=device,pairing_epoch=epoch))
+        db.execute("UPDATE rm3_admin_ops SET request_id=?,state='pending',command=? WHERE request_id=?",
+                   (new_request,command,request))
+        return new_request
+
+    def stage_retry(self,db,device,epoch,member,*,current_revoked):
         if member is None:
             raise AdminError(404)
         row=db.execute(
-            "SELECT request_id,action,command,state FROM rm3_admin_ops WHERE device_id=? AND epoch=? "
-            "ORDER BY (state<>'done') DESC,rowid DESC LIMIT 1",(device,epoch),
+            "SELECT request_id,action,command,state FROM rm3_admin_ops WHERE member_id=? AND device_id=? AND epoch=? "
+            "ORDER BY (state<>'done') DESC,rowid DESC LIMIT 1",(member,device,epoch),
         ).fetchone()
         if row is None:
             raise AdminError(404)
         request,action,command,state=row
-        if state=='failed' and not (action=='enroll' and command is None):
-            new_request=request
+        if state=='failed':
             if action=='revoke':
-                # Failed revokes may have been recorded by Relay. Pending commands
-                # keep their ID until that first outcome is known.
-                new_request=uid()
-                command=canonical(dict(action=action,request_id=new_request,device_id=device,pairing_epoch=epoch))
-            db.execute("UPDATE rm3_admin_ops SET request_id=?,state='pending',command=? WHERE request_id=?",
-                       (new_request,command,request))
-            request=new_request
+                request=self._retry_revoke(db,request,device,epoch)
+            elif command is not None:
+                db.execute("UPDATE rm3_admin_ops SET state='pending' WHERE request_id=?",(request,))
+        if current_revoked:
+            failed=db.execute(
+                "SELECT request_id,epoch FROM rm3_admin_ops WHERE member_id=? AND device_id=? AND epoch<>? "
+                "AND action='revoke' AND state='failed'",(member,device,epoch),
+            ).fetchall()
+            for historical_request,historical_epoch in failed:
+                self._retry_revoke(db,historical_request,device,historical_epoch)
         return 202,request
 
     @staticmethod
@@ -390,7 +426,7 @@ class MacFamilyAdmin:
                 code,value=self.stage_revoke(db,device,epoch,int(self.warehouse.clock()))
                 self._audit(db,'pairings.revoke',member)
             if code==202:
-                self._reconcile_ops()
+                self._reconcile_ops(member,device=device,action='revoke')
                 return self.operation_result(value)
             return code,value
 
@@ -449,6 +485,13 @@ class MacFamilyAdmin:
             member,device,epoch,action,state=db.execute(
                 'SELECT member_id,device_id,epoch,action,state FROM rm3_admin_ops WHERE request_id=?',(request,),
             ).fetchone()
+            if action=='revoke' and state=='done' and self._current_revoked(db,member,device,epoch):
+                outstanding=db.execute(
+                    "SELECT state FROM rm3_admin_ops WHERE member_id=? AND device_id=? AND action='revoke' AND state<>'done' "
+                    "ORDER BY (state='failed') DESC LIMIT 1",(member,device),
+                ).fetchone()
+                if outstanding:
+                    state=outstanding[0] if retry else 'pending'
             if state=='failed':
                 if retry:
                     return 202,dict(device_id=device,pairing_epoch=epoch,status='sync_failed')
@@ -458,16 +501,14 @@ class MacFamilyAdmin:
         status='pending' if state=='pending' else ('active' if action=='enroll' and active else 'revoked')
         return (202 if state=='pending' else 200),dict(device_id=device,pairing_epoch=epoch,status=status)
 
-    def _reconcile_ops(self,member=None, *, device=None, epoch=None):
+    def _reconcile_ops(self,member=None, *, device=None, epoch=None, action=None):
         with self.warehouse.read_snapshot() as db:
             query="SELECT request_id FROM rm3_admin_ops WHERE state='pending'"
             params=()
-            if member is not None:
-                query+=' AND member_id=?'
-                params=(member,)
-            if device is not None:
-                query+=' AND device_id=? AND epoch=?'
-                params+=(device,epoch)
+            for column,value in (('member_id',member),('device_id',device),('epoch',epoch),('action',action)):
+                if value is not None:
+                    query+=f' AND {column}=?'
+                    params+=(value,)
             rows=db.execute(query+' ORDER BY action, rowid',params).fetchall()
         for (request,) in rows:
             self._settle(request)
@@ -506,6 +547,7 @@ class MacFamilyAdmin:
             "AND o.state<>'done'))",(member,),
         ).fetchall():
             self.stage_revoke(db,device,epoch,now)
+        ensure_legacy_revoked_ops(db,member=member)
         return 202,None
 
     def finish_delete(self,member):

@@ -1,7 +1,7 @@
 import hashlib
 import json
 import sys
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -93,6 +93,14 @@ class RelayEnvironment:
         return dict(protocol='oha-relay-admin-v1',action=action,request_id=uid(),nonce=uid(),issued_at=self.times[0],
                     warehouse_id=self.w.config.warehouse_id,device_id=device,pairing_epoch=epoch)
 
+    def register_legacy_pairing(self,pairing):
+        upload=uid()
+        command=self.command('enroll',pairing.device_id,pairing.pairing_epoch)|dict(
+            device_signing_key_id=pairing.device_signing_key_id,device_signing_public=b64(pairing.device_public),
+            upload_principal_id=upload,upload_key_id=uid(),upload_secret=b64(bytes(range(32))))
+        assert self.signed(command).status_code==201
+        return upload
+
 
 def device_response(invite,device):
     response=dict(protocol='oha-family-pair-v1',kind='device_response',invite_id=invite['invite_id'],
@@ -154,6 +162,152 @@ def old_results_owner(tmp_path,monkeypatch):
     monkeypatch.setattr(mac_admin,'key_provider',lambda *args:keys)
     monkeypatch.setattr(mac_store,'sys',SimpleNamespace(platform='darwin'))
     return source,value,p,device,keys
+
+
+@contextmanager
+def upgraded_owner(source,keys,tmp_path,times):
+    output=tmp_path/'family_owner.json'
+    assert mac_admin.upgrade_family(source,output)['status']=='complete'
+    w=MacWarehouse(mac_admin.MacConfig.read(output),keys,clock=lambda:times[0])
+    headers=[]
+    for purpose in ('desktop_admin','desktop_read'):
+        token_file=tmp_path/(purpose+'.json')
+        w.issue_desktop_token(token_file,purpose=purpose)
+        headers.append({'Authorization':'Bearer '+json.loads(token_file.read_text())['token']})
+    with closing(TestClient(MacAPI(w,MacPuller(w)),base_url='http://127.0.0.1:18887',
+                            client=('127.0.0.1',12345))) as local:
+        owner=local.get('/local/v2/members',headers=headers[1]).json()['items'][0]['member_id']
+        yield w,local,owner,*headers
+
+
+def activate_replacement(local,admin,owner,device,old_epoch):
+    enroll='/local/v2/pairings/enroll'
+    result=local.post(enroll,headers=admin,json=dict(member_id=owner,device_id=device,device_display_name='Phone'))
+    assert result.status_code==201
+    invite=result.json()['invite']
+    assert invite['device_id']==device and invite['pairing_epoch']!=old_epoch
+    response,code=device_response(invite,ed25519.Ed25519PrivateKey.generate())
+    result=local.post(enroll,headers=admin,
+                      json=dict(member_id=owner,device_response=response,confirmation_code=code))
+    assert (result.status_code,result.json())==(200,dict(device_id=device,pairing_epoch=invite['pairing_epoch'],status='active'))
+    return invite['pairing_epoch']
+
+
+@pytest.mark.parametrize(('relay_has_epoch','offline'),[(True,False),(False,False),(True,True)])
+def test_upgrade_revoked_personal_device_can_repair(old_results_owner,tmp_path,monkeypatch,relay_has_epoch,offline):
+    source,old,p,_,keys=old_results_owner
+    device,epoch=p.device_id,p.pairing_epoch
+    with closing(connect_cipher(tmp_path/'warehouse'/'warehouse.db',keys.load('warehouse',old['key_ids']['warehouse']))) as db:
+        # The old revoke updates the pairing flag without a family admin outbox.
+        db.execute('UPDATE rm3_pairings SET revoked=1 WHERE device_id=? AND epoch=?',(device,epoch))
+        db.commit()
+        assert db.execute('SELECT version FROM rm3_identity').fetchone()==(2,)
+    times=[1800000000]
+    with upgraded_owner(source,keys,tmp_path,times) as (w,local,owner,admin,read):
+        relay=RelayEnvironment(w,tmp_path/'relay',times,monkeypatch)
+        if relay_has_epoch:
+            upload=relay.register_legacy_pairing(p)
+        with w.read_snapshot() as db:
+            op=db.execute("SELECT request_id,state,command FROM rm3_admin_ops WHERE action='revoke'").fetchone()
+        assert op is not None
+        request,state,raw=op
+        assert state=='pending' and raw==canonical(dict(action='revoke',request_id=request,device_id=device,pairing_epoch=epoch))
+        detail=f'/local/v2/members/{owner}'
+        assert local.get(detail,headers=read).json()['devices'][0]['status']=='pending_revoke'
+        enrollment_body=dict(member_id=owner,device_id=device,device_display_name='Phone')
+        assert local.post('/local/v2/pairings/enroll',headers=read,json=enrollment_body).status_code==401
+        with relay.queue.transaction() as db:
+            assert db.execute('SELECT 1 FROM admin_requests WHERE request_id=?',(request,)).fetchone() is None
+
+        if offline:
+            relay.offline=True
+            result=local.post('/local/v2/pairings/enroll',headers=admin,json=enrollment_body)
+            assert result.status_code==409
+            row=local.get(detail,headers=read).json()['devices'][0]
+            assert (row['status'],row['pending_action'])==('pending_revoke','revoke')
+            relay.offline=False
+            result=local.post(f'/local/v2/pairings/{device}/retry',headers=admin,json={'pairing_epoch':epoch})
+            assert (result.status_code,result.json())==(200,dict(device_id=device,pairing_epoch=epoch,status='revoked'))
+
+        new_epoch=activate_replacement(local,admin,owner,device,epoch)
+        with w.read_snapshot() as db:
+            assert db.execute("SELECT request_id,state,command FROM rm3_admin_ops WHERE action='revoke'").fetchall()==[
+                (request,'done',None)]
+        with relay.queue.transaction() as db:
+            assert db.execute('SELECT status_code FROM admin_requests WHERE request_id=?',(request,)).fetchone()[0]==(
+                200 if relay_has_epoch else 404)
+            if relay_has_epoch:
+                assert db.execute('SELECT revoked FROM credentials WHERE principal_id=?',
+                                  (upload,)).fetchone()[0]==1
+            else:
+                assert db.execute('SELECT 1 FROM admin_revoked_epochs WHERE device_id=? AND epoch=?',
+                                  (device,epoch)).fetchone() is not None
+            assert db.execute('SELECT revoked FROM pairings WHERE device_id=? AND epoch=?',
+                              (device,new_epoch)).fetchone()[0]==0
+
+
+@pytest.mark.parametrize('backfill',['upgrade','v3_startup','revoke','historical_retry'])
+def test_revoke_current_personal_pairing_reconciles_older_epochs(old_results_owner,tmp_path,monkeypatch,backfill):
+    source,old,p,_,keys=old_results_owner
+    device,epoch=p.device_id,p.pairing_epoch
+    historical=[uid(),uid()]
+    body={k:v for k,v in pairing_mapping(p).items() if not k.startswith('result_')}
+    with closing(connect_cipher(tmp_path/'warehouse'/'warehouse.db',keys.load('warehouse',old['key_ids']['warehouse']))) as db:
+        for previous in historical:
+            db.execute('INSERT INTO rm3_pairings VALUES (?,?,?,1)',
+                       (device,previous,canonical(body|{'pairing_epoch':previous})))
+        db.commit()
+    times=[1800000000]
+    with upgraded_owner(source,keys,tmp_path,times) as (w,local,owner,admin,read):
+        relay=RelayEnvironment(w,tmp_path/'relay',times,monkeypatch)
+        relay.register_legacy_pairing(p)
+        if backfill in ('v3_startup','revoke'):
+            with w.transaction() as db:
+                db.execute('DELETE FROM rm3_admin_ops')
+        if backfill=='v3_startup':
+            MacWarehouse(w.config,keys,clock=lambda:times[0])
+        detail=f'/local/v2/members/{owner}'
+        row=local.get(detail,headers=read).json()['devices'][0]
+        assert (row['status'],row['pending_action'],row['pairing_epoch'])==('active',None,epoch)
+        # member_details must hide older work while the current pairing is active.
+        with w.read_snapshot() as db:
+            before=dict(db.execute("SELECT epoch,request_id FROM rm3_admin_ops WHERE state='pending'"))
+        assert set(before)==(set() if backfill=='revoke' else set(historical))
+
+        if backfill=='historical_retry':
+            def reject_historical(url,method,headers,raw):
+                requested=json.loads(raw)['pairing_epoch']
+                if requested==historical[0]:
+                    return 401,b'{}',None
+                if requested==historical[1]:
+                    raise HTTPUnavailable()
+                return relay.exchange(url,method,headers,raw)
+
+            monkeypatch.setattr('health_server.mac_relay.exchange',reject_historical)
+
+        result=local.post(f'/local/v2/pairings/{device}/revoke',headers=admin,json={'pairing_epoch':epoch})
+        if backfill=='historical_retry':
+            assert (result.status_code,result.json()['status'])==(202,'pending')
+            row=local.get(detail,headers=read).json()['devices'][0]
+            assert (row['status'],row['pending_action'],row['pairing_epoch'])==('sync_failed','revoke',epoch)
+            with w.read_snapshot() as db:
+                states=dict(db.execute('SELECT epoch,state FROM rm3_admin_ops'))
+            assert states=={epoch:'done',historical[0]:'failed',historical[1]:'pending'}
+            monkeypatch.setattr('health_server.mac_relay.exchange',relay.exchange)
+            result=local.post(f'/local/v2/pairings/{device}/retry',headers=admin,json={'pairing_epoch':epoch})
+        assert (result.status_code,result.json())==(200,dict(device_id=device,pairing_epoch=epoch,status='revoked'))
+        with w.read_snapshot() as db:
+            ops=db.execute("SELECT epoch,request_id,state,command FROM rm3_admin_ops WHERE action='revoke'").fetchall()
+        assert {old_epoch for old_epoch,_,_,_ in ops}=={epoch,*historical}
+        assert all((state,command)==('done',None) for _,_,state,command in ops)
+        after={old_epoch:request for old_epoch,request,_,_ in ops}
+        if backfill=='historical_retry':
+            assert before[historical[0]]!=after[historical[0]]
+            assert before[historical[1]]==after[historical[1]]
+        with relay.queue.transaction() as db:
+            assert {row[0] for row in db.execute('SELECT epoch FROM admin_revoked_epochs WHERE device_id=?',(device,))}==set(historical)
+            assert db.execute('SELECT revoked FROM pairings WHERE device_id=? AND epoch=?',(device,epoch)).fetchone()[0]==1
+        activate_replacement(local,admin,owner,device,epoch)
 
 
 def test_upgrade_old_personal_warehouse_and_relay_delivers_original_a2(old_results_owner,tmp_path,monkeypatch,capsys):
@@ -358,6 +512,37 @@ def test_mac_upgrade_validates_before_admin_create_and_retries_publish(old_resul
     assert source.stat().st_mode&0o777==0o600
 
 
+@pytest.mark.parametrize('damage',['wrong-device','wrong-epoch','invalid-epoch'])
+def test_corrupt_revoked_pairing_rejected_during_upgrade_and_reopen(old_results_owner,tmp_path,damage):
+    source,old,p,_,keys=old_results_owner
+    output=tmp_path/'family_owner.json'
+    path=tmp_path/'warehouse'/'warehouse.db'
+    key=keys.load('warehouse',old['key_ids']['warehouse'])
+    body_epoch=uid()
+    body={k:v for k,v in pairing_mapping(p).items() if not k.startswith('result_')}
+    device=uid() if damage=='wrong-device' else p.device_id
+    epoch={'wrong-device':body_epoch,'wrong-epoch':uid(),'invalid-epoch':'invalid-epoch'}[damage]
+    broken=(device,epoch,canonical(body|{'pairing_epoch':body_epoch}))
+
+    with closing(connect_cipher(path,key)) as db, db:
+        db.execute('INSERT INTO rm3_pairings VALUES (?,?,?,1)',broken)
+    with pytest.raises(mac_store.MacConflict):
+        mac_admin.upgrade_family(source,output)
+    assert not output.exists()
+    assert not list(keys.directory.glob('admin-*.key'))
+
+    with closing(connect_cipher(path,key)) as db, db:
+        assert db.execute('SELECT version FROM rm3_identity').fetchone()==(2,)
+        assert db.execute('DELETE FROM rm3_pairings WHERE device_id=? AND epoch=?',broken[:2]).rowcount==1
+    assert mac_admin.upgrade_family(source,output)['status']=='complete'
+    with closing(connect_cipher(path,key)) as db, db:
+        db.execute('INSERT INTO rm3_pairings(device_id,epoch,body,revoked) VALUES (?,?,?,1)',broken)
+    with pytest.raises(mac_store.MacConflict):
+        MacWarehouse(mac_admin.MacConfig.read(output),keys)
+    with closing(connect_cipher(path,key)) as db:
+        assert db.execute('SELECT count(*) FROM rm3_admin_ops').fetchone()==(0,)
+
+
 def test_base_v1_queue_automatically_upgrades_without_changing_revocations(family,tmp_path,monkeypatch):
     w,_,_,_,_,times=family
     admin=RelayEnvironment(w,tmp_path/'fresh-relay',times,monkeypatch)
@@ -420,6 +605,9 @@ def test_owner_can_revoke_unfinished_enroll_and_repair_same_device(family,tmp_pa
     state('sync_failed' if first=='conflict' else 'pending_enroll','enroll')
     with w.read_snapshot() as db:
         enrollment,=db.execute("SELECT request_id FROM rm3_admin_ops WHERE device_id=? AND action='enroll'",(device,)).fetchone()
+    restarted=MacWarehouse(w.config,w.keys,clock=lambda:times[0])
+    with restarted.read_snapshot() as db:
+        assert db.execute('SELECT request_id FROM rm3_admin_ops WHERE device_id=?',(device,)).fetchall()==[(enrollment,)]
     if first=='conflict':
         with relay.queue.transaction() as db:
             assert db.execute('SELECT status_code FROM admin_requests WHERE request_id=?',(enrollment,)).fetchone()[0]==409
@@ -758,6 +946,34 @@ def test_active_member_deletion_waits_for_request_bound_relay_confirmation(famil
     assert local_rows()==(0,0,0,0)
     with relay.queue.transaction() as db:
         assert db.execute('SELECT revoked FROM pairings WHERE device_id=?',(pairing.device_id,)).fetchone()[0]==1
+
+
+def test_member_deletion_backfills_revocation_for_historical_device(family,tmp_path,monkeypatch):
+    w,_,local,admin,_,times=family
+    relay=RelayEnvironment(w,tmp_path/'relay',times,monkeypatch)
+    member=local.post('/local/v2/members',headers=admin,json={'slug':'other','display_name':'Other'}).json()['member_id']
+    pairing,_=pairing_for(w.config,w.keys)
+    device,epoch=pairing.device_id,pairing.pairing_epoch
+    with w.transaction() as db:
+        db.execute('INSERT INTO rm3_pairings VALUES (?,?,?,?,1)',(member,device,epoch,canonical(pairing_mapping(pairing))))
+        db.execute("INSERT INTO member_devices VALUES (?,?,?,?,'revoked','then','then')",(device,member,'Phone',epoch))
+
+    relay.offline=True
+    delete=f'/local/v2/members/{member}/delete'
+    result=local.post(delete,headers=admin,json={'confirm_slug':'other'})
+    assert result.status_code==202
+    assert result.json()=={'status':'pending'}
+    with w.read_snapshot() as db:
+        assert db.execute("SELECT state FROM rm3_admin_ops WHERE member_id=? AND epoch=? AND action='revoke'",
+                          (member,epoch)).fetchone()==('pending',)
+        assert db.execute('SELECT 1 FROM family_members WHERE member_id=?',(member,)).fetchone() is not None
+
+    relay.offline=False
+    assert local.post(delete,headers=admin,json={'confirm_slug':'other'}).status_code==204
+    with w.read_snapshot() as db:
+        assert db.execute('SELECT 1 FROM family_members WHERE member_id=?',(member,)).fetchone() is None
+        assert db.execute("SELECT state FROM rm3_admin_ops WHERE member_id=? AND epoch=? AND action='revoke'",
+                          (member,epoch)).fetchone()==('done',)
 
 
 def test_family_scans_and_network_reconciliation_with_a2(family,tmp_path,monkeypatch,capsys):
