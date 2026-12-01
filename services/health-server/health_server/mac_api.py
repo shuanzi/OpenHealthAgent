@@ -1,6 +1,7 @@
 """Loopback owner API: isolated worker tasks and trusted desktop read projections."""
 import asyncio
 from collections import deque
+import ipaddress
 import re
 import time
 from urllib.parse import parse_qsl
@@ -8,25 +9,36 @@ from urllib.parse import parse_qsl
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse,Response
 
+from .mac_agent_api import MacAgentAPI, PREFIX as AGENT_PREFIX
 from .mac_jobs import MacJobs
 from .mac_desktop_read import MacDesktopRead,DesktopRequestError,DesktopTooLarge
 from .mac_keys import KeyUnavailable
+from .mac_family_admin import ADMIN_PATH, AdminError, MacFamilyAdmin
 from .mac_store import MacConflict,MacUnauthorized
-from .relay_crypto import decode_canonical,unb64,ProtocolError
+from .relay_crypto import decode_canonical,decode_object,unb64,valid_uuid,ProtocolError
 
 
 class MacAPI:
     def __init__(self,warehouse,puller):
         self.warehouse=warehouse;self.puller=puller;self.jobs=MacJobs(warehouse);self.active=0;self.pending=set()
         self.desktop=MacDesktopRead(warehouse,puller)
+        self.family_admin=MacFamilyAdmin(warehouse) if warehouse.config.family else None
+        self.agent=MacAgentAPI(warehouse,puller) if warehouse.config.family else None
         self.desktop_active=0;self.desktop_requests=deque()
+
+    @staticmethod
+    def bearer(scope):
+        values=[v for k,v in scope['headers'] if k.lower()==b'authorization']
+        if len(values)!=1 or not values[0].startswith(b'Bearer '):
+            raise MacUnauthorized()
+        try:
+            return unb64(values[0][7:].decode('ascii'),32)
+        except (ValueError,UnicodeError):
+            raise MacUnauthorized() from None
 
     def desktop_dispatch(self,scope,params):
         try:
-            values=[v for k,v in scope['headers'] if k.lower()==b'authorization']
-            if len(values)!=1 or not values[0].startswith(b'Bearer '):raise MacUnauthorized()
-            try:token=unb64(values[0][7:].decode('ascii'),32)
-            except (ValueError,UnicodeError):raise MacUnauthorized() from None
+            token=self.bearer(scope)
             path=scope['raw_path'].decode('ascii')
             try:
                 with self.warehouse.read_snapshot() as db:
@@ -35,13 +47,15 @@ class MacAPI:
             except KeyUnavailable:
                 self.warehouse.authorize_desktop_cached(token)
                 if path!='/local/v2/status':return JSONResponse({'error':'paused_key'},503)
-                if params:raise DesktopRequestError()
+                if params.keys()-{'member_id'}:raise DesktopRequestError()
+                if 'member_id' in params:valid_uuid(params['member_id'])
                 result=self.desktop.status()
             # Provisioning metadata I/O must not prolong a DB snapshot.
             if path=='/local/v2/status':result['signing_profiles']=self.desktop.signing_profiles()
             return JSONResponse(result) if result is not None else JSONResponse({'error':'not_found'},404)
         except MacUnauthorized:return JSONResponse({'error':'unauthorized'},401)
-        except (DesktopRequestError,UnicodeError):return JSONResponse({'error':'invalid_request'},400)
+        except AdminError as error:return JSONResponse({'error':'not_found' if error.status==404 else 'invalid_request'},error.status)
+        except (DesktopRequestError,ProtocolError,UnicodeError):return JSONResponse({'error':'invalid_request'},400)
         except DesktopTooLarge:return JSONResponse({'error':'response_too_large'},503)
         except Exception:return JSONResponse({'error':'local_storage_unavailable'},503)
 
@@ -57,6 +71,18 @@ class MacAPI:
             expected=f'http://127.0.0.1:{self.warehouse.config.port}'.encode()
             if origins and origins!=[expected]:raise ValueError()
         except (ValueError,UnicodeError):return JSONResponse({'error':'forbidden'},403),None
+        if scope['method']=='POST':
+            path=scope['raw_path'].decode('ascii',errors='replace')
+            if self.family_admin is None or not ADMIN_PATH.fullmatch(path):
+                return JSONResponse({'error':'method_not_allowed'},405),None
+            try:
+                if not ipaddress.ip_address(scope['client'][0]).is_loopback:
+                    raise ValueError()
+            except (ValueError,TypeError,KeyError):
+                return JSONResponse({'error':'forbidden'},403),None
+            if scope.get('query_string'):
+                return JSONResponse({'error':'invalid_request'},400),None
+            return None,None
         if scope['method']!='GET':return JSONResponse({'error':'method_not_allowed'},405),None
         try:
             raw=scope.get('query_string',b'')
@@ -66,6 +92,41 @@ class MacAPI:
             if len(params)!=len(pairs) or any(key.lower() in ('token','access_token','authorization') for key in params):raise ValueError()
         except (ValueError,UnicodeError):return JSONResponse({'error':'invalid_request'},400),None
         return None,params
+
+    def admin_dispatch(self,scope,raw):
+        try:
+            token=self.bearer(scope)
+            body=decode_object(raw,8192)
+            status,result=self.family_admin.dispatch(token,scope['raw_path'].decode('ascii'),body)
+            return Response(status_code=204) if result is None else JSONResponse(result,status)
+        except MacUnauthorized:
+            return JSONResponse({'error':'unauthorized'},401)
+        except AdminError as error:
+            return JSONResponse({'error':{400:'invalid_request',404:'not_found',409:'state_rejected'}[error.status]},error.status)
+        except (ProtocolError,UnicodeError):
+            return JSONResponse({'error':'invalid_request'},400)
+        except MacConflict:
+            return JSONResponse({'error':'state_rejected'},409)
+        except Exception:
+            return JSONResponse({'error':'local_storage_unavailable'},503)
+
+    async def read_admin_body(self,scope,receive):
+        headers=scope['headers']
+        content=[v for k,v in headers if k.lower()==b'content-type']
+        encoding=[v for k,v in headers if k.lower()==b'content-encoding']
+        if len(content)!=1 or content[0].split(b';',1)[0].strip().lower()!=b'application/json' or encoding not in ([],[b'identity']):
+            raise ProtocolError()
+        body=bytearray()
+        async with asyncio.timeout(15):
+            while True:
+                event=await receive()
+                if event['type']=='http.disconnect':
+                    raise ProtocolError()
+                body.extend(event.get('body',b''))
+                if len(body)>8192:
+                    raise ProtocolError()
+                if not event.get('more_body'):
+                    return bytes(body)
 
     def desktop_finished(self,job):
         self.pending.discard(job);self.desktop_active-=1
@@ -80,9 +141,21 @@ class MacAPI:
             elif self.desktop_active>=4:response=JSONResponse({'error':'busy'},429)
             else:
                 self.desktop_requests.append(now);self.desktop_active+=1
-                job=asyncio.create_task(run_in_threadpool(self.desktop_dispatch,scope,params))
-                self.pending.add(job);job.add_done_callback(self.desktop_finished)
-                response=await asyncio.shield(job)
+                job=None
+                try:
+                    if params is None:
+                        raw=await self.read_admin_body(scope,receive)
+                        dispatch,args=self.admin_dispatch,raw
+                    else:
+                        dispatch,args=self.desktop_dispatch,params
+                    job=asyncio.create_task(run_in_threadpool(dispatch,scope,args))
+                    self.pending.add(job);job.add_done_callback(self.desktop_finished)
+                    response=await asyncio.shield(job)
+                except (TimeoutError,ProtocolError):
+                    response=JSONResponse({'error':'invalid_request'},400)
+                finally:
+                    if job is None:
+                        self.desktop_active-=1
         response.headers['Cache-Control']='no-store'
         response.headers['X-Content-Type-Options']='nosniff'
         await response(scope,receive,send)
@@ -118,6 +191,9 @@ class MacAPI:
     async def __call__(self,scope,receive,send):
         if scope['type']!='http':return
         path=scope.get('raw_path',b'')
+        if path.startswith(AGENT_PREFIX) and self.agent is not None and not self.warehouse.config.agent_separate:
+            await self.agent(scope,receive,send)
+            return
         if path.startswith(b'/local/v2/'):
             await self.desktop_call(scope,receive,send)
             return

@@ -1,6 +1,7 @@
 """Logged-in user's owner: loopback API and sequential outbound pull."""
 import argparse
 import asyncio
+from contextlib import ExitStack, nullcontext
 import os
 from pathlib import Path
 import socket
@@ -9,10 +10,12 @@ import sys
 import uvicorn
 
 from .mac_api import MacAPI
+from .mac_agent_api import PREFIX as AGENT_PREFIX
 from .mac_config import MacConfig,MacConfigError
-from .mac_keys import NativeKeys
+from .mac_keys import key_provider
 from .mac_relay import MacPuller
 from .mac_store import MacWarehouse
+from .mac_webhooks import WebhookDispatcher
 from .http_protocol import PublicProtocol
 from .relay_runtime import RelayProtocol,runtime_lock
 
@@ -25,27 +28,47 @@ class MacLocalProtocol(RelayProtocol):
             prefix=bytes(self.header)+data[:self.max_header-len(self.header)]
             line,separator,_=prefix.partition(b'\n')
             parts=line.removesuffix(b'\r').split(b' ')
-            if separator and len(parts)==3 and parts[1].partition(b'?')[0].startswith(b'/local/v2/'):
+            if (separator and len(parts)==3 and
+                    (parts[1].partition(b'?')[0].startswith(AGENT_PREFIX) or
+                     (parts[1].partition(b'?')[0].startswith(b'/local/v2/') and
+                      not (parts[0]==b'POST' and b'?' in parts[1])))):
                 return PublicProtocol.data_received(self,data)
         return super().data_received(data)
 
     def handle_events(self):
         super().handle_events()
-        if getattr(self,'scope',{}).get('raw_path',b'').startswith(b'/local/v2/'):
+        if getattr(self,'scope',{}).get('raw_path',b'').startswith((b'/local/v2/',AGENT_PREFIX)):
             # Uvicorn prepends its defaults without deduplicating ASGI headers.
             # Copy only this cycle's list; keep shared defaults and v1 intact.
             self.cycle.default_headers=[item for item in self.cycle.default_headers if item[0].lower()!=b'cache-control']
 
 
-def local_server_config(app):
+def local_server_config(app, *, ssl_certfile=None, ssl_keyfile=None):
     return uvicorn.Config(app,http=MacLocalProtocol,ws='none',lifespan='off',access_log=False,
         server_header=False,proxy_headers=False,log_level='critical',timeout_graceful_shutdown=25,
-        headers=[('connection','close'),('cache-control','no-store')])
+        headers=[('connection','close'),('cache-control','no-store')],
+        ssl_certfile=ssl_certfile,ssl_keyfile=ssl_keyfile,ssl_keyfile_password='' if ssl_keyfile else None)
 
 
-async def run_cycles(puller):
+class AgentListenerServer(uvicorn.Server):
+    def capture_signals(self):
+        # The main listener owns process signals and coordinates shutdown.
+        return nullcontext()
+
+
+def agent_listener(config):
+    host, port = config.agent_listen_host, config.agent_effective_port
+    for family, _, _, _, address in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+        try:
+            return socket.create_server(address, family=family)
+        except OSError:
+            continue
+    raise MacConfigError('cannot bind Agent listener')
+
+
+async def run_cycles(puller, *, asynchronous=False):
     while True:
-        job=asyncio.create_task(asyncio.to_thread(puller.cycle))
+        job=asyncio.create_task(puller.cycle() if asynchronous else asyncio.to_thread(puller.cycle))
         try:delay=await asyncio.shield(job)
         except asyncio.CancelledError:
             await job
@@ -54,29 +77,48 @@ async def run_cycles(puller):
 
 
 async def serve(config):
-    if sys.platform!='darwin' or os.getuid()==0:raise MacConfigError('logged-in native Mac user required')
+    if os.getuid()==0 or (sys.platform!='darwin' and config.key_provider!='file'):
+        raise MacConfigError('native Mac user or explicit file provider required')
     os.umask(0o077)
-    keys=NativeKeys(config.helper,config.warehouse_id,scope='rm3synthetic' if config.synthetic_only else 'personal')
-    with runtime_lock(config.root),socket.create_server(('127.0.0.1',config.port)) as listener:
-        warehouse=MacWarehouse(config,keys,allow_paused=True);puller=MacPuller(warehouse);app=MacAPI(warehouse,puller)
-        server=uvicorn.Server(local_server_config(app))
-        serving=asyncio.create_task(server.serve(sockets=[listener]));pulling=asyncio.create_task(run_cycles(puller))
-        loops = [pulling]
-        if config.results_enabled:
-            from .mac_results import MacResultPublisher
-            loops.append(asyncio.create_task(run_cycles(MacResultPublisher(warehouse))))
-        try:
-            await asyncio.wait([serving, *loops],return_when=asyncio.FIRST_COMPLETED)
-            server.should_exit=True;await serving
-            for loop in loops:
-                if loop.done():
-                    loop.result()
-        finally:
-            for loop in loops:
-                loop.cancel()
-            await asyncio.gather(*loops,return_exceptions=True)
-            if app.pending:await asyncio.gather(*app.pending,return_exceptions=True)
-            assert warehouse.open_connections==0
+    keys=key_provider(config)
+    try:
+        with runtime_lock(config.root):
+            warehouse=MacWarehouse(config,keys,allow_paused=True)
+            puller=MacPuller(warehouse)
+            app=MacAPI(warehouse,puller)
+            with ExitStack() as sockets:
+                listener=sockets.enter_context(socket.create_server(('127.0.0.1',config.port)))
+                server=uvicorn.Server(local_server_config(app))
+                servers=[(server,listener)]
+                if app.agent is not None and config.agent_separate:
+                    listener=sockets.enter_context(agent_listener(config))
+                    agent_config=local_server_config(app.agent,ssl_certfile=config.agent_tls_certfile,
+                                                     ssl_keyfile=config.agent_tls_keyfile)
+                    servers.append((AgentListenerServer(agent_config),listener))
+                serving=[asyncio.create_task(server.serve(sockets=[listener])) for server,listener in servers]
+                loops=[asyncio.create_task(run_cycles(puller))]
+                if app.family_admin is not None:
+                    loops.append(asyncio.create_task(run_cycles(app.family_admin)))
+                    loops.append(asyncio.create_task(run_cycles(WebhookDispatcher(warehouse),asynchronous=True)))
+                if config.results_enabled:
+                    from .mac_results import MacResultPublisher
+                    loops.append(asyncio.create_task(run_cycles(MacResultPublisher(warehouse))))
+                try:
+                    done,_=await asyncio.wait([*serving,*loops],return_when=asyncio.FIRST_COMPLETED)
+                    for task in done:
+                        task.result()
+                finally:
+                    for server,_ in servers:
+                        server.should_exit=True
+                    for loop in loops:
+                        loop.cancel()
+                    await asyncio.gather(*serving,*loops,return_exceptions=True)
+                    pending=app.pending | (app.agent.pending if app.agent is not None else set())
+                    if pending:
+                        await asyncio.gather(*pending,return_exceptions=True)
+                    assert warehouse.open_connections==0
+    finally:
+        keys.close()
 
 
 def main():

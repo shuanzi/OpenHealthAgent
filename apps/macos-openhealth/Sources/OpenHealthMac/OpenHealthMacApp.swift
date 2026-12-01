@@ -5,7 +5,7 @@ import OpenHealthMacCore
 @main struct OpenHealthMacApp: App {
     @State private var model = WorkspaceModel()
     var body: some Scene {
-        WindowGroup("OpenHealth Mac") { rootContent }
+        Window("OpenHealth Mac", id: WorkspaceMenu.windowId) { rootContent }
             .defaultSize(width: 1280, height: 800)
             .windowResizability(.contentMinSize)
             .commands {
@@ -13,11 +13,15 @@ import OpenHealthMacCore
                     ForEach(Array(DesktopSection.allCases.enumerated()), id: \.element) { index, section in
                         Button(section.rawValue) { model.section = section }
                             .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+                            .disabled(model.isSubmittingFamilyChange)
                     }
                     Divider()
                     Button("刷新只读数据") { model.requestRefresh() }.keyboardShortcut("r", modifiers: .command)
                 }
             }
+        MenuBarExtra("OpenHealth", systemImage: "heart.text.square") {
+            WorkspaceMenu(model: model)
+        }.menuBarExtraStyle(.window)
     }
     @ViewBuilder private var rootContent: some View {
         #if DEBUG
@@ -62,8 +66,11 @@ struct RootShellView: View {
                                     }
                                 }
                                 SigningWarningView(profiles: model.status?.signingProfiles ?? [])
-                                if model.isEmptyWarehouse && model.section != .syncAudit { EmptyWarehouseView(model: model) }
-                                else { sectionView(compact: compact) }
+                                if model.isEmptyWarehouse && [.overview, .daily, .metrics, .sleep, .workouts].contains(model.section) {
+                                    EmptyWarehouseView(model: model)
+                                } else {
+                                    sectionView(compact: compact)
+                                }
                             } else if model.phase == .connecting {
                                 ProgressView("正在检测本机只读服务…").frame(maxWidth: .infinity, minHeight: 400)
                             } else { RecoveryView(model: model) }
@@ -80,7 +87,7 @@ struct RootShellView: View {
         VStack(alignment: .leading, spacing: 24) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("OpenHealth").font(.system(size: 23, weight: .semibold))
-                Text("Mac · 本地只读工作台").font(.caption).foregroundStyle(style.secondary)
+                Text("Mac · 本地工作台").font(.caption).foregroundStyle(style.secondary)
             }.padding(.horizontal, 12).padding(.top, 20)
             VStack(spacing: 6) {
                 ForEach(Array(DesktopSection.allCases.enumerated()), id: \.element) { index, section in
@@ -96,16 +103,16 @@ struct RootShellView: View {
                             .overlay(alignment: .leading) {
                                 if selected && style.dark { RoundedRectangle(cornerRadius: 1).fill(style.volt).frame(width: 2, height: 20).padding(.leading, 2) }
                             }
-                    }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+                    }.buttonStyle(.plain).disabled(model.isSubmittingFamilyChange).accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
             Spacer()
             Divider()
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Label("本机仓库 · 只读", systemImage: "lock.shield").font(.caption)
+                    Label("本机仓库", systemImage: "lock.shield").font(.caption)
                     Spacer(minLength: 0)
-                    InfoButton(title: "窗口与后台运行", text: "关闭窗口不影响后台同步与处理。后台服务由系统独立托管，桌面窗口只读取数据，不启动或停止后台进程。")
+                    InfoButton(title: "窗口与后台运行", text: "关闭窗口不影响后台同步与处理。后台服务由系统独立托管，工作台连接本机服务，后台进程继续独立运行。")
                 }
                 Text("关闭窗口不影响后台同步与处理").font(.caption).foregroundStyle(style.secondary).fixedSize(horizontal: false, vertical: true)
             }.padding(.horizontal, 8).padding(.bottom, 16)
@@ -119,31 +126,28 @@ struct RootShellView: View {
         case .sleep: SleepStagesView(model: model, compact: compact)
         case .workouts: WorkoutsView(model: model, compact: compact)
         case .syncAudit: SyncAuditCenterView(model: model, compact: compact)
+        case .agentRecords: AgentRecordsView(model: model).id(model.selectedMemberId)
+        case .familyControl: FamilyControlView(model: model)
         }
     }
 }
 
 struct SystemStatusBannerBar: View {
     let model: WorkspaceModel
-    private var online: Bool {
-        switch model.phase {
-        case .ready, .authInvalid, .pausedKey: true
-        case .requestFailed: model.status?.runtimeReachable == true
-        default: false
-        }
-    }
-    private var runtimeLabel: String {
-        switch model.phase {
-        case .connecting: "正在检测"
-        case .runtimeOffline: "● Runtime 离线"
-        case .configurationInvalid: "Runtime 尚未检测"
-        default: online ? "● Runtime 在线" : "Runtime 状态未知"
-        }
-    }
     var body: some View {
         HStack(spacing: 8) {
-            StatusBadge(text: runtimeLabel, tone: model.phase == .connecting ? .neutral : online ? .healthy : .danger)
-            StatusBadge(text: model.phase == .authInvalid ? "桌面只读授权失效" : model.phase == .pausedKey ? "密钥访问已暂停" : "Worker \(online ? model.status?.processorStatus.label ?? "状态未知" : "状态未知")", tone: model.phase == .authInvalid || model.phase == .pausedKey ? .danger : model.processorRestrictionNotice != nil ? .warning : .neutral)
+            StatusBadge(text: model.runtimeLabel, tone: model.phase == .connecting ? .neutral : model.runtimeOnline ? .healthy : .danger)
+            StatusBadge(text: model.phase == .authInvalid ? "桌面只读授权失效" : model.phase == .pausedKey ? "密钥访问已暂停" : "Worker \(model.runtimeOnline ? model.status?.processorStatus.label ?? "状态未知" : "状态未知")", tone: model.phase == .authInvalid || model.phase == .pausedKey ? .danger : model.processorRestrictionNotice != nil ? .warning : .neutral)
+            if !model.members.isEmpty {
+                Picker("查看成员", selection: Binding(get: { model.selectedMemberId ?? "" }, set: model.selectMember)) {
+                    ForEach(model.members) { member in
+                        Text(verbatim: member.displayName).tag(member.id)
+                    }
+                }
+                .labelsHidden().frame(maxWidth: 150)
+                .accessibilityLabel("当前查看成员")
+                .disabled(model.isSubmittingFamilyChange)
+            }
             Spacer(minLength: 0)
             if case .ready = model.phase {
                 let profiles = model.status?.signingProfiles ?? []
@@ -155,12 +159,46 @@ struct SystemStatusBannerBar: View {
                     .help(signingSummary(profiles))
                 InfoButton(title: "签名有效期", text: signingSummary(profiles))
             }
-            Text("本地只读 · 零模型调用").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Text(model.canManageFamily ? "本机管理已启用" : "本地只读 · 零模型调用").font(.caption).foregroundStyle(.secondary).lineLimit(1)
             Button { model.requestRefresh() } label: {
                 if model.isLoading { ProgressView().controlSize(.small).frame(width: 28, height: 28) }
                 else { Image(systemName: "arrow.clockwise").frame(width: 28, height: 28) }
             }.buttonStyle(.plain).accessibilityLabel("刷新只读数据，Command R").disabled(model.isLoading)
         }.padding(.horizontal, 16).frame(minHeight: 44)
+    }
+}
+private struct WorkspaceMenu: View {
+    static let windowId = "workspace"
+    @Environment(\.openWindow) private var openWindow
+    let model: WorkspaceModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(model.runtimeLabel, systemImage: model.runtimeOnline ? "checkmark.circle" : "circle.dashed")
+                .font(.headline)
+            Text("当前成员　\(model.selectedMember?.displayName ?? "机主")")
+            Text("最近入库　\(model.lastIngestedAt.map { DesktopDisplay.localTime($0) } ?? "暂无")")
+            let warnings = (model.status?.signingProfiles ?? []).filter(\.needsAttention)
+            if !warnings.isEmpty {
+                Label(warnings.map { "\($0.displayName)\($0.remainingLabel)" }.joined(separator: " · "),
+                      systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(warnings.contains(where: \.isExpired) ? Color.red : Color.orange)
+            }
+            Divider()
+            HStack {
+                Button("显示主窗口") {
+                    openWindow(id: Self.windowId)
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+                Button("立即刷新") {
+                    Task { await model.refresh() }
+                }.disabled(model.isLoading || model.isSubmittingFamilyChange)
+            }
+        }
+        .font(.callout).padding(16).frame(minWidth: 270, idealWidth: 300, maxWidth: 340)
+        .task {
+            if !model.isLoading && !model.isSubmittingFamilyChange { await model.refresh() }
+        }
     }
 }
 private func signingSummary(_ profiles: [SigningProfileStatus]) -> String {
@@ -240,9 +278,15 @@ struct EmptyWarehouseView: View {
             Card(secondary: true, radius: 20) {
                 VStack(alignment: .leading, spacing: 20) {
                     Image(systemName: "tray").font(.system(size: 38))
-                    Text("本机健康仓库尚未收到数据").font(.title2.weight(.semibold))
-                    Text("1. 确认 iPhone HealthBridge 已配对。\n2. 确认已授权所需数据组，并在手机上点击立即同步。\n3. 等待 Mac 后台入库后点击刷新。").lineSpacing(8)
-                    Button("查看同步与审计") { model.section = .syncAudit }
+                    if let member = model.selectedMember {
+                        Text("\(member.displayName)尚无入库数据").font(.title2.weight(.semibold))
+                        Text("配对 HealthBridge 并在手机上授权数据组，再点立即同步。").lineSpacing(8)
+                        Button("前往家庭与管控") { model.section = .familyControl }
+                    } else {
+                        Text("本机健康仓库尚未收到数据").font(.title2.weight(.semibold))
+                        Text("1. 确认 iPhone HealthBridge 已配对。\n2. 确认已授权所需数据组，并在手机上点击立即同步。\n3. 等待 Mac 后台入库后点击刷新。").lineSpacing(8)
+                        Button("查看同步与审计") { model.section = .syncAudit }
+                    }
                 }.padding(.vertical, 24)
             }
         }

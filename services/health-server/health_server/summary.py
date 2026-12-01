@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 import hashlib
 import json
 import sqlite3
@@ -9,6 +10,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from .secure_auth import is_secure
 from .database import connect, utc_now_iso
+from .family_schema import primary_member
 
 
 SUMMARY_VERSION = "p3_summary_v1"
@@ -24,32 +26,72 @@ TRUE_SLEEP_STAGES = {"asleep", "rem", "core", "deep"}
 
 
 class SummaryRepository:
-    def __init__(self, db_path: Path, inbox_dir: Path) -> None:
+    def __init__(self, db_path: Path, inbox_dir: Path, *, member_id=None, connection=None) -> None:
         self.db_path = db_path
         self.inbox_dir = Path(inbox_dir)
+        self.member_id = member_id
+        self.connection = connection
+
+    def _connect(self):
+        return nullcontext(self.connection) if self.connection is not None else connect(self.db_path)
+
+    def _member(self, db):
+        return self.member_id or primary_member(db)
+
+    def refresh_ingest_windows(self, dates, now):
+        if not dates:
+            return
+        member=self._member(self.connection)
+        computed={}
+        for day in dates:
+            computed[day]=self.rebuild_daily_summary(day,now=now)
+
+        def snapshot(days):
+            for day in days:
+                if day not in computed:
+                    computed[day]=self._daily_snapshot(self.connection,day)
+            return [computed[day] for day in days]
+
+        for week in sorted({_iso_week_id(_parse_date(d)) for d in dates}):
+            self.rebuild_weekly_summary(week,now=now,daily_snapshot=snapshot)
+        for metric, start, end in self.connection.execute(
+            'SELECT metric_type,window_start_date,window_end_date FROM health_baseline WHERE member_id=?',
+            (member,),
+        ).fetchall():
+            if any(start<=day<=end for day in dates):
+                self.rebuild_baseline(metric,start,end,now=now,daily_snapshot=snapshot)
+
+    def _daily_snapshot(self, connection, local_date):
+        metrics=self._daily_metrics(connection,local_date)
+        return {
+            "summary": {"date":local_date,"metrics":metrics,"recent_workouts":self._daily_workouts(connection,local_date)},
+            "data_quality":self._data_quality(metrics),
+        }
+
+    def _period_summaries(self, dates, now, snapshot):
+        if snapshot is not None:
+            return snapshot(dates)
+        for day in dates:
+            self.rebuild_daily_summary(day,now=now)
+        return self._load_daily_summaries(dates)
 
     def rebuild_daily_summary(
         self, local_date: str, now: Optional[str] = None
     ) -> Dict[str, Any]:
         generated_at = now or utc_now_iso()
-        with connect(self.db_path) as connection:
-            metrics = self._daily_metrics(connection, local_date)
-            recent_workouts = self._daily_workouts(connection, local_date)
-            summary = {
-                "date": local_date,
-                "metrics": metrics,
-                "recent_workouts": recent_workouts,
-            }
-            data_quality = self._data_quality(metrics)
+        with self._connect() as connection:
+            built=self._daily_snapshot(connection,local_date)
+            summary=built["summary"]
+            data_quality=built["data_quality"]
             source_window = {"local_date": local_date}
             connection.execute(
                 """
                 INSERT INTO health_daily_summary(
-                  local_date, summary_json, source_window_json,
+                  member_id, local_date, summary_json, source_window_json,
                   data_quality_json, generated_at, version
                 )
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(local_date) DO UPDATE SET
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(member_id,local_date) DO UPDATE SET
                   summary_json = excluded.summary_json,
                   source_window_json = excluded.source_window_json,
                   data_quality_json = excluded.data_quality_json,
@@ -57,7 +99,7 @@ class SummaryRepository:
                   version = excluded.version
                 """,
                 (
-                    local_date,
+                    self._member(connection), local_date,
                     _stable_json(summary),
                     _stable_json(source_window),
                     _stable_json(data_quality),
@@ -74,15 +116,12 @@ class SummaryRepository:
         }
 
     def rebuild_weekly_summary(
-        self, week_id: str, now: Optional[str] = None
+        self, week_id: str, now: Optional[str] = None, *, daily_snapshot=None
     ) -> Dict[str, Any]:
         generated_at = now or utc_now_iso()
         start_date = _week_start(week_id)
         dates = [_date_to_text(start_date + timedelta(days=offset)) for offset in range(7)]
-        for local_date in dates:
-            self.rebuild_daily_summary(local_date, now=generated_at)
-
-        daily_summaries = self._load_daily_summaries(dates)
+        daily_summaries = self._period_summaries(dates,generated_at,daily_snapshot)
         totals: Dict[str, float] = {}
         averages: Dict[str, float] = {}
         for metric in [
@@ -132,15 +171,15 @@ class SummaryRepository:
         )
         _add_period_coverage(data_quality, len(active_daily_summaries), len(dates))
         source_window = {"dates": dates}
-        with connect(self.db_path) as connection:
+        with self._connect() as connection:
             connection.execute(
                 """
                 INSERT INTO health_weekly_summary(
-                  week_id, summary_json, source_window_json,
+                  member_id, week_id, summary_json, source_window_json,
                   data_quality_json, generated_at, version
                 )
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(week_id) DO UPDATE SET
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(member_id,week_id) DO UPDATE SET
                   summary_json = excluded.summary_json,
                   source_window_json = excluded.source_window_json,
                   data_quality_json = excluded.data_quality_json,
@@ -148,7 +187,7 @@ class SummaryRepository:
                   version = excluded.version
                 """,
                 (
-                    week_id,
+                    self._member(connection), week_id,
                     _stable_json(summary),
                     _stable_json(source_window),
                     _stable_json(data_quality),
@@ -170,13 +209,11 @@ class SummaryRepository:
         start_date: str,
         end_date: str,
         now: Optional[str] = None,
+        *, daily_snapshot=None,
     ) -> Dict[str, Any]:
         generated_at = now or utc_now_iso()
         dates = _date_range(start_date, end_date)
-        for local_date in dates:
-            self.rebuild_daily_summary(local_date, now=generated_at)
-
-        values = _metric_values(self._load_daily_summaries(dates), metric)
+        values = _metric_values(self._period_summaries(dates,generated_at,daily_snapshot),metric)
         baseline = {
             "metric": metric,
             "window": {"start_date": start_date, "end_date": end_date},
@@ -187,22 +224,22 @@ class SummaryRepository:
         }
         data_quality = {"missing_days": len(dates) - len(values)}
         baseline_id = "%s:%s:%s" % (metric, start_date, end_date)
-        with connect(self.db_path) as connection:
+        with self._connect() as connection:
             connection.execute(
                 """
                 INSERT INTO health_baseline(
-                  id, metric_type, window_start_date, window_end_date,
+                  member_id, id, metric_type, window_start_date, window_end_date,
                   baseline_json, data_quality_json, generated_at, version
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(member_id,metric_type,window_start_date,window_end_date) DO UPDATE SET
                   baseline_json = excluded.baseline_json,
                   data_quality_json = excluded.data_quality_json,
                   generated_at = excluded.generated_at,
                   version = excluded.version
                 """,
                 (
-                    baseline_id,
+                    self._member(connection), baseline_id,
                     metric,
                     start_date,
                     end_date,
@@ -355,9 +392,9 @@ class SummaryRepository:
             """
             SELECT SUM(value)
             FROM health_samples
-            WHERE metric_type = 'steps' AND local_date = ? AND is_deleted = 0
+            WHERE member_id = ? AND metric_type = 'steps' AND local_date = ? AND is_deleted = 0
             """,
-            (local_date,),
+            (self._member(connection), local_date),
         ).fetchone()
         if row and row[0] is not None:
             metrics["steps"] = _round(row[0])
@@ -366,10 +403,10 @@ class SummaryRepository:
             """
             SELECT AVG(value)
             FROM health_samples
-            WHERE metric_type = 'resting_heart_rate_bpm'
+            WHERE member_id = ? AND metric_type = 'resting_heart_rate_bpm'
               AND local_date = ? AND is_deleted = 0
             """,
-            (local_date,),
+            (self._member(connection), local_date),
         ).fetchone()
         if row and row[0] is not None:
             metrics["resting_hr"] = _round(row[0])
@@ -378,9 +415,9 @@ class SummaryRepository:
             """
             SELECT AVG(value)
             FROM health_samples
-            WHERE metric_type = 'hrv_ms' AND local_date = ? AND is_deleted = 0
+            WHERE member_id = ? AND metric_type = 'hrv_ms' AND local_date = ? AND is_deleted = 0
             """,
-            (local_date,),
+            (self._member(connection), local_date),
         ).fetchone()
         if row and row[0] is not None:
             metrics["hrv_ms"] = _round(row[0])
@@ -395,9 +432,9 @@ class SummaryRepository:
                 """
                 SELECT SUM(value)
                 FROM health_samples
-                WHERE metric_type = ? AND local_date = ? AND is_deleted = 0
+                WHERE member_id = ? AND metric_type = ? AND local_date = ? AND is_deleted = 0
                 """,
-                (metric_type, local_date),
+                (self._member(connection), metric_type, local_date),
             ).fetchone()
             if row and row[0] is not None:
                 value = row[0] / 1000.0 if metric_type.endswith("_m") else row[0]
@@ -415,9 +452,9 @@ class SummaryRepository:
                 """
                 SELECT AVG(value)
                 FROM health_samples
-                WHERE metric_type = ? AND local_date = ? AND is_deleted = 0
+                WHERE member_id = ? AND metric_type = ? AND local_date = ? AND is_deleted = 0
                 """,
-                (metric_type, local_date),
+                (self._member(connection), metric_type, local_date),
             ).fetchone()
             if row and row[0] is not None:
                 metrics[summary_key] = _round(row[0])
@@ -430,9 +467,9 @@ class SummaryRepository:
             """
             SELECT COUNT(*), SUM(duration_sec), SUM(total_energy_kcal), SUM(distance_m)
             FROM health_workouts
-            WHERE local_date = ? AND is_deleted = 0
+            WHERE member_id = ? AND local_date = ? AND is_deleted = 0
             """,
-            (local_date,),
+            (self._member(connection), local_date),
         ).fetchone()
         if row and row[0]:
             metrics["workout_count"] = int(row[0])
@@ -451,10 +488,10 @@ class SummaryRepository:
             """
             SELECT workout_type, duration_sec, distance_m, avg_heart_rate
             FROM health_workouts
-            WHERE local_date = ? AND is_deleted = 0
+            WHERE member_id = ? AND local_date = ? AND is_deleted = 0
             ORDER BY start_time_utc, id
             """,
-            (local_date,),
+            (self._member(connection), local_date),
         ).fetchall()
         workouts = []
         for row in rows:
@@ -477,11 +514,11 @@ class SummaryRepository:
             """
             SELECT start_time_utc, end_time_utc, local_date, metadata_json
             FROM health_sleep_segments
-            WHERE is_deleted = 0
+            WHERE member_id = ? AND is_deleted = 0
               AND stage IN (%s)
             """
             % ", ".join("?" for _ in TRUE_SLEEP_STAGES),
-            tuple(sorted(TRUE_SLEEP_STAGES)),
+            (self._member(connection), *sorted(TRUE_SLEEP_STAGES)),
         ).fetchall()
         intervals = []
         for start_time, end_time, stored_local_date, metadata_json in rows:
@@ -525,16 +562,16 @@ class SummaryRepository:
         if not dates:
             return []
         placeholders = ",".join("?" for _ in dates)
-        with connect(self.db_path) as connection:
+        with self._connect() as connection:
             rows = connection.execute(
                 """
                 SELECT local_date, summary_json, data_quality_json, generated_at, version
                 FROM health_daily_summary
-                WHERE local_date IN (%s)
+                WHERE member_id = ? AND local_date IN (%s)
                 ORDER BY local_date
                 """
                 % placeholders,
-                tuple(dates),
+                (self._member(connection), *dates),
             ).fetchall()
         return [
             {
@@ -548,10 +585,11 @@ class SummaryRepository:
 
     def _latest_observed_date(self) -> Optional[str]:
         dates: List[str] = []
-        with connect(self.db_path) as connection:
+        with self._connect() as connection:
             for table in ["health_samples", "health_workouts"]:
                 row = connection.execute(
-                    "SELECT MAX(local_date) FROM %s WHERE is_deleted = 0" % table
+                    "SELECT MAX(local_date) FROM %s WHERE member_id = ? AND is_deleted = 0" % table,
+                    (self._member(connection),)
                 ).fetchone()
                 if row and row[0]:
                     dates.append(row[0])
@@ -559,8 +597,9 @@ class SummaryRepository:
                 """
                 SELECT local_date, metadata_json
                 FROM health_sleep_segments
-                WHERE is_deleted = 0
-                """
+                WHERE member_id = ? AND is_deleted = 0
+                """,
+                (self._member(connection),),
             ).fetchall()
         dates.extend(_sleep_summary_date(row[0], row[1]) for row in sleep_rows)
         return max(dates) if dates else None

@@ -108,6 +108,40 @@ final class PersonalWorkerTests:XCTestCase {
         XCTAssertThrowsError(try parseBridge(value,personal:true))
     }
 
+    func testAdminSigningRequiresWarehouseAndDomain() throws {
+        var request = bridge(true, action: "sign", purpose: "admin")
+        let warehouse = request["warehouse_id"] as! String
+        let domain = Data("OHA-RELAY-ADMIN-v1\n".utf8)
+        let body = ["warehouse_id": warehouse, "protocol": "oha-relay-admin-v1"]
+        let payload = domain + (try CanonicalJSON.encode(body))
+        request["payload"] = RelayEnvelope.base64(payload)
+        XCTAssertEqual(try parseBridge(request, personal: true).payload, payload)
+        request["warehouse_id"] = UUID().uuidString.lowercased()
+        XCTAssertThrowsError(try parseBridge(request, personal: true))
+        request["payload"] = RelayEnvelope.base64(Data("wrong domain".utf8))
+        XCTAssertThrowsError(try parseBridge(request, personal: true))
+    }
+
+    func testBrokerRepliesToMultipleLinesAndExitsOnEOF() throws {
+        let exe = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("MacKeychainBridge")
+        for mode in ["personal", "synthetic"] {
+            let process = Process()
+            let requests = Pipe()
+            let replies = Pipe()
+            process.executableURL = exe
+            process.arguments = ["--"+mode+"-keychain-broker"]
+            process.standardInput = requests
+            process.standardOutput = replies
+            try process.run()
+            try requests.fileHandleForWriting.write(contentsOf: Data("{}\n[]\n".utf8))
+            try requests.fileHandleForWriting.close()
+            let result = try replies.fileHandleForReading.readToEnd()
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0)
+            XCTAssertEqual(result, Data("{\"error\":\"invalid_request\"}\n{\"error\":\"invalid_request\"}\n".utf8))
+        }
+    }
+
     func testSecretLoadsRequirePipeBeforeAnyKeychainAccess() throws {
         let url=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         XCTAssertTrue(FileManager.default.createFile(atPath:url.path,contents:Data()))

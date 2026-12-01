@@ -17,5 +17,5 @@ let package = Package(
               .executableTarget(name: "MacKeychainBridge", dependencies: ["RelaySecurity"]),
               .executableTarget(name: "MacSyntheticWorker", dependencies: ["RelaySecurity"]),
               .executableTarget(name: "MacWorkerBoundaryProbe", dependencies: ["RelaySecurity"]),
-              .testTarget(name: "RelaySecurityTests", dependencies: ["RelaySecurity"]),
+              .testTarget(name: "RelaySecurityTests", dependencies: ["RelaySecurity", "RelayPhone"]),
               .testTarget(name: "RelayPhoneTests", dependencies: ["RelayPhone", "RelaySecurity"])])

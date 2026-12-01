@@ -16,6 +16,8 @@ from cryptography.hazmat.primitives.asymmetric import ed25519,x25519
 
 from .database import SCHEMA_PATH,ROOT,_ensure_schema_migrations,utc_now_iso
 from .ingest import IngestRepository
+from .family_schema import bind_owner_devices, has_table, migrate_v3, primary_member
+from .summary import SummaryRepository
 from .mac_config import MacConfigError
 from .mac_keys import KeyUnavailable
 from .relay_config import pairing_mapping,parse_pairing
@@ -28,6 +30,9 @@ class MacConflict(Exception):
 
 
 class MacUnauthorized(MacConflict):pass
+
+
+class PairingPending(MacConflict):pass
 
 
 class DesktopTokenPublicationError(MacConfigError):
@@ -73,7 +78,6 @@ class IntakeAttempt:
 
 
 def driver():
-    if sys.platform!='darwin':raise MacConfigError('native Darwin warehouse required')
     try:from sqlcipher3 import dbapi2 as cipher
     except ImportError:raise MacConfigError('native SQLCipher unavailable') from None
     return cipher
@@ -110,14 +114,22 @@ def connect_cipher_read(path,key):
         raise
 
 
-def audit(db,action,now,*,commit_id=None,personal=False):
-    db.execute("INSERT INTO audit_log(id,actor,action,resource_type,resource_id,scope_json,metadata_json,created_at) VALUES (?,'mac-owner',?,?,?,'{}','{}',?)",
-        (str(uuid.uuid4()),action,'relay-commit' if commit_id else ('personal-warehouse' if personal else 'synthetic-warehouse'),commit_id,str(now)))
+def audit(db,action,now,*,commit_id=None,personal=False,member=None,token_id=None,actor='mac-owner',resource=None):
+    scope = {'member_id': member} if member is not None else {}
+    if token_id is not None:
+        scope['token_id'] = token_id
+    resource = resource or ('relay-commit' if commit_id else ('personal-warehouse' if personal else 'synthetic-warehouse'))
+    db.execute("INSERT INTO audit_log(id,actor,action,resource_type,resource_id,scope_json,metadata_json,created_at) "
+               "VALUES (?,?,?,?,?,?,'{}',?)",
+               (str(uuid.uuid4()),actor,action,resource,commit_id,json.dumps(scope),str(int(now))))
 
 
 class MacWarehouse:
     def __init__(self,config,keys,*,clock=time.time,allow_paused=False):
         self.config=config;self.keys=keys;self.clock=clock
+        if sys.platform!='darwin' and config.key_provider!='file':
+            raise MacConfigError('explicit file key provider required')
+        self.has_historical_results=False
         self.db_path=config.root/'warehouse.db';self.lock=threading.RLock();self.open_connections=0
         self._desktop_lock=threading.RLock();self._desktop_digests=()
         self._binding_lock=threading.Lock();self._owner_bound=False
@@ -130,22 +142,36 @@ class MacWarehouse:
 
     def _bind_owner(self):
         config=self.config;keys=self.keys
-        with self._transaction(refresh_desktop=True) as db:
+        with self._transaction(refresh_desktop=True,migrate=True) as db:
+            owner=primary_member(db)
+            self.has_historical_results=has_table(db,'rm3_result_deliveries')
             if config.results_enabled:
+                if not self.has_historical_results:
+                    raise MacConflict()
                 scope = db.execute('SELECT pairing FROM rm3_result_scope WHERE singleton=1').fetchone()
                 if len(config.pairings) != 1 or scope != (canonical(pairing_mapping(config.pairings[0])),):
                     raise MacConflict()
             recipient=x25519.X25519PrivateKey.from_private_bytes(keys.load('recipient',config.key_ids['recipient'])).public_key().public_bytes_raw()
             receipt=ed25519.Ed25519PrivateKey.from_private_bytes(keys.load('receipt',config.key_ids['receipt'])).public_key().public_bytes_raw()
+            if config.family:
+                for (body,) in db.execute('SELECT body FROM rm3_pairings WHERE revoked=0'):
+                    active=parse_pairing(json.loads(body))
+                    if (active.warehouse_id!=config.warehouse_id or active.recipient_key_id!=config.key_ids['recipient']
+                            or active.receipt_key_id!=config.key_ids['receipt'] or active.recipient_public!=recipient
+                            or active.receipt_public!=receipt):
+                        raise MacConflict()
             for p in config.pairings:
                 if p.recipient_public!=recipient or p.receipt_public!=receipt:raise MacConflict()
                 body=canonical(pairing_mapping(p))
-                old=db.execute('SELECT body FROM rm3_pairings WHERE device_id=? AND epoch=?',(p.device_id,p.pairing_epoch)).fetchone()
+                old=db.execute('SELECT body FROM rm3_pairings WHERE member_id=? AND device_id=? AND epoch=?',(owner,p.device_id,p.pairing_epoch)).fetchone()
                 if old and old[0]!=body:raise MacConflict()
-                db.execute('INSERT OR IGNORE INTO rm3_pairings(device_id,epoch,body) VALUES (?,?,?)',(p.device_id,p.pairing_epoch,body))
+                db.execute('INSERT OR IGNORE INTO rm3_pairings(member_id,device_id,epoch,body) VALUES (?,?,?,?)',
+                           (owner,p.device_id,p.pairing_epoch,body))
                 db.execute("INSERT OR IGNORE INTO registered_devices(device_id,display_name,secret_ref,status,created_at) VALUES (?,?,'relay-public','active',?)",
                     (p.device_id,'synthetic relay device' if config.synthetic_only else 'personal relay device',utc_now_iso()))
-            for purpose in ('consumer','worker'):
+            if config.pairings:
+                bind_owner_devices(db,owner,utc_now_iso())
+            for purpose in (('consumer','admin') if config.family else ('consumer','worker')):
                 key_id=config.key_ids[purpose]
                 try:digest=hashlib.sha256(keys.load(purpose,key_id)).hexdigest()
                 except KeyUnavailable:
@@ -169,6 +195,8 @@ class MacWarehouse:
 
     @classmethod
     def initialize(cls,config,keys):
+        if sys.platform!='darwin' and config.key_provider!='file':
+            raise MacConfigError('explicit file key provider required')
         root=config.root
         if root.is_symlink():raise MacConfigError('invalid warehouse directory')
         root.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -187,11 +215,15 @@ class MacWarehouse:
             db.executescript((ROOT/'contracts/schema_rm3_mac.sql').read_text())
             if config.results_enabled:
                 db.executescript((ROOT/'contracts/schema_rm3_results.sql').read_text())
-            db.execute('BEGIN IMMEDIATE')
+            db.execute('PRAGMA foreign_keys=OFF')
+            db.execute('BEGIN EXCLUSIVE')
             db.execute('INSERT INTO rm3_identity VALUES (1,?,?,?)',
-                       (2 if config.results_enabled else 1,config.warehouse_id,config.key_ids['warehouse']))
+                       (3,config.warehouse_id,config.key_ids['warehouse']))
             if config.results_enabled:
                 db.execute('INSERT INTO rm3_result_scope VALUES (1,?)',(canonical(pairing_mapping(config.pairings[0])),))
+            migrate_v3(db,mac=True)
+            if not hmac.compare_digest(key,keys.load('warehouse',config.key_ids['warehouse'])):
+                raise KeyUnavailable()
             db.commit();db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
         finally:db.close()
         fd=os.open(root/'.runtime.lock',os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600);os.fsync(fd);os.close(fd)
@@ -214,34 +246,50 @@ class MacWarehouse:
             yield db
 
     @contextmanager
-    def _transaction(self,*,before_commit=None,attempt=None,outcome=None,refresh_desktop=False):
+    def _transaction(self,*,before_commit=None,attempt=None,outcome=None,refresh_desktop=False,migrate=False):
         outcome=outcome if outcome is not None else TransactionOutcome()
         with self.lock:
             self._check_files()
-            key=self.keys.load('warehouse',self.config.key_ids['warehouse'])
+            key=self._load_warehouse_key()
             db=connect_cipher(self.db_path,key);self.open_connections+=1
             try:
+                if migrate:db.execute('PRAGMA foreign_keys=OFF')
+                db.execute('BEGIN EXCLUSIVE' if migrate else 'BEGIN IMMEDIATE')
                 identity=db.execute('SELECT version,warehouse_id,db_key_id FROM rm3_identity WHERE singleton=1').fetchone()
-                version = 2 if self.config.results_enabled else 1
-                if identity!=(version,self.config.warehouse_id,self.config.key_ids['warehouse']):raise MacConflict()
-                db.execute('BEGIN IMMEDIATE')
+                if identity is None or identity[1:]!=(self.config.warehouse_id,self.config.key_ids['warehouse']):
+                    raise MacConflict()
+                if migrate:
+                    old_version=2 if has_table(db,'rm3_result_scope') else 1
+                    if identity[0] not in (old_version,3):
+                        raise MacConflict()
+                    for (body,) in db.execute('SELECT body FROM rm3_pairings'):
+                        parse_pairing(json.loads(body))
+                    _ensure_schema_migrations(db)
+                    migrate_v3(db,mac=True)
+                    db.execute('UPDATE rm3_identity SET version=3 WHERE singleton=1')
+                elif identity[0]!=3:
+                    raise MacConflict()
                 # Initial binding must commit before its cache can authorize
                 # paused requests.
                 if refresh_desktop and self._owner_bound:self._refresh_desktop_credentials(db)
                 yield db
                 # Recheck availability before committing new work. A denial closes
                 # the connection and rolls back; it never returns an old cached key.
-                if not hmac.compare_digest(key,self.keys.load('warehouse',self.config.key_ids['warehouse'])):raise KeyUnavailable()
+                if not hmac.compare_digest(key,self._load_warehouse_key()):raise KeyUnavailable()
                 if before_commit:before_commit()
+                if migrate and db.execute('PRAGMA foreign_key_check').fetchone():
+                    raise MacConflict()
                 outcome.commit_started=True
                 db.commit()
                 outcome.committed=True
                 if refresh_desktop:self._refresh_desktop_credentials(db)
-            except BaseException:
+            except BaseException as error:
                 if refresh_desktop and outcome.commit_started:
                     # Never retain potentially revoked credentials after an
                     # uncertain COMMIT or a failed post-commit refresh.
                     with self._desktop_lock:self._desktop_digests=()
+                if self.config.family and isinstance(error,KeyUnavailable):
+                    self._owner_bound=False
                 if not outcome.committed:
                     db.rollback()
                     # Rollback after a failed COMMIT alone cannot prove that
@@ -272,12 +320,20 @@ class MacWarehouse:
             "SELECT digest FROM rm3_credentials WHERE purpose='desktop_read' AND revoked=0")]
         if not any(matches):raise MacUnauthorized()
 
+    def _load_warehouse_key(self):
+        try:
+            return self.keys.load('warehouse',self.config.key_ids['warehouse'])
+        except KeyUnavailable:
+            if self.config.family:
+                self._owner_bound=False
+            raise
+
     @contextmanager
     def read_snapshot(self):
         """Short read transaction, independent of transaction() and its RLock."""
         self.ensure_owner_bound()
         self._check_files()
-        key=self.keys.load('warehouse',self.config.key_ids['warehouse'])
+        key=self._load_warehouse_key()
         db=connect_cipher_read(self.db_path,key)
         with self._desktop_lock:self.open_connections+=1
         deadline=time.monotonic()+5
@@ -288,11 +344,11 @@ class MacWarehouse:
             # independent of the owner write lock and released before queries.
             with self._desktop_lock:
                 identity=db.execute('SELECT version,warehouse_id,db_key_id FROM rm3_identity WHERE singleton=1').fetchone()
-                if identity!=(2 if self.config.results_enabled else 1,self.config.warehouse_id,self.config.key_ids['warehouse']):
+                if identity!=(3,self.config.warehouse_id,self.config.key_ids['warehouse']):
                     raise MacConflict()
                 self._refresh_desktop_credentials(db)
             yield db
-            if not hmac.compare_digest(key,self.keys.load('warehouse',self.config.key_ids['warehouse'])):
+            if not hmac.compare_digest(key,self._load_warehouse_key()):
                 raise KeyUnavailable()
         finally:
             try:db.rollback()
@@ -300,21 +356,22 @@ class MacWarehouse:
                 db.close()
                 with self._desktop_lock:self.open_connections-=1
 
-    def issue_desktop_token(self,output,*,rotate=False,origin=None):
+    def issue_desktop_token(self,output,*,rotate=False,origin=None,purpose='desktop_read'):
         """Only the private, atomically written config ever receives plaintext."""
+        protocol=self._desktop_protocol(purpose)
         expected=f'http://127.0.0.1:{self.config.port}'
         if origin is not None and origin!=expected:raise MacConfigError('invalid desktop origin')
         output=Path(output)
         if output.is_symlink() or (output.exists() and not rotate):raise MacConfigError('desktop output already exists')
         if rotate and output.exists():
             try:
-                if json.loads(output.read_text()).get('protocol')!='oha-desktop-read-v2':raise ValueError()
+                if json.loads(output.read_text()).get('protocol')!=protocol:raise ValueError()
             except (ValueError,AttributeError,UnicodeError):
                 raise MacConfigError('invalid desktop output') from None
         secret=os.urandom(32);key_id=str(uuid.uuid4())
-        value=dict(protocol='oha-desktop-read-v2',origin=expected,token=b64(secret),token_id=key_id,
+        value=dict(protocol=protocol,origin=expected,token=b64(secret),token_id=key_id,
                    issued_at=utc_now_iso().replace('+00:00','Z'))
-        fd,name=tempfile.mkstemp(prefix='.desktop-read-',dir=output.parent)
+        fd,name=tempfile.mkstemp(prefix='.desktop-admin-' if purpose=='desktop_admin' else '.desktop-read-',dir=output.parent)
         outcome=TransactionOutcome()
         output_occupied=False
         try:
@@ -327,10 +384,10 @@ class MacWarehouse:
             try:os.fsync(directory)
             finally:os.close(directory)
             with self.transaction(outcome=outcome,refresh_desktop=True) as db:
-                if rotate:db.execute("UPDATE rm3_credentials SET revoked=1 WHERE purpose='desktop_read' AND revoked=0")
+                if rotate:db.execute("UPDATE rm3_credentials SET revoked=1 WHERE purpose=? AND revoked=0",(purpose,))
                 db.execute('INSERT INTO rm3_credentials(purpose,key_id,digest) VALUES (?,?,?)',
-                           ('desktop_read',key_id,hashlib.sha256(secret).hexdigest()))
-                audit(db,'desktop.token.rotate' if rotate else 'desktop.token.issue',int(self.clock()),personal=not self.config.synthetic_only)
+                           (purpose,key_id,hashlib.sha256(secret).hexdigest()))
+                audit(db,('desktop.admin_token.' if purpose=='desktop_admin' else 'desktop.token.')+('rotate' if rotate else 'issue'),int(self.clock()),personal=not self.config.synthetic_only)
             if rotate:os.replace(name,output)
             else:
                 # Kernel-enforced exclusion also covers independent owners
@@ -351,13 +408,42 @@ class MacWarehouse:
         finally:
             if not outcome.commit_started and os.path.exists(name):os.unlink(name)
 
-    def revoke_desktop_tokens(self):
+    def _desktop_protocol(self,purpose):
+        if purpose=='desktop_read':
+            return 'oha-desktop-read-v2'
+        if purpose=='desktop_admin' and self.config.family:
+            return 'oha-desktop-admin-v1'
+        raise MacConfigError('invalid desktop credential purpose')
+
+    def authorize_desktop_admin(self,db,token):
+        digest=hashlib.sha256(token).hexdigest()
+        matches=[hmac.compare_digest(digest,row[0]) for row in db.execute(
+            "SELECT digest FROM rm3_credentials WHERE purpose='desktop_admin' AND revoked=0")]
+        if not any(matches):
+            raise MacUnauthorized()
+
+    def revoke_desktop_tokens(self,*,purpose='desktop_read'):
+        self._desktop_protocol(purpose)
         with self.transaction(refresh_desktop=True) as db:
-            db.execute("UPDATE rm3_credentials SET revoked=1 WHERE purpose='desktop_read' AND revoked=0")
-            audit(db,'desktop.token.revoke',int(self.clock()),personal=not self.config.synthetic_only)
+            db.execute("UPDATE rm3_credentials SET revoked=1 WHERE purpose=? AND revoked=0",(purpose,))
+            action='desktop.admin_token.revoke' if purpose=='desktop_admin' else 'desktop.token.revoke'
+            audit(db,action,int(self.clock()),personal=not self.config.synthetic_only)
+
+    def pairing_member(self,db,device,epoch):
+        if not self.config.family:
+            return primary_member(db)
+        row=db.execute("SELECT member_id FROM member_devices WHERE device_id=? AND pairing_epoch=? AND status='active'",
+                       (device,epoch)).fetchone()
+        if row:
+            return row[0]
+        if db.execute("SELECT 1 FROM rm3_admin_ops WHERE device_id=? AND epoch=? AND action='enroll' AND state='pending'",
+                      (device,epoch)).fetchone():
+            raise PairingPending()
+        raise MacConflict()
 
     def pairing(self,db,device,epoch):
-        row=db.execute('SELECT body,revoked FROM rm3_pairings WHERE device_id=? AND epoch=?',(device,epoch)).fetchone()
+        member=self.pairing_member(db,device,epoch)
+        row=db.execute('SELECT body,revoked FROM rm3_pairings WHERE member_id=? AND device_id=? AND epoch=?',(member,device,epoch)).fetchone()
         if not row or row[1]:raise MacConflict()
         pairing = parse_pairing(json.loads(row[0]))
         if self.config.results_enabled and pairing != self.config.pairings[0]:
@@ -383,6 +469,7 @@ class MacWarehouse:
         return secret
 
     def authorize_worker(self,db,token):
+        if self.config.family:raise MacUnauthorized()
         key_id=self.config.key_ids['worker']
         current=self.keys.load('worker',key_id)
         row=db.execute("SELECT digest,revoked FROM rm3_credentials WHERE purpose='worker' AND key_id=?",(key_id,)).fetchone()
@@ -405,6 +492,7 @@ class MacWarehouse:
             old=db.execute('SELECT envelope_hash,commit_id FROM rm3_receipts WHERE envelope_id=?',(envelope_id,)).fetchone()
             if attempt is not None:attempt.no_existing_receipt=old is None
             p=self.pairing(db,header.get('device_id'),header.get('pairing_epoch'))
+            member=self.pairing_member(db,p.device_id,p.pairing_epoch)
             verify_envelope(raw,p)
             private=x25519.X25519PrivateKey.from_private_bytes(self.keys.load('recipient',p.recipient_key_id))
             plain=open_envelope(raw,p,private)
@@ -414,22 +502,29 @@ class MacWarehouse:
             if old:
                 if old[0]!=envelope_hash:raise MacConflict()
                 return old[1]
-            prior=db.execute('SELECT body_hash,commit_id FROM rm3_batches WHERE device_id=? AND batch_id=?',(p.device_id,header['batch_id'])).fetchone()
+            prior=db.execute('SELECT body_hash,commit_id FROM rm3_batches WHERE member_id=? AND device_id=? AND batch_id=?',(member,p.device_id,header['batch_id'])).fetchone()
             now=int(self.clock())
             if prior:
                 if prior[0]!=digest:raise MacConflict()
                 commit_id=prior[1]
             else:
                 commit_id=str(uuid.uuid4())
-                # The legacy facts table has a global batch PK. Keep protocol
-                # identity separately and namespace its internal ingest ID.
-                ingest_id=str(uuid.uuid5(uuid.UUID(p.warehouse_id),p.device_id+':'+header['batch_id']))
+                # Legacy clients still see the historical internal ID.
+                ingest_id=header['batch_id'] if self.config.family else str(
+                    uuid.uuid5(uuid.UUID(p.warehouse_id),p.device_id+':'+header['batch_id']))
                 if not lease_valid():raise LeaseExpired()
-                result=IngestRepository(self.db_path).ingest_batch(
+                result=IngestRepository(self.db_path,member_id=member if self.config.family else None,
+                                        publish_outbox=not self.config.family).ingest_batch(
                     batch|{'batch_id':ingest_id},connection=db,allow_cross_uuid_time_dedup=False)
-                db.execute('INSERT INTO rm3_batches VALUES (?,?,?,?,?,?)',(p.device_id,header['batch_id'],digest,commit_id,ingest_id,now))
-                db.execute('INSERT INTO rm3_jobs(id,commit_id,dates,available_at) VALUES (?,?,?,?)',
-                    (str(uuid.uuid4()),commit_id,canonical(result.affected_dates),now))
+                db.execute('INSERT INTO rm3_batches(member_id,device_id,batch_id,body_hash,commit_id,ingest_id,committed_at) VALUES (?,?,?,?,?,?,?)',
+                           (member,p.device_id,header['batch_id'],digest,commit_id,ingest_id,now))
+                if self.config.family:
+                    SummaryRepository(self.db_path,self.config.root,member_id=member,connection=db).refresh_ingest_windows(
+                        result.affected_dates,result.server_time)
+                    from .mac_webhooks import accumulate_webhooks
+                    accumulate_webhooks(db,member,result,now)
+                db.execute('INSERT INTO rm3_jobs(id,commit_id,dates,available_at,state) VALUES (?,?,?,?,?)',
+                    (str(uuid.uuid4()),commit_id,canonical(result.affected_dates),now,'done' if self.config.family else 'queued'))
                 audit(db,'relay.batch.commit',now,commit_id=commit_id,personal=not self.config.synthetic_only)
                 if not lease_valid():raise LeaseExpired()
             db.execute('INSERT INTO rm3_receipts(envelope_id,device_id,epoch,header,envelope_hash,commit_id) VALUES (?,?,?,?,?,?)',
