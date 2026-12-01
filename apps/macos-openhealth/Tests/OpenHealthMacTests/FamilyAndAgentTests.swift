@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 import Vision
 @testable import OpenHealthMacCore
@@ -437,17 +438,18 @@ private actor DelayedFamilyTransport: DesktopTransport {
     }
 
     func testFiveDurableDeviceStatesExposeOnlyApplicableRecoveryActions() async throws {
-        let cases: [(String, String?, String, Bool, Int?, String?)] = [
-            ("active", nil, "已激活", false, nil, nil),
-            ("pending_enroll", "enroll", "待远端确认激活", true, 202, "pending"),
-            ("pending_revoke", "revoke", "待远端确认撤销", true, 200, "revoked"),
-            ("sync_failed", "enroll", "远端同步失败", true, 200, "active"),
-            ("sync_failed", "revoke", "远端同步失败", true, 202, "sync_failed"),
-            ("revoked", nil, "已撤销", false, nil, nil)
+        let cases: [(String, String?, String, String?, Bool, Int?, String?)] = [
+            ("active", nil, "已激活", nil, true, nil, nil),
+            ("pending_enroll", "enroll", "待远端确认激活", "重试同步", true, 202, "pending"),
+            ("pending_revoke", "revoke", "待远端确认撤销", "重试撤销", false, 200, "revoked"),
+            ("sync_failed", "enroll", "远端同步失败", "重试同步", true, 200, "active"),
+            ("sync_failed", nil, "远端同步失败", "重试同步", true, 200, "active"),
+            ("sync_failed", "revoke", "远端同步失败", "重试撤销", false, 202, "sync_failed"),
+            ("revoked", nil, "已撤销", nil, false, nil, nil)
         ]
         let path = "/local/v2/pairings/\(FamilyFixtures.device)/retry"
         let detailPath = "/local/v2/members/\(FamilyFixtures.owner)"
-        for (status, pendingAction, label, canRetry, code, result) in cases {
+        for (status, pendingAction, label, retryLabel, canRevoke, code, result) in cases {
             let actionJSON = pendingAction.map { "\"\($0)\"" } ?? "null"
             let details = FamilyFixtures.details.replacingOccurrences(of: #""status":"active""#,
                 with: #""status":"\#(status)","pending_action":\#(actionJSON)"#)
@@ -462,7 +464,9 @@ private actor DelayedFamilyTransport: DesktopTransport {
             XCTAssertEqual(device.status, status)
             XCTAssertEqual(device.pendingAction, pendingAction)
             XCTAssertEqual(device.syncStatus?.label, label)
-            XCTAssertEqual(device.syncStatus?.canRetry, canRetry)
+            XCTAssertEqual(device.retryLabel, retryLabel)
+            XCTAssertEqual(device.canRevoke, canRevoke)
+            XCTAssertEqual(device.canRePair(with: nil), status == "revoked")
             if let result {
                 let admin = DesktopAdminClient(config: try FamilyFixtures.adminConfig(), transport: transport)
                 let retry = try await admin.retryPairing(deviceId: device.deviceId, pairingEpoch: device.pairingEpoch)
@@ -475,6 +479,60 @@ private actor DelayedFamilyTransport: DesktopTransport {
                                ["pairing_epoch": device.pairingEpoch])
             }
         }
+    }
+
+    func testOwnerCanRevokeEnrollmentConflictAndRepairWithSameDevice() async throws {
+        let enroll = "/local/v2/pairings/enroll"
+        let owner = FamilyFixtures.owner, device = FamilyFixtures.device, epoch = FamilyFixtures.epoch
+        let revoke = "/local/v2/pairings/\(device)/revoke"
+        let config = try FamilyFixtures.adminConfig()
+        let oldInvite = try WireJSON.decode(FamilyPairingInvitation.self, from: Fixtures.data(FamilyFixtures.invite))
+        let response = try oldInvite.deviceResponse(from: FamilyFixtures.deviceResponse)
+        let conflict = DesktopAdminClient(config: config, transport: FixtureTransport(statusCodesByPath: [enroll: 409]))
+        do {
+            _ = try await conflict.send(FamilyPairingResult.self,
+                                        .enroll(memberId: owner, deviceResponse: response, confirmationCode: response.confirmationCode))
+            XCTFail("Expected enrollment conflict")
+        } catch DesktopAdminError.conflict {}
+        let failedJSON = FamilyFixtures.details.replacingOccurrences(of: #""status":"active""#,
+                                                                     with: #""status":"sync_failed","pending_action":"enroll""#)
+        let failed = try XCTUnwrap(WireJSON.decode(FamilyMemberDetails.self, from: Fixtures.data(failedJSON)).devices.first)
+        XCTAssertTrue(failed.canRevoke)
+        XCTAssertEqual(failed.retryLabel, "重试同步")
+
+        let nextEpoch = "00000000-0000-0000-0000-000000000019"
+        let nextInviteID = "00000000-0000-0000-0000-000000000013"
+        let nextJSON = FamilyFixtures.invite.replacingOccurrences(of: epoch, with: nextEpoch)
+            .replacingOccurrences(of: "00000000-0000-0000-0000-000000000003", with: nextInviteID)
+        let revokedJSON = #"{"device_id":"\#(device)","pairing_epoch":"\#(epoch)","status":"revoked"}"#
+        let transport = FixtureTransport(responses: [enroll: "{\"invite\":\(nextJSON)}", revoke: revokedJSON],
+                                         statusCodesByPath: [enroll: 201, revoke: 200])
+        let admin = DesktopAdminClient(config: config, transport: transport)
+        let result = try await admin.send(FamilyPairingResult.self, .revokeDevice(deviceId: failed.id, pairingEpoch: failed.pairingEpoch))
+        XCTAssertEqual(result.status, .revoked)
+        let details = FamilyFixtures.details.replacingOccurrences(of: #""status":"active""#, with: #""status":"revoked""#)
+        let revoked = try XCTUnwrap(WireJSON.decode(FamilyMemberDetails.self, from: Fixtures.data(details)).devices.first)
+        XCTAssertTrue(revoked.canRePair(with: oldInvite))
+        let next = try await admin.createPairingInvitation(memberId: owner, deviceDisplayName: revoked.displayName, deviceId: revoked.id).invite
+        XCTAssertEqual(next.pairingEpoch, nextEpoch)
+        XCTAssertFalse(revoked.canRePair(with: next))
+        let requests = await transport.requests
+        XCTAssertEqual(requests.compactMap { $0.url?.path }, [revoke, enroll])
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: XCTUnwrap(requests[0].httpBody)), ["pairing_epoch": epoch])
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: XCTUnwrap(requests[1].httpBody)),
+                       ["member_id": owner, "device_id": device, "device_display_name": revoked.displayName])
+
+        var fields = try JSONDecoder().decode([String: String].self, from: Fixtures.data(FamilyFixtures.deviceResponse))
+        fields["pairing_epoch"] = nextEpoch
+        fields["invite_id"] = nextInviteID
+        fields["invite_sha256"] = SHA256.hash(data: try next.qrData()).map { String(format: "%02x", $0) }.joined()
+        let newResponse = try next.deviceResponse(from: String(decoding: JSONEncoder().encode(fields), as: UTF8.self))
+        let activeJSON = #"{"device_id":"\#(device)","pairing_epoch":"\#(nextEpoch)","status":"active"}"#
+        let confirmed = DesktopAdminClient(config: config, transport: FixtureTransport(responses: [enroll: activeJSON]))
+        let active = try await confirmed.send(FamilyPairingResult.self,
+                                             .enroll(memberId: owner, deviceResponse: newResponse, confirmationCode: newResponse.confirmationCode))
+        XCTAssertEqual(active.status, .active)
+        XCTAssertEqual(active.pairingEpoch, nextEpoch)
     }
 
     func testRePairInvitationPreservesDeviceAndDisplayName() async throws {

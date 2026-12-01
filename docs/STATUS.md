@@ -50,6 +50,8 @@
 | FM3 | ACCEPTED | IN_PROGRESS | PARTIAL | [Personal Agent 接口](../contracts/family_warehouse_and_agent_v1.md#fm3-personal-agent-接口)的[本地自动化证据](evidence/fm1_fm3_family_agent_automation_2026_12_01.md)。合成 HTTP、MCP、CLI 和 Webhook 回归通过，实际网络入口和外部 Agent 部署留待现场验收。 |
 | FM-RELAY-FREE | PROPOSED | NOT_STARTED | NOT_RUN | [免费中转备选与实测门禁](deployment/free_relay_options_2026.md)。机主延后中转平台切换决策。 |
 
+[PR #55 复验](evidence/pr55_family_upgrade_repair_2026_12_01.md)覆盖旧单人密库和非空 Relay 无损切换、主成员失败配对撤销及 CLI 的解释器继承。
+
 ## 当前四类验收结论
 
 | 类别 | 当前结论与下一步 |

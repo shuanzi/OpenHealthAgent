@@ -49,19 +49,34 @@
 > PYTHONPATH=services/health-server python3 -m health_server.relay_admin --personal [--root <queue_dir>] init
 > ```
 
-### 1.2 空库初始化与单人库自动无损迁移
+### 1.2 空库初始化与既有单人环境无损切换
 
 - **新建空库**（在目标 `root` 目录为空且未运行守护进程时执行，若 Keychain 尚未创建 `admin` 密钥会自动生成）：
   ```bash
   PYTHONPATH=services/health-server python3 -m health_server.mac_admin \
     --config <mac_owner.json> init
   ```
-- **现有单人库自动原地迁移**：
-  当停止旧单人守护进程后，使用同一 `warehouse_id` 与密钥的 `relay-mac-family-personal` 配置首次执行 `mac_admin` 或启动 `mac_runtime` 时，`MacWarehouse` 会在独占事务（`BEGIN EXCLUSIVE`）内自动执行 Schema v3 迁移（`family_schema.migrate_v3`）：
-  1. 校验 SQLCipher、仓库身份与现有 `rm3_pairings` 合法性（密钥不可用时拒绝并暂停）。
-  2. 创建 `family_members`、`member_devices`、`member_agent_tokens`、`member_webhooks`、`member_agent_records`、`rm3_pairing_invites`、`rm3_admin_ops`、`member_deletions`、`member_webhook_outbox`、`member_webhook_deliveries` 等表，并插入唯一主成员（`role='owner'`、`is_primary=1`、`slug='owner'`、`display_name='机主'`）。
-  3. 将原有事实表（含墓碑）、来源、批次、汇总、基线与配对记录逐表重建并归入主成员 `member_id`（批次主键升级为 `(member_id, device_id, id)`），保留原事实身份与派生结果，并依据 `registered_devices`、`rm3_pairings` 与历史设备引用绑定既有设备（仅历史引用无有效活动代次的设备标为 `revoked`）。
-  4. 逐表校验迁移前后行数、行内容 SHA-256 摘要及 `PRAGMA foreign_key_check`，最后将 `rm3_identity.version` 升级为 `3` 并写入 `schema_contract_v3`。任一步失败全部回滚，已升级数据库不再兼容旧单人进程。
+既有 `relay-mac-results-personal` Mac 与 `relay-results-personal` Relay 按以下顺序切换。命令从仓库根目录执行，并使用已安装服务依赖的 Python。
+
+1. 停止旧 `mac_runtime`。切换前备份本地 SQLCipher 库以及尚未检查点合并的 WAL，保存原 owner 配置。原仓库、数据卷和手机配对继续沿用。
+2. 使用支持 `admin` 密钥的新版签名 helper，执行 Mac 升级。
+
+   ```bash
+   PYTHONPATH=services/health-server python3 -m health_server.mac_admin \
+     --config <旧owner.json> upgrade-family --output <新family_owner.json>
+   ```
+
+   命令独占运行时锁，先验证旧密钥与仓库身份，再复用或补建 `admin` 密钥，完成 Schema v3 迁移并把旧事实、汇总和既有配对归入主成员。新配置以 `0600` 原子发布。标准输出的 `status="complete"` 附带 `warehouse_id`、`admin_key_id`、`admin_public_key` 和 recipient/receipt 公开绑定参数。旧配置需显式指定 `--output`，也可指定原路径做原子替换。对已升级的家庭配置执行 `upgrade-family` 可再次核验。若数据库已提交而配置发布遇到 I/O 错误，使用同一输入重试可复用原 `admin` 密钥。
+3. 用家庭 owner 配置执行 `desktop-admin-token issue --output <desktop-admin.json>` 签发桌面管理凭据，完整命令见第 2 节。
+4. 用步骤 2 的公开参数更新 Relay 的 `OHA_RELAY_CONFIG`，将 profile 改为 `relay-family-personal`。保留原 `warehouse_id`、`volume_id`、`consumer` 与旧手机 `upload` 凭据，把新 owner 配置里的原代次同步配对复制到 Relay 的 `pairings`。重启 Relay 时在原 `queue.db` 自动提交升级，保留 queued、leased、committed 密文或回执、凭据与审计。在停机时也可以用相同环境变量显式执行升级或核验。
+
+   ```bash
+   PYTHONPATH=services/health-server python3 -m health_server.relay_admin \
+     --personal --root <原queue_dir> upgrade-family
+   ```
+
+5. 以新配置启动 `mac_runtime`。它领取原 Relay 队列中已 A1 的批次并签发 A2，未到期的旧租约按原有超时规则处理。用旧手机确认已收到有效 A2 且 Outbox 已排空后，机主可在 `OpenHealthMac.app` 撤销既有设备，再用同一 `device_id` 扫码创建新代次，切换为纯同步家庭配对。家庭模式停用手机结果回程，旧结果表可随原卷保留。
+6. 每端事务在提交前遇到异常会自动回滚。只有两端都还没提交升级时，才可直接恢复旧配置与进程。Mac 库或 Relay 卷一旦提交升级，该端继续使用新版。若另一端失败，修正配置后重试升级。
 
 ---
 
@@ -131,7 +146,7 @@ PYTHONPATH=services/health-server python3 -m health_server.mac_admin \
 
 当某台已绑定手机在 Mac 端执行 **撤销配对**（或手机端在设置执行 **断开同步**）后，手机会保留原 `device_id`、读取位置与未获 A2 确认的 Outbox，而不会跨成员混用：
 
-1. 在 Mac 端目标原成员的设备列表中确认该设备状态已收敛为 `revoked`（若仍为 `pending_revoke` 或 `sync_failed`，先点 **重试同步** 直到远端 Relay 撤销完成）。
+1. 在 Mac 端目标原成员的设备列表中确认状态已收敛为 `revoked`。登记待确认或登记失败时，可点 **重试同步**，或点 **撤销配对** 放弃该代次。撤销待确认或撤销失败时，点 **重试撤销** 继续对账。主成员的设备也可执行这些操作。
 2. 点击该已撤销设备旁的 **重新配对**（Mac 将沿用原 `device_id` 并签发新的 `pairing_epoch` 与新 `upload_secret`；系统禁止将该 `device_id` 指派给其他成员）。
 3. 在 iPhone 的 **设置 → 更新连接信息**（或引导页提示后）扫描/粘贴新邀请码，按 3.2 核对 6 位短码并激活，即可沿用原 `device_id` 继续释放已有 Outbox 并增量同步。
 

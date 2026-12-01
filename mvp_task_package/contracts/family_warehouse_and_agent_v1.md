@@ -64,6 +64,15 @@ CREATE TABLE member_agent_records (
 
 macOS 家庭配置默认使用本机长连接原生 Keychain Broker，每事务开始与提交前仍各取一次并核对密钥。旧 Mac profile 默认保留单次 Keychain Bridge，升级配套 helper 后可显式启用 `keychain_broker=true`。Broker 断连或失去权限时现有操作失败关闭，恢复后重新验证 owner/warehouse/credential 绑定。机主物理 Linux 主机可显式启用文件或环境变量提供器，文件须由服务用户独占访问，密钥不得进入日志、argv 或镜像。容器、VM 或独立用户中的 Agent 仅持 Token，无权读取 DB 或 Broker。公有云 VPS 仅运行零明文 Relay。
 
+#### 从既有单人部署切换
+
+1. 停止旧 `mac_runtime`，备份本地 SQLCipher 库及未合并 WAL，并保留原 owner 配置。
+2. 执行 `python3 -m health_server.mac_admin --config <旧owner.json> upgrade-family --output <新family_owner.json>`。命令持有 `runtime_lock`，先校验原 warehouse、recipient、receipt 和 consumer 密钥及 SQLCipher 仓库身份，再复用或创建独立管理密钥。Schema v3 与管理密钥绑定在同一仓库事务内提交，原配对沿用原设备、代次、同步公钥和撤销状态，结果回程字段从活动同步绑定移除。历史结果作用域保留。新 owner 配置以 `0600` 原子发布，标准输出仅含 `status="complete"`、`warehouse_id`、`admin_key_id`、`admin_public_key` 与 recipient/receipt 公开绑定。重试沿用原管理密钥和仓库绑定。
+3. 用新 owner 配置执行 `desktop-admin-token issue --output <desktop-admin.json>`。
+4. 把 `OHA_RELAY_CONFIG` 切换为 `relay-family-personal`，使用步骤 2 的 `admin_key_id`、`admin_public_key` 和仓库公开绑定，保留原 `warehouse_id`、`volume_id`、原 consumer、旧手机 upload 凭据及归一化的设备配对。重启 Relay，或在停机的原卷上执行 `python3 -m health_server.relay_admin --personal --root <原queue_dir> upgrade-family`。Relay 仅在原卷和仓库身份匹配时接受 v1 基础队列或 v3 单人结果队列，在单个 `BEGIN IMMEDIATE` 事务内创建管理表及绑定、归一化配对、升级版本并写脱敏审计。所有密文、租约、A2、凭据、nonce 和旧审计保留。旧 `results` 表可留在原卷，家庭 API 停用结果路由。
+5. 启动新版 `mac_runtime`，按原信封 ID 领取旧手机已 A1 的批次，向 Relay 提交原配对可验证的 A2。旧手机收到有效 A2 并排空 Outbox 后，机主可撤销既有设备，再为同一成员和 `device_id` 创建纯同步家庭配对的新代次。
+6. 升级事务在提交前遇异常自动回滚。两端均未提交时可恢复旧配置与进程。一端提交后，该端继续使用新版。若另一端未完成，修复后重试。完整命令见[运行手册](/docs/deployment/family_warehouse_and_agent_runbook.md)。
+
 ### 桌面查询与本机管控
 
 `GET /local/v2/*` 保留 [桌面 v2 契约](/contracts/local_desktop_read_v2.md)的 `desktop_read` 认证、短时只读快照和原响应结构。既有数据路由及新记录列举接受单一可选 `member_id`，省略使用主成员。格式错误或重复为 400，有效格式但未知为 404。数据、计数、可用日期、错误定位及分页皆仅限选中成员，成员筛选进入游标绑定。家庭配置的结果发布计数仅统计该成员的历史已发布记录，家庭新批次的 `result_published=false`。进程内派生已提交的家庭批次作为 `job_state="done"` 投影，历史行保留原状态。
@@ -120,7 +129,7 @@ Relay 启动时可选钉住同一仓库的 `admin_key_id`（UUID）和 `admin_pu
 
 严格解析后验证签名、时间、仓库及 action。单个持久事务登记 nonce（至少 600 秒）、核对请求去重并写入 `pairings`、`credentials` 与脱敏审计，然后返回 `{request_id,device_id,pairing_epoch,status}`，`status` 为 `active` 或 `revoked`。新登记 201，重试与撤销 200。持久去重以 `request_id` 和去除 nonce、issued_at 的 JCS 命令摘要匹配，相同请求 ID 内容不符或新请求试图重新登记已撤销代次均返回 409。原 enroll 请求的幂等重试若遇后续撤销，返回实际 revoked。重放 nonce 409，格式错误 400，签名或仓库不符 401，存储失败 507。Relay 在每次业务操作复查生效授权，无需改环境变量或重启。不得接收 `member_id`、成员名及任何健康明文，认证秘密不得出现在回包或日志。
 
-已验签的撤销请求确认目标代次当前不存在时，Relay 返回 HTTP 404，正文仅包含 `protocol="oha-relay-admin-v1"`、`error="unknown_epoch"` 和原请求的 `request_id`、`device_id`、`pairing_epoch`。未命中路由时返回通用 `{"error":"not_found"}`。目标代次后来出现时，旧请求缓存的 404 也只返回通用错误正文。
+已验签的撤销请求确认目标代次当前不存在时，Relay 在同一事务中将 `(device_id, pairing_epoch)` 和撤销时间写入 `admin_revoked_epochs`，再返回 HTTP 404。正文仅包含 `protocol="oha-relay-admin-v1"`、`error="unknown_epoch"` 和原请求的 `request_id`、`device_id`、`pairing_epoch`。同代次的晚到登记返回 409，且不写入活动配对或上传凭据。不同代次可按正常流程登记。既有家庭卷在添表时，从已验签撤销的历史 404 审计恢复仍无配对记录的代次墓碑。旧版已落库的配对若仍存在，先前缓存的 404 返回通用错误正文，该代次可另发撤销请求。未命中路由时返回通用 `{"error":"not_found"}`。
 
 ### oha-family-pair-v1 双向扫码
 
@@ -142,7 +151,7 @@ Relay 启动时可选钉住同一仓库的 `admin_key_id`（UUID）和 `admin_pu
 
 3. 双端将前导零保留到六位，显示 `UInt64BE(SHA256(JCS(response))[0:8]) mod 1000000`；机主比较两屏短码，确认后 Mac 校验邀请成员、期限、匹配指纹和设备私钥持有证明。短码用于当面查错和核对，完整回码与签名用于验证身份。邀请过期或用过即拒绝新绑定。手机无公网自注册接口，Relay 只从 Mac 已验签的管理请求接受该设备公钥。
 4. Mac 在本地持久记录已消费邀请、待激活配对及可恢复管理操作，再签名登记 Relay。Relay 确认活动登记后 Mac 原子激活本地绑定。若网络确认丢失，授权操作按同一 request_id 对账，Mac App 以 pending 明示，重启继续。Mac App 显示 active 后，手机在待配对页点「开始同步」，走首次正常 HTTPS 同步。收件前保持受保护的待配对状态。重复提交同一确认回读已有状态，其他回码不能消费该邀请。明确的远端冲突须在本机显示失败并停止自动登记。提前到达的活动代次在 Mac 待对账期间只允许退避重试，禁止将待激活状态按未知或撤销方式隔离。新手机在首批有效 A2 后确认完成，A1 仍只代表云端收件。
-5. 撤销先在 Mac 停止该设备入库，持久登记撤销操作并签名同步到 Relay。收到远端撤销成功，或严格解码 404 且正文的协议、错误码和三个标识完全符合本次撤销请求时，结清该代次的撤销和遗留失败登记，显示 revoked。其他撤销 404 保持 pending，成员删除继续返回 202 并保留本地成员与事实。可重试命令保存在加密仓库直至完成或被已确认的撤销取代。待对账命令保持 request_id 并重新签名。机主重试明确失败的撤销时生成新 request_id，避免回读已缓存的失败结果。重配须由机主确认同成员归属并启用新 UUID 代次，禁止把曾用设备重新指给另一个成员。已有 Outbox 仅凭有效 A2 释放，未确认批次的改代或重投按[中转协议](/contracts/post_p6_ciphertext_relay.md)处理。
+5. 撤销先在 Mac 停止该设备入库，同事务终结当前代次未确认或失败的登记、清除待登记命令并持久记录撤销操作，再签名同步到 Relay。远端返回 200 `revoked` 或请求绑定完整的 404 `unknown_epoch` 时，结清撤销并显示 `revoked`。其他撤销 404 保持 pending，成员删除继续返回 202 并保留本地成员与事实。待对账命令保存在加密仓库，保持 request_id 并重新签名。机主重试明确失败的撤销时生成新 request_id。主成员和其他成员都可在撤销结清后为同一 `device_id` 创建新 UUID 代次，重配保持原成员归属。已有 Outbox 仅凭有效 A2 释放，未确认批次的改代或重投按[中转协议](/contracts/post_p6_ciphertext_relay.md)处理。
 
 iOS 家庭配置只显示采集、待上传、A1/A2 和同步错误，移除结果回程入口及查询。`AppIntents`「同步健康数据」走相同同步锁、保护数据检查、Outbox 和退避逻辑，返回已完成、待同步或暂不可用等状态。不得要求后台推送或共享 Keychain 组等免费签名无法使用的能力。真机验收记录快捷指令触发、拒绝授权及受保护数据不可用时的真实结果。
 
@@ -230,5 +239,5 @@ affected_dates, created_at
 | 工作包 | 验收重点 |
 | --- | --- |
 | FM1 | 合成旧版非空密库原地迁移和中断重试；历史主成员数据逐项相等，第二成员相同日期与事实键隔离。旧桌面默认主成员，切换后所有查询和游标局限于所选成员。Broker 失联/恢复与提交中断验证不误发 A2。 |
-| FM2 | 双向扫码、短码不符、错误管理签名/重放/撤销、双端部分失败恢复以及多设备各自 A1/A2。免费 Personal Team 构建及真机 Intent 行为，家庭手机不调用加密结果路由。 |
+| FM2 | 双向扫码、短码不符、错误管理签名/重放/撤销、双端部分失败恢复以及多设备各自 A1/A2。既有单人非空 Relay 升级后，旧手机凭据查询原信封 ID 成功验收 A2。主成员登记冲突或待确认时可撤销并沿用设备 ID 重配。未知代次撤销确认后，Relay 拒绝超时或迟到的原代次登记，重启后旧凭据也无法上传。免费 Personal Team 构建及真机 Intent 行为，家庭手机不调用加密结果路由。 |
 | FM3 | HTTP、两种 MCP、CLI 的同源授权；跨成员、错误 Host、撤销及 L3 边界探针；幂等写回、进程重启后的防抖与重试，Webhook 正文仅元数据。 |

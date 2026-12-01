@@ -1,18 +1,98 @@
 """Explicit local administration, while the owner runtime is stopped."""
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
+import tempfile
+import uuid
 
-from .mac_config import MacConfig
+from .mac_config import MacConfig, MacConfigError
 from .mac_keys import NativeKeys,KeyUnavailable,key_provider
 from .mac_store import MacWarehouse,DesktopTokenPublicationError
+from .relay_crypto import b64
 from .relay_runtime import runtime_lock
+
+
+def upgrade_family(source,output):
+    value=json.loads(source.read_text())
+    config=MacConfig.for_family_upgrade(value)
+    if not config.family and output is None:
+        raise MacConfigError('family upgrade requires --output')
+    with runtime_lock(config.root):
+        if json.loads(source.read_text())!=value:
+            raise MacConfigError('owner configuration changed')
+        keys=key_provider(config,NativeKeys)
+        try:
+            bound,recipient,receipt=MacWarehouse.verify_family_upgrade_source(config,keys)
+            admin=value['key_ids'].get('admin',bound)
+            if bound is not None and admin!=bound:
+                raise MacConfigError('admin key binding changed')
+            if admin is None:
+                # A retry after key creation or interrupted config publication
+                # derives the same ID from the existing warehouse identity.
+                name='openhealthagent:family-admin'
+                admin=str(uuid.uuid5(uuid.UUID(config.warehouse_id),name))
+                while admin in config.key_ids.values():
+                    name+=':next'
+                    admin=str(uuid.uuid5(uuid.UUID(config.warehouse_id),name))
+            mapping=config.family_upgrade_mapping(value,admin)
+            if output is not None and source.resolve().parent!=output.resolve().parent:
+                defaults={name:str(source.resolve().parent/'signing-profiles'/(name+'.mobileprovision'))
+                          for name in ('mac','ios')}
+                mapping=mapping|{'signing_profile_paths':defaults|config.signing_profile_paths}
+            family=MacConfig.from_mapping(mapping)
+            replace_source=output is not None and output.resolve()==source.resolve()
+            publish=output is not None
+            if output is not None:
+                if output.is_symlink():
+                    raise MacConfigError('invalid family output')
+                if output.exists() and (not replace_source or config.family):
+                    info=output.stat()
+                    if (not output.is_file() or info.st_uid!=os.getuid() or info.st_mode&0o777!=0o600
+                            or json.loads(output.read_text())!=mapping):
+                        raise MacConfigError('family output already exists')
+                    publish=False
+            staged=None
+            try:
+                if publish:
+                    fd,staged=tempfile.mkstemp(prefix='.family-owner-',dir=output.parent)
+                    with os.fdopen(fd,'w') as file:
+                        os.fchmod(file.fileno(),0o600)
+                        json.dump(mapping,file,indent=2);file.write('\n');file.flush();os.fsync(file.fileno())
+                try:
+                    public=keys.public('admin',admin)
+                except KeyUnavailable as error:
+                    if not error.missing or bound is not None:
+                        raise
+                    keys.create('admin',admin)
+                    public=keys.public('admin',admin)
+                MacWarehouse(family,keys)
+                if staged is not None:
+                    if replace_source:
+                        os.replace(staged,output)
+                    else:
+                        os.link(staged,output)
+                        os.unlink(staged)
+                    staged=None
+                if output is not None:
+                    directory=os.open(output.parent,os.O_RDONLY)
+                    try:os.fsync(directory)
+                    finally:os.close(directory)
+            finally:
+                if staged is not None:
+                    Path(staged).unlink(missing_ok=True)
+            return dict(status='complete',warehouse_id=family.warehouse_id,admin_key_id=admin,
+                        admin_public_key=b64(public),recipient_key_id=family.key_ids['recipient'],
+                        recipient_public=b64(recipient),receipt_key_id=family.key_ids['receipt'],receipt_public=b64(receipt))
+        finally:
+            keys.close()
 
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--config',type=Path,required=True)
     actions=parser.add_subparsers(dest='action',required=True);actions.add_parser('init')
+    upgrade=actions.add_parser('upgrade-family');upgrade.add_argument('--output',type=Path)
     device=actions.add_parser('revoke-device');device.add_argument('device_id');device.add_argument('pairing_epoch')
     credential=actions.add_parser('revoke-credential');credential.add_argument('purpose',choices=['consumer','worker']);credential.add_argument('key_id')
     for name in ('desktop-token','desktop-admin-token'):
@@ -22,7 +102,11 @@ def main():
             command.add_argument('--output',type=Path,required=True)
             command.add_argument('--origin')
         desktop.add_parser('revoke')
-    args=parser.parse_args();config=MacConfig.read(args.config)
+    args=parser.parse_args()
+    if args.action=='upgrade-family':
+        print(json.dumps(upgrade_family(args.config,args.output)))
+        return
+    config=MacConfig.read(args.config)
     keys=key_provider(config,NativeKeys)
     status='complete'
     try:

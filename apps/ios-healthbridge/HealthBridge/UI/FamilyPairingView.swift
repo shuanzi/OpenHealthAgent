@@ -233,4 +233,3 @@ private struct FamilyQRScanner: UIViewControllerRepresentable {
         }
     }
 }
-

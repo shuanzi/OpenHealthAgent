@@ -17,6 +17,10 @@ documents:
   kind: evidence
   scope: fm1-fm3-family-agent-automation
   source: contracts/family_warehouse_and_agent_v1.md
+- path: docs/evidence/pr55_family_upgrade_repair_2026_12_01.md
+  kind: evidence
+  scope: fm1-fm3-pr55-review-fixes
+  source: contracts/family_warehouse_and_agent_v1.md
 - path: docs/decisions/0009-family-single-db-and-personal-agent-v1.md
   kind: decision
   scope: family-personal-agent-v1

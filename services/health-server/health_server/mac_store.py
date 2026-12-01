@@ -20,7 +20,7 @@ from .family_schema import bind_owner_devices, has_table, migrate_v3, primary_me
 from .summary import SummaryRepository
 from .mac_config import MacConfigError
 from .mac_keys import KeyUnavailable
-from .relay_config import pairing_mapping,parse_pairing
+from .relay_config import pairing_mapping,parse_pairing,sync_only_mapping
 from .relay_crypto import (canonical,decode_canonical,open_envelope,verify_envelope,ProtocolError,
                            b64,RECEIPT_DOMAIN,valid_uuid)
 
@@ -149,11 +149,13 @@ class MacWarehouse:
                 if not self.has_historical_results:
                     raise MacConflict()
                 scope = db.execute('SELECT pairing FROM rm3_result_scope WHERE singleton=1').fetchone()
-                if len(config.pairings) != 1 or scope != (canonical(pairing_mapping(config.pairings[0])),):
+                if (len(config.pairings) != 1 or scope != (canonical(pairing_mapping(config.pairings[0])),)
+                        or db.execute("SELECT 1 FROM rm3_credentials WHERE purpose='admin'").fetchone()):
                     raise MacConflict()
             recipient=x25519.X25519PrivateKey.from_private_bytes(keys.load('recipient',config.key_ids['recipient'])).public_key().public_bytes_raw()
             receipt=ed25519.Ed25519PrivateKey.from_private_bytes(keys.load('receipt',config.key_ids['receipt'])).public_key().public_bytes_raw()
             if config.family:
+                self._upgrade_result_pairing(db,owner)
                 for (body,) in db.execute('SELECT body FROM rm3_pairings WHERE revoked=0'):
                     active=parse_pairing(json.loads(body))
                     if (active.warehouse_id!=config.warehouse_id or active.recipient_key_id!=config.key_ids['recipient']
@@ -173,10 +175,17 @@ class MacWarehouse:
                 bind_owner_devices(db,owner,utc_now_iso())
             for purpose in (('consumer','admin') if config.family else ('consumer','worker')):
                 key_id=config.key_ids[purpose]
-                try:digest=hashlib.sha256(keys.load(purpose,key_id)).hexdigest()
+                try:key=keys.load(purpose,key_id)
                 except KeyUnavailable:
                     if purpose=='worker':continue  # Intake is independent of analysis availability.
                     raise
+                if purpose=='admin':
+                    public=ed25519.Ed25519PrivateKey.from_private_bytes(key).public_key().public_bytes_raw()
+                    if (public!=keys.public('admin',key_id) or public==receipt or db.execute(
+                            "SELECT 1 FROM rm3_credentials WHERE purpose='admin' AND (key_id<>? OR revoked<>0)",
+                            (key_id,)).fetchone()):
+                        raise MacConflict()
+                digest=hashlib.sha256(key).hexdigest()
                 old=db.execute('SELECT digest FROM rm3_credentials WHERE purpose=? AND key_id=?',(purpose,key_id)).fetchone()
                 conflict=(old and old[0]!=digest) or db.execute(
                     'SELECT 1 FROM rm3_credentials WHERE digest=? AND NOT(purpose=? AND key_id=?)',
@@ -185,6 +194,61 @@ class MacWarehouse:
                     if purpose=='worker':continue  # Retain the binding; worker auth rejects it.
                     raise MacConflict()
                 db.execute('INSERT OR IGNORE INTO rm3_credentials(purpose,key_id,digest) VALUES (?,?,?)',(purpose,key_id,digest))
+
+    @staticmethod
+    def _upgrade_result_pairing(db,owner):
+        legacy=db.execute('SELECT member_id,device_id,epoch,body FROM rm3_pairings').fetchall()
+        for member,device,epoch,body in legacy:
+            pairing=parse_pairing(json.loads(body))
+            if not pairing.supports_results:
+                continue
+            if (member!=owner or (device,epoch)!=(pairing.device_id,pairing.pairing_epoch)
+                    or not has_table(db,'rm3_result_scope')
+                    or db.execute('SELECT pairing FROM rm3_result_scope WHERE singleton=1').fetchone()!=(body,)):
+                raise MacConflict()
+            db.execute('UPDATE rm3_pairings SET body=? WHERE member_id=? AND device_id=? AND epoch=?',
+                       (canonical(sync_only_mapping(pairing)),member,device,epoch))
+
+    @classmethod
+    def verify_family_upgrade_source(cls,config,keys):
+        """Verify the existing keys and warehouse before allocating an admin key."""
+        path=config.root/'warehouse.db'
+        cls._check_files(config.root,path)
+        existing={purpose:keys.load(purpose,config.key_ids[purpose])
+                  for purpose in ('warehouse','recipient','receipt','consumer')}
+        if any(not isinstance(key,bytes) or len(key)!=32 for key in existing.values()):
+            raise KeyUnavailable()
+        recipient=x25519.X25519PrivateKey.from_private_bytes(existing['recipient']).public_key().public_bytes_raw()
+        receipt=ed25519.Ed25519PrivateKey.from_private_bytes(existing['receipt']).public_key().public_bytes_raw()
+        db=connect_cipher_read(path,existing['warehouse'])
+        try:
+            db.execute('BEGIN DEFERRED')
+            identity=db.execute('SELECT version,warehouse_id,db_key_id FROM rm3_identity WHERE singleton=1').fetchone()
+            old_version=2 if has_table(db,'rm3_result_scope') else 1
+            if (identity is None or identity[0] not in (old_version,3)
+                    or identity[1:]!=(config.warehouse_id,config.key_ids['warehouse'])):
+                raise MacConflict()
+            if config.results_enabled and (old_version!=2 or
+                    db.execute('SELECT pairing FROM rm3_result_scope WHERE singleton=1').fetchone()
+                    !=(canonical(pairing_mapping(config.pairings[0])),)):
+                raise MacConflict()
+            active=[parse_pairing(json.loads(body)) for (body,) in
+                    db.execute('SELECT body FROM rm3_pairings WHERE revoked=0')]
+            for pairing in (*active,*config.pairings):
+                if (pairing.warehouse_id!=config.warehouse_id or pairing.recipient_key_id!=config.key_ids['recipient']
+                        or pairing.receipt_key_id!=config.key_ids['receipt'] or pairing.recipient_public!=recipient
+                        or pairing.receipt_public!=receipt):
+                    raise MacConflict()
+            consumer=db.execute("SELECT digest,revoked FROM rm3_credentials WHERE purpose='consumer' AND key_id=?",
+                                (config.key_ids['consumer'],)).fetchone()
+            if consumer is not None and consumer!=(hashlib.sha256(existing['consumer']).hexdigest(),0):
+                raise MacConflict()
+            admin=db.execute("SELECT key_id,revoked FROM rm3_credentials WHERE purpose='admin'").fetchall()
+            if len(admin)>1 or (admin and admin[0][1]):
+                raise MacConflict()
+            return (admin[0][0] if admin else None),recipient,receipt
+        finally:
+            db.close()
 
     def ensure_owner_bound(self):
         if self._owner_bound:return
@@ -232,11 +296,11 @@ class MacWarehouse:
         try:os.fsync(fd)
         finally:os.close(fd)
 
-    def _check_files(self):
-        root=self.config.root
-        if (root.is_symlink() or not root.is_dir() or not self.db_path.is_file() or (root/'.initializing').exists()
+    @staticmethod
+    def _check_files(root,path):
+        if (root.is_symlink() or not root.is_dir() or not path.is_file() or (root/'.initializing').exists()
                 or any(p.is_symlink() for p in root.iterdir())):raise MacConfigError('invalid or uninitialized warehouse')
-        if any(p.stat().st_uid!=os.getuid() or p.stat().st_mode&0o077 for p in (root,self.db_path)):
+        if any(p.stat().st_uid!=os.getuid() or p.stat().st_mode&0o077 for p in (root,path)):
             raise MacConfigError('private warehouse permissions required')
 
     @contextmanager
@@ -249,7 +313,7 @@ class MacWarehouse:
     def _transaction(self,*,before_commit=None,attempt=None,outcome=None,refresh_desktop=False,migrate=False):
         outcome=outcome if outcome is not None else TransactionOutcome()
         with self.lock:
-            self._check_files()
+            self._check_files(self.config.root,self.db_path)
             key=self._load_warehouse_key()
             db=connect_cipher(self.db_path,key);self.open_connections+=1
             try:
@@ -332,7 +396,7 @@ class MacWarehouse:
     def read_snapshot(self):
         """Short read transaction, independent of transaction() and its RLock."""
         self.ensure_owner_bound()
-        self._check_files()
+        self._check_files(self.config.root,self.db_path)
         key=self._load_warehouse_key()
         db=connect_cipher_read(self.db_path,key)
         with self._desktop_lock:self.open_connections+=1

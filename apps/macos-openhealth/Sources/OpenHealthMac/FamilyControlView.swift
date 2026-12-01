@@ -278,12 +278,14 @@ private struct MemberResourceControls: View {
                         let status = device.syncStatus
                         StatusBadge(text: status?.label ?? "未知设备状态",
                                     tone: status?.canRetry == true ? .warning : status == .active ? .healthy : .neutral)
-                        if status?.canRetry == true {
-                            Button("重试同步") { retryDevice(device) }.disabled(!canEdit)
-                        } else if status == .active {
+                        if let label = device.retryLabel {
+                            Button(label) { retryDevice(device) }.disabled(!canEdit)
+                        }
+                        if device.canRevoke {
                             Button("撤销配对", role: .destructive) { revokeDevice(device) }.disabled(!canEdit)
                         } else if status == .revoked {
-                            Button("重新配对") { createInvite(for: device) }.disabled(!canEdit || invitation != nil)
+                            Button("重新配对") { createInvite(for: device) }
+                                .disabled(!canEdit || !device.canRePair(with: invitation))
                         }
                     }
                 }

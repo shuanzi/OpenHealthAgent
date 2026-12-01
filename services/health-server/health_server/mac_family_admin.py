@@ -324,6 +324,12 @@ class MacFamilyAdmin:
         db.execute("INSERT INTO rm3_admin_ops VALUES (?,?,?,?,?,?,'pending')",
                    (command['request_id'],member,command['device_id'],command['pairing_epoch'],command['action'],canonical(command)))
 
+    @staticmethod
+    def _cancel_enroll(db,member,device,epoch):
+        db.execute("UPDATE rm3_admin_ops SET state='done',command=NULL WHERE member_id=? "
+                   "AND device_id=? AND epoch=? AND action='enroll' AND state IN ('pending','failed')",
+                   (member,device,epoch))
+
     def stage_revoke(self,db,device,epoch,now):
         row=db.execute('SELECT member_id FROM rm3_pairings WHERE device_id=? AND epoch=?',(device,epoch)).fetchone()
         if row is None:
@@ -337,6 +343,7 @@ class MacFamilyAdmin:
         db.execute('UPDATE rm3_pairings SET revoked=1 WHERE member_id=? AND device_id=? AND epoch=?',(member,device,epoch))
         db.execute("UPDATE member_devices SET status='revoked',revoked_at=COALESCE(revoked_at,?) "
                    'WHERE member_id=? AND device_id=? AND pairing_epoch=?',(stamp(now),member,device,epoch))
+        self._cancel_enroll(db,member,device,epoch)
         if previous:
             if previous[1]=='failed':
                 return self.stage_retry(db,device,epoch,member)
@@ -394,9 +401,12 @@ class MacFamilyAdmin:
             if row is None or row[5]!='pending' or row[4] is None:
                 return
             member,device,epoch,action,raw,_=row
-            if action=='revoke' and db.execute(
-                "SELECT 1 FROM rm3_admin_ops WHERE device_id=? AND epoch=? AND action='enroll' AND state='pending'",(device,epoch),
-            ).fetchone():
+            if action=='revoke':
+                self._cancel_enroll(db,member,device,epoch)
+            elif db.execute("SELECT 1 FROM rm3_admin_ops WHERE device_id=? AND epoch=? AND action='revoke'",
+                            (device,epoch)).fetchone():
+                # Older builds could stage a revoke behind a pending enroll.
+                self._cancel_enroll(db,member,device,epoch)
                 return
         try:
             status=self.client.request(json.loads(raw))['status']
@@ -430,9 +440,6 @@ class MacFamilyAdmin:
                 db.execute("UPDATE registered_devices SET status='revoked' WHERE member_id=? AND device_id=? AND EXISTS "
                            '(SELECT 1 FROM member_devices d WHERE d.device_id=? AND d.member_id=? AND d.pairing_epoch=?)',
                            (member,device,device,member,epoch))
-                # A confirmed revoke supersedes an unresolved enrollment.
-                db.execute("UPDATE rm3_admin_ops SET state='done',command=NULL WHERE member_id=? "
-                           "AND device_id=? AND epoch=? AND action='enroll' AND state='failed'",(member,device,epoch))
             db.execute("UPDATE rm3_admin_ops SET state=?,command=? WHERE request_id=? AND state='pending'",
                        ('failed' if status=='failed' else 'done',raw if status=='failed' else None,request))
             self._audit(db,'pairings.'+action+'.'+status,member)

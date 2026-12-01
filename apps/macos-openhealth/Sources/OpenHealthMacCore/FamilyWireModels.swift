@@ -64,6 +64,30 @@ public struct FamilyDevice: Decodable, Equatable, Identifiable, Sendable {
     public let createdAt: String, revokedAt: String?
     public let pendingAction: String?
     public var syncStatus: SyncStatus? { SyncStatus(rawValue: status) }
+
+    public var retryLabel: String? {
+        switch syncStatus {
+        case .pendingRevoke: "重试撤销"
+        case .syncFailed where pendingAction == "revoke": "重试撤销"
+        case .pendingEnroll: "重试同步"
+        case .syncFailed where pendingAction == nil || pendingAction == "enroll": "重试同步"
+        default: nil
+        }
+    }
+
+    public var canRevoke: Bool {
+        switch syncStatus {
+        case .active, .pendingEnroll: true
+        case .syncFailed: pendingAction == nil || pendingAction == "enroll"
+        default: false
+        }
+    }
+
+    public func canRePair(with invitation: FamilyPairingInvitation?) -> Bool {
+        guard syncStatus == .revoked else { return false }
+        guard let invitation else { return true }
+        return invitation.deviceId == deviceId && invitation.pairingEpoch == pairingEpoch
+    }
 }
 
 public struct FamilyAgentToken: Decodable, Equatable, Identifiable, Sendable {
@@ -157,7 +181,8 @@ public struct FamilyPairingInvitation: Decodable, Sendable, CustomDebugStringCon
     public let expiresAt: Date
     public let memberId: String
     public let deviceId: String
-    private let inviteId: String, pairingEpoch: String
+    private let inviteId: String
+    let pairingEpoch: String
 
     public var debugDescription: String { "FamilyPairingInvitation(配对凭据已隐藏)" }
     public var customMirror: Mirror { Mirror(self, children: ["invite": "已隐藏"]) }

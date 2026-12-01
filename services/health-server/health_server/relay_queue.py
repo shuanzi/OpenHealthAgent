@@ -14,7 +14,7 @@ import uuid
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-from .relay_config import Credential, RelayConfigError, pairing_mapping, parse_pairing
+from .relay_config import Credential, RelayConfigError, pairing_mapping, parse_pairing, sync_only_mapping
 from .relay_crypto import (ADMIN_COMMON, ADMIN_ENROLL, RELAY_ADMIN_DOMAIN, RELAY_ADMIN_PROTOCOL,
                            MAX_RESULT, RESULT_TTL, Pairing, ProtocolError, RECEIPT_DOMAIN,
                            RECEIPT_FIELDS, b64, canonical, decode_canonical, decode_object, unb64, validate_signing_public,
@@ -29,6 +29,9 @@ MAX_RECORDS=10000
 MIN_FREE=32*1024*1024
 MAX_RESULT_COUNT = 256
 MAX_RESULT_BYTES = 2 * 1024 * 1024
+BASE_TABLES = {'identity', 'pairings', 'credentials', 'nonces', 'envelopes', 'audit'}
+ADMIN_REVOKED_EPOCHS = 'admin_revoked_epochs'
+ADMIN_TABLES = {'admin_binding', 'admin_requests', 'admin_upload_secrets', ADMIN_REVOKED_EPOCHS}
 SCHEMA='''
 CREATE TABLE identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1),version INTEGER NOT NULL,warehouse_id TEXT NOT NULL,volume_id TEXT NOT NULL);
 CREATE TABLE pairings(device_id TEXT,epoch TEXT,body BLOB NOT NULL,revoked INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(device_id,epoch));
@@ -51,7 +54,14 @@ CREATE INDEX results_expiry ON results(expires_at);
 '''
 
 
-ADMIN_SCHEMA = """
+ADMIN_REVOKED_EPOCH_SCHEMA = """
+CREATE TABLE IF NOT EXISTS admin_revoked_epochs(
+    device_id TEXT NOT NULL, epoch TEXT NOT NULL, revoked_at INTEGER NOT NULL,
+    PRIMARY KEY(device_id, epoch)
+)
+"""
+
+ADMIN_SCHEMA = f"""
 CREATE TABLE admin_binding(singleton INTEGER PRIMARY KEY CHECK(singleton=1), body BLOB NOT NULL);
 CREATE TABLE admin_requests(request_id TEXT PRIMARY KEY, digest TEXT NOT NULL, status_code INTEGER NOT NULL);
 CREATE TABLE admin_upload_secrets(
@@ -59,6 +69,7 @@ CREATE TABLE admin_upload_secrets(
     PRIMARY KEY(principal_id,key_id),
     FOREIGN KEY(principal_id,key_id) REFERENCES credentials(principal_id,key_id)
 );
+{ADMIN_REVOKED_EPOCH_SCHEMA.strip()};
 """
 
 
@@ -93,21 +104,35 @@ class RelayQueue:
         with self.transaction() as db:
             if db.execute('PRAGMA quick_check').fetchone()[0]!='ok':raise RelayConfigError('invalid relay database')
             tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            expected_tables = {'identity', 'pairings', 'credentials', 'nonces', 'envelopes', 'audit'}
-            if config.results_enabled:
+            expected_tables = BASE_TABLES.copy()
+            if config.results_enabled or (config.family and 'results' in tables):
                 expected_tables.add('results')
             if config.admin_key_id:
-                expected_tables.update({'admin_binding','admin_requests','admin_upload_secrets'})
-            if tables != expected_tables:
-                raise RelayConfigError('invalid relay schema')
-            version = config.version
+                expected_tables.update(ADMIN_TABLES)
+            legacy_admin_schema=config.admin_key_id and tables==expected_tables-{ADMIN_REVOKED_EPOCHS}
             identity=db.execute('SELECT version,warehouse_id,volume_id FROM identity WHERE singleton=1').fetchone()
-            if identity is None or tuple(identity)!=(version,config.warehouse_id,config.volume_id):
+            if identity is None or tuple(identity)[1:]!=(config.warehouse_id,config.volume_id):
                 raise RelayConfigError('relay volume identity mismatch')
+            if config.family and ((identity[0]==1 and tables==BASE_TABLES)
+                                  or (identity[0]==3 and tables==BASE_TABLES|{'results'})):
+                self._upgrade_family(db)
+            elif identity[0]!=config.version:
+                raise RelayConfigError('relay volume identity mismatch')
+            elif tables!=expected_tables and not legacy_admin_schema:
+                raise RelayConfigError('invalid relay schema')
             if config.admin_key_id:
                 binding=db.execute('SELECT body FROM admin_binding WHERE singleton=1').fetchone()
                 if binding is None or binding[0]!=admin_binding(config):
                     raise RelayConfigError('relay admin binding mismatch')
+                if legacy_admin_schema:
+                    db.execute(ADMIN_REVOKED_EPOCH_SCHEMA)
+                    # Older builds retained the verified 404 in audit. Keep
+                    # those absent epochs fenced even without a Mac retry.
+                    db.execute('INSERT OR IGNORE INTO admin_revoked_epochs(device_id,epoch,revoked_at) '
+                               'SELECT a.device_id,a.epoch,MIN(a.at) FROM audit a '
+                               "WHERE a.action='admin.revoke.404' AND a.key_id=? AND a.device_id IS NOT NULL AND a.epoch IS NOT NULL "
+                               'AND NOT EXISTS (SELECT 1 FROM pairings p WHERE p.device_id=a.device_id AND p.epoch=a.epoch) '
+                               'GROUP BY a.device_id,a.epoch',(config.admin_key_id,))
             if not config.synthetic_only and not config.admin_key_id:
                 pairing = config.pairings[0]
                 bound = db.execute('SELECT device_id,epoch,body FROM pairings').fetchall()
@@ -118,6 +143,10 @@ class RelayQueue:
                 body=canonical(pairing_mapping(p))
                 old=db.execute('SELECT body FROM pairings WHERE device_id=? AND epoch=?',(p.device_id,p.pairing_epoch)).fetchone()
                 if old is not None and old[0]!=body:raise RelayConfigError('pairing binding changed')
+                if config.admin_key_id and db.execute(
+                    'SELECT 1 FROM admin_revoked_epochs WHERE device_id=? AND epoch=?',(p.device_id,p.pairing_epoch),
+                ).fetchone():
+                    raise RelayConfigError('revoked relay epoch binding')
                 if config.admin_key_id and old is None and db.execute(
                     'SELECT 1 FROM pairings WHERE device_id=? AND revoked=0',(p.device_id,),
                 ).fetchone():
@@ -132,6 +161,39 @@ class RelayQueue:
                 old=db.execute('SELECT binding FROM credentials WHERE principal_id=? AND key_id=?',(c.principal_id,c.key_id)).fetchone()
                 if old is not None and old[0]!=body:raise RelayConfigError('credential binding changed')
                 db.execute('INSERT OR IGNORE INTO credentials(principal_id,key_id,binding) VALUES (?,?,?)',(c.principal_id,c.key_id,body))
+
+    def _upgrade_family(self,db):
+        cfg=self.config
+        bindings={(p.device_id,p.pairing_epoch):pairing_mapping(p) for p in cfg.pairings}
+        active=set()
+        for device,epoch,body,revoked in db.execute('SELECT device_id,epoch,body,revoked FROM pairings').fetchall():
+            pairing=parse_pairing(decode_canonical(body))
+            identity=(device,epoch)
+            normalized=sync_only_mapping(pairing)
+            configured=bindings.get(identity)
+            if ((pairing.device_id,pairing.pairing_epoch)!=identity or pairing.warehouse_id!=cfg.warehouse_id
+                    or (not revoked and configured is None)
+                    or (configured is not None and normalized!=configured)):
+                raise RelayConfigError('legacy relay pairing binding mismatch')
+            if not revoked:
+                if device in active:
+                    raise RelayConfigError('active relay device binding conflict')
+                active.add(device)
+            if configured is not None and pairing.supports_results:
+                db.execute('UPDATE pairings SET body=? WHERE device_id=? AND epoch=?',
+                           (canonical(normalized),device,epoch))
+        # Legacy secrets are supplied by the environment. Preserve active
+        # credentials as usable bindings, as well as every historical row.
+        credentials={(c.principal_id,c.key_id):canonical(c.binding) for c in cfg.credentials}
+        for principal,key_id,body in db.execute('SELECT principal_id,key_id,binding FROM credentials WHERE revoked=0'):
+            if credentials.get((principal,key_id))!=body:
+                raise RelayConfigError('legacy relay credential binding missing or changed')
+        # executescript() would implicitly commit the caller's transaction.
+        for statement in ADMIN_SCHEMA.strip().rstrip(';').split(';'):
+            db.execute(statement)
+        db.execute('INSERT INTO admin_binding VALUES (1,?)',(admin_binding(cfg),))
+        db.execute('UPDATE identity SET version=? WHERE singleton=1',(cfg.version,))
+        db.execute('INSERT INTO audit(action,at) VALUES (?,?)',('family_upgraded',int(self.clock())))
 
     @classmethod
     def initialize(cls,config):
@@ -279,7 +341,10 @@ class RelayQueue:
             prior=db.execute('SELECT digest,status_code FROM admin_requests WHERE request_id=?',(request,)).fetchone()
             row=db.execute('SELECT body,revoked FROM pairings WHERE device_id=? AND epoch=?',(device,epoch)).fetchone()
             code=200
-            if prior:
+            if action=='enroll' and db.execute('SELECT 1 FROM admin_revoked_epochs WHERE device_id=? AND epoch=?',
+                                               (device,epoch)).fetchone():
+                code=409
+            elif prior:
                 if prior[0]!=digest:
                     code=409
                 elif prior[1]>=400:
@@ -307,6 +372,9 @@ class RelayQueue:
                                (c.principal_id,c.key_id,canonical(c.binding)))
                     db.execute('INSERT INTO admin_upload_secrets VALUES (?,?,?)',(c.principal_id,c.key_id,secret))
                     code=201
+            if code==404 and action=='revoke' and row is None:
+                db.execute('INSERT OR IGNORE INTO admin_revoked_epochs(device_id,epoch,revoked_at) VALUES (?,?,?)',
+                           (device,epoch,now))
             if prior is None:
                 db.execute('INSERT INTO admin_requests VALUES (?,?,?)',(request,digest,code))
             db.execute('INSERT INTO audit(action,key_id,device_id,epoch,at) VALUES (?,?,?,?,?)',
