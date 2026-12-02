@@ -90,7 +90,7 @@ def upgrade_family(source,output):
 
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--config',type=Path,required=True)
+    parser=argparse.ArgumentParser();parser.add_argument('--config',type=Path)
     actions=parser.add_subparsers(dest='action',required=True);actions.add_parser('init')
     upgrade=actions.add_parser('upgrade-family');upgrade.add_argument('--output',type=Path)
     device=actions.add_parser('revoke-device');device.add_argument('device_id');device.add_argument('pairing_epoch')
@@ -102,7 +102,35 @@ def main():
             command.add_argument('--output',type=Path,required=True)
             command.add_argument('--origin')
         desktop.add_parser('revoke')
+    bootstrap=actions.add_parser('bootstrap')
+    bootstrap.add_argument('--warehouse-dir',type=Path,required=True)
+    bootstrap.add_argument('--relay-origin',required=True)
+    bootstrap.add_argument('--owner-name')
+    bootstrap.add_argument('--port',type=int)
+    bootstrap.add_argument('--helper',type=Path)
+    bootstrap.add_argument('--key-provider',choices=['native','file'],default='native',dest='key_provider_name')
+    bootstrap.add_argument('--key-directory',type=Path)
+    bootstrap_upgrade=actions.add_parser('bootstrap-upgrade')
+    bootstrap_upgrade.add_argument('--source-config',type=Path,required=True)
+    bootstrap_upgrade.add_argument('--relay-source-config',type=Path)
+    bootstrap_upgrade.add_argument('--previous-setup-dir',type=Path)
+    for command in (bootstrap,bootstrap_upgrade):
+        command.add_argument('--setup-dir',type=Path,required=True)
+        command.add_argument('--install-launchd',action='store_true')
+        command.add_argument('--python-executable',type=Path)
+        command.add_argument('--server-pythonpath',type=Path)
+        command.add_argument('--launch-agents-dir',type=Path)
     args=parser.parse_args()
+    if args.action in ('bootstrap','bootstrap-upgrade'):
+        if args.config is not None:
+            parser.error('bootstrap does not use --config')
+        from . import mac_bootstrap
+        options={k:v for k,v in vars(args).items() if k not in ('config','action')}
+        operation=mac_bootstrap.bootstrap if args.action=='bootstrap' else mac_bootstrap.bootstrap_upgrade
+        print(json.dumps(operation(**options),ensure_ascii=False))
+        return
+    if args.config is None:
+        parser.error('--config is required')
     if args.action=='upgrade-family':
         print(json.dumps(upgrade_family(args.config,args.output)))
         return

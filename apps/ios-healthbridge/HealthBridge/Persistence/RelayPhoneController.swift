@@ -93,6 +93,14 @@ actor RelayHealthOutbox: HealthBatchEnqueuing {
     }
 }
 
+protocol RelayFamilyMailboxClient: Sendable {
+    func submitMailboxResponse(pairing: PhonePairing, response: PhoneFamilyResponse, now: Date) async throws
+    func pollMailboxActivation(pairing: PhonePairing, response: PhoneFamilyResponse, now: Date) async throws -> PhoneFamilyMailboxStatus
+    func discardMailboxSubmission(for pairing: PhonePairing) async throws
+}
+
+extension PhoneFamilyMailboxClient: RelayFamilyMailboxClient {}
+
 @MainActor
 final class RelayPhoneController {
     nonisolated static let defaultPersonalLookbackDays = 14
@@ -104,6 +112,7 @@ final class RelayPhoneController {
     private let keys: any PhoneKeyAccess
     private let draftURL: URL
     private let familyResponseURL: URL
+    private let familyMailboxClient: any RelayFamilyMailboxClient
     private let otherDraftURL: URL
     private let otherOutbox: PhoneOutbox
     private let metadataURL: URL
@@ -122,7 +131,7 @@ final class RelayPhoneController {
 
     init(root: URL, mode: RelayDataMode = .synthetic, keys: any PhoneKeyAccess = PhoneKeychain(),
          outbox: PhoneOutbox? = nil, personalLookbackDays: Int = defaultPersonalLookbackDays,
-         now: @escaping () -> Date = Date.init) throws {
+         now: @escaping () -> Date = Date.init, mailboxClient: (any RelayFamilyMailboxClient)? = nil) throws {
         self.mode = mode
         modeOperationID = root.standardizedFileURL.resolvingSymlinksInPath().path
         self.keys = keys
@@ -137,6 +146,7 @@ final class RelayPhoneController {
         otherOutbox = PhoneOutbox(root: otherRoot.appendingPathComponent("relay-outbox"), keys: keys)
         draftURL = modeRoot.appendingPathComponent("relay-setup.json")
         familyResponseURL = modeRoot.appendingPathComponent("family-response.json")
+        familyMailboxClient = mailboxClient ?? PhoneFamilyMailboxClient(draftDirectory: modeRoot, resourceTimeout: 3)
         metadataURL = modeRoot.appendingPathComponent("personal-sync-metadata.json")
         healthState = try HealthStateStore(root: modeRoot.appendingPathComponent("relay-checkpoints"))
         self.outbox = outbox ?? PhoneOutbox(root: modeRoot.appendingPathComponent("relay-outbox"), keys: keys)
@@ -327,7 +337,7 @@ final class RelayPhoneController {
                                          signingPublic: generated.publicKey.rawRepresentation)
             try await outbox.requireFamilyDraft(pairing)
             try checkWarehouseMode(pairing.warehouseID)
-            if let previousDraft { try removeFamilyDraft(previousDraft, retaining: owner) }
+            if let previousDraft { try await removeFamilyDraft(previousDraft, retaining: owner) }
             try bindWarehouse(pairing.warehouseID)
             // Journal the identities first so interrupted setup can be cleared safely.
             try files.write(JSONEncoder().encode(pairing), to: draftURL)
@@ -357,13 +367,14 @@ final class RelayPhoneController {
         let owner = try await outbox.owner()
         guard let draft, draft.family != nil, owner != draft else { return }
         try await outbox.requireFamilyDraft(draft)
-        try removeFamilyDraft(draft, retaining: owner)
+        try await removeFamilyDraft(draft, retaining: owner)
     }
 
-    private func removeFamilyDraft(_ pairing: PhonePairing, retaining owner: PhonePairing?) throws {
+    private func removeFamilyDraft(_ pairing: PhonePairing, retaining owner: PhonePairing?) async throws {
         // Only the candidate credentials and response belong to this operation.
         guard pairing.deviceSigningKeyID != owner?.deviceSigningKeyID,
               pairing.uploadKeyID != owner?.uploadKeyID else { throw PhoneOutboxError.ownerMismatch }
+        try await familyMailboxClient.discardMailboxSubmission(for: pairing)
         try keys.delete(warehouseID: pairing.warehouseID, purpose: .upload, keyID: pairing.uploadKeyID)
         try keys.delete(warehouseID: pairing.warehouseID, purpose: .deviceSignature, keyID: pairing.deviceSigningKeyID)
         if FileManager.default.fileExists(atPath: familyResponseURL.path) {
@@ -393,6 +404,32 @@ final class RelayPhoneController {
         }
     }
 
+    func submitMailboxResponse(mailboxID: String, response: PhoneFamilyResponse) async throws {
+        let pairing = try pendingMailboxPairing(mailboxID)
+        try Task.checkCancellation()
+        try await familyMailboxClient.submitMailboxResponse(pairing: pairing, response: response, now: now())
+    }
+
+    func pollMailboxActivation(mailboxID: String, response: PhoneFamilyResponse) async throws -> PhoneFamilyMailboxStatus {
+        let pairing = try pendingMailboxPairing(mailboxID)
+        let instant = now()
+        guard let family = pairing.family, let mailbox = family.mailbox, family.expiresAt > instant else {
+            throw PhoneOutboxError.expiredFamilyInvite
+        }
+        let status = try await familyMailboxClient.pollMailboxActivation(pairing: pairing, response: response, now: instant)
+        if case .completed(let activation) = status {
+            try mailbox.verifyActivation(activation, pairing: pairing, response: response)
+        }
+        return status
+    }
+
+    private func pendingMailboxPairing(_ mailboxID: String) throws -> PhonePairing {
+        guard hasPendingFamilyDraft, let draft, draft.family?.mailbox?.mailboxID == mailboxID else {
+            throw PhoneOutboxError.pairingRequired
+        }
+        return draft
+    }
+
     func activateFamily() async throws {
         try beginModeOperation()
         defer { endModeOperation() }
@@ -402,7 +439,15 @@ final class RelayPhoneController {
         try await outbox.activateFamily(draft, now: now())
         persistedOwner = draft
         isActive = true
+        // Activation is already durable. A failed file deletion can be retried on reopen or reset.
+        try? await familyMailboxClient.discardMailboxSubmission(for: draft)
         try? FileManager.default.removeItem(at: familyResponseURL)
+    }
+
+    func discardActivatedMailboxSubmission() async {
+        if let persistedOwner {
+            try? await familyMailboxClient.discardMailboxSubmission(for: persistedOwner)
+        }
     }
 
     func renewTransportRegistration() async throws -> String {
@@ -460,6 +505,10 @@ final class RelayPhoneController {
     func clear() async throws {
         try beginModeOperation()
         defer { endModeOperation() }
+        if let draft { try await familyMailboxClient.discardMailboxSubmission(for: draft) }
+        if let persistedOwner, persistedOwner != draft {
+            try await familyMailboxClient.discardMailboxSubmission(for: persistedOwner)
+        }
         try await outbox.deleteLocalData { [healthState] in try await healthState.removeAll() }
         if let draft {
             try keys.delete(warehouseID: draft.warehouseID, purpose: .upload, keyID: draft.uploadKeyID)
@@ -482,10 +531,11 @@ final class RelayPhoneController {
         if mode == .personal {
             let directory = metadataURL.deletingLastPathComponent()
             for staged in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            where staged.pathExtension == "tmp" &&
+            where staged.lastPathComponent.hasPrefix(".relay-stage-") ||
+                (staged.pathExtension == "tmp" &&
                 (staged.lastPathComponent.hasPrefix(".personal-sync-metadata.json.") ||
                  staged.lastPathComponent.hasPrefix(".relay-setup.json.") ||
-                 staged.lastPathComponent.hasPrefix(".family-response.json.")) {
+                 staged.lastPathComponent.hasPrefix(".family-response.json."))) {
                 try FileManager.default.removeItem(at: staged)
             }
         }

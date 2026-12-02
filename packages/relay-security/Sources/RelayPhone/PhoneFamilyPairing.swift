@@ -15,6 +15,7 @@ public struct PhoneFamilyInvite: Sendable {
 
     public let warehouseID: String
     public let uploadSecret: Data
+    public var mailbox: PhoneFamilyMailbox? { binding.mailbox }
     let binding: PhoneFamilyBinding
     private let origin: URL
     private let deviceID: String
@@ -28,10 +29,27 @@ public struct PhoneFamilyInvite: Sendable {
     private let allowLoopbackHTTP: Bool
 
     public init(text: String, now: Date = Date(), allowLoopbackHTTP: Bool = false) throws {
-        let raw = Data(text.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
+        let scanned = Data(text.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
         // The invite is a JCS object. Equality to its canonical bytes also rejects
         // duplicate keys, including keys written with JSON escapes.
-        let object = try CanonicalJSON.object(raw, limit: 8192)
+        let envelope = try CanonicalJSON.object(scanned, limit: 8192)
+        let raw: Data
+        let object: [String: Any]
+        let mailbox: PhoneFamilyMailbox?
+        if envelope["protocol"] as? String == PhoneFamilyMailbox.protocolName {
+            guard Set(envelope.keys) == ["protocol", "invite", "mailbox"],
+                  let invite = envelope["invite"] as? [String: Any],
+                  let metadata = envelope["mailbox"] as? [String: Any] else {
+                throw PhoneOutboxError.invalidPairing
+            }
+            object = invite
+            raw = try CanonicalJSON.encode(invite)
+            mailbox = try PhoneFamilyMailbox(wire: metadata)
+        } else {
+            object = envelope
+            raw = scanned
+            mailbox = nil
+        }
         guard Set(object.keys) == Self.fields,
               object["protocol"] as? String == Self.protocolName, object["kind"] as? String == "invite",
               let seconds = object["expires_at"] as? NSNumber,
@@ -70,7 +88,7 @@ public struct PhoneFamilyInvite: Sendable {
         receiptKeyID = receiptKey
         self.allowLoopbackHTTP = allowLoopbackHTTP
         binding = PhoneFamilyBinding(inviteID: inviteID, memberID: memberID,
-            inviteSHA256: PhoneRelayHTTP.digest(raw), expiresAt: expiresAt)
+            inviteSHA256: PhoneRelayHTTP.digest(raw), expiresAt: expiresAt, mailbox: mailbox)
         uploadSecret = try RelayEnvelope.unbase64(object["upload_secret"], length: 32)
         recipientPublic = try RelayEnvelope.unbase64(object["recipient_public"], length: 32)
         receiptPublic = try RelayEnvelope.unbase64(object["receipt_public"], length: 32)
@@ -90,12 +108,16 @@ public struct PhoneFamilyBinding: Codable, Equatable, Sendable {
     public let memberID: String
     public let inviteSHA256: String
     public let expiresAt: Date
+    public let mailbox: PhoneFamilyMailbox?
 
     func validate() throws {
         guard RelayEnvelope.validUUID(inviteID), RelayEnvelope.validUUID(memberID),
               inviteSHA256.utf8.count == 64,
               inviteSHA256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
-              expiresAt.timeIntervalSince1970.isFinite else { throw PhoneOutboxError.invalidPairing }
+              (1...9_007_199_254_740_991).contains(expiresAt.timeIntervalSince1970) else {
+            throw PhoneOutboxError.invalidPairing
+        }
+        try mailbox?.validate()
     }
 }
 

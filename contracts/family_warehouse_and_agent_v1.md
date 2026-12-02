@@ -157,6 +157,35 @@ Relay 启动时可选钉住同一仓库的 `admin_key_id`（UUID）和 `admin_pu
 
 iOS 家庭配置只显示采集、待上传、A1/A2 和同步错误，移除结果回程入口及查询。`AppIntents`「同步健康数据」走相同同步锁、保护数据检查、Outbox 和退避逻辑，返回已完成、待同步或暂不可用等状态。不得要求后台推送或共享 Keychain 组等免费签名无法使用的能力。真机验收记录快捷指令触发、拒绝授权及受保护数据不可用时的真实结果。
 
+### oha-family-pair-mailbox-v1 在线配对信箱
+
+在线邀请的 JCS 外层精确包含 `protocol="oha-family-pair-mailbox-v1"`、`invite` 与 `mailbox`。内层 `invite` 仍为上节定义的 16 字段邀请。回码的 8 字段、内层邀请摘要、设备签名及六位短码原样沿用。信箱对象精确包含 `mailbox_id`、`mailbox_secret`、`admin_key_id`、`admin_public_key`。ID 采用小写 UUID，secret 和公钥为 32 字节无填充 base64url。手机也接受裸邀请。
+
+- 以解码的 `mailbox_secret` 为 IKM、`UTF8(mailbox_id)` 为 salt，通过 HKDF-SHA256 派生两把 32 字节密钥。info 分别为 `OHA-MAILBOX-SUBMIT-v1`（submit token）与 `OHA-MAILBOX-AEAD-v1`（AEAD 密钥）。
+- ChaCha20-Poly1305 使用 12 字节随机 nonce 加密 `JCS(device_response)`。AAD 为精确字段 `{expires_at,invite_id,mailbox_id,pairing_epoch,protocol,warehouse_id}` 的 JCS。protocol 为外层协议。线上 `sealed_response` 是 `nonce || ciphertext || 16-byte tag` 的无填充 base64url，总解码长度为 29–2048 字节。重复投递复用同一密文。
+- 机主核对六位短码并确认，Mac 确认 Relay 与本地登记均达到 active 后签署激活凭证。原文为 `UTF8("OHA-FAMILY-ACTIVATE-v1\n") || JCS({device_id,invite_id,mailbox_id,pairing_epoch,response_sha256,warehouse_id})`，其中 `response_sha256` 是回码 JCS 的 SHA-256 小写十六进制。手机只用该邀请钉住的 `admin_key_id` 和 Ed25519 公钥验签，签名中的身份与摘要取自本地受保护的草稿。签名为 64 字节无填充 base64url。
+
+下列端点仅家庭 Relay 启用，接受 HTTPS JSON POST，请求上限 4096 字节，所有响应设置 `Cache-Control: no-store`。管理端沿用 Relay 管理签名及头部。共有字段为 `protocol="oha-relay-admin-v1",action,request_id,nonce,issued_at,warehouse_id`。下表仅列其余字段。创建和完成按 `request_id` 幂等，读取和探测不写请求历史。
+
+| 路径 | action 或手机授权 | 请求字段 | HTTP 200 |
+| --- | --- | --- | --- |
+| `/relay/v1/admin/status` | `status` | 无 | `{status:"ok",warehouse_id,profile:"relay-family-personal",mailbox_supported:true}` |
+| `/relay/v1/admin/pairing-mailboxes` | `create_mailbox` | `mailbox_id,submit_token_sha256,expires_at` | `{status:"waiting_device",mailbox_id,expires_at}` |
+| `/relay/v1/pairing-mailboxes/respond` | `X-OHA-Mailbox-Token` | `mailbox_id,response_sha256,sealed_response` | `{status:"responded"}` |
+| `/relay/v1/admin/pairing-mailboxes/read` | `read_mailbox` | `mailbox_id` | `{status,mailbox_id,expires_at,response_sha256,sealed_response}` |
+| `/relay/v1/admin/pairing-mailboxes/complete` | `complete_mailbox` | `mailbox_id,device_id,pairing_epoch,response_sha256,admin_key_id,activation_signature` | `{status:"completed"}` |
+| `/relay/v1/pairing-mailboxes/poll` | `X-OHA-Mailbox-Token` | `mailbox_id` | `{status,mailbox_id,expires_at,activation}` |
+
+手机头部为无填充 base64url 编码的 32 字节 submit token。Relay 只持久化其 SHA-256 摘要，使用常量时间比较。respond 和 poll 分别限制每卷每分钟 30 和 60 次。信箱最多 16 个，创建时要求 `now < expires_at <= now + 660`。正常邀请期限为 600 秒，信箱和邀请共用截止时间。创建和清扫时删除过期行。
+
+信箱按 `waiting_device → responded → completed` 转换。responded 状态下重复回码必须匹配摘要与密文。completed 状态下重复回码只比较摘要。完成操作要求已有相同摘要的回码，重复完成必须匹配已有激活凭证。完成事务将 `sealed_response` 置 NULL。poll 的 `activation` 在完成前为 null，完成后精确包含 `device_id,pairing_epoch,response_sha256,admin_key_id,activation_signature`。缺失或过期为 404，授权不符为 401，状态或幂等参数冲突为 409，限流或容量上限为 429。
+
+桌面管理使用现有 `desktop_admin` 凭据和回环边界。原 `POST /local/v2/pairings/enroll` 的邀请请求仍返回 `{invite}`。新 `POST /local/v2/pairings/invitations` 接受相同的邀请参数，返回 HTTP 201 `{invite,mailbox_id,qr_payload}`。在线创建失败时，`mailbox_id` 为 null，`qr_payload` 为裸邀请 JCS 字符串。Mac 内存中保留未过期的在线会话，至多 16 个。Mac 运行时重启后应重新生成在线邀请，原邀请仍可按既有流程提交离线回码。
+
+- `GET /local/v2/pairings/mailboxes/{mailbox_id}` 返回 `{status,mailbox_id,expires_at}`。responded 时增加经解密、摘要和签名校验的 `device_response,confirmation_code`。失效密文或绑定返回 409，缺失或过期返回 404。
+- `POST /local/v2/pairings/enroll` 的回码请求可加 `mailbox_id`。关联显式信箱或当前邀请的在线会话，设备 active 后尽力发出签名。补投由本地轮询或登记重试触发，网络失败保留已登记设备。初次返回 pending 时，后续登记对账达到 active 且信箱有效时发出签名。完成之前手机仍可展示裸回码供机主手工导入。
+- `POST /local/v2/relay/verify` 接受空 JSON 对象，返回 `{reachable,authenticated,mailbox_supported,warehouse_id,detail}`。签名探测 404 后检查 `GET /healthz`，旧版 Relay 响应健康时标记可达且缺少签名探测能力。
+
 ## FM3 Personal Agent 接口
 
 ### 监听、授权与审计
