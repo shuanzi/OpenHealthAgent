@@ -739,6 +739,30 @@ extension FamilyAndAgentTests {
         XCTAssertEqual(paths, [invitations, enroll])
     }
 
+    func testLegacyInvitationMethodNotAllowedFallsBackForNewAndRevokedDevices() async throws {
+        let invitations = "/local/v2/pairings/invitations", enroll = "/local/v2/pairings/enroll"
+        for deviceId in [nil, FamilyFixtures.device] {
+            let transport = FixtureTransport(
+                responses: [invitations: #"{"error":"method_not_allowed"}"#,
+                            enroll: "{\"invite\":\(FamilyFixtures.invite)}"],
+                statusCodesByPath: [invitations: 405, enroll: 201]
+            )
+            let client = DesktopAdminClient(config: try FamilyFixtures.adminConfig(), transport: transport)
+            let result = try await client.createPairingInvitation(memberId: FamilyFixtures.owner, deviceDisplayName: "iPhone",
+                                                                  deviceId: deviceId)
+            XCTAssertNil(result.mailboxId)
+            XCTAssertEqual(result.qrPayload, FamilyFixtures.invite)
+
+            let requests = await transport.requests
+            XCTAssertEqual(requests.compactMap { $0.url?.path }, [invitations, enroll])
+            XCTAssertEqual(requests.compactMap(\.httpMethod), ["POST", "POST"])
+            let body = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(requests.last?.httpBody))
+            var expected = ["member_id": FamilyFixtures.owner, "device_display_name": "iPhone"]
+            expected["device_id"] = deviceId
+            XCTAssertEqual(body, expected)
+        }
+    }
+
     func testVerifyRelayAuthenticatesWithEmptyJSONAndDecodesThreeSignals() async throws {
         let path = "/local/v2/relay/verify"
         let success = #"{"reachable":true,"authenticated":true,"mailbox_supported":true,"warehouse_id":"\#(FamilyFixtures.owner)","detail":"已验证"}"#
@@ -758,6 +782,20 @@ extension FamilyAndAgentTests {
         let failed = try WireJSON.decode(RelayConnectionVerification.self, from: Fixtures.data(failure))
         XCTAssertTrue(failed.reachable)
         XCTAssertFalse(failed.isReady)
+    }
+
+    func testVerifyRelayMethodNotAllowedPromptsRuntimeUpgrade() async throws {
+        let path = "/local/v2/relay/verify"
+        let transport = FixtureTransport(responses: [path: #"{"error":"method_not_allowed"}"#],
+                                         statusCodesByPath: [path: 405])
+        let client = DesktopAdminClient(config: try FamilyFixtures.adminConfig(), transport: transport)
+        do {
+            _ = try await client.verifyRelayConnection()
+            XCTFail("Expected an unsupported endpoint error")
+        } catch let error as DesktopAdminError {
+            XCTAssertEqual(error, .unsupportedEndpoint)
+            XCTAssertEqual(error.localizedDescription, "当前本机后台服务版本较旧，尚未支持此操作。请升级并重启本机服务。")
+        }
     }
 
     func testChecklistUsesActiveResourcesAndSelectedMembersData() throws {

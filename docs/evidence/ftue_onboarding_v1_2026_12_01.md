@@ -1,7 +1,7 @@
 ---
 evidence_id: ftue-onboarding-v1-2026-12-01
 work_packages: [FM-FTUE-V1, FM1, FM2, FM3]
-checked_at: '2026-12-02T22:41:59+08:00'
+checked_at: '2026-12-02T23:42:27+08:00'
 code_baseline: 9410e820c11f9943262748ae10aa1e466c8e0020
 worktree_state: dirty
 change_manifest: docs/evidence/ftue_onboarding_v1_2026_12_01_manifest.json
@@ -62,16 +62,21 @@ commands:
       && swift package --package-path apps/macos-openhealth --scratch-path /tmp/oha-mac-preview-check reset
     result: PASS
     exit_code: 0
+  - command: >-
+      swift test --package-path apps/macos-openhealth --scratch-path /tmp/oha-pr56-405-test
+      && swift package --package-path apps/macos-openhealth --scratch-path /tmp/oha-pr56-405-test reset
+    result: PASS
+    exit_code: 0
 result: PASS
 limitations:
   - PASS 覆盖表列的本地联调与门禁。FTUE v1 与相关家庭工作包现场验收保持 PARTIAL。
   - 联调使用 FileKeys 和仅供回环探针信任的临时证书。原生签名 Keychain、登录会话 LaunchAgent、实体相机、签名 iPhone、实际 Relay 部署与真实快捷指令触发待现场验收。
-  - R10 修复后复跑 Python 和文档门禁。Swift 源码未变，Relay Swift 与 Mac Swift 结果沿用 R8。Mac bundle 与 iOS 聚焦回归为 R1 记录，跨语言回环 HTTPS 完整闭环为 R1 修复前的记录。
+  - R10 修复后复跑 Python 和文档门禁。Relay Swift 结果沿用 R8，Mac Swift 结果以 PR #56 的 405 回归为准。Mac bundle 与 iOS 聚焦回归为 R1 记录，跨语言回环 HTTPS 完整闭环为 R1 修复前的记录。
 ---
 
 # FTUE v1 跨模块验收
 
-R10 的凭据提交后文件发布恢复已修复，本地自动化门禁通过。FTUE v1 现场验收为 **PARTIAL**，工作树待独立复核。
+R10 的凭据提交后文件发布恢复与 PR #56 的旧版后台 405 兼容性均已修复，本地自动化门禁通过。FTUE v1 现场验收为 **PARTIAL**，工作树待独立复核。
 
 ## 实现范围
 
@@ -199,6 +204,12 @@ Python 回归分别覆盖只读和管理凭据在轮换前后中断、继续使�
 | Python health-server 与 RW3 私有协议（含 RW4 Storage） | 451 项通过 |
 | Python 桌面只读与传输 | 196 项通过 |
 | 契约镜像、文档及空白检查 | 通过。清单覆盖 61 个文件，另计证据和清单 |
+
+## PR #56 旧版后台 405 回归
+
+配对邀请接口返回 HTTP 405 时，Mac 客户端回退到 `POST /local/v2/pairings/enroll`，从仅含 `invite` 的 HTTP 201 响应生成离线二维码。回归覆盖首次配对和已撤销设备重配，逐字段核对回退请求正文，确认重配带原 `device_id`。Relay 验证接口返回 HTTP 405 时，Mac 显示升级并重启本机服务的提示。[PR #56 审查评论](https://github.com/shuanzi/OpenHealthAgent/pull/56#discussion_r4771524747)
+
+两项新增用例在修复前均复现错误。修复后 OpenHealthMac 全量 113 项通过，编译日志无警告，临时构建目录已删除。从基线提交提取的 Python 路由边界和字段校验在隔离测试中确认两个新端点返回 405，旧邀请端点接受上述两种请求并拒绝额外的 `mailbox_id` 和 `qr_payload`。契约镜像、文档门禁及相对 `main` 的空白检查通过。
 
 ## R1 修复前的协议联调与启动输出
 
