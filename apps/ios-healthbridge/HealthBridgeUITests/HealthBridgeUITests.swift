@@ -1,6 +1,87 @@
 import XCTest
+import CryptoKit
 
 final class HealthBridgeUITests: XCTestCase {
+    func testFamilyWelcomeUsesGuidedSelectionAndRestoresScannerWithoutAdvancedControls() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-test-state", "onboarding-restart", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchEnvironment["HEALTHBRIDGE_UI_TEST_ONBOARDING_SUITE"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+
+        let start = app.buttons["start-family-relay"]
+        XCTAssertEqual(start.label, "扫码加入家庭健康仓库")
+        XCTAssertTrue(app.buttons["other-connection-methods"].exists)
+        for id in ["start-personal-relay", "start-synthetic-relay", "start-setup"] {
+            XCTAssertFalse(app.buttons[id].exists)
+        }
+        start.tap()
+        XCTAssertTrue(app.staticTexts["family-onboarding-step-1"].waitForExistence(timeout: 5))
+        for group in ["activity", "sleep", "heart", "body"] {
+            XCTAssertEqual(app.switches["select-\(group)"].value as? String, "1")
+        }
+        XCTAssertEqual(app.buttons["request-health-authorization"].label, "允许读取 Apple 健康")
+        app.buttons["request-health-authorization"].tap()
+
+        func assertGuidedScanner() {
+            XCTAssertTrue(app.staticTexts["family-onboarding-step-2"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["scan-family-invite"].isHittable)
+            XCTAssertFalse(app.segmentedControls["pairing-connection-type"].exists)
+            XCTAssertFalse(app.buttons["使用个人配对文件"].exists)
+            XCTAssertFalse(app.textFields["relay-offer"].exists)
+            XCTAssertFalse(app.textFields["pairing-server-url"].exists)
+        }
+        assertGuidedScanner()
+        app.terminate()
+        app.launch()
+        assertGuidedScanner()
+    }
+
+    func testFamilyMailboxNetworkFailureRevealsOfflineOptionsAndCanDiscard() throws {
+        func id() -> String { UUID().uuidString.lowercased() }
+        func b64url(_ data: Data) -> String {
+            data.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        }
+        let invite: [String: Any] = [
+            "protocol": "oha-family-pair-v1", "kind": "invite", "invite_id": id(),
+            "expires_at": Int(Date().addingTimeInterval(600).timeIntervalSince1970),
+            "relay_origin": "https://ftue.example.invalid", "warehouse_id": id(), "member_id": id(),
+            "device_id": id(), "pairing_epoch": id(), "upload_principal_id": id(),
+            "upload_key_id": id(), "upload_secret": b64url(Data(repeating: 1, count: 32)),
+            "recipient_key_id": id(), "recipient_public": b64url(Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation),
+            "receipt_key_id": id(), "receipt_public": b64url(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)
+        ]
+        let wrapper: [String: Any] = [
+            "protocol": "oha-family-pair-mailbox-v1", "invite": invite,
+            "mailbox": [
+                "mailbox_id": id(), "mailbox_secret": b64url(Data(repeating: 2, count: 32)),
+                "admin_key_id": id(), "admin_public_key": b64url(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)
+            ]
+        ]
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-test-state", "family-mailbox-offline", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchEnvironment["HEALTHBRIDGE_UI_TEST_FAMILY_INVITE"] = try String(decoding:
+            JSONSerialization.data(withJSONObject: wrapper, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self)
+        app.launch()
+        defer { app.terminate() }
+
+        XCTAssertTrue(app.staticTexts["family-mailbox-unavailable"].waitForExistence(timeout: 8))
+        let code = app.staticTexts["family-confirmation-code"].label.split(separator: " ")
+        XCTAssertEqual(code.count, 6)
+        XCTAssertTrue(code.allSatisfy { $0.count == 1 && $0.first?.isASCII == true && $0.first?.isNumber == true })
+        XCTAssertTrue(app.buttons["retry-family-mailbox"].exists)
+        XCTAssertTrue(app.images["family-response-qr"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["share-family-response"].exists)
+        XCTAssertTrue(app.buttons["confirm-family-pairing"].isEnabled)
+        let discard = app.buttons["discard-family-invite"]
+        reveal(discard, in: app)
+        discard.tap()
+        XCTAssertTrue(app.buttons["scan-family-invite"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["confirm-family-pairing"].exists)
+        XCTAssertFalse(app.buttons["retry-family-mailbox"].exists)
+    }
+
     func testPersonalAuthorizationRelaunchKeepsRelayPairingUntilDirectSwitchOrDeletion() {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-test-state", "onboarding-restart", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
@@ -8,6 +89,7 @@ final class HealthBridgeUITests: XCTestCase {
         app.launch()
         defer { app.terminate() }
         func choosePersonalAndAuthorize() {
+            openConnectionOptions(in: app)
             let personal = app.buttons["start-personal-relay"]
             reveal(personal, in: app)
             personal.tap()
@@ -48,6 +130,7 @@ final class HealthBridgeUITests: XCTestCase {
 
     func testPersonalRelayOnboardingRequestsReadScopeBeforePairing() {
         let app = launch(state: "onboarding")
+        openConnectionOptions(in: app)
         let personal = app.buttons["start-personal-relay"]
         reveal(personal, in: app)
         personal.tap()
@@ -67,6 +150,7 @@ final class HealthBridgeUITests: XCTestCase {
         confirmDeletion(in: app)
         XCTAssertTrue(app.staticTexts["onboarding-title"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.textFields["relay-offer"].exists)
+        openConnectionOptions(in: app)
         let synthetic = app.buttons["start-synthetic-relay"]
         reveal(synthetic, in: app)
         synthetic.tap()
@@ -169,6 +253,7 @@ final class HealthBridgeUITests: XCTestCase {
             app.terminate()
         }
         let first = launch(state: "onboarding")
+        openConnectionOptions(in: first)
         first.buttons["start-synthetic-relay"].tap()
         XCTAssertTrue(first.textFields["relay-offer"].waitForExistence(timeout: 3))
         XCTAssertFalse(first.buttons["request-health-authorization"].exists)
@@ -181,7 +266,9 @@ final class HealthBridgeUITests: XCTestCase {
         confirmDeletion(in: app)
         XCTAssertTrue(waitForRM5Removal(in: app, wasPaired: true))
         XCTAssertFalse(app.buttons["tab-settings"].exists)
+        openConnectionOptions(in: app)
         XCTAssertTrue(app.buttons["start-synthetic-relay"].isEnabled)
+        app.buttons["完成"].tap()
         // An already-unpaired welcome page alone is not proof of draft deletion.
         XCTAssertFalse(waitForRM5Removal(in: app, wasPaired: false, timeout: 1))
         app.terminate()
@@ -204,6 +291,7 @@ final class HealthBridgeUITests: XCTestCase {
             app.terminate()
         }
         let app = launch(state: "onboarding")
+        openConnectionOptions(in: app)
         app.buttons["start-synthetic-relay"].tap()
         XCTAssertTrue(app.textFields["relay-offer"].waitForExistence(timeout: 3))
         XCTAssertFalse(app.buttons["request-health-authorization"].exists)
@@ -214,6 +302,7 @@ final class HealthBridgeUITests: XCTestCase {
         app.buttons["onboarding-title-info"].tap()
         XCTAssertTrue(app.staticTexts["info-text"].label.contains("不提供医疗诊断"))
         app.buttons["close-info"].tap()
+        openConnectionOptions(in: app)
         app.buttons["start-setup"].tap()
         for group in ["sleep", "heart", "body"] { toggle("select-\(group)", in: app) }
         XCTAssertFalse(app.switches["select-activity"].isEnabled)
@@ -406,7 +495,9 @@ final class HealthBridgeUITests: XCTestCase {
         XCTAssertFalse(app.buttons["resume-sync-button"].isEnabled)
         app.buttons["tab-settings"].tap()
         confirmDeletion(in: app)
-        XCTAssertTrue(app.buttons["start-setup"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["start-family-relay"].waitForExistence(timeout: 5))
+        openConnectionOptions(in: app)
+        XCTAssertTrue(app.buttons["start-setup"].isEnabled)
     }
 
     func testDisconnectReturnsToPairingAndCanReconnect() {
@@ -505,11 +596,18 @@ final class HealthBridgeUITests: XCTestCase {
         let removed = NSPredicate { _, _ in
             let message = app.staticTexts["removal-message"]
             if message.exists && message.label.hasPrefix("本机操作已完成") { return true }
-            let start = app.buttons["start-synthetic-relay"]
+            let start = app.buttons["start-family-relay"]
             return wasPaired && !app.buttons["tab-settings"].exists
                 && start.exists && start.isEnabled && !app.staticTexts["onboarding-removal-error"].exists
         }
         return XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: removed, object: app)], timeout: timeout) == .completed
+    }
+
+    private func openConnectionOptions(in app: XCUIApplication) {
+        let options = app.buttons["other-connection-methods"]
+        XCTAssertTrue(options.waitForExistence(timeout: 5))
+        options.tap()
+        XCTAssertTrue(app.navigationBars["其他连接方式"].waitForExistence(timeout: 5))
     }
 
     func reveal(_ element: XCUIElement, in app: XCUIApplication) {

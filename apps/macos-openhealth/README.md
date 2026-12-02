@@ -13,7 +13,25 @@ open /tmp/openhealth-mac-app/OpenHealthMac.app
 
 脚本支持通过环境变量调整输出与配置：`OHA_MAC_SCRATCH_PATH`（默认 `/tmp/openhealth-mac-build`）、`OHA_MAC_OUTPUT_DIR`（默认 `/tmp/openhealth-mac-app`）、`OHA_MAC_CONFIGURATION`（默认 `release`）。
 
+构建时还可设置以下变量，供从 Finder 启动的 App 自动发现运行依赖。运行时同名变量的优先级高于打包默认值，高级设置中的手动选择优先。
+
+| 构建或运行变量 | Info.plist 键 | 指向 |
+| --- | --- | --- |
+| `OHA_PYTHON_EXECUTABLE` | `OHADefaultPythonExecutable` | 可导入 `sqlcipher3`、`cryptography`、`pyhpke` 的 Python 解释器 |
+| `OHA_SERVER_PYTHONPATH` | `OHADefaultServerPythonPath` | 包含 `health_server/mac_admin.py` 的服务端源码目录 |
+| `OHA_KEYCHAIN_HELPER` | `OHAKeychainHelperPath` | 已签名的 `OpenHealthOwner.app` 或其中的 `MacKeychainBridge` |
+
 如需使用合成夹具本地预览只读界面，可运行 `apps/macos-openhealth/scripts/serve_synthetic_fixture.py` 并通过 `OHA_DESKTOP_CONFIG` 指向其生成的临时配置文件。
+
+## 首次启动与配对
+
+1. 缺少桌面只读凭据时，App 显示欢迎向导。新建模式填写机主称呼与 HTTPS 中转地址，升级模式选择已有个人配置 `mac_owner.json` 或 `mac-owner.json`，并可提供旧 Relay 配置。向导启动本机 LaunchAgent 并签发两份桌面凭据。Python、服务端源码和签名密钥桥都可在「高级设置」选择，受保护的 FileKeys 仅通过显式开启测试/开发模式使用。
+2. 向导就绪后复制 `OHA_RELAY_CONFIG` 到云端中转环境，再点击验证，查看网络、签名和单次扫码信箱状态。升级未提供旧 Relay 配置时，复制生成的公钥绑定并合并到云端配置。复制的完整云端配置含中转凭据。
+3. 在「概览」或空库页面，开箱清单会显示中转、首台手机、首笔入库和常驻 Personal Agent 进度。当前成员有活跃手机但尚未入库时，工作台在前台每 3 秒检测一次，最长 5 分钟，看到首笔数据即停止。清单支持一键签发日常简报或只读健康问答凭证，并复制 Token、MCP 模板或 CLI 环境变量。
+4. 在「家庭与管控」生成邀请并用 HealthBridge 扫描。支持在线信箱时，Mac 收到回码便显示同样的 6 位数字，机主核对后点击确认绑定。离线时可在 Mac 授权使用摄像头回扫手机回码，或粘贴回码并输入手机显示的短码。
+
+向导使用固定文件名 `desktop-read.json` 和 `desktop-admin.json`。如通过环境变量移动初始化目录，请让两份文件位于同一个设置目录。已签发凭据可独立覆写路径。
+
 
 ## 双凭据与环境变量
 
@@ -31,12 +49,12 @@ open /tmp/openhealth-mac-app/OpenHealthMac.app
 - **八大工作区视图（`⌘1`–`⌘8`、`⌘R` 刷新）与菜单栏状态入口**：`概览`、`每日汇总`、`全部指标`、`睡眠分期`、`体能训练`、`同步与审计`、`简报与记录`、`家庭与管控`。
 - **单成员隔离切换**：顶栏成员选择器自动排除待删除成员，切换成员时重置本地快照、分页游标与筛选条件，所有 `/local/v2/*` 请求严格绑定所选 `member_id`。
 - **简报与记录（`AgentRecordsView`）**：以 `daily_brief` / `monitoring_record` 过滤并分页浏览外部 Personal Agent 写回的本地归档；Markdown 正文按不受信任内容以纯文本只读呈现，不执行脚本或加载远程资源。
-- **家庭与管控（`FamilyControlView`）**：新增/重命名/确认删除非主成员；生成 `oha-family-pair-v1` 邀请二维码、核对 6 位配对短码并提交 Relay 登记、撤销/重试及沿用原 `device_id` 重配；签发/撤销成员专属 Agent Token 并复制 MCP / CLI 配置；管理本地防抖出站 Webhook。
+- **家庭与管控（`FamilyControlView`）**：新增/重命名/确认删除非主成员；生成在线或离线邀请二维码、核对 6 位配对短码并提交 Relay 登记、撤销/重试及沿用原 `device_id` 重配；签发/撤销成员专属 Agent Token 并复制 MCP / CLI 配置；管理本地防抖出站 Webhook。
 
 ## 单元测试
 
 ```bash
-swift test --package-path apps/macos-openhealth
+swift test --package-path apps/macos-openhealth --scratch-path /tmp/openhealth-mac-tests
 ```
 
 相关契约：[本机桌面只读协议](../../contracts/local_desktop_read_v2.md)、[家庭仓库与 Personal Agent 契约](../../contracts/family_warehouse_and_agent_v1.md)。

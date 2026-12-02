@@ -13,7 +13,7 @@ from .mac_agent_api import MacAgentAPI, PREFIX as AGENT_PREFIX
 from .mac_jobs import MacJobs
 from .mac_desktop_read import MacDesktopRead,DesktopRequestError,DesktopTooLarge
 from .mac_keys import KeyUnavailable
-from .mac_family_admin import ADMIN_PATH, AdminError, MacFamilyAdmin
+from .mac_family_admin import ADMIN_PATH, MAILBOX_PATH, AdminError, MacFamilyAdmin
 from .mac_store import MacConflict,MacUnauthorized
 from .relay_crypto import decode_canonical,decode_object,unb64,valid_uuid,ProtocolError
 
@@ -71,9 +71,12 @@ class MacAPI:
             expected=f'http://127.0.0.1:{self.warehouse.config.port}'.encode()
             if origins and origins!=[expected]:raise ValueError()
         except (ValueError,UnicodeError):return JSONResponse({'error':'forbidden'},403),None
-        if scope['method']=='POST':
-            path=scope['raw_path'].decode('ascii',errors='replace')
-            if self.family_admin is None or not ADMIN_PATH.fullmatch(path):
+        path=scope['raw_path'].decode('ascii',errors='replace')
+        mailbox_read=scope['method']=='GET' and MAILBOX_PATH.fullmatch(path)
+        if scope['method']=='POST' or mailbox_read:
+            if self.family_admin is None and mailbox_read:
+                return JSONResponse({'error':'not_found'},404),None
+            if not mailbox_read and (self.family_admin is None or not ADMIN_PATH.fullmatch(path)):
                 return JSONResponse({'error':'method_not_allowed'},405),None
             try:
                 if not ipaddress.ip_address(scope['client'][0]).is_loopback:
@@ -82,7 +85,7 @@ class MacAPI:
                 return JSONResponse({'error':'forbidden'},403),None
             if scope.get('query_string'):
                 return JSONResponse({'error':'invalid_request'},400),None
-            return None,None
+            return None,{} if mailbox_read else None
         if scope['method']!='GET':return JSONResponse({'error':'method_not_allowed'},405),None
         try:
             raw=scope.get('query_string',b'')
@@ -96,13 +99,13 @@ class MacAPI:
     def admin_dispatch(self,scope,raw):
         try:
             token=self.bearer(scope)
-            body=decode_object(raw,8192)
+            body={} if scope['method']=='GET' else decode_object(raw,8192)
             status,result=self.family_admin.dispatch(token,scope['raw_path'].decode('ascii'),body)
             return Response(status_code=204) if result is None else JSONResponse(result,status)
         except MacUnauthorized:
             return JSONResponse({'error':'unauthorized'},401)
         except AdminError as error:
-            return JSONResponse({'error':{400:'invalid_request',404:'not_found',409:'state_rejected'}[error.status]},error.status)
+            return JSONResponse({'error':{400:'invalid_request',404:'not_found',409:'state_rejected',503:'relay_unavailable'}[error.status]},error.status)
         except (ProtocolError,UnicodeError):
             return JSONResponse({'error':'invalid_request'},400)
         except MacConflict:
@@ -143,8 +146,8 @@ class MacAPI:
                 self.desktop_requests.append(now);self.desktop_active+=1
                 job=None
                 try:
-                    if params is None:
-                        raw=await self.read_admin_body(scope,receive)
+                    if params is None or MAILBOX_PATH.fullmatch(scope['raw_path'].decode('ascii',errors='replace')):
+                        raw=await self.read_admin_body(scope,receive) if params is None else b''
                         dispatch,args=self.admin_dispatch,raw
                     else:
                         dispatch,args=self.desktop_dispatch,params

@@ -7,6 +7,10 @@ import RelayPhone
 import RelaySecurity
 import UIKit
 
+enum FamilyMailboxState: Equatable {
+    case sending, waiting, unavailable, expired
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     @Published private(set) var syncState: SyncViewState
@@ -20,6 +24,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var relayEnrollment: String?
     @Published private(set) var relayFingerprint: String?
     @Published private(set) var familyResponse: PhoneFamilyResponse?
+    @Published private(set) var familyMailboxState: FamilyMailboxState?
+    @Published private(set) var isFamilyOnboarding = false
+    @Published private(set) var familyCollectionResult: HealthCollectionResult?
     @Published private(set) var resultSnapshot: PhoneResultSnapshot?
     @Published private(set) var resultRefreshing = false
     @Published private(set) var resultLoadFailed = false
@@ -31,6 +38,7 @@ final class AppModel: ObservableObject {
     private let relayHealthStore: any HealthStoreReading
     private let authorizationStateLoad: @Sendable () -> [HealthDataGroup: AuthorizationGroupState]
     private let savePendingRelayMode: @Sendable (RelayDataMode?) -> Void
+    private let saveFamilyOnboarding: @Sendable (Bool) -> Void
     private var relayController: RelayPhoneController? {
         syncState.relayDataMode == .personal ? personalRelayController : syntheticRelayController
     }
@@ -156,6 +164,7 @@ final class AppModel: ObservableObject {
         relayHealthStore: any HealthStoreReading = HealthStoreAdapter(),
         authorizationStateLoad: @escaping @Sendable () -> [HealthDataGroup: AuthorizationGroupState] = { [:] },
         savePendingRelayMode: @escaping @Sendable (RelayDataMode?) -> Void = { _ in },
+        saveFamilyOnboarding: @escaping @Sendable (Bool) -> Void = { _ in },
         protectedDataAvailable: @escaping @MainActor () -> Bool = { UIApplication.shared.isProtectedDataAvailable }
     ) {
         self.coordinator = coordinator
@@ -179,6 +188,7 @@ final class AppModel: ObservableObject {
         self.relayHealthStore = relayHealthStore
         self.authorizationStateLoad = authorizationStateLoad
         self.savePendingRelayMode = savePendingRelayMode
+        self.saveFamilyOnboarding = saveFamilyOnboarding
         self.protectedDataAvailable = protectedDataAvailable
         networkMonitor?.onNetworkRestored = { [weak self] in
             Task { @MainActor [weak self] in
@@ -204,6 +214,10 @@ final class AppModel: ObservableObject {
     var isFamilyRelay: Bool { isRelayMode && relayController?.draft?.family != nil }
     var hasRetainedPersonalOwner: Bool { relayController?.hasRetainedPersonalOwner == true }
     var hasPendingFamilyDraft: Bool { relayController?.hasPendingFamilyDraft == true }
+    var familyMailboxID: String? {
+        guard isRelayMode, !removalActive, !requiresRemovalRetry, hasPendingFamilyDraft, familyResponse != nil else { return nil }
+        return relayController?.draft?.family?.mailbox?.mailboxID
+    }
 
     var canViewResults: Bool {
         isRelayMode && syncState.isPaired && !removalActive && !pendingRemoval()
@@ -390,7 +404,7 @@ final class AppModel: ObservableObject {
     }
 
     @discardableResult
-    func startRelaySetup(mode: RelayDataMode) async -> Bool {
+    func startRelaySetup(mode: RelayDataMode, familyOnboarding: Bool = false) async -> Bool {
         guard isAvailable, !isBusy, !pendingRemoval() else { return false }
         pairingOperationActive = true
         defer { pairingOperationActive = false }
@@ -402,7 +416,7 @@ final class AppModel: ObservableObject {
                 return false
             }
             if mode == .personal {
-                let defaults: Set<HealthDataGroup> = [.activity, .sleep, .heart]
+                let defaults: Set<HealthDataGroup> = familyOnboarding ? Set(HealthDataGroup.allCases) : [.activity, .sleep, .heart]
                 try selectionSave(defaults)
                 selectedGroups = defaults
             }
@@ -413,6 +427,8 @@ final class AppModel: ObservableObject {
             relayEnrollment = nil
             relayFingerprint = nil
             familyResponse = try? controller?.pendingFamilyResponse()
+            familyMailboxState = nil
+            isFamilyOnboarding = mode == .personal && familyOnboarding
             isRelayMode = true
             syncState.isRelay = true
             syncState.relayDataMode = mode
@@ -422,6 +438,7 @@ final class AppModel: ObservableObject {
                 : authorizationStateLoad()
             pairingValidationMessage = nil
             savePendingRelayMode(mode)
+            saveFamilyOnboarding(isFamilyOnboarding)
             return true
         } catch {
             pairingValidationMessage = error.localizedDescription
@@ -441,6 +458,8 @@ final class AppModel: ObservableObject {
         syncState.authorizationStates = authorizationStateLoad()
         pairingValidationMessage = nil
         savePendingRelayMode(nil)
+        isFamilyOnboarding = false
+        saveFamilyOnboarding(false)
         return true
     }
 
@@ -518,6 +537,7 @@ final class AppModel: ObservableObject {
 
     func syncOnForeground() async {
         scheduleResultCacheExpiry()
+        if isFamilyRelay { await relayController?.discardActivatedMailboxSubmission() }
         await sync(trigger: .foreground)
     }
 
@@ -583,12 +603,15 @@ final class AppModel: ObservableObject {
             syncState.relayDataMode = relayMode
             if isRelayMode && action == .disconnect { syncState.authorizationStates = relayAuthorizationStates }
             familyResponse = nil
+            familyMailboxState = nil
+            familyCollectionResult = nil
             pairingConfiguration = nil
             if action == .deleteLocal {
                 selectedGroups = Set(HealthDataGroup.allCases)
                 isRelayMode = false; relayEnrollment = nil; relayFingerprint = nil
                 syncState.isRelay = false
                 syncState.relayDataMode = .synthetic
+                isFamilyOnboarding = false
                 pairingValidationMessage = nil
                 localDataResetVersion += 1
             }
@@ -655,6 +678,7 @@ final class AppModel: ObservableObject {
                 return
             }
             familyResponse = try await relayController.prepareFamily(invitation: invitation)
+            familyMailboxState = nil
             relayEnrollment = nil
             relayFingerprint = nil
             pairingValidationMessage = nil
@@ -681,6 +705,52 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// The pairing view owns this task, so uploads and polling stop when the page leaves the foreground.
+    func monitorFamilyMailbox(id: String, pollInterval: Duration = .milliseconds(1500)) async -> Bool {
+        guard familyMailboxID == id, protectedDataAvailable(),
+              let relayController, let response = familyResponse else { return false }
+        familyMailboxState = .sending
+        do {
+            try await relayController.submitMailboxResponse(mailboxID: id, response: response)
+            guard !Task.isCancelled, familyMailboxID == id else { return false }
+            familyMailboxState = .waiting
+        } catch {
+            guard updateFamilyMailboxFailure(error, id: id) else { return false }
+        }
+
+        while !Task.isCancelled, familyMailboxID == id {
+            do {
+                try await Task.sleep(for: pollInterval)
+                guard familyMailboxID == id else { return false }
+                guard protectedDataAvailable(), !pairingOperationActive else { continue }
+                let status = try await relayController.pollMailboxActivation(mailboxID: id, response: response)
+                guard !Task.isCancelled, familyMailboxID == id else { return false }
+                switch status {
+                case .waitingDevice: familyMailboxState = .unavailable
+                case .responded: familyMailboxState = .waiting
+                case .completed:
+                    guard !isBusy, hasRequestedAllSelectedGroups, protectedDataAvailable() else { continue }
+                    // Pairing replaces this view. The first sync must survive cancellation of its task.
+                    return await Task {
+                        guard familyMailboxID == id else { return false }
+                        return await activateFamilyPairing()
+                    }.value
+                }
+            } catch {
+                guard updateFamilyMailboxFailure(error, id: id) else { return false }
+            }
+        }
+        return false
+    }
+
+    private func updateFamilyMailboxFailure(_ error: Error, id: String) -> Bool {
+        guard !Task.isCancelled, familyMailboxID == id else { return false }
+        let expired = (error as? PhoneOutboxError) == .expiredFamilyInvite
+        familyMailboxState = expired ? .expired : .unavailable
+        // A lost reply can follow a successful submit, so continue checking for confirmation.
+        return !expired
+    }
+
     func discardFamilyDraft() async -> Bool {
         guard isAvailable, !isBusy, !pendingRemoval(), protectedDataAvailable(),
               let relayController, relayController.hasPendingFamilyDraft else { return false }
@@ -689,6 +759,7 @@ final class AppModel: ObservableObject {
         do {
             try await relayController.discardFamilyDraft()
             familyResponse = nil
+            familyMailboxState = nil
             pairingValidationMessage = nil
             return true
         } catch {
@@ -707,6 +778,7 @@ final class AppModel: ObservableObject {
         do {
             try await relayController.activateFamily()
             familyResponse = nil
+            familyMailboxState = nil
             pairingValidationMessage = nil
             setPaused(false)
             await refreshRelayState()
@@ -858,6 +930,7 @@ final class AppModel: ObservableObject {
         var collection: HealthCollectionResult?
         if collect {
             guard !Task.isCancelled else { return nil }
+            if isFamilyRelay { familyCollectionResult = nil }
             let collectionNow = now ?? Date()
             lastRelayCollectionAttemptAt = collectionNow
             do {
@@ -871,6 +944,7 @@ final class AppModel: ObservableObject {
                 let result = try await relayController.collect(groups: groups, healthStore: store, now: collectionNow)
                 try Task.checkCancellation()
                 collection = result
+                if isFamilyRelay { familyCollectionResult = result }
                 if case .queriedSelectedTypes = result { syncState.relayLocalIssue = nil }
                 await refreshRelayState() // Publish durable queued batches before beginning HTTP.
                 #if DEBUG
@@ -1049,7 +1123,8 @@ extension AppModel {
                 personalRelayController: personalRelay,
                 relayHealthStore: healthStore,
                 authorizationStateLoad: { selectionStore.authorizationStates() },
-                savePendingRelayMode: { selectionStore.savePendingRelayMode($0) }
+                savePendingRelayMode: { selectionStore.savePendingRelayMode($0) },
+                saveFamilyOnboarding: { selectionStore.saveFamilyOnboarding($0) }
             )
             if personalRelay.hasIdentity {
                 model.restoreRelaySetup(mode: .personal, isPaired: personalRelay.isActive)
@@ -1063,6 +1138,7 @@ extension AppModel {
                 let pending = await outboxStore.localPendingCount()
                 return pairingStore.load() == nil && pending == 0
             }
+            model.isFamilyOnboarding = model.isRelayMode && selectionStore.isFamilyOnboarding
             return model
     }
 
@@ -1080,6 +1156,20 @@ extension AppModel {
     static func uiTest(stateName: String?) -> AppModel {
         if stateName == "unavailable" { return unavailable() }
         let requested = Dictionary(uniqueKeysWithValues: HealthDataGroup.allCases.map { ($0, AuthorizationGroupState.requested) })
+        #if DEBUG
+        if stateName == "family-mailbox-offline",
+           let invitation = ProcessInfo.processInfo.environment["HEALTHBRIDGE_UI_TEST_FAMILY_INVITE"] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            guard let controller = try? RelayPhoneController(root: root, mode: .personal,
+                                                             mailboxClient: OfflineFamilyMailboxFixture()) else { return unavailable() }
+            let state = SyncViewState(authorizationStates: requested, isRelay: true, relayDataMode: .personal)
+            let model = testFixture(state: state, scenario: stateName, familyController: controller)
+            model.isFamilyOnboarding = true
+            model.legacyCanSwitch = { true }
+            Task { await model.prepareFamilyPairing(invitation: invitation) }
+            return model
+        }
+        #endif
         var state = SyncViewState(isPaired: true, authorizationStates: requested,
                                   lastSuccessAt: Date(timeIntervalSince1970: 1_794_013_260),
                                   serverStatus: "ok", serverStatusIsCurrent: true)
@@ -1130,6 +1220,7 @@ extension AppModel {
         let model = testFixture(state: state, scenario: stateName, selectionStore: onboardingSelection)
         if let pendingMode = onboardingSelection?.pendingRelayMode() {
             model.restoreRelaySetup(mode: pendingMode)
+            model.isFamilyOnboarding = onboardingSelection?.isFamilyOnboarding == true
         }
         #if DEBUG
         if stateName == "relay-results-ready" || stateName == "relay-personal-ready" {
@@ -1176,7 +1267,8 @@ extension AppModel {
     }
 
     private static func testFixture(state: SyncViewState, scenario: String?,
-                                    selectionStore: HealthSelectionStore? = nil) -> AppModel {
+                                    selectionStore: HealthSelectionStore? = nil,
+                                    familyController: RelayPhoneController? = nil) -> AppModel {
         let storage = SyntheticAppStorage(paired: state.isPaired, pending: state.localPendingCount,
                                           failRemoval: scenario == "removal-error",
                                           terminalFailure: scenario == "contract" ? .contract : (scenario == "conflict" ? .conflict : nil))
@@ -1218,11 +1310,27 @@ extension AppModel {
                 if action == .deleteLocal { selectionStore?.clear() }
             },
             pendingRemoval: { storage.removalPending },
+            personalRelayController: familyController,
             authorizationStateLoad: { selectionStore?.authorizationStates() ?? [:] },
-            savePendingRelayMode: { selectionStore?.savePendingRelayMode($0) }
+            savePendingRelayMode: { selectionStore?.savePendingRelayMode($0) },
+            saveFamilyOnboarding: { selectionStore?.saveFamilyOnboarding($0) }
         )
     }
 }
+
+#if DEBUG
+private struct OfflineFamilyMailboxFixture: RelayFamilyMailboxClient {
+    func submitMailboxResponse(pairing: PhonePairing, response: PhoneFamilyResponse, now: Date) async throws {
+        throw PhoneOutboxError.transportUnavailable
+    }
+
+    func pollMailboxActivation(pairing: PhonePairing, response: PhoneFamilyResponse, now: Date) async throws -> PhoneFamilyMailboxStatus {
+        throw PhoneOutboxError.transportUnavailable
+    }
+
+    func discardMailboxSubmission(for pairing: PhonePairing) async throws {}
+}
+#endif
 
 /// Explicit synthetic launches use memory only: no HealthKit, network, Keychain or persistent stores.
 private final class SyntheticAppStorage: @unchecked Sendable {

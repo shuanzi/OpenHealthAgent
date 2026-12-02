@@ -10,11 +10,14 @@ import shutil
 import sqlite3
 import time
 import uuid
+from collections import deque
+from threading import Lock
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-from .relay_config import Credential, RelayConfigError, pairing_mapping, parse_pairing, sync_only_mapping
+from .relay_config import (FAMILY_RELAY_PROFILE, Credential, RelayConfigError, pairing_mapping,
+                           parse_pairing, sync_only_mapping)
 from .relay_crypto import (ADMIN_COMMON, ADMIN_ENROLL, RELAY_ADMIN_DOMAIN, RELAY_ADMIN_PROTOCOL,
                            MAX_RESULT, RESULT_TTL, Pairing, ProtocolError, RECEIPT_DOMAIN,
                            RECEIPT_FIELDS, b64, canonical, decode_canonical, decode_object, unb64, validate_signing_public,
@@ -73,6 +76,31 @@ CREATE TABLE admin_upload_secrets(
 """
 
 
+MAILBOX_TABLE = 'pairing_mailboxes'
+MAILBOX_SCHEMA = """
+CREATE TABLE IF NOT EXISTS pairing_mailboxes(
+    mailbox_id TEXT PRIMARY KEY, submit_token_sha256 TEXT NOT NULL,
+    expires_at INTEGER NOT NULL, state TEXT NOT NULL CHECK(state IN ('waiting_device','responded','completed')),
+    response_sha256 TEXT, sealed_response TEXT, device_id TEXT, pairing_epoch TEXT,
+    admin_key_id TEXT, activation_signature TEXT, created_at INTEGER NOT NULL
+)
+"""
+MAILBOX_ACTIVATION = ('device_id','pairing_epoch','response_sha256','admin_key_id','activation_signature')
+MAILBOX_READ = ('mailbox_id','expires_at','response_sha256','sealed_response')
+MAILBOX_ADMIN_FIELDS = {
+    'status': set(),
+    'create_mailbox': {'mailbox_id','submit_token_sha256','expires_at'},
+    'read_mailbox': {'mailbox_id'},
+    'complete_mailbox': {'mailbox_id', *MAILBOX_ACTIVATION},
+}
+
+
+def mailbox_digest(value):
+    if not isinstance(value,str) or not re.fullmatch('[0-9a-f]{64}',value):
+        raise RelayError(400)
+    return value
+
+
 def admin_binding(config):
     return canonical({'admin_key_id':config.admin_key_id,'admin_public_key':b64(config.admin_public_key)}
         | {k:(b64(v) if isinstance(v,bytes) else v) for k,v in config.warehouse_public.items()})
@@ -100,6 +128,8 @@ class RelayQueue:
         self.db_path=self.root/'queue.db'
         self.clock=clock
         self.free_bytes=free_bytes or (lambda:shutil.disk_usage(self.root).free)
+        self.mailbox_rate_lock=Lock()
+        self.mailbox_requests={'respond':deque(),'poll':deque()}
         self._check_volume()
         with self.transaction() as db:
             if db.execute('PRAGMA quick_check').fetchone()[0]!='ok':raise RelayConfigError('invalid relay database')
@@ -109,6 +139,8 @@ class RelayQueue:
                 expected_tables.add('results')
             if config.admin_key_id:
                 expected_tables.update(ADMIN_TABLES)
+            if config.family and MAILBOX_TABLE in tables:
+                expected_tables.add(MAILBOX_TABLE)
             legacy_admin_schema=config.admin_key_id and tables==expected_tables-{ADMIN_REVOKED_EPOCHS}
             identity=db.execute('SELECT version,warehouse_id,volume_id FROM identity WHERE singleton=1').fetchone()
             if identity is None or tuple(identity)[1:]!=(config.warehouse_id,config.volume_id):
@@ -133,6 +165,8 @@ class RelayQueue:
                                "WHERE a.action='admin.revoke.404' AND a.key_id=? AND a.device_id IS NOT NULL AND a.epoch IS NOT NULL "
                                'AND NOT EXISTS (SELECT 1 FROM pairings p WHERE p.device_id=a.device_id AND p.epoch=a.epoch) '
                                'GROUP BY a.device_id,a.epoch',(config.admin_key_id,))
+            if config.family:
+                db.execute(MAILBOX_SCHEMA)
             if not config.synthetic_only and not config.admin_key_id:
                 pairing = config.pairings[0]
                 bound = db.execute('SELECT device_id,epoch,body FROM pairings').fetchall()
@@ -191,6 +225,7 @@ class RelayQueue:
         # executescript() would implicitly commit the caller's transaction.
         for statement in ADMIN_SCHEMA.strip().rstrip(';').split(';'):
             db.execute(statement)
+        db.execute(MAILBOX_SCHEMA)
         db.execute('INSERT INTO admin_binding VALUES (1,?)',(admin_binding(cfg),))
         db.execute('UPDATE identity SET version=? WHERE singleton=1',(cfg.version,))
         db.execute('INSERT INTO audit(action,at) VALUES (?,?)',('family_upgraded',int(self.clock())))
@@ -217,6 +252,8 @@ class RelayQueue:
             if config.admin_key_id:
                 db.executescript(ADMIN_SCHEMA)
                 db.execute('INSERT INTO admin_binding VALUES (1,?)',(admin_binding(config),))
+            if config.family:
+                db.execute(MAILBOX_SCHEMA)
             version = config.version
             db.execute('INSERT INTO identity VALUES (1,?,?,?)',(version,config.warehouse_id,config.volume_id))
             db.commit();db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
@@ -236,14 +273,15 @@ class RelayQueue:
             raise RelayConfigError('private relay volume permissions required')
 
     @contextmanager
-    def transaction(self):
+    def transaction(self,*,write=True):
         self._check_volume()
         db=sqlite3.connect(f'{self.db_path.resolve().as_uri()}?mode=rw',uri=True,timeout=10,isolation_level=None)
         db.row_factory=sqlite3.Row
         try:
             if db.execute('PRAGMA journal_mode').fetchone()[0]!='wal':raise RelayConfigError('WAL required')
             db.execute('PRAGMA foreign_keys=ON')
-            db.execute('PRAGMA synchronous=FULL');db.execute('BEGIN IMMEDIATE')
+            db.execute('PRAGMA synchronous=FULL')
+            db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
             yield db
             db.commit()
         except BaseException:
@@ -296,15 +334,41 @@ class RelayQueue:
             db.execute('INSERT INTO nonces VALUES (?,?,?,?,?)',(principal,key_id,nonce,rate_scope,now))
         return c
 
-    def manage_pairing(self, headers, raw, action):
+    @staticmethod
+    def _auth_header(headers,name):
+        values=[v for k,v in headers if k.lower()==name]
+        if len(values)!=1:
+            raise RelayError(401)
+        try:
+            return values[0].decode('ascii')
+        except UnicodeError:
+            raise RelayError(401) from None
+
+    def _admin_command(self,headers,raw,action,fields,limit):
         cfg=self.config
-        obj=decode_object(raw,8192)
-        extras=ADMIN_ENROLL if action=='enroll' else set()
-        if (set(obj)!=ADMIN_COMMON|extras or obj['protocol']!=RELAY_ADMIN_PROTOCOL
+        obj=decode_object(raw,limit)
+        if (set(obj)!=fields or obj['protocol']!=RELAY_ADMIN_PROTOCOL
                 or obj['action']!=action or type(obj['issued_at']) is not int
                 or abs(int(self.clock())-obj['issued_at'])>300):
             raise RelayError(400)
-        for field in {'request_id','nonce','warehouse_id','device_id','pairing_epoch'}:
+        for field in ('request_id','nonce','warehouse_id'):
+            valid_uuid(obj[field])
+        try:
+            if (self._auth_header(headers,b'x-oha-admin-key-id')!=cfg.admin_key_id
+                    or obj['warehouse_id']!=cfg.warehouse_id):
+                raise RelayError(401)
+            signature=unb64(self._auth_header(headers,b'x-oha-admin-signature'),64)
+            ed25519.Ed25519PublicKey.from_public_bytes(cfg.admin_public_key).verify(
+                signature,RELAY_ADMIN_DOMAIN+canonical(obj))
+        except (ValueError,InvalidSignature):
+            raise RelayError(401) from None
+        return obj
+
+    def manage_pairing(self, headers, raw, action):
+        cfg=self.config
+        extras=ADMIN_ENROLL if action=='enroll' else set()
+        obj=self._admin_command(headers,raw,action,ADMIN_COMMON|extras,8192)
+        for field in ('device_id','pairing_epoch'):
             valid_uuid(obj[field])
         if action=='enroll':
             for field in ('device_signing_key_id','upload_principal_id','upload_key_id'):
@@ -312,21 +376,6 @@ class RelayQueue:
             device_public=unb64(obj['device_signing_public'],32)
             validate_signing_public(device_public)
             secret=unb64(obj['upload_secret'],32)
-        def header(name):
-            values=[v for k,v in headers if k.lower()==name]
-            if len(values)!=1:
-                raise RelayError(401)
-            return values[0].decode('ascii')
-        try:
-            if (header(b'x-oha-admin-key-id')!=cfg.admin_key_id
-                    or obj['warehouse_id']!=cfg.warehouse_id):
-                raise RelayError(401)
-            signature=unb64(header(b'x-oha-admin-signature'),64)
-            ed25519.Ed25519PublicKey.from_public_bytes(cfg.admin_public_key).verify(
-                signature,RELAY_ADMIN_DOMAIN+canonical(obj))
-        except (ValueError,UnicodeError,InvalidSignature):
-            raise RelayError(401) from None
-
         request=obj['request_id'];device=obj['device_id'];epoch=obj['pairing_epoch']
         digest=hashlib.sha256(canonical({k:v for k,v in obj.items() if k not in ('nonce','issued_at')})).hexdigest()
         with self.transaction() as db:
@@ -386,6 +435,127 @@ class RelayQueue:
         return code,dict(request_id=request,device_id=device,pairing_epoch=epoch,
                          status='revoked' if action=='revoke' or (row and row['revoked']) else 'active')
 
+    @staticmethod
+    def _mailbox_row(db,mailbox,now):
+        row=db.execute('SELECT * FROM pairing_mailboxes WHERE mailbox_id=? AND expires_at>?',
+                       (mailbox,now)).fetchone()
+        if row is None:
+            raise RelayError(404)
+        return row
+
+    def manage_mailbox(self,headers,raw,action):
+        cfg=self.config
+        if not cfg.family:
+            raise RelayError(404)
+        fields=ADMIN_COMMON-{'device_id','pairing_epoch'}|MAILBOX_ADMIN_FIELDS[action]
+        obj=self._admin_command(headers,raw,action,fields,4096)
+        if action=='status':
+            return dict(status='ok',warehouse_id=cfg.warehouse_id,
+                        profile=FAMILY_RELAY_PROFILE,mailbox_supported=True)
+        mailbox=valid_uuid(obj['mailbox_id'])
+        if action=='read_mailbox':
+            with self.transaction(write=False) as db:
+                row=self._mailbox_row(db,mailbox,int(self.clock()))
+                return dict(status=row['state'],**{field:row[field] for field in MAILBOX_READ})
+
+        if action=='create_mailbox':
+            mailbox_digest(obj['submit_token_sha256'])
+            if type(obj['expires_at']) is not int:
+                raise RelayError(400)
+        else:
+            for field in ('device_id','pairing_epoch','admin_key_id'):
+                valid_uuid(obj[field])
+            mailbox_digest(obj['response_sha256'])
+            unb64(obj['activation_signature'],64)
+            if obj['admin_key_id']!=cfg.admin_key_id:
+                raise RelayError(401)
+
+        request=obj['request_id']
+        digest=hashlib.sha256(canonical({k:v for k,v in obj.items() if k not in ('nonce','issued_at')})).hexdigest()
+        with self.transaction() as db:
+            now=int(self.clock())
+            if abs(now-obj['issued_at'])>300:
+                raise RelayError(400)
+            db.execute('DELETE FROM nonces WHERE accepted_at<?',(now-600,))
+            nonce=(cfg.warehouse_id,cfg.admin_key_id,obj['nonce'])
+            if db.execute('SELECT 1 FROM nonces WHERE principal_id=? AND key_id=? AND nonce=?',nonce).fetchone():
+                raise RelayError(409)
+            prior=db.execute('SELECT digest,status_code FROM admin_requests WHERE request_id=?',(request,)).fetchone()
+            if prior is not None and tuple(prior)!=(digest,200):
+                raise RelayError(409)
+            if action=='create_mailbox':
+                expires=obj['expires_at']
+                if prior is not None:
+                    self._mailbox_row(db,mailbox,now)
+                else:
+                    if not now<expires<=now+660:
+                        raise RelayError(400)
+                    db.execute('DELETE FROM pairing_mailboxes WHERE expires_at<=?',(now,))
+                    if db.execute('SELECT 1 FROM pairing_mailboxes WHERE mailbox_id=?',(mailbox,)).fetchone():
+                        raise RelayError(409)
+                    if db.execute('SELECT COUNT(*) FROM pairing_mailboxes').fetchone()[0]>=16:
+                        raise RelayError(429)
+                    db.execute("INSERT INTO pairing_mailboxes(mailbox_id,submit_token_sha256,expires_at,state,created_at) "
+                               "VALUES (?,?,?,'waiting_device',?)",(mailbox,obj['submit_token_sha256'],expires,now))
+                result=dict(status='waiting_device',mailbox_id=mailbox,expires_at=expires)
+            else:
+                row=self._mailbox_row(db,mailbox,now)
+                if row['response_sha256']!=obj['response_sha256'] or row['state']=='waiting_device':
+                    raise RelayError(409)
+                if row['state']=='completed':
+                    if any(row[field]!=obj[field] for field in MAILBOX_ACTIVATION):
+                        raise RelayError(409)
+                else:
+                    db.execute("UPDATE pairing_mailboxes SET state='completed',sealed_response=NULL,"
+                               "device_id=?,pairing_epoch=?,admin_key_id=?,activation_signature=? WHERE mailbox_id=?",
+                               (obj['device_id'],obj['pairing_epoch'],obj['admin_key_id'],obj['activation_signature'],mailbox))
+                result=dict(status='completed')
+            db.execute('INSERT INTO nonces(principal_id,key_id,nonce,rate_scope,accepted_at) VALUES (?,?,?,?,?)',
+                       (*nonce,'mailbox_admin',now))
+            if prior is None:
+                db.execute('INSERT INTO admin_requests VALUES (?,?,200)',(request,digest))
+            return result
+
+    def phone_mailbox(self,headers,raw,action):
+        if not self.config.family:
+            raise RelayError(404)
+        with self.mailbox_rate_lock:
+            now=time.monotonic()
+            window=self.mailbox_requests[action]
+            while window and window[0]<=now-60:
+                window.popleft()
+            if len(window)>=(30 if action=='respond' else 60):
+                raise RelayError(429)
+            window.append(now)
+        obj=decode_object(raw,4096)
+        fields={'mailbox_id','response_sha256','sealed_response'} if action=='respond' else {'mailbox_id'}
+        if set(obj)!=fields:
+            raise RelayError(400)
+        mailbox=valid_uuid(obj['mailbox_id'])
+        if action=='respond':
+            digest=mailbox_digest(obj['response_sha256'])
+            if not 29<=len(unb64(obj['sealed_response']))<=2048:
+                raise RelayError(400)
+        try:
+            token=unb64(self._auth_header(headers,b'x-oha-mailbox-token'),32)
+        except ProtocolError:
+            raise RelayError(401) from None
+        with self.transaction(write=action=='respond') as db:
+            row=self._mailbox_row(db,mailbox,int(self.clock()))
+            if not hmac.compare_digest(hashlib.sha256(token).hexdigest(),row['submit_token_sha256']):
+                raise RelayError(401)
+            state=row['state']
+            if action=='poll':
+                activation={field:row[field] for field in MAILBOX_ACTIVATION} if state=='completed' else None
+                return dict(status=state,mailbox_id=mailbox,expires_at=row['expires_at'],activation=activation)
+            sealed=obj['sealed_response']
+            if state=='waiting_device':
+                db.execute("UPDATE pairing_mailboxes SET state='responded',response_sha256=?,sealed_response=? WHERE mailbox_id=?",
+                           (digest,sealed,mailbox))
+            elif row['response_sha256']!=digest or (state=='responded' and row['sealed_response']!=sealed):
+                raise RelayError(409)
+            return dict(status='responded')
+
     def _revoke_pairing(self,db,device,epoch):
         db.execute('UPDATE pairings SET revoked=1 WHERE device_id=? AND epoch=?',(device,epoch))
         keys=[(r[0],r[1]) for r in db.execute(
@@ -414,6 +584,8 @@ class RelayQueue:
             db.execute('INSERT INTO audit(action,device_id,epoch,at) VALUES (?,?,?,?)',('device_revoked',device_id,epoch,int(self.clock())))
 
     def _sweep(self,db,now):
+        if self.config.family:
+            db.execute('DELETE FROM pairing_mailboxes WHERE expires_at<=?',(now,))
         db.execute('DELETE FROM nonces WHERE accepted_at<?',(now-600,))
         db.execute("UPDATE envelopes SET state='expired',envelope=NULL,receipt=NULL,header=x'',terminal_at=expires_at,lease_id=NULL,lease_until=NULL WHERE state IN ('queued','leased','quarantined') AND expires_at<=?",(now,))
         db.execute("DELETE FROM envelopes WHERE state IN ('committed','expired') AND terminal_at<=?",(now-RETENTION,))

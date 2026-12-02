@@ -107,6 +107,11 @@ extension HealthBridgeUITests {
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
         // Refuse an occupied scope; never delete another run's pairing or queue to make a test pass.
+        let options = app.buttons["other-connection-methods"]
+        guard options.waitForExistence(timeout: 10) else {
+            throw NSError(domain: "RM5", code: 5, userInfo: [NSLocalizedDescriptionKey: "Expected a clean isolated acceptance app"])
+        }
+        options.tap()
         let start = app.buttons["start-synthetic-relay"]
         guard start.waitForExistence(timeout: 10) else {
             throw NSError(domain: "RM5", code: 5, userInfo: [NSLocalizedDescriptionKey: "Expected a clean isolated acceptance app"])

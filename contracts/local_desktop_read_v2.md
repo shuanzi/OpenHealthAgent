@@ -50,6 +50,7 @@ sleep date 优先于范围；省略 date 与 from/to 时默认最近睡眠归属
 无 query。返回对象：
 
 ```text
+warehouse_id: string (小写 UUID)
 runtime_reachable: boolean
 processor_status: "idle"|"ready"|"busy"|"paused_key"|"stopped"|"unknown"
 database_ready: boolean
@@ -60,7 +61,7 @@ cloud_model_enabled: false
 checked_at: string
 ```
 
-signing_profiles 固定按 mac、ios 顺序。owner.json 可选 `signing_profile_paths: {mac: absolute_path, ios: absolute_path}`，未配置时只读 `owner.json` 旁 `signing-profiles/mac.mobileprovision`、`ios.mobileprovision`；支持 plist 或 CMS mobileprovision。实时读取 ExpirationDate，剩余整天 ≤3 为 warning，负数为 expired；不可读或解析失败时三个日期字段均 null、severity=unknown，不造日期。暂停时 has_ingested_data=false、last_ingested_at=null 表示无法确认，须结合 database_ready=false 解读。
+warehouse_id 为当前本机仓库身份，在数据库因密钥不可用而暂停时也会返回。signing_profiles 固定按 mac、ios 顺序。owner.json 可选 `signing_profile_paths: {mac: absolute_path, ios: absolute_path}`，未配置时只读 `owner.json` 旁 `signing-profiles/mac.mobileprovision`、`ios.mobileprovision`；支持 plist 或 CMS mobileprovision。实时读取 ExpirationDate，剩余整天 ≤3 为 warning，负数为 expired；不可读或解析失败时三个日期字段均 null、severity=unknown，不造日期。暂停时 has_ingested_data=false、last_ingested_at=null 表示无法确认，须结合 database_ready=false 解读。
 
 ## 2. GET /local/v2/overview
 
@@ -169,6 +170,6 @@ event_ref: string, created_at: string, actor: "mac-owner", action: string, resou
 
 ## 严格禁止字段与错误
 
-任何端点不得返回 `external_uuid`、DB 原始 `id`（status profile.id 例外）、`metadata_json`、`source_device`、`source_bundle_id`、`device_id`、`warehouse_id`、`pairing_epoch`、`receipt`、`hash`、`context`、`ciphertext`、`error_message`、凭据摘要、明文 token、数据库路径或密钥标识。只通过白名单 SELECT 与显式对象构造投影；不将原始表行直接转为响应对象，不透传审计 scope/metadata。
+任何端点不得返回 `external_uuid`、DB 原始 `id`（status profile.id 例外）、`metadata_json`、`source_device`、`source_bundle_id`、`device_id`、`pairing_epoch`、`receipt`、`hash`、`context`、`ciphertext`、`error_message`、凭据摘要、明文 token、数据库路径或密钥标识。`warehouse_id` 只作为 `GET /local/v2/status` 的顶层字段返回。只通过白名单 SELECT 与显式对象构造投影；不将原始表行直接转为响应对象，不透传审计 scope/metadata。
 
 错误正文固定 `{error: string}`，状态：400 invalid_request、401 unauthorized、403 forbidden、404 not_found、405 method_not_allowed、429 busy/rate_limited、503 paused_key/local_storage_unavailable/response_too_large。错误不包含输入、SQL 或异常原文。

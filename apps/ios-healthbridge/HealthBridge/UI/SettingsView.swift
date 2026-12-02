@@ -1,8 +1,10 @@
 import SwiftUI
+import UIKit
 
 struct SettingsView: View {
     @ObservedObject var model: AppModel
     @State private var pairingPresented = false
+    @State private var shortcutsPresented = false
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
@@ -42,11 +44,108 @@ struct SettingsView: View {
                     Label("密钥保存在本机", systemImage: "lock")
                     Label(model.isFamilyRelay ? "支持「同步健康数据」快捷指令" : "前台与手动同步",
                           systemImage: "arrow.up.arrow.down")
+                    if model.isFamilyRelay {
+                        Button { shortcutsPresented = true } label: {
+                            HStack {
+                                Text("自动同步快捷指令指引")
+                                Spacer()
+                                Image(systemName: "chevron.right").accessibilityHidden(true)
+                            }.frame(minHeight: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("shortcuts-guide-settings")
+                    }
                 }
                 BridgePrivacyControls(model: model)
             }.padding(20)
         }
         .sheet(isPresented: $pairingPresented) { NavigationStack { PairingView(model: model) } }
+        .sheet(isPresented: $shortcutsPresented) {
+            NavigationStack {
+                ScrollView {
+                    ShortcutsOnboardingCard(onClose: { shortcutsPresented = false }).padding(20)
+                }
+                .navigationTitle("自动同步快捷指令指引")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { shortcutsPresented = false } } }
+            }
+        }
+    }
+}
+
+enum ShortcutsGuideStatus: String {
+    case pending, configured, dismissed
+}
+
+struct ShortcutsOnboardingCard: View {
+    static let storageKey = "family.shortcutsGuideStatus"
+
+    var onClose: () -> Void = {}
+    @AppStorage(Self.storageKey) private var status: ShortcutsGuideStatus = .pending
+    @State private var trigger: Trigger = .charger
+
+    private enum Trigger: String, CaseIterable, Identifiable {
+        case charger, alarm
+        var id: Self { self }
+        var title: String {
+            switch self {
+            case .charger: "🔌 连接充电器时（推荐）"
+            case .alarm: "⏰ 起床闹钟停止时"
+            }
+        }
+        var instruction: String {
+            switch self {
+            case .charger: "选「充电器」和「已连接」，设为「立即运行」。"
+            case .alarm: "选「闹钟」和「停止时」，指定起床闹钟，设为「立即运行」。"
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("再花 30 秒，开启每天自动同步")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            Text("设置一次后，每天无需手动打开 HealthBridge。手机锁定时若无法读取，请解锁后再同步。")
+                .font(.subheadline).foregroundStyle(BridgeStyle.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Trigger.allCases) { option in
+                    Button { trigger = option } label: {
+                        Label(option.title, systemImage: trigger == option ? "checkmark.circle.fill" : "circle")
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(trigger == option ? .isSelected : [])
+                }
+            }
+            Text("1. 打开「快捷指令」，进入「自动化」，新建个人自动化。")
+            Text("2. \(trigger.instruction)")
+            Text("3. 搜索 HealthBridge，选择「同步健康数据」。")
+            Button("打开快捷指令 App", systemImage: "arrow.up.right") {
+                if let url = URL(string: "shortcuts://") { UIApplication.shared.open(url) }
+            }
+            .buttonStyle(BridgeButtonStyle())
+            Button("我已设置好自动同步") {
+                status = .configured
+                onClose()
+            }
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("complete-shortcuts-guide")
+            Button("稍后再说") {
+                if status == .pending { status = .dismissed }
+                onClose()
+            }
+            .frame(minHeight: 44)
+            .foregroundStyle(BridgeStyle.secondary)
+            .accessibilityIdentifier("dismiss-shortcuts-guide")
+        }
+        .font(.subheadline)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(20)
+        .background(BridgeStyle.surface, in: RoundedRectangle(cornerRadius: 20))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("family-shortcuts-guide")
     }
 }
 

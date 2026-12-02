@@ -48,13 +48,13 @@ public struct NativeBridgeRequest {
         if action=="sign" {
             guard purpose == .resultSigning || purpose == .admin else { throw RelayError.invalidProtocol }
             let payload=try RelayEnvelope.unbase64(obj["payload"])
-            let domain=Data((purpose == .admin ? "OHA-RELAY-ADMIN-v1\n" : "OHA-RELAY-RESULT-ENVELOPE-v1\n").utf8)
-            guard payload.count<=8192,payload.starts(with:domain) else { throw RelayError.invalidProtocol }
-            let body=try CanonicalJSON.object(Data(payload.dropFirst(domain.count)),limit:8192)
+            guard payload.count<=8192 else { throw RelayError.invalidProtocol }
             if purpose == .admin {
-                guard body["warehouse_id"] as? String == warehouse,
-                      body["protocol"] as? String == "oha-relay-admin-v1" else { throw RelayError.invalidProtocol }
+                try Self.validateAdminPayload(payload, warehouse: warehouse, key: key)
             } else {
+                let domain = Data("OHA-RELAY-RESULT-ENVELOPE-v1\n".utf8)
+                guard payload.starts(with: domain) else { throw RelayError.invalidProtocol }
+                let body = try CanonicalJSON.object(Data(payload.dropFirst(domain.count)), limit: 8192)
                 guard Set(body.keys)==Set(["header","enc","ciphertext"]),let header=body["header"] as? [String:Any],
                       header["result_signing_key_id"] as? String==key,header["warehouse_id"] as? String==warehouse else {
                     throw RelayError.invalidProtocol
@@ -64,6 +64,82 @@ public struct NativeBridgeRequest {
         } else { payload=nil }
         scope=personal ? "personal" : "rm3synthetic"
         self.action=action;warehouseID=warehouse;keyID=key;self.purpose=purpose
+    }
+
+    private static func validateAdminPayload(_ payload: Data, warehouse: String, key: String) throws {
+        let relayDomain = Data("OHA-RELAY-ADMIN-v1\n".utf8)
+        if payload.starts(with: relayDomain) {
+            let body = try CanonicalJSON.object(Data(payload.dropFirst(relayDomain.count)), limit: 8192)
+            try validateRelayCommand(body, warehouse: warehouse, key: key)
+            return
+        }
+
+        let activationDomain = Data("OHA-FAMILY-ACTIVATE-v1\n".utf8)
+        guard payload.starts(with: activationDomain) else { throw RelayError.invalidProtocol }
+        let body = try CanonicalJSON.object(Data(payload.dropFirst(activationDomain.count)), limit: 8192)
+        let ids: Set<String> = ["device_id", "invite_id", "mailbox_id", "pairing_epoch", "warehouse_id"]
+        guard Set(body.keys) == ids.union(["response_sha256"]),
+              body["warehouse_id"] as? String == warehouse,
+              ids.allSatisfy({ validUUID(body[$0]) }),
+              validDigest(body["response_sha256"]) else {
+            throw RelayError.invalidProtocol
+        }
+    }
+
+    private static func validateRelayCommand(_ body: [String: Any], warehouse: String, key: String) throws {
+        guard body["warehouse_id"] as? String == warehouse,
+              body["protocol"] as? String == "oha-relay-admin-v1",
+              let action = body["action"] as? String,
+              validInteger(body["issued_at"]) else { throw RelayError.invalidProtocol }
+        var ids: Set<String> = ["request_id", "nonce", "warehouse_id"]
+        var fields: Set<String> = ["protocol", "action", "issued_at"]
+        switch action {
+        case "status":
+            break
+        case "create_mailbox":
+            ids.insert("mailbox_id")
+            fields.formUnion(["submit_token_sha256", "expires_at"])
+            guard validDigest(body["submit_token_sha256"]), validInteger(body["expires_at"]) else {
+                throw RelayError.invalidProtocol
+            }
+        case "read_mailbox":
+            ids.insert("mailbox_id")
+        case "complete_mailbox":
+            ids.formUnion(["mailbox_id", "device_id", "pairing_epoch", "admin_key_id"])
+            fields.formUnion(["response_sha256", "activation_signature"])
+            guard body["admin_key_id"] as? String == key, validDigest(body["response_sha256"]) else {
+                throw RelayError.invalidProtocol
+            }
+            _ = try RelayEnvelope.unbase64(body["activation_signature"], length: 64)
+        case "enroll":
+            ids.formUnion(["device_id", "pairing_epoch", "device_signing_key_id", "upload_principal_id", "upload_key_id"])
+            fields.formUnion(["device_signing_public", "upload_secret"])
+            try SigningPublicKeyPolicy.validate(RelayEnvelope.unbase64(body["device_signing_public"], length: 32))
+            _ = try RelayEnvelope.unbase64(body["upload_secret"], length: 32)
+        case "revoke":
+            ids.formUnion(["device_id", "pairing_epoch"])
+        default:
+            throw RelayError.invalidProtocol
+        }
+        guard Set(body.keys) == fields.union(ids), ids.allSatisfy({ validUUID(body[$0]) }) else {
+            throw RelayError.invalidProtocol
+        }
+    }
+
+    private static func validUUID(_ value: Any?) -> Bool {
+        guard let value = value as? String else { return false }
+        return RelayEnvelope.validUUID(value)
+    }
+
+    private static func validDigest(_ value: Any?) -> Bool {
+        guard let value = value as? String else { return false }
+        return value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    private static func validInteger(_ value: Any?) -> Bool {
+        guard let number = value as? NSNumber, StrictJSON.boolean(number) == nil else { return false }
+        let integer = number.doubleValue
+        return abs(integer) <= 9_007_199_254_740_991 && integer == integer.rounded()
     }
 
     /// Exactly one bounded stdout object, no diagnostic or extra secret fields.

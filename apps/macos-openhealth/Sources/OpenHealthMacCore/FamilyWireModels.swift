@@ -172,8 +172,49 @@ public enum JSONValue: Codable, Equatable, Sendable {
     }
 }
 
-public struct FamilyPairingInvitationResponse: Decodable, Sendable {
+public struct FamilyPairingInvitationResponse: Decodable, Sendable, CustomReflectable {
     public let invite: FamilyPairingInvitation
+    public let mailboxId: String?
+    public let qrPayload: String
+
+    private enum CodingKeys: String, CodingKey { case invite, mailboxId, qrPayload }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        invite = try values.decode(FamilyPairingInvitation.self, forKey: .invite)
+        mailboxId = try values.decodeIfPresent(String.self, forKey: .mailboxId)
+        let payload = try values.decodeIfPresent(String.self, forKey: .qrPayload)
+        guard mailboxId.map(FamilyIdentifier.isUUID) ?? true,
+              payload.map({ (1...4096).contains($0.utf8.count) }) ?? (mailboxId == nil)
+        else { throw DesktopAdminError.invalidResponse }
+        qrPayload = try payload ?? String(decoding: invite.qrData(), as: UTF8.self)
+    }
+
+    public func qrImage() throws -> CGImage { try FamilyPairingInvitation.qrImage(data: Data(qrPayload.utf8)) }
+    public var customMirror: Mirror { Mirror(self, children: ["invite": "已隐藏"]) }
+}
+
+public struct FamilyPairingMailboxResponse: Decodable, Sendable, CustomReflectable {
+    public enum Status: String, Decodable, Sendable {
+        case waitingDevice = "waiting_device"
+        case responded, completed
+    }
+    public let status: Status
+    public let mailboxId: String
+    public let expiresAt: Int64
+    public let confirmationCode: String?
+    public let deviceResponse: [String: String]?
+    public var customMirror: Mirror { Mirror(self, children: ["status": status]) }
+}
+
+public struct RelayConnectionVerification: Decodable, Equatable, Sendable {
+    public let reachable: Bool
+    public let authenticated: Bool
+    public let mailboxSupported: Bool
+    public let warehouseId: String?
+    public let detail: String
+
+    public var isReady: Bool { reachable && authenticated && mailboxSupported && warehouseId.map(FamilyIdentifier.isUUID) == true }
 }
 
 public struct FamilyPairingInvitation: Decodable, Sendable, CustomDebugStringConvertible, CustomReflectable {
@@ -217,7 +258,7 @@ public struct FamilyPairingInvitation: Decodable, Sendable, CustomDebugStringCon
         pairingEpoch = epoch
     }
 
-    private static func validRelayOrigin(_ origin: String) -> Bool {
+    static func validRelayOrigin(_ origin: String) -> Bool {
         guard origin.utf8.allSatisfy({ (33...126).contains($0) }),
               !origin.contains("\\"), let parts = URLComponents(string: origin),
               parts.scheme == "https", let host = parts.host, !host.isEmpty,
@@ -229,8 +270,12 @@ public struct FamilyPairingInvitation: Decodable, Sendable, CustomDebugStringCon
     public func qrData() throws -> Data { try PairingJSON.canonical(fields) }
 
     public func qrImage(scale: Int = 4) throws -> CGImage {
+        try Self.qrImage(data: qrData(), scale: scale)
+    }
+
+    static func qrImage(data: Data, scale: Int = 4) throws -> CGImage {
         let filter = CIFilter.qrCodeGenerator()
-        filter.message = try qrData()
+        filter.message = data
         filter.correctionLevel = "L"
         guard scale > 0, let output = filter.outputImage else { throw DesktopAdminError.invalidResponse }
         // Keep an opaque four-module quiet zone and scale by an integer number of pixels.

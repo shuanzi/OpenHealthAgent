@@ -80,6 +80,35 @@
 
 ---
 
+### 1.3 桌面首次初始化与后台运行
+
+首次新建时，使用装有服务依赖的 Python。从仓库根目录执行的等效命令如下。桌面向导可直接传入同一组参数。
+
+```bash
+PYTHONPATH=services/health-server python3 -m health_server.mac_admin bootstrap \
+  --setup-dir "<setup_dir>" --warehouse-dir "<empty_warehouse_dir>" \
+  --relay-origin "https://<your-relay-host>" --owner-name "<owner_name>" \
+  --helper "<signed_MacKeychainBridge>" --install-launchd
+```
+
+配置目录与仓库目录分开。命令用私有状态保留仓库、Relay 卷和密钥 ID。中断后使用同一配置目录和参数重跑，可复用已成功创建的密钥、加密仓库和仍有效的桌面凭据。默认本机端口为 `18789`，首次执行可用 `--port` 指定 `1024` 至 `65535`。若新建仓库的服务首次启动尚未确认，可在同一配置目录改用空闲端口重试。命令保留仓库、Relay 卷和五把密钥，并为新地址轮换两套桌面凭据。显式文件密钥模式使用 `--key-provider file --key-directory "<private_dir>"`，目录需位于仓库之外。
+
+成功结果为 JSON，含 `config_path`、`desktop_read_path`、`desktop_admin_path`、`warehouse_id`、本机 `origin`、`relay_config_path`、`relay_public_bindings_path` 和 `service_started`。路径指向本机配置目录中的 `0600` 文件。新建家庭时，在云端的受保护环境变量中使用 `relay-family-config.json` 的完整内容作为 `OHA_RELAY_CONFIG`，并按上节初始化空 Relay 卷。该文件含 consumer 凭据，避免通过日志、聊天或仓库传输。
+
+升级使用 `bootstrap-upgrade --source-config "<old_owner.json>" --setup-dir "<setup_dir>"`。传 `--relay-source-config "<old_relay.json>"` 时保留旧卷 ID、队列绑定及凭据，生成兼容家庭 Relay 的配置。未提供旧配置时仅生成供运维合并的 `relay-family-public-bindings.json`，旧队列仍按 1.2 节升级。升级前先备份现有库和配置。程序可卸载用户 LaunchAgents 中明确指向源配置的旧 owner 任务。安装新任务时停用另有标签的旧任务，防止它在下次登录后重新启动。若仍有未受托管的进程持有仓库锁，先关闭该进程后重跑。
+
+带 `--install-launchd` 升级时，命令在卸载旧任务前发布 `0600` 的 `.upgrade-pending.json`，记录升级来源和目标目录。跨目录升级会检查默认设置目录、源配置附近的设置目录、App 已保存的自定义目录及 `OHA_DESKTOP_CONFIG`。旧目录也可用 `--previous-setup-dir "<old_setup_dir>"` 显式指定。首次升级只记录在源仓库仍有效的只读与管理凭据文件证明，并在已验证归属的旧目录写入待就绪标记。工作台暂停载入凭据，重开后仍可恢复升级。若原端口被占用，释放端口后可重试。
+
+重试时，旧文件内容必须与首次保存的证明匹配。旧 Token 若仍有效，可以保留迁移资格。旧 Token 若已撤销，只有轮换记录确认由本轮升级替换，且目标目录中的对应新 Token 仍有效时，才可保留资格。机主撤销该目标 Token 后，重试可以为目标目录重新签发凭据，旧文件的迁移资格随撤销终止。
+
+若数据库已提交轮换但目标文件发布失败，使用同一条 `bootstrap-upgrade` 命令重试。命令验证本轮保留的私有暂存文件和凭据状态，先恢复仍有效的目标凭据，再判断旧路径的迁移资格。目标凭据在重试前已被撤销时，命令清理对应的暂存文件。
+
+绑定证明与双凭据探针通过后，命令在旧目录写入 `0600` 的 `.setup-redirect.json` 并清除待就绪标记。工作台按文件证明跟随指针。显式指定的 `OHA_DESKTOP_ADMIN_CONFIG` 单独解析，只有它所在目录的指针明确绑定该管理文件且内容仍匹配时才跟随迁移。配置缺失、无效或与只读地址不一致时，工作台保持管理权限不可用。
+
+两种模式都支持 `--install-launchd`，使用 `local.openhealthagent.family.owner` 用户级 LaunchAgent。可通过 `--python-executable` 和 `--server-pythonpath` 指定其 Python 和服务代码目录。就绪探针先核对仓库锁及运行时在绑定端口后发布的私有证明，再使用只读凭据检查 `GET /local/v2/status` 的仓库身份和数据库就绪状态，并用管理凭据完成本机信箱鉴权探测。探针通过后报告 `service_started: true`。新建仓库首次就绪失败时卸载本次启动的任务，并报告 `service_started: false`。云端完成配置后，用桌面管理接口 `POST /local/v2/relay/verify` 的认证和信箱状态核对 Relay 仓库身份。
+
+Mac 到 Relay 的 HTTPS 请求使用系统默认证书信任与主机名校验。
+
 ## 2. 签发、轮换与吊销桌面凭据（`desktop-read.json` 与 `desktop-admin.json`）
 
 `OpenHealthMac.app` 通过两个独立回环凭据访问守护进程：只读配置（默认 `~/OpenHealthAgentPersonal/setup/desktop-read.json`，协议 `oha-desktop-read-v2`）与本机家庭管理配置（默认 `~/OpenHealthAgentPersonal/setup/desktop-admin.json`，协议 `oha-desktop-admin-v1`）。可通过环境变量 `OHA_DESKTOP_CONFIG` 与 `OHA_DESKTOP_ADMIN_CONFIG` 覆写路径。
@@ -141,6 +170,8 @@ PYTHONPATH=services/health-server python3 -m health_server.mac_admin \
 2. **手机扫描与生成回码（二维码 B）**：在 iPhone 打开 `HealthBridge`，首次引导选择 **连接家庭健康仓库**，勾选所需健康数据组并点击 **前往系统授权** 完成 HealthKit 只读授权；进入 **家庭配对** 后点击 **扫描 Mac 邀请码**（相机不可用时可点 **粘贴 Mac 邀请码**）。手机在本地 Keychain 生成独立 Ed25519 设备私钥，随后显示设备回码二维码、**复制设备回码** 按钮与 6 位 **配对短码**。
 3. **Mac 核对短码并完成登记**：将手机端完整回码填入 Mac 端 **手机回码 JSON** 输入框，Mac 自动计算并展示 **Mac 短码**。机主当面核对手机与 Mac 两屏显示的 6 位短码完全一致后，在 Mac 输入 6 位短码并点击 **核对短码并提交**。
 4. **Relay 签名登记与激活**：Mac 校验邀请成员、有效期、`invite_sha256` 与 `OHA-FAMILY-DEVICE-v1` 设备签名后，使用 `admin` Ed25519 私钥签名提交 `POST /relay/v1/admin/pairings`。Mac 显示 **设备已激活，可以在手机上开始同步**（状态 `active`）后，在手机点击 **Mac 已确认，开始同步** 即可开始首次同步。若网络波动导致 Mac 端显示 `pending` 或 `sync_failed`，可在 Mac 端等待后台对账自动收敛或点击 **重试同步**。
+
+新版家庭 Relay 支持单次扫码。Mac 生成包裹原邀请的在线二维码，手机将加密回码投递到临时信箱，随后双方显示六位短码。核对短码并确认后，Mac 登记设备且签署激活凭证，手机验签通过即可同步。信箱遇到超时、旧 Relay 或容量上限时，沿用本节的回扫或可信本地传递。Mac 运行时重启后需要重新生成在线邀请。已生成的离线回码可在邀请有效期内继续提交。
 
 ### 3.3 已撤销设备保持原 `device_id` 重新配对
 

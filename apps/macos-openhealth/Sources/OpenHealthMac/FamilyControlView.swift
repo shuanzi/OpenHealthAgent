@@ -4,6 +4,7 @@ import OpenHealthMacCore
 
 struct FamilyControlView: View {
     let model: WorkspaceModel
+    let scroll: ScrollViewProxy
     @State private var memberForm: MemberForm?
     @State private var operationInProgress = false
     @State private var message: String?
@@ -13,7 +14,13 @@ struct FamilyControlView: View {
         VStack(alignment: .leading, spacing: 16) {
             PageHeader(title: "家庭与管控", subtitle: "管理家庭成员、同步设备与 Personal Agent 授权")
             if !model.supportsFamily {
-                Card { Text("当前本机服务尚未提供家庭管理。") }
+                Card {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("当前本机服务尚未提供家庭管理。")
+                        Button("一键升级为家庭健康仓库…") { model.presentSetupWizard(mode: .upgrade) }
+                            .buttonStyle(.borderedProminent)
+                    }
+                }
             } else {
                 if !model.canManageFamily {
                     Card(secondary: true) {
@@ -21,8 +28,15 @@ struct FamilyControlView: View {
                             Label(model.adminConfigurationError?.localizedDescription ?? "尚未配置本机管理凭据。",
                                   systemImage: "lock.shield")
                             Text("可继续浏览成员状态。签发本机管理凭据后点击刷新。").font(.caption)
-                            Text("python -m health_server.mac_admin --config <运行时配置> desktop-admin-token issue --output ~/OpenHealthAgentPersonal/setup/desktop-admin.json")
-                                .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                            if model.adminConfigurationError == .configurationMissing {
+                                Button("打开初始化与升级向导…") { model.presentSetupWizard() }
+                                    .buttonStyle(.borderedProminent)
+                            }
+                            DisclosureGroup("查看本机管理授权指引") {
+                                if let url = URL(string: "https://github.com/shuanzi/OpenHealthAgent/blob/main/docs/deployment/family_warehouse_and_agent_runbook.md#2-签发轮换与吊销桌面凭据desktop-readjson-与-desktop-adminjson") {
+                                    Link("打开家庭仓库管理凭据说明", destination: url)
+                                }
+                            }
                         }
                     }
                 }
@@ -31,9 +45,17 @@ struct FamilyControlView: View {
                 } else if let message {
                     Label(message, systemImage: "info.circle").font(.callout)
                 }
+                RelaySetupCopyButton(bootstrap: model.bootstrapController())
                 membersCard
                 if let member = model.selectedMember {
                     MemberResourceControls(model: model, member: member).id(member.id)
+                        .task(id: model.familyControlDestination) {
+                            guard let destination = model.familyControlDestination else { return }
+                            await Task.yield()
+                            guard !Task.isCancelled, model.section == .familyControl else { return }
+                            scroll.scrollTo(destination, anchor: .top)
+                            model.familyControlDestination = nil
+                        }
                 }
             }
         }.sheet(item: $memberForm) { form in
@@ -203,10 +225,16 @@ private struct MemberResourceControls: View {
     @State private var message: String?
     @State private var managementError: DesktopAdminError?
     @State private var deviceName = ""
-    @State private var invitation: FamilyPairingInvitation?
+    @State private var pairing: FamilyPairingSession?
+    @State private var repairDevice: FamilyDevice?
     @State private var qrImage: CGImage?
     @State private var responseText = ""
     @State private var confirmationCode = ""
+    @State private var fallbackExpanded = false
+    @State private var scannerPresented = false
+    @State private var mailboxMessage: String?
+    @FocusState private var codeFocused: Bool
+    @AccessibilityFocusState private var onlineCodeFocused: Bool
     @State private var tokenLabel = ""
     @State private var allowL3 = false
     @State private var writeRecords = false
@@ -236,19 +264,31 @@ private struct MemberResourceControls: View {
             if model.memberDetailsUnavailable {
                 Text("本机服务未提供设备、凭证和 Webhook 明细。").font(.caption).foregroundStyle(.secondary)
             }
-            pairingCard
-            tokenCard
+            pairingCard.id(FamilyControlDestination.pairing)
+            tokenCard.id(FamilyControlDestination.agent)
             webhookCard
         }
-        .onAppear { visible = true }
+        .onAppear { visible = true; prefillDeviceName() }
         .onDisappear {
             visible = false
-            invitation = nil
-            qrImage = nil
-            responseText = ""
-            confirmationCode = ""
+            clearInvite()
             issuedToken = nil
             webhookSecret = nil
+        }
+        .task(id: pairing?.invitation.mailboxId) {
+            if let mailboxId = pairing?.invitation.mailboxId { await pollMailbox(mailboxId) }
+        }
+        .onChange(of: pairing?.onlineResponse?.confirmationCode) { _, code in
+            if code != nil { onlineCodeFocused = true }
+        }
+        .sheet(isPresented: $scannerPresented, onDismiss: {
+            if !responseText.isEmpty { codeFocused = true }
+        }) {
+            MacQRScannerSheet {
+                guard visible, scannerPresented else { return }
+                responseText = $0
+                confirmationCode = ""
+            }
         }
     }
 
@@ -258,12 +298,13 @@ private struct MemberResourceControls: View {
                 Label("扫码绑定手机", systemImage: "qrcode.viewfinder").font(.headline).accessibilityAddTraits(.isHeader)
                 Text("为 \(member.displayName) 绑定 HealthBridge 设备。").font(.callout).foregroundStyle(.secondary)
                 if model.canManageFamily {
-                    if let invitation, let qrImage {
-                        invitationControls(invitation, image: qrImage)
+                    if let pairing {
+                        invitationControls(pairing, image: qrImage)
                     } else {
                         HStack {
                             TextField("设备名称", text: $deviceName)
-                            Button("生成邀请") { createInvite() }.disabled(!canEdit || !validName(trimmed(deviceName)))
+                                .onSubmit { if canEdit && validName(effectiveDeviceName) { createInvite() } }
+                            Button("生成邀请") { createInvite() }.disabled(!canEdit || !validName(effectiveDeviceName))
                         }
                     }
                 }
@@ -285,7 +326,7 @@ private struct MemberResourceControls: View {
                             Button("撤销配对", role: .destructive) { revokeDevice(device) }.disabled(!canEdit)
                         } else if status == .revoked {
                             Button("重新配对") { createInvite(for: device) }
-                                .disabled(!canEdit || !device.canRePair(with: invitation))
+                                .disabled(!canEdit || !device.canRePair(with: pairing?.invitation.invite))
                         }
                     }
                 }
@@ -293,78 +334,207 @@ private struct MemberResourceControls: View {
         }
     }
 
-    private func invitationControls(_ invite: FamilyPairingInvitation, image: CGImage) -> some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
+    private var effectiveDeviceName: String {
+        let name = trimmed(deviceName)
+        if !name.isEmpty { return name }
+        let suffix = "的 iPhone"
+        return String(String.UnicodeScalarView(member.displayName.unicodeScalars.prefix(80 - suffix.unicodeScalars.count))) + suffix
+    }
+
+    private func prefillDeviceName() {
+        if trimmed(deviceName).isEmpty { deviceName = effectiveDeviceName }
+    }
+
+    private func invitationControls(_ session: FamilyPairingSession, image: CGImage?) -> some View {
+        let invite = session.invitation.invite
+        return TimelineView(.periodic(from: .now, by: 1)) { context in
             let expires = max(0, Int(ceil(invite.expiresAt.timeIntervalSince(context.date))))
-            let response = try? invite.deviceResponse(from: responseText)
-            HStack(alignment: .top, spacing: 14) {
-                VStack(alignment: .leading, spacing: 8) {
-                    if expires > 0 {
-                        Image(decorative: image, scale: 1).interpolation(.none).resizable()
-                            .scaledToFit().frame(width: 260, height: 260).accessibilityLabel("配对邀请二维码 A")
-                        Text("邀请剩余 \(expires / 60):\(String(format: "%02d", expires % 60))")
-                            .font(.caption).monospacedDigit()
-                        Button("复制邀请 JSON") {
-                            if let data = try? invite.qrData() { copySensitive(String(decoding: data, as: UTF8.self)) }
-                        }.disabled(!canEdit)
-                    } else {
-                        StatusBadge(text: "邀请已过期", tone: .warning)
+            VStack(alignment: .leading, spacing: 12) {
+                if session.enrollmentResult != nil {
+                    if session.invitation.mailboxId != nil && expires > 0 && !session.isMailboxCompleted {
+                        Text(mailboxMessage ?? "等待向手机发送绑定确认…").font(.callout).foregroundStyle(.secondary)
                     }
-                    Button("关闭邀请") { clearInvite() }.disabled(busy)
-                }
-                if expires > 0 {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("用手机扫描邀请，粘贴手机生成的完整回码。").font(.callout)
-                        TextEditor(text: $responseText).font(.system(.caption, design: .monospaced))
-                            .frame(height: 95).border(.secondary.opacity(0.35))
-                            .accessibilityLabel("手机回码 JSON")
-                            .disabled(busy)
-                        if let response {
-                            Text("Mac 短码 \(response.confirmationCode)").font(.headline).monospacedDigit()
-                        } else if !responseText.isEmpty {
-                            Text("回码无效或与当前邀请不符。").font(.caption).foregroundStyle(.secondary)
+                    Button("关闭配对进度") { clearInvite() }.disabled(busy)
+                } else if expires == 0 {
+                    HStack {
+                        StatusBadge(text: "邀请已过期", tone: .warning)
+                        Button("重新生成邀请") { createInvite(for: repairDevice) }.disabled(!canEdit)
+                        Button("关闭邀请") { clearInvite() }.disabled(busy)
+                    }
+                } else {
+                    if session.invitation.mailboxId == nil {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label("本次未能创建在线配对信箱，已降级生成离线邀请码。请使用下方摄像头回扫或粘贴手机回码；若云端中转尚未配置连通，请先验证连接后再激活设备。",
+                                  systemImage: "exclamationmark.triangle")
+                                .fixedSize(horizontal: false, vertical: true)
+                            Button("验证云端中转") { Task { await model.verifyRelayConnection() } }
+                                .disabled(!model.canManageFamily || model.isVerifyingRelay)
+                            RelayVerificationStatusView(model: model)
                         }
-                        TextField("输入手机上显示的 6 位短码", text: $confirmationCode).disabled(busy)
-                        Button("核对短码并提交") {
-                            if let response { confirmInvite(response) }
+                        .padding(12)
+                        .background(.yellow.opacity(0.18), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    if let response = session.onlineResponse {
+                        confirmationCard(response)
+                    } else {
+                        HStack(alignment: .top, spacing: 14) {
+                            if let image {
+                                Image(decorative: image, scale: 1).interpolation(.none).resizable()
+                                    .scaledToFit().frame(width: 260, height: 260).accessibilityLabel("手机扫码配对邀请")
+                            }
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(session.invitation.mailboxId == nil
+                                     ? "请用手机扫描邀请，随后用 Mac 扫描手机回码。"
+                                     : "手机扫一次此二维码即可，等待手机自动回传…")
+                                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+                                Text("邀请剩余 \(expires / 60):\(String(format: "%02d", expires % 60))")
+                                    .font(.caption).monospacedDigit()
+                                Button("复制邀请 JSON") { copySensitive(session.invitation.qrPayload) }.disabled(!canEdit)
+                                Button("关闭邀请") { clearInvite() }.disabled(busy)
+                            }
                         }
-                        .disabled(!canEdit || response?.confirmationCode != confirmationCode
-                                  || !FamilyDeviceResponse.isValidCode(confirmationCode))
-                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    if let mailboxMessage { Text(mailboxMessage).font(.caption).foregroundStyle(.secondary) }
+                    offlineControls(invite)
                 }
             }
+        }
+    }
+
+    private func confirmationCard(_ response: FamilyDeviceResponse) -> some View {
+        Card(secondary: true) {
+            VStack(alignment: .leading, spacing: 10) {
+                Label("已收到手机回码", systemImage: "iphone.and.arrow.forward").font(.headline)
+                let code = response.confirmationCode
+                Text(FamilyPairingSession.displayConfirmationCode(code))
+                    .font(.system(size: 44, weight: .semibold, design: .monospaced))
+                    .accessibilityLabel(code.map { String($0) }.joined(separator: " "))
+                    .accessibilityFocused($onlineCodeFocused)
+                Text("请核对手机屏幕是否显示相同 6 位数字").font(.callout)
+                HStack {
+                    Button("数字一致，确认绑定") {
+                        guard let pairing else { return }
+                        do { confirmInvite(try pairing.enrollmentAction()) }
+                        catch { managementError = .invalidDeviceResponse }
+                    }.buttonStyle(.borderedProminent).disabled(!canEdit)
+                    Button("数字不符 / 放弃") { clearInvite() }.disabled(busy)
+                }
+            }
+        }
+    }
+
+    private func offlineControls(_ invite: FamilyPairingInvitation) -> some View {
+        DisclosureGroup("网络受限未自动收到？使用摄像头回扫或粘贴回码", isExpanded: $fallbackExpanded) {
+            let response = try? invite.deviceResponse(from: responseText)
+            let normalizedCode = FamilyPairingSession.normalizedConfirmationCode(confirmationCode)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Button("用 Mac 摄像头扫手机回码") { scannerPresented = true }
+                    Button("粘贴手机回码") {
+                        if let value = NSPasteboard.general.string(forType: .string) {
+                            responseText = value
+                            confirmationCode = ""
+                            codeFocused = true
+                        }
+                    }
+                }.disabled(!canEdit)
+                TextEditor(text: $responseText).font(.system(.caption, design: .monospaced))
+                    .frame(height: 80).border(.secondary.opacity(0.35))
+                    .accessibilityLabel("手机回码 JSON").disabled(busy)
+                if let response {
+                    Text("Mac 短码 \(FamilyPairingSession.displayConfirmationCode(response.confirmationCode))")
+                        .font(.headline).monospacedDigit()
+                } else if !responseText.isEmpty {
+                    Text("回码无效或与当前邀请不符。").font(.caption).foregroundStyle(.secondary)
+                }
+                TextField("输入手机上显示的 6 位短码", text: $confirmationCode)
+                    .focused($codeFocused).disabled(busy)
+                Button("核对短码并提交") {
+                    guard let response, Date() < invite.expiresAt else { return }
+                    confirmInvite(.enroll(memberId: member.id, deviceResponse: response, confirmationCode: normalizedCode))
+                }.disabled(!canEdit || response?.confirmationCode != normalizedCode)
+            }.padding(.top, 8)
         }
     }
 
     private func createInvite(for device: FamilyDevice? = nil) {
-        let name = device?.displayName ?? trimmed(deviceName)
+        prefillDeviceName()
+        let name = device?.displayName ?? effectiveDeviceName
         perform { client in
             let result = try await client.createPairingInvitation(memberId: member.id, deviceDisplayName: name,
                                                                   deviceId: device?.id)
             guard isCurrent else { return }
-            qrImage = try result.invite.qrImage()
-            invitation = result.invite
+            let image = try result.qrImage()
+            clearInvite()
+            pairing = FamilyPairingSession(invitation: result)
+            repairDevice = device
+            qrImage = image
+            fallbackExpanded = result.mailboxId == nil
         }
     }
 
-    private func confirmInvite(_ response: FamilyDeviceResponse) {
-        let code = confirmationCode
+    private func pollMailbox(_ mailboxId: String) async {
+        while !Task.isCancelled, let session = pairing, session.invitation.mailboxId == mailboxId,
+              Date() < session.invitation.invite.expiresAt {
+            do { try await Task.sleep(for: .milliseconds(1500)) }
+            catch { return }
+            guard !Task.isCancelled, isCurrent, let current = pairing, current.invitation.mailboxId == mailboxId,
+                  Date() < current.invitation.invite.expiresAt else { return }
+            if busy || current.onlineResponse != nil { continue }
+            do {
+                let result = try await model.managementClient().pollPairingMailbox(mailboxId: mailboxId)
+                guard !Task.isCancelled, isCurrent, !busy, var latest = pairing,
+                      latest.invitation.mailboxId == mailboxId, Date() < latest.invitation.invite.expiresAt else { continue }
+                try latest.receive(result)
+                mailboxMessage = nil
+                pairing = latest
+                if latest.isMailboxCompleted {
+                    message = "绑定确认已发送，手机可以开始同步。"
+                    clearInvite()
+                    model.requestRefresh()
+                    return
+                }
+            } catch {
+                guard !Task.isCancelled, isCurrent, pairing?.invitation.mailboxId == mailboxId else { return }
+                let failure = error as? DesktopAdminError
+                switch failure {
+                case .runtimeOffline, .serviceUnavailable:
+                    mailboxMessage = "暂时无法连接配对信箱，正在重试。也可以使用回码继续。"
+                default:
+                    mailboxMessage = "当前配对信箱已不可用，可以使用手机回码继续。"
+                    fallbackExpanded = true
+                    return
+                }
+            }
+        }
+    }
+
+    private func confirmInvite(_ action: DesktopAdminAction) {
         perform { client in
             defer { model.requestRefresh() }
-            let result = try await client.send(FamilyPairingResult.self,
-                                               .enroll(memberId: member.id, deviceResponse: response, confirmationCode: code))
-            if isCurrent {
-                showPairingResult(result)
-                clearInvite()
+            let result = try await client.send(FamilyPairingResult.self, action)
+            guard isCurrent, var session = pairing else { return }
+            try session.recordEnrollment(result)
+            showPairingResult(result)
+            if session.invitation.mailboxId == nil { clearInvite() }
+            else {
+                pairing = session
+                qrImage = nil
+                responseText = ""
+                confirmationCode = ""
             }
         }
     }
 
     private func clearInvite() {
-        invitation = nil
+        pairing = nil
+        repairDevice = nil
         qrImage = nil
         responseText = ""
         confirmationCode = ""
+        mailboxMessage = nil
+        fallbackExpanded = false
+        scannerPresented = false
     }
 
     private func revokeDevice(_ device: FamilyDevice) {
@@ -408,10 +578,7 @@ private struct MemberResourceControls: View {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("凭证只在此处显示一次。请保存到受保护的凭据存储。").font(.caption)
                             Text(verbatim: token.token).font(.system(.callout, design: .monospaced))
-                            ViewThatFits(in: .horizontal) {
-                                HStack { tokenButtons(token) }
-                                VStack(alignment: .leading) { tokenButtons(token) }
-                            }
+                            AgentCredentialActions(token: token) { issuedToken = nil }
                         }
                     }
                 }
@@ -439,15 +606,6 @@ private struct MemberResourceControls: View {
                 }
             }
         }
-    }
-
-    @ViewBuilder private func tokenButtons(_ token: FamilyAgentTokenIssue) -> some View {
-        Button("复制 Token") { copySensitive(token.token) }
-        Button("复制 MCP 配置") { copySensitive(JSONValue.object(token.mcpConfig).formattedJSON()) }
-        if let environment = token.cliEnvironment {
-            Button("复制 CLI 环境变量") { copySensitive(environment) }
-        }
-        Button("关闭凭证") { issuedToken = nil }
     }
 
     private func issueToken() {
@@ -584,7 +742,7 @@ private struct MemberResourceControls: View {
 private func trimmed(_ value: String) -> String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
 private func validName(_ value: String) -> Bool { (1...80).contains(value.unicodeScalars.count) }
 
-private func copySensitive(_ value: String) {
+func copySensitive(_ value: String) {
     let item = NSPasteboardItem()
     item.setString(value, forType: .string)
     item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))

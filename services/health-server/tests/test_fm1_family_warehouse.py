@@ -245,7 +245,8 @@ def test_desktop_status_member_scope_and_paused_key(family,monkeypatch):
     selected=client.get(path,headers=read,params={'member_id':member}).json()
     assert owner['has_ingested_data'] is False and owner['last_ingested_at'] is None
     assert selected['has_ingested_data'] is True and selected['last_ingested_at']
-    for key in ('runtime_reachable','processor_status','database_ready','signing_profiles','cloud_model_enabled'):
+    assert owner['warehouse_id']==w.config.warehouse_id
+    for key in ('warehouse_id','runtime_reachable','processor_status','database_ready','signing_profiles','cloud_model_enabled'):
         assert owner[key]==selected[key]
     assert client.get(path,headers=read,params={'member_id':uid()}).status_code==404
     assert client.get(path+'?member_id=bad',headers=read).status_code==400
@@ -259,6 +260,7 @@ def test_desktop_status_member_scope_and_paused_key(family,monkeypatch):
         response=client.get(path,headers=read,params={'member_id':candidate})
         assert response.status_code==200
         paused=response.json()
+        assert paused['warehouse_id']==w.config.warehouse_id
         assert paused['processor_status']=='paused_key' and paused['database_ready'] is False
         assert not paused['has_ingested_data'] and paused['last_ingested_at'] is None
     for query in ('member_id=not-a-uuid', f'member_id={member}&other=1', f'member_id={member}&member_id={member}'):
