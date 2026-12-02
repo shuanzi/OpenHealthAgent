@@ -76,7 +76,7 @@
     },
     {
       "path": "apps/macos-openhealth/Sources/OpenHealthMacCore/DesktopAdminClient.swift",
-      "sha256": "20dd815464b0c18fcf7b06ad40fa009c90004c0277a0275f1cefd454aed13ada"
+      "sha256": "6900859b60cc7b508f7260973319baa753ae37cd19de9186e3b20596ce940558"
     },
     {
       "path": "apps/macos-openhealth/Sources/OpenHealthMacCore/DesktopClient.swift",
@@ -116,7 +116,7 @@
     },
     {
       "path": "apps/macos-openhealth/Tests/OpenHealthMacTests/FamilyAndAgentTests.swift",
-      "sha256": "ec474b0dcd50dc820d6362ffa991e67fb35df4689a2f28fa993b401c8f648f23"
+      "sha256": "d8ccf16027ddcc5a3fe12d26ca8f584fdf79aff6301004bb6e1261a9e4d54b4c"
     },
     {
       "path": "apps/macos-openhealth/Tests/OpenHealthMacTests/WelcomeAndBootstrapTests.swift",

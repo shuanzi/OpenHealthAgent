@@ -2,7 +2,7 @@ import Foundation
 
 public enum DesktopAdminError: Error, Equatable, LocalizedError, Sendable {
     case configurationMissing, configurationInvalid, originMismatch
-    case unauthorized, forbidden, conflict, invalidInput, invalidDeviceResponse, notFound
+    case unauthorized, forbidden, conflict, invalidInput, invalidDeviceResponse, notFound, unsupportedEndpoint
     case runtimeOffline, pausedKey, serviceUnavailable, invalidResponse
 
     public var errorDescription: String? {
@@ -16,6 +16,7 @@ public enum DesktopAdminError: Error, Equatable, LocalizedError, Sendable {
         case .invalidInput: "本机服务拒绝了提交内容。请核对输入。"
         case .invalidDeviceResponse: "回码格式无效或与当前邀请不符。请重新复制手机回码。"
         case .notFound: "本机服务未找到此管理资源。请刷新。"
+        case .unsupportedEndpoint: "当前本机后台服务版本较旧，尚未支持此操作。请升级并重启本机服务。"
         case .runtimeOffline: "无法连接到本机管理服务。"
         case .pausedKey: "本机加密仓库访问已暂停。"
         case .serviceUnavailable: "本机管理请求暂时无法完成。请稍后重试。"
@@ -222,7 +223,7 @@ public struct DesktopAdminClient: Sendable {
         let action = DesktopAdminAction.invite(memberId: memberId, deviceDisplayName: deviceDisplayName, deviceId: deviceId)
         let result: FamilyPairingInvitationResponse
         do { result = try await send(FamilyPairingInvitationResponse.self, action) }
-        catch DesktopAdminError.notFound {
+        catch DesktopAdminError.notFound, DesktopAdminError.unsupportedEndpoint {
             let parts = try action.requestParts()
             let request = try makeRequest(path: "pairings/enroll", body: parts.body)
             let (data, _) = try await perform(request, success: parts.success)
@@ -313,6 +314,7 @@ public struct DesktopAdminClient: Sendable {
         case 401: throw DesktopAdminError.unauthorized
         case 403: throw DesktopAdminError.forbidden
         case 404 where !success.contains(404): throw DesktopAdminError.notFound
+        case 405 where !success.contains(405): throw DesktopAdminError.unsupportedEndpoint
         case 409: throw DesktopAdminError.conflict
         case 503 where DesktopClient.containsPausedKey(data): throw DesktopAdminError.pausedKey
         case let status where success.contains(status): return (data, status)
