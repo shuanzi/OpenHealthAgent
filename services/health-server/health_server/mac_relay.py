@@ -73,6 +73,14 @@ class RelayClient:
 
 
 
+MAILBOX_ADMIN_PATHS = {
+    'status': '/relay/v1/admin/status',
+    'create_mailbox': '/relay/v1/admin/pairing-mailboxes',
+    'read_mailbox': '/relay/v1/admin/pairing-mailboxes/read',
+    'complete_mailbox': '/relay/v1/admin/pairing-mailboxes/complete',
+}
+
+
 class RelayAdminClient:
     def __init__(self,warehouse):
         self.warehouse=warehouse
@@ -81,9 +89,13 @@ class RelayAdminClient:
         w=self.warehouse
         cfg=w.config
         action=command['action']
-        if action not in ('enroll','revoke'):
+        auxiliary=action in MAILBOX_ADMIN_PATHS
+        if auxiliary:
+            path=MAILBOX_ADMIN_PATHS[action]
+        elif action in ('enroll','revoke'):
+            path='/relay/v1/admin/pairings'+('/revoke' if action=='revoke' else '')
+        else:
             raise RelayUnavailable()
-        path='/relay/v1/admin/pairings'+('/revoke' if action=='revoke' else '')
         key_id=cfg.key_ids['admin']
         w.credential('admin')
         body=canonical(command | {'protocol':RELAY_ADMIN_PROTOCOL,'warehouse_id':cfg.warehouse_id,
@@ -92,6 +104,14 @@ class RelayAdminClient:
         headers={'X-OHA-Admin-Key-Id':key_id,'X-OHA-Admin-Signature':b64(sig),'Content-Type':'application/json'}
         fields=('request_id','device_id','pairing_epoch')
         try:
+            if auxiliary:
+                status,raw,_=exchange(cfg.relay_origin+path,'POST',headers,body,deadline=3)
+                if status!=200:
+                    raise RelayUnavailable(status)
+                try:
+                    return decode_object(raw,4096)
+                except ProtocolError:
+                    raise RelayUnavailable(status) from None
             status,raw,_=exchange(cfg.relay_origin+path,'POST',headers,body)
             if action=='revoke' and status==404:
                 expected=dict(protocol=RELAY_ADMIN_PROTOCOL,error='unknown_epoch',**{field:command[field] for field in fields})
@@ -107,10 +127,18 @@ class RelayAdminClient:
         except (HTTPUnavailable,OSError,ValueError,TypeError):
             raise RelayUnavailable() from None
 
+    def health_status(self):
+        try:
+            status,_,_=exchange(self.warehouse.config.relay_origin+'/healthz','GET',{},b'',deadline=3)
+            return status
+        except (HTTPUnavailable,OSError):
+            return None
+
 
 class MacPuller:
-    def __init__(self,warehouse,client=None):
+    def __init__(self,warehouse,client=None,*,idle_poll_interval=60):
         self.warehouse=warehouse;cfg=warehouse.config
+        self.idle_poll_interval=idle_poll_interval
         self.client=client or RelayClient(cfg.relay_origin,cfg.consumer_principal_id,cfg.key_ids['consumer'],lambda:warehouse.credential('consumer'),clock=warehouse.clock)
         self.pending=None;self.committed=False;self.failures=0;self.state='starting'
 
@@ -151,7 +179,10 @@ class MacPuller:
             self.ready()
             if self.pending is None:
                 claim=self.client.request('POST','/relay/v1/claims',b'{"limit":1}')
-                if claim is None:self.state='idle';self.failures=0;return 60
+                if claim is None:
+                    self.state='idle'
+                    self.failures=0
+                    return self.idle_poll_interval
                 required={'protocol','envelope_id','envelope_sha256','status','first_accepted_at','expires_at','envelope','lease_id','lease_until'}
                 if not isinstance(claim,dict) or set(claim)!=required:raise RelayUnavailable()
                 valid_uuid(claim['envelope_id']);valid_uuid(claim['lease_id'])

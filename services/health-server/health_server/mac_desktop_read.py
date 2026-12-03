@@ -333,7 +333,8 @@ class MacDesktopRead:
         elif processor == 'stored':processor = 'ready'
         elif processor not in ('idle', 'ready', 'busy', 'paused_key', 'stopped'):processor = 'unknown'
         count, stamp = db.execute('SELECT COUNT(*),MAX(committed_at) FROM rm3_batches WHERE member_id=desktop_member()').fetchone() if ready else (0, None)
-        return dict(runtime_reachable=True, processor_status=processor, database_ready=ready,
+        return dict(warehouse_id=self.warehouse.config.warehouse_id,
+                    runtime_reachable=True, processor_status=processor, database_ready=ready,
                     has_ingested_data=count > 0, last_ingested_at=iso(stamp), signing_profiles=[],
                     cloud_model_enabled=False, checked_at=self.now)
 

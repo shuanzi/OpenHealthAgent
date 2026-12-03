@@ -112,7 +112,11 @@ final class PersonalWorkerTests:XCTestCase {
         var request = bridge(true, action: "sign", purpose: "admin")
         let warehouse = request["warehouse_id"] as! String
         let domain = Data("OHA-RELAY-ADMIN-v1\n".utf8)
-        let body = ["warehouse_id": warehouse, "protocol": "oha-relay-admin-v1"]
+        let body: [String: Any] = [
+            "warehouse_id": warehouse, "protocol": "oha-relay-admin-v1", "action": "status",
+            "request_id": UUID().uuidString.lowercased(), "nonce": UUID().uuidString.lowercased(),
+            "issued_at": 1_900_000_000
+        ]
         let payload = domain + (try CanonicalJSON.encode(body))
         request["payload"] = RelayEnvelope.base64(payload)
         XCTAssertEqual(try parseBridge(request, personal: true).payload, payload)
@@ -120,6 +124,79 @@ final class PersonalWorkerTests:XCTestCase {
         XCTAssertThrowsError(try parseBridge(request, personal: true))
         request["payload"] = RelayEnvelope.base64(Data("wrong domain".utf8))
         XCTAssertThrowsError(try parseBridge(request, personal: true))
+    }
+
+    func testBridgeValidatesAllRelayAdminCommandFormats() throws {
+        var request = bridge(true, action: "sign", purpose: "admin")
+        func id() -> String { UUID().uuidString.lowercased() }
+        let warehouse = try XCTUnwrap(request["warehouse_id"] as? String)
+        let admin = try XCTUnwrap(request["key_id"] as? String)
+        let device = ["device_id": id(), "pairing_epoch": id()]
+        let mailbox = id()
+        let digest = String(repeating: "ab", count: 32)
+        let key = RelayEnvelope.base64(Data(repeating: 3, count: 32))
+        let commands: [(String, [String: Any])] = [
+            ("status", [:]),
+            ("create_mailbox", ["mailbox_id": mailbox, "submit_token_sha256": digest, "expires_at": 1_900_000_600]),
+            ("read_mailbox", ["mailbox_id": mailbox]),
+            ("complete_mailbox", device.merging(
+                ["mailbox_id": mailbox, "response_sha256": digest, "admin_key_id": admin,
+                 "activation_signature": RelayEnvelope.base64(Data(repeating: 4, count: 64))],
+                uniquingKeysWith: { first, _ in first })),
+            ("enroll", device.merging(
+                ["device_signing_key_id": id(), "device_signing_public": key,
+                 "upload_principal_id": id(), "upload_key_id": id(), "upload_secret": key],
+                uniquingKeysWith: { first, _ in first })),
+            ("revoke", device),
+        ]
+        let domain = Data("OHA-RELAY-ADMIN-v1\n".utf8)
+        let invalidValues: [String: [Any]] = [
+            "protocol": ["wrong-protocol"],
+            "action": ["unknown", false],
+            "warehouse_id": [id()],
+            "admin_key_id": [id(), "bad"],
+            "issued_at": [true, 1.5, "1900000000"],
+            "expires_at": [false, 1.5, "1900000600"],
+            "submit_token_sha256": [digest.uppercased(), String(digest.dropLast())],
+            "response_sha256": [digest.uppercased(), String(digest.dropLast())],
+            "activation_signature": [key, "not+base64url"],
+            "device_signing_public": [key + "=", RelayEnvelope.base64(Data(repeating: 0, count: 32))],
+            "upload_secret": [key + "=", RelayEnvelope.base64(Data(repeating: 3, count: 31))],
+        ]
+        func assertRejected(_ body: [String: Any], _ description: String) throws {
+            let payload = domain + (try CanonicalJSON.encode(body))
+            var invalidRequest = request
+            invalidRequest["payload"] = RelayEnvelope.base64(payload)
+            XCTAssertThrowsError(try parseBridge(invalidRequest, personal: true), description) { error in
+                guard case RelayError.invalidProtocol = error else {
+                    return XCTFail("\(description): unexpected error \(error)")
+                }
+            }
+        }
+
+        for (action, fields) in commands {
+            var body = fields
+            body["protocol"] = "oha-relay-admin-v1"
+            body["action"] = action
+            body["warehouse_id"] = warehouse
+            body["request_id"] = id()
+            body["nonce"] = id()
+            body["issued_at"] = 1_900_000_000
+            let payload = domain + (try CanonicalJSON.encode(body))
+            request["payload"] = RelayEnvelope.base64(payload)
+            XCTAssertEqual(try parseBridge(request, personal: true).payload, payload, action)
+            try assertRejected(body.merging(["unknown": true], uniquingKeysWith: { first, _ in first }),
+                               "\(action) with an unknown field")
+            for field in body.keys.sorted() {
+                var invalidBody = body
+                invalidBody.removeValue(forKey: field)
+                try assertRejected(invalidBody, "\(action) missing \(field)")
+                for value in invalidValues[field] ?? ["bad", "ABCDEF00-0000-0000-0000-000000000000"] {
+                    invalidBody[field] = value
+                    try assertRejected(invalidBody, "\(action) with invalid \(field)")
+                }
+            }
+        }
     }
 
     func testBrokerRepliesToMultipleLinesAndExitsOnEOF() throws {

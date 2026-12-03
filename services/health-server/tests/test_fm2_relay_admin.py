@@ -490,8 +490,12 @@ def test_mac_upgrade_validates_before_admin_create_and_retries_publish(old_resul
             failure.setattr(mac_store,'migrate_v3',interrupted)
             expected=OSError
         else:
-            def interrupted(*_):
-                raise OSError('interrupted after SQLCipher commit')
+            link=mac_admin.os.link
+
+            def interrupted(src,dst,**kwargs):
+                if dst==output:
+                    raise OSError('interrupted after SQLCipher commit')
+                return link(src,dst,**kwargs)
 
             failure.setattr(mac_admin.os,'link',interrupted)
             expected=OSError

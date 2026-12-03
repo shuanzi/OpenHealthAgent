@@ -11,43 +11,36 @@ struct FamilyPairingControls: View {
     @State private var scannerPresented = false
     @State private var cameraMessage: String?
     @State private var copied = false
+    @State private var showOffline = false
+    @State private var retry = 0
+    @ScaledMetric(relativeTo: .largeTitle) private var codeSize = 54.0
+    @Environment(\.scenePhase) private var scenePhase
+
+    private struct MailboxTaskID: Equatable {
+        let mailboxID: String
+        let retry: Int
+    }
+
+    private var mailboxTaskID: MailboxTaskID? {
+        guard scenePhase == .active, let id = model.familyMailboxID else { return nil }
+        return MailboxTaskID(mailboxID: id, retry: retry)
+    }
 
     var body: some View {
         if model.syncState.isPaired {
             Text("请先在设置中点「断开同步」，再扫描或粘贴新邀请。读取位置会保留。")
                 .font(.subheadline)
         } else if let response = model.familyResponse {
-            Text("在 Mac 扫描设备回码，核对两台设备显示的六位短码后确认配对。")
-                .font(.subheadline)
-            if let image = qrImage(response.json) {
-                Image(decorative: image, scale: 1)
-                    .interpolation(.none).resizable().scaledToFit()
-                    .padding(16).frame(maxWidth: 320)
-                    .background(.white)
-                    .accessibilityLabel("设备回码二维码")
+            confirmationCode(response)
+            if model.familyMailboxID != nil {
+                onlineStatus
+                DisclosureGroup("Mac 未自动弹出短码？使用离线回码或隔空投送", isExpanded: $showOffline) {
+                    offlineControls(response, shareTitle: "隔空投送 / 分享回码给机主")
+                        .padding(.top, 16)
+                }
+            } else {
+                offlineControls(response, shareTitle: "隔空投送 / 分享设备回码")
             }
-            VStack(alignment: .leading, spacing: 6) {
-                Text("配对短码").font(.subheadline)
-                Text(response.confirmationCode)
-                    .font(.system(.largeTitle, design: .monospaced).weight(.semibold))
-                    .accessibilityIdentifier("family-confirmation-code")
-            }
-            Button(copied ? "已复制设备回码" : "复制设备回码") {
-                UIPasteboard.general.setItems(
-                    [["public.utf8-plain-text": response.json]],
-                    options: [.expirationDate: Date().addingTimeInterval(600)]
-                )
-                copied = true
-            }
-            Button {
-                Task { if await model.activateFamilyPairing() { finish() } }
-            } label: {
-                if model.pairingOperationActive { ProgressView("正在准备同步…").tint(.white) }
-                else { Text("Mac 已确认，开始同步") }
-            }
-            .buttonStyle(BridgeButtonStyle())
-            .disabled(model.isBusy || model.requiresRemovalRetry || !model.hasRequestedAllSelectedGroups)
-            .accessibilityIdentifier("confirm-family-pairing")
         } else {
             Text(model.hasRetainedPersonalOwner
                  ? "请让机主在 Mac 撤销旧配对并为原设备选择「重新配对」，再扫描或粘贴新邀请。"
@@ -84,6 +77,13 @@ struct FamilyPairingControls: View {
         }
         Color.clear.frame(height: 0)
             .accessibilityHidden(true)
+            .task(id: mailboxTaskID) {
+                guard let id = mailboxTaskID else { return }
+                if await model.monitorFamilyMailbox(id: id.mailboxID) { finish() }
+            }
+            .onChange(of: model.familyMailboxState, initial: true) { _, state in
+                if state == .unavailable || state == .expired { showOffline = true }
+            }
             .sheet(isPresented: $scannerPresented) {
                 NavigationStack {
                     FamilyQRScanner(onCode: { invite in
@@ -100,9 +100,86 @@ struct FamilyPairingControls: View {
             }
     }
 
+    private func confirmationCode(_ response: PhoneFamilyResponse) -> some View {
+        VStack(spacing: 8) {
+            Text("配对短码").font(.subheadline)
+            let code = response.confirmationCode
+            Text("\(code.prefix(3)) \(code.suffix(3))")
+                .font(.system(size: codeSize, weight: .semibold, design: .monospaced))
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+                .accessibilityLabel(code.map(String.init).joined(separator: " "))
+                .accessibilityIdentifier("family-confirmation-code")
+            Text("请让机主在 Mac 上核对这 6 位数字并点击确认")
+                .font(.subheadline)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(16)
+        .background(BridgeStyle.surface, in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    @ViewBuilder private var onlineStatus: some View {
+        switch model.familyMailboxState {
+        case nil, .sending:
+            ProgressView("正在向中转加密发送回码…")
+                .accessibilityIdentifier("family-mailbox-sending")
+        case .waiting:
+            Label("已送达，正在等待 Mac 确认…", systemImage: "checkmark.circle")
+                .accessibilityIdentifier("family-mailbox-waiting")
+        case .unavailable:
+            Text("暂时无法通过网络确认回码。可以重试，或把离线回码给机主。")
+                .font(.subheadline)
+                .accessibilityIdentifier("family-mailbox-unavailable")
+            Button("重试在线发送") { retry += 1 }
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("retry-family-mailbox")
+        case .expired:
+            Text("这个邀请码已过期。若机主尚未确认，请在 Mac 生成新邀请码。")
+                .font(.subheadline)
+                .accessibilityIdentifier("family-mailbox-expired")
+        }
+    }
+
+    private func offlineControls(_ response: PhoneFamilyResponse, shareTitle: String) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("请机主扫描或接收设备回码，在 Mac 上核对短码后确认。").font(.subheadline)
+            if let image = qrImage(response.json) {
+                Image(image, scale: 1, label: Text("设备回码二维码"))
+                    .interpolation(.none).resizable().scaledToFit()
+                    .padding(16).frame(maxWidth: 320)
+                    .background(.white)
+                    .accessibilityIdentifier("family-response-qr")
+            }
+            ShareLink(item: response.json) {
+                Label(shareTitle, systemImage: "square.and.arrow.up").frame(minHeight: 44)
+            }
+            .accessibilityIdentifier("share-family-response")
+            Button {
+                UIPasteboard.general.setItems(
+                    [["public.utf8-plain-text": response.json]],
+                    options: [.expirationDate: Date().addingTimeInterval(600)]
+                )
+                copied = true
+            } label: {
+                Text(copied ? "已复制设备回码" : "复制设备回码").frame(minHeight: 44)
+            }
+            Button {
+                Task { if await model.activateFamilyPairing() { finish() } }
+            } label: {
+                if model.pairingOperationActive { ProgressView("正在准备同步…").tint(.white) }
+                else { Text("Mac 已确认，开始同步") }
+            }
+            .buttonStyle(BridgeButtonStyle())
+            .disabled(model.isBusy || model.requiresRemovalRetry || !model.hasRequestedAllSelectedGroups)
+            .accessibilityIdentifier("confirm-family-pairing")
+        }
+    }
+
     private func prepare(_ invite: String) {
         cameraMessage = nil
         copied = false
+        showOffline = false
         Task { await model.prepareFamilyPairing(invitation: invite) }
     }
 

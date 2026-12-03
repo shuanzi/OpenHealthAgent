@@ -31,12 +31,17 @@ public struct DesktopConfig: Sendable, CustomStringConvertible, CustomDebugStrin
     }
 
     static func validatedOrigin(_ origin: String, token: String) throws -> URL {
+        guard Self.isValidToken(token) else { throw DesktopError.configurationInvalid }
+        return try validatedLoopbackOrigin(origin)
+    }
+
+    static func validatedLoopbackOrigin(_ origin: String) throws -> URL {
         guard let parts = URLComponents(string: origin), parts.scheme == "http",
               parts.host == "127.0.0.1", parts.percentEncodedHost == "127.0.0.1",
               let port = parts.port, (1...65535).contains(port),
               parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
               parts.percentEncodedPath.isEmpty,
-              let url = parts.url, Self.isValidToken(token)
+              let url = parts.url
         else { throw DesktopError.configurationInvalid }
         return url
     }
@@ -51,18 +56,22 @@ public struct DesktopConfig: Sendable, CustomStringConvertible, CustomDebugStrin
     }
 
     public static func configurationURL(environment: [String: String] = ProcessInfo.processInfo.environment,
-                                        home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
-        if let path = environment["OHA_DESKTOP_CONFIG"], !path.isEmpty {
-            return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
-        }
-        return home.appendingPathComponent("OpenHealthAgentPersonal/setup/desktop-read.json")
+                                        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                                        defaults: UserDefaults = .standard, setupDirectory: URL? = nil) -> URL {
+        DesktopLocalFile.configurationURL("desktop-read.json", environmentKey: "OHA_DESKTOP_CONFIG",
+            environment: environment, home: home, defaults: defaults, setupDirectory: setupDirectory)
     }
 
     public static func load(environment: [String: String] = ProcessInfo.processInfo.environment,
-                            home: URL = FileManager.default.homeDirectoryForCurrentUser) throws -> DesktopConfig {
-        let path = configurationURL(environment: environment, home: home)
-        guard let data = try? Data(contentsOf: path) else { throw DesktopError.configurationMissing }
-        return try decode(data)
+                            home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                            defaults: UserDefaults = .standard, setupDirectory: URL? = nil) throws -> DesktopConfig {
+        let path = configurationURL(environment: environment, home: home, defaults: defaults, setupDirectory: setupDirectory)
+        do {
+            let routed = try DesktopLocalFile.routedCredentialURL(path, name: "desktop-read.json")
+            return try decode(DesktopLocalFile.readCredential(routed))
+        }
+        catch DesktopLocalFile.Failure.missing { throw DesktopError.configurationMissing }
+        catch { throw DesktopError.configurationInvalid }
     }
     public static func decode(_ data: Data) throws -> DesktopConfig {
         do {

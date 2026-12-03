@@ -9,6 +9,7 @@ final class HealthSelectionStore: @unchecked Sendable {
         static let selectedGroups = "health.selectedGroups"
         static let requestedGroups = "health.requestedGroups"
         static let pendingRelayMode = "health.pendingRelayMode"
+        static let familyOnboarding = "health.familyOnboarding"
     }
 
     private let userDefaults: UserDefaults
@@ -21,6 +22,7 @@ final class HealthSelectionStore: @unchecked Sendable {
         userDefaults.removeObject(forKey: Key.selectedGroups)
         userDefaults.removeObject(forKey: Key.requestedGroups)
         savePendingRelayMode(nil)
+        saveFamilyOnboarding(false)
     }
 
     func pendingRelayMode() -> RelayDataMode? {
@@ -30,6 +32,13 @@ final class HealthSelectionStore: @unchecked Sendable {
     func savePendingRelayMode(_ mode: RelayDataMode?) {
         if let mode { userDefaults.set(mode.rawValue, forKey: Key.pendingRelayMode) }
         else { userDefaults.removeObject(forKey: Key.pendingRelayMode) }
+    }
+
+    var isFamilyOnboarding: Bool { userDefaults.bool(forKey: Key.familyOnboarding) }
+
+    func saveFamilyOnboarding(_ enabled: Bool) {
+        if enabled { userDefaults.set(true, forKey: Key.familyOnboarding) }
+        else { userDefaults.removeObject(forKey: Key.familyOnboarding) }
     }
 
     func selectedGroups() -> Set<HealthDataGroup> {

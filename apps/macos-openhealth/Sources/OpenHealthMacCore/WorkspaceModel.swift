@@ -10,7 +10,7 @@ public enum DesktopSection: String, CaseIterable, Identifiable, Sendable {
     }
 }
 public enum DesktopConnectionPhase: Equatable, Sendable {
-    case connecting, ready(hasIngestedData: Bool), runtimeOffline, authInvalid, pausedKey, configurationInvalid, requestFailed
+    case connecting, unconfiguredFirstRun, ready(hasIngestedData: Bool), runtimeOffline, authInvalid, pausedKey, configurationInvalid, requestFailed
 }
 public enum RequestRecovery: String, Sendable {
     case latestSleep = "回到最新已入库睡眠日"
@@ -100,6 +100,11 @@ public final class WorkspaceModel {
     public var selectedRecordId: String?
     public private(set) var isSubmittingFamilyChange = false
     public private(set) var adminConfigurationError: DesktopAdminError?
+    public var familyControlDestination: FamilyControlDestination?
+    public private(set) var relayVerification: RelayConnectionVerification?
+    public private(set) var relayVerificationError: DesktopAdminError?
+    public private(set) var isVerifyingRelay = false
+    private var presentedSetupMode: SetupWizardMode?
     private var adminClient: DesktopAdminClient?
     private var pages: [PageKind: PaginationState] = [:]
     private var daysQuery: DesktopQuery?
@@ -108,18 +113,28 @@ public final class WorkspaceModel {
     private var loadedOverviewDate: String?
     private var loadedSleepDate: String?
     @ObservationIgnored private let now: @MainActor () -> Date
-    @ObservationIgnored private let clientProvider: @Sendable () throws -> DesktopClient
-    @ObservationIgnored private let adminClientProvider: @Sendable () throws -> DesktopAdminClient
+    @ObservationIgnored private let clientProvider: (@Sendable () throws -> DesktopClient)?
+    @ObservationIgnored private let adminClientProvider: (@Sendable () throws -> DesktopAdminClient)?
+    @ObservationIgnored private let setupDefaults: UserDefaults
+    @ObservationIgnored private let setupEnvironment: [String: String]
+    @ObservationIgnored private let setupHome: URL
     @ObservationIgnored private var loadGeneration = 0
+    @ObservationIgnored private var firstDataPollDeadlines: [String: ContinuousClock.Instant] = [:]
 
     public init(
         now: @escaping @MainActor () -> Date = { Date() },
-        clientProvider: @escaping @Sendable () throws -> DesktopClient = { try DesktopClient(config: DesktopConfig.load()) },
-        adminClientProvider: @escaping @Sendable () throws -> DesktopAdminClient = { try DesktopAdminClient(config: DesktopAdminConfig.load()) }
+        clientProvider: (@Sendable () throws -> DesktopClient)? = nil,
+        adminClientProvider: (@Sendable () throws -> DesktopAdminClient)? = nil,
+        setupDefaults: UserDefaults = .standard,
+        setupEnvironment: [String: String] = ProcessInfo.processInfo.environment,
+        setupHome: URL = FileManager.default.homeDirectoryForCurrentUser
     ) {
         self.now = now
         self.clientProvider = clientProvider
         self.adminClientProvider = adminClientProvider
+        self.setupDefaults = setupDefaults
+        self.setupEnvironment = setupEnvironment
+        self.setupHome = setupHome
         rangeEndDate = LocalDay.string(now())
     }
     public var today: String { LocalDay.string(now()) }
@@ -136,6 +151,7 @@ public final class WorkspaceModel {
         switch phase {
         case .connecting: "正在检测"
         case .runtimeOffline: "Runtime 离线"
+        case .unconfiguredFirstRun: "待初始化"
         case .configurationInvalid: "Runtime 尚未检测"
         default: runtimeOnline ? "Runtime 在线" : "Runtime 状态未知"
         }
@@ -146,8 +162,152 @@ public final class WorkspaceModel {
         return supportsFamily ? nil : status?.lastIngestedAt
     }
 
-    public var canManageFamily: Bool { adminClient != nil && selectedMember != nil }
+    public var isPresentingSetupWizard: Bool { presentedSetupMode != nil }
+    public var canUpgradeLegacyWarehouse: Bool {
+        if case .ready = phase { return !supportsFamily }
+        return false
+    }
+    public var canOpenSetupWizardFromRecovery: Bool {
+        switch phase {
+        case .runtimeOffline, .configurationInvalid, .authInvalid: true
+        default: wizardBootstrapController.hasIncompleteSetup
+        }
+    }
+    public var wizardInitialMode: SetupWizardMode {
+        if let presentedSetupMode { return presentedSetupMode }
+        let bootstrap = wizardBootstrapController
+        if bootstrap.hasPendingUpgrade { return .upgrade }
+        if bootstrap.hasBootstrapJournal { return .create }
+        return bootstrap.ownerConfig != nil || phase != .unconfiguredFirstRun ? .upgrade : .create
+    }
+
+    public func bootstrapController(setupDirectory: URL? = nil) -> LocalBootstrapController {
+        LocalBootstrapController(environment: setupEnvironment, home: setupHome,
+                                 defaults: setupDefaults, setupDirectory: setupDirectory)
+    }
+
+    public var wizardBootstrapController: LocalBootstrapController {
+        let active = bootstrapController()
+        if active.hasPendingUpgrade { return active }
+        guard let pending = DesktopLocalFile.setupDirectory(defaults: setupDefaults,
+                                                             key: DesktopLocalFile.pendingSetupDirectoryKey)
+        else { return active }
+        return bootstrapController(setupDirectory: pending)
+    }
+
+    public func presentSetupWizard(mode: SetupWizardMode? = nil) {
+        presentedSetupMode = mode ?? wizardInitialMode
+    }
+
+    public func dismissSetupWizard() {
+        presentedSetupMode = nil
+        requestRefresh()
+    }
+
+    public func rememberPendingSetupDirectory(_ directory: URL) {
+        setupDefaults.set(directory.path, forKey: DesktopLocalFile.pendingSetupDirectoryKey)
+    }
+
+    public func finishSetup(_ result: LocalBootstrapResult, setupDirectory: URL) async -> WelcomeSetupProgress {
+        guard result.serviceStarted else { return .failed(.serviceNotStarted) }
+        section = .overview
+        phase = .connecting
+        await refresh(setupDirectory: setupDirectory)
+        guard case .ready = phase else { return .failed(.desktopNotReady(error)) }
+        guard supportsFamily else { return .failed(.familyUnavailable) }
+        guard canManageFamily, let adminClient else { return .failed(.managementNotReady(adminConfigurationError)) }
+        guard adminClient.origin.absoluteString == result.origin,
+              status?.warehouseId == result.warehouseId else {
+            return .failed(.warehouseMismatch)
+        }
+        let generation = loadGeneration
+        do { try await adminClient.checkLocalAuthorization() }
+        catch {
+            let failure = error as? DesktopAdminError ?? .invalidResponse
+            if generation == loadGeneration {
+                self.adminClient = nil
+                adminConfigurationError = failure
+            }
+            return .failed(.managementNotReady(failure))
+        }
+        guard generation == loadGeneration else { return .failed(.desktopNotReady(error)) }
+
+        let controller = bootstrapController(setupDirectory: setupDirectory)
+        if controller.preferredSetupDirectory.path == controller.setupDirectory.path {
+            if controller.preferredSetupDirectory.path == controller.defaultSetupDirectory.standardizedFileURL.path {
+                setupDefaults.removeObject(forKey: DesktopLocalFile.customSetupDirectoryKey)
+            } else {
+                setupDefaults.set(controller.preferredSetupDirectory.path, forKey: DesktopLocalFile.customSetupDirectoryKey)
+            }
+        }
+        setupDefaults.removeObject(forKey: DesktopLocalFile.pendingSetupDirectoryKey)
+        relayVerification = nil
+        relayVerificationError = nil
+        return .complete(result)
+    }
+
+    public var setupChecklist: SetupChecklistState {
+        SetupChecklistState(runtimeAndAdminReady: runtimeOnline && canManageFamily && status?.processorStatus != .pausedKey,
+                            relayVerified: relayVerification?.isReady == true, members: members,
+                            selectedMemberId: selectedMemberId, hasLegacyIngestedData: status?.hasIngestedData == true)
+    }
+
+    public var firstDataPollMemberId: String? {
+        guard isEmptyWarehouse, let member = selectedMember, member.deviceCount > 0 else { return nil }
+        return member.id
+    }
+
+    public func pollForFirstData(memberId: String) async {
+        await pollForFirstData(memberId: memberId, interval: .seconds(2), window: .seconds(300))
+    }
+
+    func pollForFirstData(memberId: String, interval: Duration, window: Duration) async {
+        guard firstDataPollMemberId == memberId else { return }
+        let clock = ContinuousClock()
+        let deadline = firstDataPollDeadlines[memberId] ?? clock.now.advanced(by: window)
+        firstDataPollDeadlines[memberId] = deadline
+        while !Task.isCancelled, isEmptyWarehouse, firstDataPollMemberId == memberId,
+              clock.now.advanced(by: interval) < deadline {
+            do { try await clock.sleep(for: interval) }
+            catch { return }
+            guard !Task.isCancelled, isEmptyWarehouse, clock.now < deadline, firstDataPollMemberId == memberId else { return }
+            if !isLoading && !isSubmittingFamilyChange {
+                // The view stops polling when data arrives while this refresh finishes loading the selected page.
+                await Task { await refresh() }.value
+            }
+        }
+    }
+
+    public func openFamilyControl(_ destination: FamilyControlDestination) {
+        familyControlDestination = destination
+        section = .familyControl
+    }
+
+    public func verifyRelayConnection(expectedWarehouseId: String? = nil) async {
+        guard !isVerifyingRelay else { return }
+        isVerifyingRelay = true
+        relayVerification = nil
+        relayVerificationError = nil
+        defer { isVerifyingRelay = false }
+        do {
+            let client = try managementClient()
+            let result = try await client.verifyRelayConnection()
+            if result.authenticated, let expectedWarehouseId, result.warehouseId != expectedWarehouseId {
+                throw DesktopAdminError.invalidResponse
+            }
+            relayVerification = result
+        } catch is CancellationError {
+            return
+        } catch {
+            relayVerificationError = error as? DesktopAdminError ?? .invalidResponse
+        }
+    }
+
+    public var canManageFamily: Bool {
+        adminClient != nil && selectedMember != nil && !wizardBootstrapController.hasPendingUpgrade
+    }
     public func managementClient() throws -> DesktopAdminClient {
+        guard !wizardBootstrapController.hasPendingUpgrade else { throw DesktopAdminError.configurationMissing }
         guard let adminClient else { throw adminConfigurationError ?? DesktopAdminError.configurationMissing }
         return adminClient
     }
@@ -420,7 +580,7 @@ public final class WorkspaceModel {
         }
     }
 
-    private func updateFamily(client: DesktopClient, generation: Int, key: String) async throws {
+    private func updateFamily(client: DesktopClient, generation: Int, key: String, setupDirectory: URL?) async throws {
         let directory = try await Self.optionalEndpoint { try await client.fetch(FamilyMembersResponse.self, .members) }
         try Task.checkCancellation()
         guard generation == loadGeneration, key == loadKey else { throw CancellationError() }
@@ -441,7 +601,8 @@ public final class WorkspaceModel {
         adminConfigurationError = nil
         if supportsFamily {
             do {
-                let admin = try adminClientProvider()
+                let admin = try adminClientProvider?() ?? DesktopAdminClient(config: DesktopAdminConfig.load(
+                    environment: setupEnvironment, home: setupHome, defaults: setupDefaults, setupDirectory: setupDirectory))
                 guard admin.origin == client.origin else { throw DesktopAdminError.originMismatch }
                 adminClient = admin
             } catch {
@@ -455,7 +616,9 @@ public final class WorkspaceModel {
         catch DesktopError.notFound { return nil }
     }
 
-    public func refresh() async {
+    public func refresh() async { await refresh(setupDirectory: nil) }
+
+    private func refresh(setupDirectory: URL?) async {
         updateAutomaticRangeEnd()
         loadGeneration += 1
         let generation = loadGeneration
@@ -472,14 +635,21 @@ public final class WorkspaceModel {
             }
         }
         do {
-            let client = try clientProvider()
+            // During an upgrade to a different setup directory, the saved read
+            // configuration can still point at the old, now unbound port.
+            if wizardBootstrapController.hasPendingUpgrade {
+                adminClient = nil
+                throw DesktopError.configurationMissing
+            }
+            let client = try clientProvider?() ?? DesktopClient(config: DesktopConfig.load(
+                environment: setupEnvironment, home: setupHome, defaults: setupDefaults, setupDirectory: setupDirectory))
             let status: SystemStatusModel
             var familyUpdated = false
             do {
                 status = try await client.fetch(SystemStatusModel.self, .status, query: DesktopQuery(memberId: selectedMemberId))
             } catch DesktopError.notFound {
                 // A member may have been deleted since the last directory read.
-                try await updateFamily(client: client, generation: generation, key: key)
+                try await updateFamily(client: client, generation: generation, key: key, setupDirectory: setupDirectory)
                 familyUpdated = true
                 status = try await client.fetch(SystemStatusModel.self, .status, query: DesktopQuery(memberId: selectedMemberId))
             }
@@ -490,7 +660,9 @@ public final class WorkspaceModel {
             if !status.databaseReady {
                 throw status.processorStatus == .pausedKey ? DesktopError.pausedKey : DesktopError.serviceUnavailable
             }
-            if !familyUpdated { try await updateFamily(client: client, generation: generation, key: key) }
+            if !familyUpdated {
+                try await updateFamily(client: client, generation: generation, key: key, setupDirectory: setupDirectory)
+            }
             let hasData = selectedMember.map { $0.lastIngestedAt != nil } ?? status.hasIngestedData
             phase = .ready(hasIngestedData: hasData)
             guard hasData || target == .syncAudit || target == .agentRecords || target == .familyControl else { return }
@@ -580,7 +752,8 @@ public final class WorkspaceModel {
             case .runtimeOffline: phase = .runtimeOffline
             case .authInvalid: phase = .authInvalid
             case .pausedKey: phase = .pausedKey
-            case .configurationInvalid, .configurationMissing: phase = .configurationInvalid
+            case .configurationMissing: phase = .unconfiguredFirstRun
+            case .configurationInvalid: phase = .configurationInvalid
             default: phase = .requestFailed
             }
         }

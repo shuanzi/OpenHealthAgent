@@ -1,5 +1,6 @@
 """Native signed Data Protection Keychain bridge. Never cache secret values."""
 from contextlib import contextmanager, nullcontext
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 
 from cryptography.hazmat.primitives.asymmetric import ed25519, x25519
 
@@ -176,17 +178,18 @@ class FileKeys:
         self.directory=Path(directory)
         if not self.directory.is_absolute():
             raise KeyUnavailable()
-        with self._directory():
-            pass
+        with self._directory(exclusive=True) as directory:
+            self._discard_stages(directory)
 
     @contextmanager
-    def _directory(self):
+    def _directory(self,*,exclusive=False):
         fd=None
         try:
             fd=os.open(self.directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
             info=os.fstat(fd)
             if info.st_uid!=os.geteuid() or stat.S_IMODE(info.st_mode)!=0o700:
                 raise KeyUnavailable()
+            fcntl.flock(fd,fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
             yield fd
         except OSError:
             raise KeyUnavailable() from None
@@ -206,6 +209,20 @@ class FileKeys:
         if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode)!=0o600
                 or info.st_uid!=os.geteuid() or info.st_nlink!=1):
             raise KeyUnavailable()
+        return info
+
+    @staticmethod
+    def _discard_stages(directory):
+        removed=False
+        for name in os.listdir(directory):
+            if not name.startswith('.stage-'):
+                continue
+            info=os.stat(name,dir_fd=directory,follow_symlinks=False)
+            if stat.S_ISREG(info.st_mode) and info.st_uid==os.geteuid() and not info.st_mode&0o077:
+                os.unlink(name,dir_fd=directory)
+                removed=True
+        if removed:
+            os.fsync(directory)
 
     def load(self,purpose,key_id):
         with self._directory() as directory:
@@ -222,21 +239,36 @@ class FileKeys:
 
     def create(self,purpose,key_id):
         name=self._name(purpose,key_id)
-        with self._directory() as directory:
-            fd=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=directory)
+        stage=f'.stage-{purpose}-{uuid.uuid4()}'
+        with self._directory(exclusive=True) as directory:
+            fd=os.open(stage,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=directory)
             try:
                 with os.fdopen(fd,'wb') as file:
                     os.fchmod(file.fileno(),0o600)
                     file.write(os.urandom(32))
                     file.flush()
                     os.fsync(file.fileno())
-                os.fsync(directory)
-            except BaseException:
-                os.unlink(name,dir_fd=directory)
-                raise
+                os.link(stage,name,src_dir_fd=directory,dst_dir_fd=directory)
+            finally:
+                os.unlink(stage,dir_fd=directory)
+            os.fsync(directory)
+
+    def recover_uninitialized(self,key_ids):
+        """Recover partial final files left by older, non-atomic key writes."""
+        with self._directory(exclusive=True) as directory:
+            for purpose,key_id in key_ids.items():
+                name=self._name(purpose,key_id)
+                try:
+                    fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=directory)
+                except FileNotFoundError:
+                    continue
+                with os.fdopen(fd,'rb') as file:
+                    if self._check_file(file.fileno()).st_size<32:
+                        os.unlink(name,dir_fd=directory)
+            os.fsync(directory)
 
     def delete(self,purpose,key_id):
-        with self._directory() as directory:
+        with self._directory(exclusive=True) as directory:
             try:
                 fd=os.open(self._name(purpose,key_id),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=directory)
             except FileNotFoundError:

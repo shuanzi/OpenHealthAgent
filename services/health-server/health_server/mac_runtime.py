@@ -4,6 +4,7 @@ import asyncio
 from contextlib import ExitStack, nullcontext
 import os
 from pathlib import Path
+import signal
 import socket
 import sys
 
@@ -14,6 +15,7 @@ from .mac_agent_api import PREFIX as AGENT_PREFIX
 from .mac_config import MacConfig,MacConfigError
 from .mac_keys import key_provider
 from .mac_relay import MacPuller
+from .mac_runtime_binding import BINDING_FILE,publish_binding
 from .mac_store import MacWarehouse
 from .mac_webhooks import WebhookDispatcher
 from .http_protocol import PublicProtocol
@@ -50,9 +52,9 @@ def local_server_config(app, *, ssl_certfile=None, ssl_keyfile=None):
         ssl_certfile=ssl_certfile,ssl_keyfile=ssl_keyfile,ssl_keyfile_password='' if ssl_keyfile else None)
 
 
-class AgentListenerServer(uvicorn.Server):
+class MacListenerServer(uvicorn.Server):
     def capture_signals(self):
-        # The main listener owns process signals and coordinates shutdown.
+        # The owner task coordinates cleanup before releasing the loopback port.
         return nullcontext()
 
 
@@ -84,17 +86,20 @@ async def serve(config):
     try:
         with runtime_lock(config.root):
             warehouse=MacWarehouse(config,keys,allow_paused=True)
+            (config.root/BINDING_FILE).unlink(missing_ok=True)
             puller=MacPuller(warehouse)
             app=MacAPI(warehouse,puller)
             with ExitStack() as sockets:
                 listener=sockets.enter_context(socket.create_server(('127.0.0.1',config.port)))
-                server=uvicorn.Server(local_server_config(app))
-                servers=[(server,listener)]
+                server=MacListenerServer(local_server_config(app))
+                # Uvicorn owns its copy. Keep the port reserved until the proof is gone.
+                servers=[(server,sockets.enter_context(listener.dup()))]
                 if app.agent is not None and config.agent_separate:
                     listener=sockets.enter_context(agent_listener(config))
                     agent_config=local_server_config(app.agent,ssl_certfile=config.agent_tls_certfile,
                                                      ssl_keyfile=config.agent_tls_keyfile)
-                    servers.append((AgentListenerServer(agent_config),listener))
+                    servers.append((MacListenerServer(agent_config),listener))
+                sockets.enter_context(publish_binding(config))
                 serving=[asyncio.create_task(server.serve(sockets=[listener])) for server,listener in servers]
                 loops=[asyncio.create_task(run_cycles(puller))]
                 if app.family_admin is not None:
@@ -123,7 +128,18 @@ async def serve(config):
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--config',type=Path,required=True)
-    args=parser.parse_args();asyncio.run(serve(MacConfig.read(args.config)))
+    args=parser.parse_args();asyncio.run(_serve_until_terminated(MacConfig.read(args.config)))
+
+
+async def _serve_until_terminated(config):
+    loop=asyncio.get_running_loop()
+    loop.add_signal_handler(signal.SIGTERM,asyncio.current_task().cancel)
+    try:
+        await serve(config)
+    except asyncio.CancelledError:
+        pass
+    finally:
+        loop.remove_signal_handler(signal.SIGTERM)
 
 
 if __name__=='__main__':

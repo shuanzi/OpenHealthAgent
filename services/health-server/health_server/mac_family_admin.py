@@ -7,18 +7,22 @@ import os
 import re
 import threading
 import uuid
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, InvalidTag
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ed25519
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from .family_schema import ensure_legacy_revoked_ops, primary_member
 from .mac_keys import KeyUnavailable
 from .mac_relay import RelayAdminClient, RelayAdminPairingNotFound, RelayUnavailable
 from .mac_store import audit, driver, MacConflict
 from .mac_webhooks import parse_target, reconcile_webhook_queue, RejectedTarget
-from .relay_config import pairing_mapping, parse_pairing
-from .relay_crypto import b64, canonical, unb64, valid_uuid
+from .relay_config import FAMILY_RELAY_PROFILE, pairing_mapping, parse_pairing
+from .relay_crypto import ProtocolError, b64, canonical, decode_canonical, unb64, valid_uuid
 
 SLUG=re.compile(r'[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?')
 PAIR_PROTOCOL='oha-family-pair-v1'
@@ -27,8 +31,52 @@ DEVICE_FIELDS={'protocol','kind','invite_id','invite_sha256','device_id','pairin
                'device_signing_key_id','device_signing_public','proof'}
 EVENTS={'daily_sync_updated','sleep_ingested','workout_ingested'}
 SCOPES={'read:l1','read:l2','read:l3','records:read','records:write'}
-ADMIN_PATH=re.compile(r'/local/v2/(?:members(?:/[^/]+/delete)?|pairings/(?:enroll|[^/]+/(?:revoke|retry))'
+ADMIN_PATH=re.compile(r'/local/v2/(?:members(?:/[^/]+/delete)?|pairings/(?:enroll|invitations|[^/]+/(?:revoke|retry))|relay/verify'
                       r'|agent-tokens(?:/[^/]+/revoke)?|webhooks(?:/[^/]+/delete)?)')
+
+MAILBOX_PATH=re.compile(r'/local/v2/pairings/mailboxes/([^/]+)')
+
+
+MAILBOX_PROTOCOL = 'oha-family-pair-mailbox-v1'
+ACTIVATION_DOMAIN = b'OHA-FAMILY-ACTIVATE-v1\n'
+
+
+def mailbox_keys(secret, mailbox_id):
+    def derive(info):
+        return HKDF(algorithm=hashes.SHA256(), length=32, salt=mailbox_id.encode('ascii'), info=info).derive(secret)
+    return derive(b'OHA-MAILBOX-SUBMIT-v1'), derive(b'OHA-MAILBOX-AEAD-v1')
+
+
+def mailbox_aad(invite, mailbox_id):
+    fields = ('expires_at', 'invite_id', 'pairing_epoch', 'warehouse_id')
+    return canonical({field: invite[field] for field in fields}
+                     | dict(mailbox_id=mailbox_id, protocol=MAILBOX_PROTOCOL))
+
+
+def open_response(sealed, key, aad, response_sha256):
+    raw = unb64(sealed)
+    if not 29 <= len(raw) <= 2048:
+        raise ValueError()
+    plaintext = ChaCha20Poly1305(key).decrypt(raw[:12], raw[12:], aad)
+    if hashlib.sha256(plaintext).hexdigest() != response_sha256:
+        raise ValueError()
+    return plaintext
+
+
+def activation_message(invite, mailbox_id, response_sha256):
+    fields = ('device_id', 'invite_id', 'pairing_epoch', 'warehouse_id')
+    return ACTIVATION_DOMAIN + canonical({field: invite[field] for field in fields}
+                                         | dict(mailbox_id=mailbox_id, response_sha256=response_sha256))
+
+
+@dataclass
+class MailboxSession:
+    invite: dict = field(repr=False)
+    key: bytes = field(repr=False)
+    aad: bytes = field(repr=False)
+    invalid: bool = False
+    completion: dict | None = field(default=None,repr=False)
+    delivered: bool = False
 
 
 class AdminError(ValueError):
@@ -151,15 +199,25 @@ class MacFamilyAdmin:
         self.warehouse=warehouse
         self.client=client or RelayAdminClient(warehouse)
         self.lock=threading.Lock()
+        self.mailboxes={}
 
     def _audit(self,db,action,member=None):
         audit(db,'family.'+action,self.warehouse.clock(),personal=True,member=member)
 
     def dispatch(self,token,path,body):
         parts=path.split('/')[3:]
-        now=int(self.warehouse.clock())
         with self.lock:
-            if parts==['pairings','enroll'] and 'device_response' not in body and 'device_id' in body:
+            now=int(self.warehouse.clock())
+            self._expire_mailboxes(now)
+            if parts==['relay','verify'] or parts[:2]==['pairings','mailboxes']:
+                with self.warehouse.read_snapshot() as db:
+                    self.warehouse.authorize_desktop_admin(db,token)
+                fields(body,set())
+                if parts==['relay','verify']:
+                    return 200,self.verify_relay()
+                return 200,self.read_mailbox(valid_uuid(parts[2]))
+            inviting=parts==['pairings','invitations']
+            if (inviting or (parts==['pairings','enroll'] and 'device_response' not in body)) and 'device_id' in body:
                 with self.warehouse.read_snapshot() as db:
                     self.warehouse.authorize_desktop_admin(db,token)
                     fields(body,{'member_id','device_display_name','device_id'})
@@ -180,6 +238,10 @@ class MacFamilyAdmin:
                     fields(body,{'confirm_slug'})
                     member=valid_uuid(parts[1])
                     result=self.stage_delete(db,member,body['confirm_slug'],now)
+                elif inviting:
+                    fields(body,{'member_id','device_display_name'},{'device_id'})
+                    member=resolve_member(db,valid_uuid(member))
+                    result=self.create_invite(db,member,body,now)
                 elif parts==['pairings','enroll']:
                     result=self.enroll(db,body,now)
                 elif parts[0]=='pairings':
@@ -210,6 +272,8 @@ class MacFamilyAdmin:
                     result=204,None
                 action=parts[-1] if parts[-1] in ('delete','revoke','retry') else 'write'
                 self._audit(db,parts[0]+'.'+action,member)
+            if inviting:
+                return 201,self.online_invite(result[1]['invite'])
             if result[0]!=202:
                 return result
             if parts[0]=='members':
@@ -250,13 +314,19 @@ class MacFamilyAdmin:
         if 'device_response' not in body:
             fields(body,{'member_id','device_display_name'},{'device_id'})
             return self.create_invite(db,member,body,now)
-        fields(body,{'member_id','device_response','confirmation_code'})
+        fields(body,{'member_id','device_response','confirmation_code'},{'mailbox_id'})
         response=body['device_response']
         if not isinstance(response,dict) or set(response)!=DEVICE_FIELDS:
             raise AdminError(400)
         if response['protocol']!=PAIR_PROTOCOL or response['kind']!='device_response':
             raise AdminError(400)
         invite_id=valid_uuid(response['invite_id'])
+        if body.get('mailbox_id') is not None:
+            session=self.mailboxes.get(valid_uuid(body['mailbox_id']))
+            if session is None:
+                raise AdminError(404)
+            if session.invite['invite_id']!=invite_id or session.invite['member_id']!=member:
+                raise AdminError(409)
         row=db.execute('SELECT device_id,epoch,expires_at,body,response_digest,request_id FROM rm3_pairing_invites '
                        'WHERE invite_id=? AND member_id=?',(invite_id,member)).fetchone()
         if row is None:
@@ -276,15 +346,8 @@ class MacFamilyAdmin:
         if expires<=now or raw is None:
             raise AdminError(409)
         stored=json.loads(raw);invite=stored['invite']
-        if response['invite_sha256']!=hashlib.sha256(canonical(invite)).hexdigest():
-            raise AdminError(400)
-        signing=valid_uuid(response['device_signing_key_id'])
-        public=unb64(response['device_signing_public'],32)
-        try:
-            ed25519.Ed25519PublicKey.from_public_bytes(public).verify(
-                unb64(response['proof'],64),DEVICE_DOMAIN+canonical({k:v for k,v in response.items() if k!='proof'}))
-        except InvalidSignature:
-            raise AdminError(400) from None
+        self._verify_response(invite,response)
+        signing=response['device_signing_key_id']
         self._check_available_device(db,member,device,existing_only=False)
         pairing=parse_pairing({k:invite[k] for k in ('warehouse_id','device_id','pairing_epoch','recipient_key_id',
                               'recipient_public','receipt_key_id','receipt_public')}
@@ -303,6 +366,152 @@ class MacFamilyAdmin:
         db.execute('UPDATE rm3_pairing_invites SET body=NULL,response_digest=?,request_id=? WHERE invite_id=? AND member_id=?',
                    (digest.hex(),request,invite_id,member))
         return 202,request
+
+    @staticmethod
+    def _verify_response(invite,response):
+        if (set(response)!=DEVICE_FIELDS or response['protocol']!=PAIR_PROTOCOL
+                or response['kind']!='device_response'
+                or any(response[k]!=invite[k] for k in ('device_id','pairing_epoch','invite_id'))
+                or response['invite_sha256']!=hashlib.sha256(canonical(invite)).hexdigest()):
+            raise AdminError(400)
+        valid_uuid(response['device_signing_key_id'])
+        public=unb64(response['device_signing_public'],32)
+        try:
+            ed25519.Ed25519PublicKey.from_public_bytes(public).verify(
+                unb64(response['proof'],64),DEVICE_DOMAIN+canonical({k:v for k,v in response.items() if k!='proof'}))
+        except InvalidSignature:
+            raise AdminError(400) from None
+
+    def _expire_mailboxes(self,now):
+        for mailbox in [key for key,value in self.mailboxes.items() if value.invite['expires_at']<=now]:
+            del self.mailboxes[mailbox]
+
+    def online_invite(self,invite):
+        self._expire_mailboxes(int(self.warehouse.clock()))
+        offline=dict(invite=invite,mailbox_id=None,qr_payload=canonical(invite).decode())
+        if len(self.mailboxes)>=16:
+            return offline
+        mailbox=uid()
+        secret=os.urandom(32)
+        token,key=mailbox_keys(secret,mailbox)
+        admin=self.warehouse.config.key_ids['admin']
+        expires=invite['expires_at']
+        try:
+            public=self.warehouse.keys.public('admin',admin)
+            result=self.client.request(dict(action='create_mailbox',request_id=uid(),mailbox_id=mailbox,
+                submit_token_sha256=hashlib.sha256(token).hexdigest(),expires_at=expires))
+        except (RelayUnavailable,KeyUnavailable,MacConflict,OSError):
+            return offline
+        if result!=dict(status='waiting_device',mailbox_id=mailbox,expires_at=expires):
+            return offline
+        self.mailboxes[mailbox]=MailboxSession(invite,key,mailbox_aad(invite,mailbox))
+        envelope=dict(protocol=MAILBOX_PROTOCOL,invite=invite,mailbox=dict(mailbox_id=mailbox,
+            mailbox_secret=b64(secret),admin_key_id=admin,admin_public_key=b64(public)))
+        return dict(invite=invite,mailbox_id=mailbox,qr_payload=canonical(envelope).decode())
+
+    def read_mailbox(self,mailbox):
+        session=self.mailboxes.get(mailbox)
+        if session is None:
+            raise AdminError(404)
+        invite=session.invite
+        if session.invalid:
+            raise AdminError(409)
+        self._deliver_completion(mailbox,session)
+        base=dict(mailbox_id=mailbox,expires_at=invite['expires_at'])
+        if session.delivered:
+            return dict(status='completed',**base)
+        try:
+            result=self.client.request(dict(action='read_mailbox',request_id=uid(),mailbox_id=mailbox))
+        except RelayUnavailable as error:
+            raise AdminError(404 if error.status==404 else 503) from None
+        try:
+            if (set(result)!={'status','mailbox_id','expires_at','response_sha256','sealed_response'}
+                    or result['mailbox_id']!=mailbox or result['expires_at']!=invite['expires_at']):
+                raise ValueError()
+            status=result['status']
+            if status=='waiting_device' and result['sealed_response'] is None and result['response_sha256'] is None:
+                return dict(status=status,**base)
+            if status=='completed' and session.completion is not None and result['sealed_response'] is None:
+                if result['response_sha256']!=session.completion['response_sha256']:
+                    raise ValueError()
+                return dict(status=status,**base)
+            if status!='responded':
+                raise ValueError()
+            raw=open_response(result['sealed_response'],session.key,session.aad,result['response_sha256'])
+            response=decode_canonical(raw,2048)
+            self._verify_response(invite,response)
+            with self.warehouse.read_snapshot() as db:
+                row=db.execute('SELECT response_digest FROM rm3_pairing_invites WHERE invite_id=? AND member_id=?',
+                               (invite['invite_id'],invite['member_id'])).fetchone()
+                if row is None or (row[0] is not None and row[0]!=result['response_sha256']):
+                    raise ValueError()
+                if row[0] is None:
+                    self._check_available_device(db,invite['member_id'],invite['device_id'],existing_only=False)
+            code=f'{int.from_bytes(hashlib.sha256(raw).digest()[:8],"big")%1000000:06d}'
+            return dict(status=status,device_response=response,confirmation_code=code,**base)
+        except (ValueError,InvalidTag):
+            session.invalid=True
+            raise AdminError(409) from None
+
+    def _deliver_completion(self,mailbox,session):
+        invite=session.invite
+        if session.delivered or session.invalid or invite['expires_at']<=self.warehouse.clock():
+            return
+        member,device,epoch=(invite[field] for field in ('member_id','device_id','pairing_epoch'))
+        try:
+            with self.warehouse.read_snapshot() as db:
+                enrolled=db.execute(
+                    "SELECT i.response_digest FROM rm3_pairing_invites i "
+                    "JOIN rm3_admin_ops o ON o.request_id=i.request_id AND o.action='enroll' AND o.state='done' "
+                    "JOIN member_devices d ON d.member_id=i.member_id AND d.device_id=i.device_id "
+                    "AND d.pairing_epoch=i.epoch "
+                    "JOIN rm3_pairings p ON p.member_id=i.member_id AND p.device_id=i.device_id AND p.epoch=i.epoch "
+                    "WHERE i.invite_id=? AND i.member_id=? AND i.device_id=? AND i.epoch=? "
+                    "AND i.response_digest IS NOT NULL AND d.status='active' AND p.revoked=0 AND NOT EXISTS ("
+                    "SELECT 1 FROM rm3_admin_ops r WHERE r.member_id=i.member_id AND r.device_id=i.device_id "
+                    "AND r.epoch=i.epoch AND r.action='revoke' AND r.state<>'done')",
+                    (invite['invite_id'],member,device,epoch),
+                ).fetchone()
+            if enrolled is None:
+                return
+            if session.completion is None:
+                session.completion=dict(action='complete_mailbox',request_id=uid(),mailbox_id=mailbox,
+                    device_id=device,pairing_epoch=epoch,response_sha256=enrolled[0],
+                    admin_key_id=self.warehouse.config.key_ids['admin'])
+            command=session.completion
+            if 'activation_signature' not in command:
+                signature=self.warehouse.keys.sign_admin(command['admin_key_id'],
+                    activation_message(invite,mailbox,command['response_sha256']))
+                command['activation_signature']=b64(signature)
+            session.delivered=self.client.request(command)=={'status':'completed'}
+        except (RelayUnavailable,KeyUnavailable,MacConflict,OSError,driver().Error):
+            pass
+
+    def verify_relay(self):
+        try:
+            value=self.client.request(dict(action='status',request_id=uid()))
+        except RelayUnavailable as error:
+            if error.status==404:
+                health=self.client.health_status()
+                if health is not None:
+                    detail=('Relay 可达，当前版本缺少在线配对探测。' if health==200
+                            else 'Relay 主机已响应，健康探测未通过。')
+                    return dict(reachable=True,authenticated=False,mailbox_supported=False,warehouse_id=None,detail=detail)
+            elif error.status is not None:
+                return dict(reachable=True,authenticated=False,mailbox_supported=False,warehouse_id=None,
+                            detail='Relay 已响应，签名探测未通过。')
+            return dict(reachable=False,authenticated=False,mailbox_supported=False,warehouse_id=None,
+                        detail='Relay 健康探测失败或连接超时。')
+        except (KeyUnavailable,MacConflict,OSError,driver().Error):
+            return dict(reachable=self.client.health_status() is not None,authenticated=False,mailbox_supported=False,warehouse_id=None,
+                        detail='本机管理密钥暂不可用。')
+        expected=dict(status='ok',warehouse_id=self.warehouse.config.warehouse_id,
+                      profile=FAMILY_RELAY_PROFILE,mailbox_supported=True)
+        if value!=expected or value['mailbox_supported'] is not True:
+            return dict(reachable=True,authenticated=False,mailbox_supported=False,warehouse_id=None,
+                        detail='Relay 响应的仓库或协议与本机配置不符。')
+        return dict(reachable=True,authenticated=True,mailbox_supported=True,warehouse_id=value['warehouse_id'],
+                    detail='已验证 Relay 仓库绑定，支持在线配对。')
 
     def _check_available_device(self,db,member,device,*,existing_only):
         old=db.execute('SELECT member_id,status FROM member_devices WHERE device_id=?',(device,)).fetchone()
@@ -499,9 +708,15 @@ class MacFamilyAdmin:
             active=db.execute("SELECT 1 FROM member_devices WHERE member_id=? AND device_id=? AND pairing_epoch=? AND status='active'",
                               (member,device,epoch)).fetchone()
         status='pending' if state=='pending' else ('active' if action=='enroll' and active else 'revoked')
+        if status=='active':
+            for mailbox,session in self.mailboxes.items():
+                invite=session.invite
+                if (invite['member_id'],invite['device_id'],invite['pairing_epoch'])==(member,device,epoch):
+                    self._deliver_completion(mailbox,session)
         return (202 if state=='pending' else 200),dict(device_id=device,pairing_epoch=epoch,status=status)
 
     def _reconcile_ops(self,member=None, *, device=None, epoch=None, action=None):
+        self._expire_mailboxes(int(self.warehouse.clock()))
         with self.warehouse.read_snapshot() as db:
             query="SELECT request_id FROM rm3_admin_ops WHERE state='pending'"
             params=()
@@ -512,6 +727,12 @@ class MacFamilyAdmin:
             rows=db.execute(query+' ORDER BY action, rowid',params).fetchall()
         for (request,) in rows:
             self._settle(request)
+        if action in (None,'enroll'):
+            # A confirmed response survives a failed first delivery attempt in the invite row.
+            for mailbox,session in self.mailboxes.items():
+                if all(value is None or session.invite[field]==value
+                       for field,value in (('member_id',member),('device_id',device),('pairing_epoch',epoch))):
+                    self._deliver_completion(mailbox,session)
 
     def cycle(self):
         with self.lock:

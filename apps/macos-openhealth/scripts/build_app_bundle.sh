@@ -12,7 +12,33 @@ swift build --package-path "$PACKAGE_ROOT" --scratch-path "$SCRATCH_PATH" -c "$C
 BIN_DIR="$(swift build --package-path "$PACKAGE_ROOT" --scratch-path "$SCRATCH_PATH" -c "$CONFIGURATION" --show-bin-path)"
 mkdir -p "$APP_PATH/Contents/MacOS" "$APP_PATH/Contents/Resources"
 install -m 755 "$BIN_DIR/OpenHealthMac" "$APP_PATH/Contents/MacOS/OpenHealthMac"
-/usr/bin/python3 -c 'import plistlib,sys; plistlib.dump({"CFBundleExecutable":"OpenHealthMac","CFBundleIdentifier":"local.openhealth.mac","CFBundleName":"OpenHealth Mac","CFBundleDisplayName":"OpenHealth Mac","CFBundlePackageType":"APPL","CFBundleShortVersionString":"0.1.0","CFBundleVersion":"1","LSMinimumSystemVersion":"14.0","NSHighResolutionCapable":True,"NSPrincipalClass":"NSApplication","NSAppTransportSecurity":{"NSAllowsLocalNetworking":True}},open(sys.argv[1],"wb"))' "$APP_PATH/Contents/Info.plist"
+/usr/bin/python3 -c '
+import os, plistlib, sys
+
+info = {
+    "CFBundleExecutable": "OpenHealthMac",
+    "CFBundleIdentifier": "local.openhealth.mac",
+    "CFBundleName": "OpenHealth Mac",
+    "CFBundleDisplayName": "OpenHealth Mac",
+    "CFBundlePackageType": "APPL",
+    "CFBundleShortVersionString": "0.1.0",
+    "CFBundleVersion": "1",
+    "LSMinimumSystemVersion": "14.0",
+    "NSHighResolutionCapable": True,
+    "NSPrincipalClass": "NSApplication",
+    "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
+    "NSCameraUsageDescription": "用于扫描家人手机上的 HealthBridge 配对回码二维码。",
+}
+for variable, key in (
+    ("OHA_PYTHON_EXECUTABLE", "OHADefaultPythonExecutable"),
+    ("OHA_SERVER_PYTHONPATH", "OHADefaultServerPythonPath"),
+    ("OHA_KEYCHAIN_HELPER", "OHAKeychainHelperPath"),
+):
+    if value := os.environ.get(variable):
+        info[key] = value
+with open(sys.argv[1], "wb") as output:
+    plistlib.dump(info, output)
+' "$APP_PATH/Contents/Info.plist"
 /usr/bin/plutil -lint "$APP_PATH/Contents/Info.plist"
 # Ad-hoc signing has no entitlements file and needs no Apple account / Access Group.
 /usr/bin/codesign --force --sign - "$APP_PATH"

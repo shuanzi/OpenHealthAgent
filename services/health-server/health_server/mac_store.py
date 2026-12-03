@@ -221,17 +221,11 @@ class MacWarehouse:
         return active
 
     @classmethod
-    def verify_family_upgrade_source(cls,config,keys):
-        """Verify the existing keys and warehouse before allocating an admin key."""
+    @contextmanager
+    def _family_upgrade_snapshot(cls,config,key):
         path=config.root/'warehouse.db'
         cls._check_files(config.root,path)
-        existing={purpose:keys.load(purpose,config.key_ids[purpose])
-                  for purpose in ('warehouse','recipient','receipt','consumer')}
-        if any(not isinstance(key,bytes) or len(key)!=32 for key in existing.values()):
-            raise KeyUnavailable()
-        recipient=x25519.X25519PrivateKey.from_private_bytes(existing['recipient']).public_key().public_bytes_raw()
-        receipt=ed25519.Ed25519PrivateKey.from_private_bytes(existing['receipt']).public_key().public_bytes_raw()
-        db=connect_cipher_read(path,existing['warehouse'])
+        db=connect_cipher_read(path,key)
         try:
             db.execute('BEGIN DEFERRED')
             identity=db.execute('SELECT version,warehouse_id,db_key_id FROM rm3_identity WHERE singleton=1').fetchone()
@@ -239,6 +233,30 @@ class MacWarehouse:
             if (identity is None or identity[0] not in (old_version,3)
                     or identity[1:]!=(config.warehouse_id,config.key_ids['warehouse'])):
                 raise MacConflict()
+            yield db,old_version
+        finally:
+            db.close()
+
+    @classmethod
+    def upgrade_desktop_digests(cls,config,keys):
+        with cls._family_upgrade_snapshot(config,keys.load('warehouse',config.key_ids['warehouse'])) as (db,_):
+            return {purpose:cls._active_desktop_digests(db,purpose) for purpose in ('desktop_read','desktop_admin')}
+
+    @staticmethod
+    def _active_desktop_digests(db,purpose):
+        return {row[0] for row in db.execute(
+            'SELECT digest FROM rm3_credentials WHERE purpose=? AND revoked=0',(purpose,))}
+
+    @classmethod
+    def verify_family_upgrade_source(cls,config,keys):
+        """Verify the existing keys and warehouse before allocating an admin key."""
+        existing={purpose:keys.load(purpose,config.key_ids[purpose])
+                  for purpose in ('warehouse','recipient','receipt','consumer')}
+        if any(not isinstance(key,bytes) or len(key)!=32 for key in existing.values()):
+            raise KeyUnavailable()
+        recipient=x25519.X25519PrivateKey.from_private_bytes(existing['recipient']).public_key().public_bytes_raw()
+        receipt=ed25519.Ed25519PrivateKey.from_private_bytes(existing['receipt']).public_key().public_bytes_raw()
+        with cls._family_upgrade_snapshot(config,existing['warehouse']) as (db,old_version):
             if config.results_enabled and (old_version!=2 or
                     db.execute('SELECT pairing FROM rm3_result_scope WHERE singleton=1').fetchone()
                     !=(canonical(pairing_mapping(config.pairings[0])),)):
@@ -257,8 +275,6 @@ class MacWarehouse:
             if len(admin)>1 or (admin and admin[0][1]):
                 raise MacConflict()
             return (admin[0][0] if admin else None),recipient,receipt
-        finally:
-            db.close()
 
     def ensure_owner_bound(self):
         if self._owner_bound:return
@@ -429,7 +445,7 @@ class MacWarehouse:
                 db.close()
                 with self._desktop_lock:self.open_connections-=1
 
-    def issue_desktop_token(self,output,*,rotate=False,origin=None,purpose='desktop_read'):
+    def issue_desktop_token(self,output,*,rotate=False,origin=None,purpose='desktop_read',before_rotate=None):
         """Only the private, atomically written config ever receives plaintext."""
         protocol=self._desktop_protocol(purpose)
         expected=f'http://127.0.0.1:{self.config.port}'
@@ -442,6 +458,7 @@ class MacWarehouse:
             except (ValueError,AttributeError,UnicodeError):
                 raise MacConfigError('invalid desktop output') from None
         secret=os.urandom(32);key_id=str(uuid.uuid4())
+        digest=hashlib.sha256(secret).hexdigest()
         value=dict(protocol=protocol,origin=expected,token=b64(secret),token_id=key_id,
                    issued_at=utc_now_iso().replace('+00:00','Z'))
         fd,name=tempfile.mkstemp(prefix='.desktop-admin-' if purpose=='desktop_admin' else '.desktop-read-',dir=output.parent)
@@ -457,9 +474,12 @@ class MacWarehouse:
             try:os.fsync(directory)
             finally:os.close(directory)
             with self.transaction(outcome=outcome,refresh_desktop=True) as db:
-                if rotate:db.execute("UPDATE rm3_credentials SET revoked=1 WHERE purpose=? AND revoked=0",(purpose,))
+                if rotate:
+                    if before_rotate is not None:
+                        before_rotate(purpose,digest,self._active_desktop_digests(db,purpose),Path(name))
+                    db.execute("UPDATE rm3_credentials SET revoked=1 WHERE purpose=? AND revoked=0",(purpose,))
                 db.execute('INSERT INTO rm3_credentials(purpose,key_id,digest) VALUES (?,?,?)',
-                           (purpose,key_id,hashlib.sha256(secret).hexdigest()))
+                           (purpose,key_id,digest))
                 audit(db,('desktop.admin_token.' if purpose=='desktop_admin' else 'desktop.token.')+('rotate' if rotate else 'issue'),int(self.clock()),personal=not self.config.synthetic_only)
             if rotate:os.replace(name,output)
             else:

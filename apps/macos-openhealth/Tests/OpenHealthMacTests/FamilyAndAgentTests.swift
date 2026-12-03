@@ -372,7 +372,7 @@ private actor DelayedFamilyTransport: DesktopTransport {
         XCTAssertNotNil(model.overview)
     }
 
-    func testEightAdminRoutesEncodeAllTenOperationsWithoutReadBearerOrQuery() throws {
+    func testAdminRoutesEncodeAllTenOperationsWithoutReadBearerOrQuery() throws {
         let client = DesktopAdminClient(config: try FamilyFixtures.adminConfig())
         let invite = try invitation()
         let deviceResponse = try invite.deviceResponse(from: FamilyFixtures.deviceResponse)
@@ -381,7 +381,7 @@ private actor DelayedFamilyTransport: DesktopTransport {
             (.createMember(slug: "new", displayName: "新成员"), "members", #"{"slug":"new","display_name":"新成员"}"#),
             (.renameMember(memberId: owner, displayName: "机主"), "members", #"{"member_id":"\#(owner)","display_name":"机主"}"#),
             (.deleteMember(memberId: owner, confirmSlug: "some"), "members/\(owner)/delete", #"{"confirm_slug":"some"}"#),
-            (.invite(memberId: owner, deviceDisplayName: "iPhone"), "pairings/enroll", #"{"member_id":"\#(owner)","device_display_name":"iPhone"}"#),
+            (.invite(memberId: owner, deviceDisplayName: "iPhone"), "pairings/invitations", #"{"member_id":"\#(owner)","device_display_name":"iPhone"}"#),
             (.enroll(memberId: owner, deviceResponse: deviceResponse, confirmationCode: FamilyFixtures.shortCode), "pairings/enroll",
              #"{"member_id":"\#(owner)","device_response":\#(FamilyFixtures.deviceResponse),"confirmation_code":"\#(FamilyFixtures.shortCode)"}"#),
             (.revokeDevice(deviceId: device, pairingEpoch: epoch), "pairings/\(device)/revoke", #"{"pairing_epoch":"\#(epoch)"}"#),
@@ -393,7 +393,7 @@ private actor DelayedFamilyTransport: DesktopTransport {
              #"{"member_id":"\#(owner)","label":"hook","target_url":"https://hooks.example/h","event_types":["daily_sync_updated","sleep_ingested"],"debounce_sec":120,"enabled":false,"sign":true}"#),
             (.deleteWebhook(webhookId: device), "webhooks/\(device)/delete", "{}")
         ]
-        XCTAssertEqual(Set(cases.map(\.1)).count, 8)
+        XCTAssertEqual(Set(cases.map(\.1)).count, 9)
         for (action, path, expected) in cases {
             let request = try client.request(for: action)
             XCTAssertEqual(request.httpMethod, "POST")
@@ -505,8 +505,9 @@ private actor DelayedFamilyTransport: DesktopTransport {
         let nextJSON = FamilyFixtures.invite.replacingOccurrences(of: epoch, with: nextEpoch)
             .replacingOccurrences(of: "00000000-0000-0000-0000-000000000003", with: nextInviteID)
         let revokedJSON = #"{"device_id":"\#(device)","pairing_epoch":"\#(epoch)","status":"revoked"}"#
-        let transport = FixtureTransport(responses: [enroll: "{\"invite\":\(nextJSON)}", revoke: revokedJSON],
-                                         statusCodesByPath: [enroll: 201, revoke: 200])
+        let invitations = "/local/v2/pairings/invitations"
+        let transport = FixtureTransport(responses: [invitations: "{\"invite\":\(nextJSON)}", revoke: revokedJSON],
+                                         statusCodesByPath: [invitations: 201, revoke: 200])
         let admin = DesktopAdminClient(config: config, transport: transport)
         let result = try await admin.send(FamilyPairingResult.self, .revokeDevice(deviceId: failed.id, pairingEpoch: failed.pairingEpoch))
         XCTAssertEqual(result.status, .revoked)
@@ -517,7 +518,7 @@ private actor DelayedFamilyTransport: DesktopTransport {
         XCTAssertEqual(next.pairingEpoch, nextEpoch)
         XCTAssertFalse(revoked.canRePair(with: next))
         let requests = await transport.requests
-        XCTAssertEqual(requests.compactMap { $0.url?.path }, [revoke, enroll])
+        XCTAssertEqual(requests.compactMap { $0.url?.path }, [revoke, invitations])
         XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: XCTUnwrap(requests[0].httpBody)), ["pairing_epoch": epoch])
         XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: XCTUnwrap(requests[1].httpBody)),
                        ["member_id": owner, "device_id": device, "device_display_name": revoked.displayName])
@@ -536,7 +537,7 @@ private actor DelayedFamilyTransport: DesktopTransport {
     }
 
     func testRePairInvitationPreservesDeviceAndDisplayName() async throws {
-        let path = "/local/v2/pairings/enroll"
+        let path = "/local/v2/pairings/invitations"
         let transport = FixtureTransport(responses: [path: "{\"invite\":\(FamilyFixtures.invite)}"],
                                          statusCodesByPath: [path: 201])
         let admin = DesktopAdminClient(config: try FamilyFixtures.adminConfig(), transport: transport)
@@ -609,5 +610,240 @@ private actor DelayedFamilyTransport: DesktopTransport {
         let result = try WireJSON.decode(FamilyPairingInvitationResponse.self,
                                          from: Fixtures.data(#"{"invite":\#(FamilyFixtures.invite)}"#))
         return result.invite
+    }
+}
+
+private actor OnlinePairingFixtureTransport: DesktopTransport {
+    let payload: String
+    let mailboxId: String
+    let confirmedStatus: Int
+    private(set) var requests: [URLRequest] = []
+    private var pollCount = 0
+
+    init(payload: String, mailboxId: String, confirmedStatus: Int) {
+        self.payload = payload
+        self.mailboxId = mailboxId
+        self.confirmedStatus = confirmedStatus
+    }
+
+    func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        requests.append(request)
+        let url = request.url!
+        let status: Int, body: Data
+        let base = "\"mailbox_id\":\"\(mailboxId)\",\"expires_at\":1800000000"
+        switch url.path {
+        case "/local/v2/pairings/invitations":
+            let nested = try JSONSerialization.jsonObject(with: Fixtures.data(FamilyFixtures.invite))
+            body = try JSONSerialization.data(withJSONObject: ["invite": nested, "mailbox_id": mailboxId, "qr_payload": payload])
+            status = 201
+        case "/local/v2/pairings/mailboxes/\(mailboxId)":
+            pollCount += 1
+            status = 200
+            switch pollCount {
+            case 1: body = Fixtures.data("{\"status\":\"waiting_device\",\(base)}")
+            case 2:
+                body = Fixtures.data("{\"status\":\"responded\",\(base),\"device_response\":\(FamilyFixtures.deviceResponse),\"confirmation_code\":\"\(FamilyFixtures.shortCode)\"}")
+            default:
+                body = Fixtures.data("{\"status\":\"completed\",\(base)}")
+            }
+        case "/local/v2/pairings/enroll":
+            status = confirmedStatus
+            body = Fixtures.data(#"{"device_id":"\#(FamilyFixtures.device)","pairing_epoch":"\#(FamilyFixtures.epoch)","status":"\#(status == 202 ? "pending" : "active")"}"#)
+        default:
+            status = 404
+            body = Fixtures.data("{}")
+        }
+        return (body, HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!)
+    }
+}
+
+private actor FirstDataFixtureTransport: DesktopTransport {
+    let dataArrives: Bool
+    private(set) var directoryReads = 0
+
+    init(dataArrives: Bool) { self.dataArrives = dataArrives }
+
+    func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let url = request.url!
+        var status = 200
+        let body: String
+        switch url.path {
+        case "/local/v2/status": body = Fixtures.status
+        case "/local/v2/members":
+            directoryReads += 1
+            let members = FamilyFixtures.members(otherHasData: false)
+            body = dataArrives && directoryReads > 1 ? members
+                : members.replacingOccurrences(of: "\"last_ingested_at\":\"\(FamilyFixtures.ingestTime)\"",
+                                               with: "\"last_ingested_at\":null")
+        case "/local/v2/overview": body = Fixtures.overview
+        default: body = "{}"; status = 404
+        }
+        return (Fixtures.data(body), HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!)
+    }
+}
+
+extension FamilyAndAgentTests {
+    func testOnlinePairingDisplaysExactPayloadThenRequiresExplicitConfirmation() async throws {
+        let mailboxId = "00000000-0000-0000-0000-000000000042"
+        let payload = #"{"protocol":"oha-family-pair-mailbox-v1","invite":\#(FamilyFixtures.invite),"mailbox":{"mailbox_id":"\#(mailboxId)","mailbox_secret":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","admin_key_id":"00000000-0000-0000-0000-000000000043","admin_public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}"#
+        let transport = OnlinePairingFixtureTransport(payload: payload, mailboxId: mailboxId, confirmedStatus: 202)
+        let client = DesktopAdminClient(config: try FamilyFixtures.adminConfig(), transport: transport)
+        let invitation = try await client.createPairingInvitation(memberId: FamilyFixtures.owner, deviceDisplayName: "机主的 iPhone")
+        XCTAssertEqual(invitation.mailboxId, mailboxId)
+        XCTAssertEqual(invitation.qrPayload, payload)
+        let barcode = VNDetectBarcodesRequest()
+        barcode.symbologies = [.qr]
+        try VNImageRequestHandler(cgImage: invitation.qrImage()).perform([barcode])
+        XCTAssertEqual(barcode.results?.first?.payloadStringValue, payload)
+        XCTAssertFalse(String(reflecting: invitation).contains("mailbox_secret"))
+
+        let now = Date(timeIntervalSince1970: 1_799_999_401)
+        var session = FamilyPairingSession(invitation: invitation)
+        XCTAssertThrowsError(try session.enrollmentAction(now: now))
+        let waiting = try await client.pollPairingMailbox(mailboxId: mailboxId)
+        try session.receive(waiting, now: now)
+        XCTAssertNil(session.onlineResponse)
+        let responded = try await client.pollPairingMailbox(mailboxId: mailboxId)
+        try session.receive(responded, now: now)
+        XCTAssertEqual(session.onlineResponse?.confirmationCode, FamilyFixtures.shortCode)
+        XCTAssertThrowsError(try session.enrollmentAction(now: invitation.invite.expiresAt))
+        let beforeConfirmation = await transport.requests
+        XCTAssertEqual(beforeConfirmation.compactMap(\.httpMethod), ["POST", "GET", "GET"])
+        XCTAssertNil(beforeConfirmation[1].httpBody)
+        XCTAssertEqual(beforeConfirmation[1].value(forHTTPHeaderField: "Authorization"), "Bearer " + FamilyFixtures.token)
+
+        let result = try await client.send(FamilyPairingResult.self, session.enrollmentAction(now: now))
+        try session.recordEnrollment(result)
+        XCTAssertEqual(result.status, .pending)
+        XCTAssertThrowsError(try session.enrollmentAction(now: now))
+        let requests = await transport.requests
+        let body = try JSONDecoder().decode([String: JSONValue].self, from: XCTUnwrap(requests.last?.httpBody))
+        XCTAssertEqual(body["mailbox_id"], .string(mailboxId))
+        XCTAssertEqual(body["confirmation_code"], .string(FamilyFixtures.shortCode))
+        XCTAssertNotNil(body["device_response"])
+
+        let completed = try await client.pollPairingMailbox(mailboxId: mailboxId)
+        try session.receive(completed, now: now)
+        XCTAssertTrue(session.isMailboxCompleted)
+    }
+
+    func testLegacyInvitationRouteFallsBackToCanonicalOfflineQR() async throws {
+        let invitations = "/local/v2/pairings/invitations", enroll = "/local/v2/pairings/enroll"
+        let transport = FixtureTransport(responses: [enroll: "{\"invite\":\(FamilyFixtures.invite)}"],
+                                         statusCodesByPath: [invitations: 404, enroll: 201])
+        let client = DesktopAdminClient(config: try FamilyFixtures.adminConfig(), transport: transport)
+        let result = try await client.createPairingInvitation(memberId: FamilyFixtures.owner, deviceDisplayName: "iPhone")
+        XCTAssertNil(result.mailboxId)
+        XCTAssertEqual(result.qrPayload, FamilyFixtures.invite)
+        let paths = await transport.requests.compactMap { $0.url?.path }
+        XCTAssertEqual(paths, [invitations, enroll])
+    }
+
+    func testLegacyInvitationMethodNotAllowedFallsBackForNewAndRevokedDevices() async throws {
+        let invitations = "/local/v2/pairings/invitations", enroll = "/local/v2/pairings/enroll"
+        for deviceId in [nil, FamilyFixtures.device] {
+            let transport = FixtureTransport(
+                responses: [invitations: #"{"error":"method_not_allowed"}"#,
+                            enroll: "{\"invite\":\(FamilyFixtures.invite)}"],
+                statusCodesByPath: [invitations: 405, enroll: 201]
+            )
+            let client = DesktopAdminClient(config: try FamilyFixtures.adminConfig(), transport: transport)
+            let result = try await client.createPairingInvitation(memberId: FamilyFixtures.owner, deviceDisplayName: "iPhone",
+                                                                  deviceId: deviceId)
+            XCTAssertNil(result.mailboxId)
+            XCTAssertEqual(result.qrPayload, FamilyFixtures.invite)
+
+            let requests = await transport.requests
+            XCTAssertEqual(requests.compactMap { $0.url?.path }, [invitations, enroll])
+            XCTAssertEqual(requests.compactMap(\.httpMethod), ["POST", "POST"])
+            let body = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(requests.last?.httpBody))
+            var expected = ["member_id": FamilyFixtures.owner, "device_display_name": "iPhone"]
+            expected["device_id"] = deviceId
+            XCTAssertEqual(body, expected)
+        }
+    }
+
+    func testVerifyRelayAuthenticatesWithEmptyJSONAndDecodesThreeSignals() async throws {
+        let path = "/local/v2/relay/verify"
+        let success = #"{"reachable":true,"authenticated":true,"mailbox_supported":true,"warehouse_id":"\#(FamilyFixtures.owner)","detail":"已验证"}"#
+        let transport = FixtureTransport(responses: [path: success])
+        let client = DesktopAdminClient(config: try FamilyFixtures.adminConfig(), transport: transport)
+        let result = try await client.verifyRelayConnection()
+        XCTAssertTrue(result.isReady)
+        XCTAssertEqual(result.warehouseId, FamilyFixtures.owner)
+        XCTAssertEqual(result.detail, "已验证")
+        let requests = await transport.requests
+        let request = try XCTUnwrap(requests.first)
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.url?.path, path)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer " + FamilyFixtures.token)
+        XCTAssertEqual(String(decoding: try XCTUnwrap(request.httpBody), as: UTF8.self), "{}")
+        let failure = #"{"reachable":true,"authenticated":false,"mailbox_supported":false,"warehouse_id":null,"detail":"签名探测未通过"}"#
+        let failed = try WireJSON.decode(RelayConnectionVerification.self, from: Fixtures.data(failure))
+        XCTAssertTrue(failed.reachable)
+        XCTAssertFalse(failed.isReady)
+    }
+
+    func testVerifyRelayMethodNotAllowedPromptsRuntimeUpgrade() async throws {
+        let path = "/local/v2/relay/verify"
+        let transport = FixtureTransport(responses: [path: #"{"error":"method_not_allowed"}"#],
+                                         statusCodesByPath: [path: 405])
+        let client = DesktopAdminClient(config: try FamilyFixtures.adminConfig(), transport: transport)
+        do {
+            _ = try await client.verifyRelayConnection()
+            XCTFail("Expected an unsupported endpoint error")
+        } catch let error as DesktopAdminError {
+            XCTAssertEqual(error, .unsupportedEndpoint)
+            XCTAssertEqual(error.localizedDescription, "当前本机后台服务版本较旧，尚未支持此操作。请升级并重启本机服务。")
+        }
+    }
+
+    func testChecklistUsesActiveResourcesAndSelectedMembersData() throws {
+        let members = try WireJSON.decode(FamilyMembersResponse.self,
+                                          from: Fixtures.data(FamilyFixtures.members(otherHasData: false))).items
+        let complete = SetupChecklistState(runtimeAndAdminReady: true, relayVerified: true,
+                                           members: members, selectedMemberId: FamilyFixtures.owner)
+        XCTAssertTrue(complete.isComplete)
+        let awaitingData = SetupChecklistState(runtimeAndAdminReady: true, relayVerified: false,
+                                               members: members, selectedMemberId: FamilyFixtures.other)
+        XCTAssertFalse(awaitingData.runtimeAndRelayReady)
+        XCTAssertTrue(awaitingData.hasAnyActiveDevice)
+        XCTAssertFalse(awaitingData.hasIngestedData)
+        XCTAssertTrue(awaitingData.hasAnyAgentToken)
+        let deleting = try WireJSON.decode(FamilyMembersResponse.self,
+                                           from: Fixtures.data(FamilyFixtures.members(otherDeleting: true))).items
+        XCTAssertFalse(SetupChecklistState(runtimeAndAdminReady: true, relayVerified: true,
+                                           members: deleting, selectedMemberId: FamilyFixtures.owner).hasAnyAgentToken)
+        for preset in AgentSetupPreset.allCases {
+            let client = DesktopAdminClient(config: try FamilyFixtures.adminConfig(), transport: FixtureTransport())
+            let request = try client.request(for: preset.issueAction(memberId: FamilyFixtures.owner))
+            let body = try JSONDecoder().decode([String: JSONValue].self, from: XCTUnwrap(request.httpBody))
+            XCTAssertEqual(body["allow_l3_samples"], .bool(false))
+            XCTAssertEqual(body["can_write_records"], .bool(preset == .dailyBrief))
+        }
+    }
+
+    func testFirstDataPollLoadsOverviewOnceAndHonorsExpiredWindow() async throws {
+        let available = FirstDataFixtureTransport(dataArrives: true)
+        let model = try model(available)
+        await model.refresh()
+        XCTAssertEqual(model.firstDataPollMemberId, FamilyFixtures.owner)
+        await model.pollForFirstData(memberId: FamilyFixtures.owner, interval: .milliseconds(2), window: .milliseconds(100))
+        XCTAssertEqual(model.phase, .ready(hasIngestedData: true))
+        XCTAssertNotNil(model.overview)
+        XCTAssertNil(model.firstDataPollMemberId)
+        let availableReads = await available.directoryReads
+        XCTAssertEqual(availableReads, 2)
+
+        let empty = FirstDataFixtureTransport(dataArrives: false)
+        let awaiting = try self.model(empty)
+        await awaiting.refresh()
+        await awaiting.pollForFirstData(memberId: FamilyFixtures.owner, interval: .milliseconds(5), window: .milliseconds(30))
+        let readCount = await empty.directoryReads
+        XCTAssertGreaterThan(readCount, 1)
+        XCTAssertTrue(awaiting.isEmptyWarehouse)
+        await awaiting.pollForFirstData(memberId: FamilyFixtures.owner, interval: .milliseconds(5), window: .seconds(2))
+        let readsAfterRetry = await empty.directoryReads
+        XCTAssertEqual(readsAfterRetry, readCount)
     }
 }
