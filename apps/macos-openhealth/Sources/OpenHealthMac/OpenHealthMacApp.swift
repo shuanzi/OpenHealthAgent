@@ -42,47 +42,101 @@ import OpenHealthMacCore
 }
 
 struct RootShellView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Bindable var model: WorkspaceModel
+    @State private var welcomeProgress = WelcomeSetupProgress.idle
+    @State private var externalSetupDeadline: ContinuousClock.Instant?
     var contrastOverride: ColorSchemeContrast? = nil
     var body: some View {
         let style = MacBridgeStyle(scheme: scheme, contrast: contrastOverride ?? contrast)
-        GeometryReader { geometry in
-            let compact = geometry.size.width < 1040
-            NavigationSplitView {
-                sidebar(style: style)
-                    .navigationSplitViewColumnWidth(min: 196, ideal: compact ? 196 : 226, max: compact ? 196 : 226)
-            } detail: {
-                VStack(spacing: 0) {
-                    SystemStatusBannerBar(model: model)
-                    Divider().overlay(style.line)
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 20) {
-                            if case .ready = model.phase {
-                                if let notice = model.processorRestrictionNotice {
-                                    Card(secondary: true) {
-                                        Label(notice, systemImage: "exclamationmark.triangle").font(.callout)
-                                    }
-                                }
-                                SigningWarningView(profiles: model.status?.signingProfiles ?? [])
-                                if model.isEmptyWarehouse && [.overview, .daily, .metrics, .sleep, .workouts].contains(model.section) {
-                                    EmptyWarehouseView(model: model)
-                                } else {
-                                    sectionView(compact: compact)
-                                }
-                            } else if model.phase == .connecting {
-                                ProgressView("正在检测本机只读服务…").frame(maxWidth: .infinity, minHeight: 400)
-                            } else { RecoveryView(model: model) }
-                        }.padding(compact ? 16 : 24).frame(maxWidth: .infinity, alignment: .leading)
+        let watchesSetup = shouldWatchExternalSetup
+        let showsWelcome = model.isPresentingSetupWizard || welcomeProgress.showsWelcome(for: model.phase)
+        let pollMember = scenePhase != .background && !showsWelcome ? model.firstDataPollMemberId : nil
+        Group {
+            if showsWelcome {
+                WelcomeSetupWizardView(model: model, bootstrap: model.wizardBootstrapController, progress: $welcomeProgress)
+            } else {
+                GeometryReader { geometry in
+                    let compact = geometry.size.width < 1040
+                    NavigationSplitView {
+                        sidebar(style: style)
+                            .navigationSplitViewColumnWidth(min: 196, ideal: compact ? 196 : 226, max: compact ? 196 : 226)
+                    } detail: {
+                        detail(style: style, compact: compact)
                     }
-                }.background(style.canvas)
+                }
             }
         }
+        .background(style.canvas)
         .environment(\.palette, style).foregroundStyle(style.ink).tint(style.ink).monospacedDigit()
         .frame(minWidth: 960, minHeight: 640)
-        .task(id: model.loadKey) { await model.refresh() }
+        .task(id: model.loadKey) {
+            if !welcomeProgress.isRunning { await model.refresh() }
+        }
+        .onChange(of: model.phase) { previous, current in
+            if previous == .unconfiguredFirstRun && current == .runtimeOffline,
+               case .idle = welcomeProgress {
+                externalSetupDeadline = ContinuousClock.now.advanced(by: .seconds(40))
+            } else if current != .runtimeOffline {
+                externalSetupDeadline = nil
+            }
+        }
+        .task(id: watchesSetup) {
+            guard watchesSetup else { return }
+            while !Task.isCancelled && shouldWatchExternalSetup {
+                do { try await Task.sleep(for: .seconds(2)) }
+                catch { return }
+                if !model.isLoading && shouldWatchExternalSetup {
+                    await Task { await model.refresh() }.value
+                }
+            }
+        }
+        .task(id: pollMember) {
+            if let pollMember { await model.pollForFirstData(memberId: pollMember) }
+        }
     }
+
+    private var shouldWatchExternalSetup: Bool {
+        guard !model.isPresentingSetupWizard else { return false }
+        if welcomeProgress.watchesForExternalSetup(in: model.phase) { return true }
+        if case .idle = welcomeProgress, model.phase == .runtimeOffline, let externalSetupDeadline {
+            return ContinuousClock.now < externalSetupDeadline
+        }
+        return false
+    }
+
+    private func detail(style: MacBridgeStyle, compact: Bool) -> some View {
+        VStack(spacing: 0) {
+            SystemStatusBannerBar(model: model)
+            Divider().overlay(style.line)
+            ScrollViewReader { scroll in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        if case .ready = model.phase {
+                            let showsEmptyWarehouse = model.isEmptyWarehouse
+                                && [.overview, .daily, .metrics, .sleep, .workouts].contains(model.section)
+                            if model.section == .overview || showsEmptyWarehouse {
+                                SetupChecklistCard(model: model, bootstrap: model.bootstrapController())
+                            }
+                            if let notice = model.processorRestrictionNotice {
+                                Card(secondary: true) {
+                                    Label(notice, systemImage: "exclamationmark.triangle").font(.callout)
+                                }
+                            }
+                            SigningWarningView(profiles: model.status?.signingProfiles ?? [])
+                            if showsEmptyWarehouse { EmptyWarehouseView(model: model) }
+                            else { sectionView(compact: compact, scroll: scroll) }
+                        } else if model.phase == .connecting {
+                            ProgressView("正在检测本机只读服务…").frame(maxWidth: .infinity, minHeight: 400)
+                        } else { RecoveryView(model: model) }
+                    }.padding(compact ? 16 : 24).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }.background(style.canvas)
+    }
+
     private func sidebar(style: MacBridgeStyle) -> some View {
         VStack(alignment: .leading, spacing: 24) {
             VStack(alignment: .leading, spacing: 6) {
@@ -118,7 +172,7 @@ struct RootShellView: View {
             }.padding(.horizontal, 8).padding(.bottom, 16)
         }.padding(.horizontal, 12).background(style.sidebar)
     }
-    @ViewBuilder private func sectionView(compact: Bool) -> some View {
+    @ViewBuilder private func sectionView(compact: Bool, scroll: ScrollViewProxy) -> some View {
         switch model.section {
         case .overview: OverviewDashboardView(model: model, compact: compact)
         case .daily: DailyTrendsView(model: model, compact: compact)
@@ -127,7 +181,7 @@ struct RootShellView: View {
         case .workouts: WorkoutsView(model: model, compact: compact)
         case .syncAudit: SyncAuditCenterView(model: model, compact: compact)
         case .agentRecords: AgentRecordsView(model: model).id(model.selectedMemberId)
-        case .familyControl: FamilyControlView(model: model)
+        case .familyControl: FamilyControlView(model: model, scroll: scroll)
         }
     }
 }
@@ -149,6 +203,10 @@ struct SystemStatusBannerBar: View {
                 .disabled(model.isSubmittingFamilyChange)
             }
             Spacer(minLength: 0)
+            if model.canUpgradeLegacyWarehouse {
+                Button("一键升级为家庭健康仓库…") { model.presentSetupWizard(mode: .upgrade) }
+                    .buttonStyle(.borderedProminent)
+            }
             if case .ready = model.phase {
                 let profiles = model.status?.signingProfiles ?? []
                 let remaining = profiles.compactMap(\.daysRemaining).min()
@@ -234,14 +292,14 @@ struct RecoveryView: View {
     @Environment(\.palette) private var style
     let model: WorkspaceModel
     private var title: String {
-        switch model.phase { case .runtimeOffline: "无法连接到本机健康服务"; case .authInvalid: "桌面只读授权已失效或被撤销"; case .pausedKey: "本机加密仓库访问已暂停"; case .configurationInvalid: "尚未连接桌面只读授权"; default: "本机只读数据暂时不可用" }
+        switch model.phase { case .runtimeOffline: "无法连接到本机健康服务"; case .authInvalid: "桌面只读授权已失效或被撤销"; case .pausedKey: "本机加密仓库访问已暂停"; case .configurationInvalid: "本机桌面只读配置无效"; default: "本机只读数据暂时不可用" }
     }
     private var detail: String {
         switch model.phase {
         case .runtimeOffline: "本机仓库数据安全保存在加密目录中，后台服务当前未响应。\n请检查 Mac 后台健康服务是否已启动，再重新检测连接。"
         case .authInvalid: "本机服务在线，但当前桌面窗口没有读取权限。\n请按桌面只读授权签发流程更新本机配置，然后重新检测。"
         case .pausedKey: "1. 确认 Mac 已解锁，系统钥匙串可用。\n2. 按续签指引重新签名 Mac 密钥桥与后台处理程序，等待自动恢复。\n\n已入库数据完整保留，不会被删除。"
-        case .configurationInvalid: "请完成本机桌面只读授权配置后重试。此窗口只连接本机健康服务。"
+        case .configurationInvalid: "请核对只读凭据文件的格式、所有者和 0600 权限，然后重新检测。"
         default: model.error?.localizedDescription ?? "请稍后刷新。"
         }
     }
@@ -260,6 +318,10 @@ struct RecoveryView: View {
                         Button(model.phase == .requestFailed ? "重试当前查询" : "重新检测连接") { model.requestRefresh() }
                         if let recovery = model.requestRecovery {
                             Button(recovery.rawValue) { model.resetFailedRequest() }
+                        }
+                        if model.canOpenSetupWizardFromRecovery {
+                            Button("打开初始化与升级向导…") { model.presentSetupWizard() }
+                                .buttonStyle(.borderedProminent)
                         }
                     }.controlSize(.large).disabled(model.isLoading)
                     if model.phase == .pausedKey {

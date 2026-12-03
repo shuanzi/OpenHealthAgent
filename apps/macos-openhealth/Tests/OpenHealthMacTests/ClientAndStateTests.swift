@@ -267,7 +267,7 @@ final class PaginationTests: XCTestCase {
         }
         let model = WorkspaceModel(clientProvider: { throw DesktopError.configurationMissing })
         await model.refresh()
-        XCTAssertEqual(model.phase, .configurationInvalid)
+        XCTAssertEqual(model.phase, .unconfiguredFirstRun)
         XCTAssertFalse(model.isEmptyWarehouse)
     }
 }

@@ -2,7 +2,7 @@ import Foundation
 
 public enum DesktopAdminError: Error, Equatable, LocalizedError, Sendable {
     case configurationMissing, configurationInvalid, originMismatch
-    case unauthorized, forbidden, conflict, invalidInput, invalidDeviceResponse, notFound
+    case unauthorized, forbidden, conflict, invalidInput, invalidDeviceResponse, notFound, unsupportedEndpoint
     case runtimeOffline, pausedKey, serviceUnavailable, invalidResponse
 
     public var errorDescription: String? {
@@ -16,6 +16,7 @@ public enum DesktopAdminError: Error, Equatable, LocalizedError, Sendable {
         case .invalidInput: "本机服务拒绝了提交内容。请核对输入。"
         case .invalidDeviceResponse: "回码格式无效或与当前邀请不符。请重新复制手机回码。"
         case .notFound: "本机服务未找到此管理资源。请刷新。"
+        case .unsupportedEndpoint: "当前本机后台服务版本较旧，尚未支持此操作。请升级并重启本机服务。"
         case .runtimeOffline: "无法连接到本机管理服务。"
         case .pausedKey: "本机加密仓库访问已暂停。"
         case .serviceUnavailable: "本机管理请求暂时无法完成。请稍后重试。"
@@ -41,20 +42,31 @@ public struct DesktopAdminConfig: Sendable, CustomStringConvertible, CustomDebug
     }
 
     public static func configurationURL(environment: [String: String] = ProcessInfo.processInfo.environment,
-                                        home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
-        if let path = environment["OHA_DESKTOP_ADMIN_CONFIG"], !path.isEmpty {
-            return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
-        }
-        return home.appendingPathComponent("OpenHealthAgentPersonal/setup/desktop-admin.json")
+                                        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                                        defaults: UserDefaults = .standard, setupDirectory: URL? = nil) -> URL {
+        DesktopLocalFile.configurationURL("desktop-admin.json", environmentKey: "OHA_DESKTOP_ADMIN_CONFIG",
+            environment: environment, home: home, defaults: defaults, setupDirectory: setupDirectory)
     }
 
     public static func load(environment: [String: String] = ProcessInfo.processInfo.environment,
-                            home: URL = FileManager.default.homeDirectoryForCurrentUser) throws -> Self {
-        let url = configurationURL(environment: environment, home: home)
-        do { return try decode(Data(contentsOf: url)) }
-        catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            throw DesktopAdminError.configurationMissing
-        } catch { throw DesktopAdminError.configurationInvalid }
+                            home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                            defaults: UserDefaults = .standard, setupDirectory: URL? = nil) throws -> Self {
+        let url = configurationURL(environment: environment, home: home, defaults: defaults, setupDirectory: setupDirectory)
+        let readURL = DesktopConfig.configurationURL(environment: environment, home: home,
+                                                      defaults: defaults, setupDirectory: setupDirectory)
+        do {
+            let routed = try routedCredentialURL(url, readURL: readURL, environment: environment)
+            return try decode(DesktopLocalFile.readCredential(routed))
+        }
+        catch DesktopLocalFile.Failure.missing { throw DesktopAdminError.configurationMissing }
+        catch { throw DesktopAdminError.configurationInvalid }
+    }
+
+    static func routedCredentialURL(_ url: URL, readURL: URL, environment: [String: String]) throws -> URL {
+        if environment["OHA_DESKTOP_ADMIN_CONFIG"]?.isEmpty == false {
+            return try DesktopLocalFile.routedCredentialURL(url, name: "desktop-admin.json")
+        }
+        return try DesktopLocalFile.routedCredentialURL(url, name: "desktop-admin.json", readURL: readURL)
     }
 
     public static func decode(_ data: Data) throws -> Self {
@@ -74,7 +86,7 @@ public enum DesktopAdminAction: Sendable {
     case renameMember(memberId: String, displayName: String)
     case deleteMember(memberId: String, confirmSlug: String)
     case invite(memberId: String, deviceDisplayName: String, deviceId: String? = nil)
-    case enroll(memberId: String, deviceResponse: FamilyDeviceResponse, confirmationCode: String)
+    case enroll(memberId: String, deviceResponse: FamilyDeviceResponse, confirmationCode: String, mailboxId: String? = nil)
     case revokeDevice(deviceId: String, pairingEpoch: String)
     case retryPairing(deviceId: String, pairingEpoch: String)
     case issueAgentToken(memberId: String, label: String, allowL3Samples: Bool, canWriteRecords: Bool)
@@ -105,14 +117,19 @@ public enum DesktopAdminAction: Sendable {
                 try requireID(device)
                 body["device_id"] = .string(device)
             }
-            return ("pairings/enroll", body, [201])
-        case let .enroll(member, response, code):
+            return ("pairings/invitations", body, [201])
+        case let .enroll(member, response, code, mailbox):
             try requireID(member)
             guard FamilyDeviceResponse.isValidCode(code), code == response.confirmationCode else {
                 throw DesktopAdminError.invalidDeviceResponse
             }
-            return ("pairings/enroll", ["member_id": .string(member), "device_response": .object(response.fields),
-                                        "confirmation_code": .string(code)], [200, 202])
+            var body: [String: JSONValue] = ["member_id": .string(member), "device_response": .object(response.fields),
+                                             "confirmation_code": .string(code)]
+            if let mailbox {
+                try requireID(mailbox)
+                body["mailbox_id"] = .string(mailbox)
+            }
+            return ("pairings/enroll", body, [200, 202])
         case let .revokeDevice(device, epoch):
             try requireID(device)
             try requireID(epoch)
@@ -203,8 +220,15 @@ public struct DesktopAdminClient: Sendable {
 
     public func createPairingInvitation(memberId: String, deviceDisplayName: String, deviceId: String? = nil)
         async throws -> FamilyPairingInvitationResponse {
-        let result = try await send(FamilyPairingInvitationResponse.self,
-                                    .invite(memberId: memberId, deviceDisplayName: deviceDisplayName, deviceId: deviceId))
+        let action = DesktopAdminAction.invite(memberId: memberId, deviceDisplayName: deviceDisplayName, deviceId: deviceId)
+        let result: FamilyPairingInvitationResponse
+        do { result = try await send(FamilyPairingInvitationResponse.self, action) }
+        catch DesktopAdminError.notFound, DesktopAdminError.unsupportedEndpoint {
+            let parts = try action.requestParts()
+            let request = try makeRequest(path: "pairings/enroll", body: parts.body)
+            let (data, _) = try await perform(request, success: parts.success)
+            result = try decode(FamilyPairingInvitationResponse.self, from: data)
+        }
         guard result.invite.memberId == memberId, deviceId == nil || result.invite.deviceId == deviceId else {
             throw DesktopAdminError.invalidResponse
         }
@@ -219,20 +243,51 @@ public struct DesktopAdminClient: Sendable {
         return result
     }
 
-    private func makeRequest(path: String, body: [String: JSONValue]) throws -> URLRequest {
+    public func pollPairingMailbox(mailboxId: String) async throws -> FamilyPairingMailboxResponse {
+        guard FamilyIdentifier.isUUID(mailboxId) else { throw DesktopAdminError.invalidInput }
+        let request = try makeRequest(path: "pairings/mailboxes/\(mailboxId)")
+        let (data, _) = try await perform(request, success: [200])
+        let result = try decode(FamilyPairingMailboxResponse.self, from: data)
+        guard result.mailboxId == mailboxId else { throw DesktopAdminError.invalidResponse }
+        return result
+    }
+
+    func checkLocalAuthorization() async throws {
+        // The nil UUID cannot be issued by the service. Its lookup authenticates locally
+        // and returns not_found without contacting Relay or creating an invitation.
+        let request = try makeRequest(path: "pairings/mailboxes/00000000-0000-0000-0000-000000000000")
+        let (data, _) = try await perform(request, success: [404])
+        guard (try? WireJSON.decode([String: String].self, from: data)) == ["error": "not_found"] else {
+            throw DesktopAdminError.invalidResponse
+        }
+    }
+
+    public func verifyRelayConnection() async throws -> RelayConnectionVerification {
+        let request = try makeRequest(path: "relay/verify", body: [:])
+        let (data, _) = try await perform(request, success: [200])
+        return try decode(RelayConnectionVerification.self, from: data)
+    }
+
+    private func makeRequest(path: String, body: [String: JSONValue]? = nil) throws -> URLRequest {
         let url = config.origin.appendingPathComponent("local/v2/\(path)")
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 12)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpMethod = body == nil ? "GET" : "POST"
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONEncoder().encode(body)
+        }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         config.authorize(&request)
-        request.httpBody = try JSONEncoder().encode(body)
         return request
     }
 
     public func send<T: Decodable & Sendable>(_ type: T.Type, _ action: DesktopAdminAction) async throws -> T {
         let (data, _) = try await perform(action)
+        return try decode(type, from: data)
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
         do { return try WireJSON.decode(type, from: data) }
         catch { throw DesktopAdminError.invalidResponse }
     }
@@ -245,6 +300,10 @@ public struct DesktopAdminClient: Sendable {
     private func perform(_ action: DesktopAdminAction) async throws -> (Data, Int) {
         let parts = try action.requestParts()
         let request = try makeRequest(path: parts.path, body: parts.body)
+        return try await perform(request, success: parts.success)
+    }
+
+    private func perform(_ request: URLRequest, success: Set<Int>) async throws -> (Data, Int) {
         let data: Data, response: HTTPURLResponse
         do { (data, response) = try await transport.data(for: request) }
         catch is CancellationError { throw CancellationError() }
@@ -254,10 +313,11 @@ public struct DesktopAdminClient: Sendable {
         case 400, 422: throw DesktopAdminError.invalidInput
         case 401: throw DesktopAdminError.unauthorized
         case 403: throw DesktopAdminError.forbidden
-        case 404: throw DesktopAdminError.notFound
+        case 404 where !success.contains(404): throw DesktopAdminError.notFound
+        case 405 where !success.contains(405): throw DesktopAdminError.unsupportedEndpoint
         case 409: throw DesktopAdminError.conflict
         case 503 where DesktopClient.containsPausedKey(data): throw DesktopAdminError.pausedKey
-        case let status where parts.success.contains(status): return (data, status)
+        case let status where success.contains(status): return (data, status)
         default: throw DesktopAdminError.serviceUnavailable
         }
     }

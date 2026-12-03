@@ -3,6 +3,7 @@ import SwiftUI
 struct PairingView: View {
     @ObservedObject var model: AppModel
     var isOnboarding = false
+    private let preferFamily: Bool
     @State private var serverURL: String
     @State private var deviceID: String
     @State private var secret = ""
@@ -18,6 +19,7 @@ struct PairingView: View {
     init(model: AppModel, isOnboarding: Bool = false, forceRelay: Bool = false, preferFamily: Bool = false) {
         self.model = model
         self.isOnboarding = isOnboarding
+        self.preferFamily = preferFamily
         _relayMode = State(initialValue: forceRelay || model.isRelayMode)
         _familyMode = State(initialValue: preferFamily || model.isFamilyRelay || model.hasRetainedPersonalOwner)
         _serverURL = State(initialValue: model.pairingConfiguration?.serverURL.absoluteString ?? "")
@@ -25,21 +27,30 @@ struct PairingView: View {
     }
 
     private var showsFamily: Bool { relayMode && (familyMode || model.isFamilyRelay) }
+    private var guidesFamily: Bool { showsFamily && isOnboarding && preferFamily }
 
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
+                    if guidesFamily {
+                        Text("第 2/3 步 · 扫描 Mac 邀请码")
+                            .font(.subheadline.weight(.semibold))
+                            .accessibilityIdentifier("family-onboarding-step-2")
+                    }
                     BridgeHeader(title: showsFamily ? "家庭配对" : (relayMode ? "连接密文中转" : "连接本地服务"),
                                  help: showsFamily ? "请与 Mac 机主当面核对家庭配对短码。" : BridgeHelp.pairing,
                                  identifier: "pairing-title")
-                    Picker("连接方式", selection: $relayMode) {
-                        Text("本地直连").tag(false)
-                        Text("密文中转").tag(true)
-                    }.pickerStyle(.segmented).disabled(model.isBusy)
+                    if !guidesFamily {
+                        Picker("连接方式", selection: $relayMode) {
+                            Text("本地直连").tag(false)
+                            Text("密文中转").tag(true)
+                        }.pickerStyle(.segmented).disabled(model.isBusy)
+                            .accessibilityIdentifier("pairing-connection-type")
+                    }
                     if showsFamily {
                         FamilyPairingControls(model: model, finish: dismissAfterPairing)
-                        if !model.isFamilyRelay {
+                        if !guidesFamily && !model.isFamilyRelay {
                             Button("使用个人配对文件") { familyMode = false }.disabled(model.isBusy)
                         }
                     } else if relayMode {

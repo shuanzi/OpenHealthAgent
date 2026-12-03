@@ -52,6 +52,7 @@ struct SyncStatusView: View {
     var showData: () -> Void = {}
     @State private var selectionPresented = false
     @State private var resultsPresented = false
+    @AppStorage(ShortcutsOnboardingCard.storageKey) private var shortcutsStatus: ShortcutsGuideStatus = .pending
     @Environment(\.dynamicTypeSize) private var typeSize
     private var phase: SyncPresentation { SyncPresentation(state: model.syncState) }
     private var displayedTitle: String {
@@ -59,8 +60,11 @@ struct SyncStatusView: View {
         guard state.isRelay, !state.isSyncing, !state.isPaused, state.errorCategory == nil else { return phase.title }
         if state.relayNeedsAttention > 0 || state.relayLocalIssue != nil { return "需处理" }
         if state.relayPendingUpload > 0 { return "待上传" }
-        if state.relayAwaitingMac > 0 { return "云端已收件，等待 Mac" }
-        if model.isFamilyRelay && state.relayCommittedCount == 0 { return "等待首次 Mac 入库确认" }
+        if state.relayAwaitingMac > 0 { return model.isFamilyRelay ? "已加密发送，等待家人 Mac" : "云端已收件，等待 Mac" }
+        if model.isFamilyRelay {
+            if model.familyCollectionResult == .queriedSelectedTypes(hasNewData: false) { return "本次没有可见的新数据" }
+            return state.relayCommittedCount > 0 ? "家人 Mac 已收妥" : "等待首次同步"
+        }
         return state.lastSuccessAt == nil ? "可以同步" : "Mac 已入库"
     }
 
@@ -69,6 +73,11 @@ struct SyncStatusView: View {
             VStack(alignment: .leading, spacing: 28) {
                 BridgeHeader(title: "同步", help: BridgeHelp.sync, identifier: "sync-status-title")
                 VStack(alignment: .leading, spacing: 18) {
+                    if model.isFamilyOnboarding && model.syncState.relayCommittedCount == 0 {
+                        Text("第 3/3 步 · 首次同步")
+                            .font(.subheadline.weight(.semibold))
+                            .accessibilityIdentifier("family-onboarding-step-3")
+                    }
                     if phase == .syncing {
                         ProgressView().controlSize(.large).frame(width: 58, height: 58)
                     } else {
@@ -87,36 +96,20 @@ struct SyncStatusView: View {
                             .font(.subheadline).foregroundStyle(BridgeStyle.secondary)
                             .accessibilityLabel(model.syncState.isRelay ? "上次入库确认：\(date.formatted())" : "上次上传成功：\(date.formatted())")
                     }
+                    if model.isFamilyRelay { familySyncProgress }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).padding(24)
                 .background(phase == .paused || model.syncState.errorCategory != nil
                             ? BridgeStyle.surface : BridgeStyle.background,
                             in: RoundedRectangle(cornerRadius: 24))
-                if model.syncState.isRelay {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(model.isFamilyRelay ? "家庭健康仓库 · 只读采集" : model.syncState.relayDataMode == .personal
-                             ? "密文中转 · 个人健康数据（只读）" : "密文中转 · 仅合成数据").font(.headline)
-                            .accessibilityIdentifier("relay-mode-badge")
-                        Text("待上传：\(model.syncState.relayPendingUpload)").accessibilityIdentifier("relay-pending-count")
-                        Text(model.isFamilyRelay ? "云端已收件（A1），等待 Mac：\(model.syncState.relayAwaitingMac)"
-                             : "云端已收件，等待 Mac：\(model.syncState.relayAwaitingMac)")
-                            .accessibilityIdentifier("relay-awaiting-count")
-                        Text("需处理：\(model.syncState.relayNeedsAttention)").accessibilityIdentifier("relay-attention-count")
-                        if model.isFamilyRelay {
-                            Text("Mac 已可靠入库（A2）：\(model.syncState.relayCommittedCount) 批")
-                                .accessibilityIdentifier("relay-committed-count")
-                            let date = model.syncState.relayLastSyncedAt ?? model.syncState.lastSuccessAt
-                            Text("最近同步：\(date?.formatted(date: .abbreviated, time: .shortened) ?? "尚未同步")")
-                                .foregroundStyle(BridgeStyle.secondary)
-                                .accessibilityIdentifier("relay-last-sync")
-                        } else {
-                            if !model.canViewResults {
-                                Text("分析更新时间：暂不可用").foregroundStyle(BridgeStyle.secondary)
-                            }
-                            Text("Mac 入库回执不代表分析已完成。未确认批次保留在本机。")
-                                .font(.caption).foregroundStyle(BridgeStyle.secondary)
-                        }
-                    }.accessibilityElement(children: .contain).accessibilityIdentifier("relay-queue-state")
+                if model.isFamilyRelay {
+                    DisclosureGroup("同步技术详情") { relayQueueDetails.padding(.top, 12) }
+                        .accessibilityIdentifier("family-sync-technical-details")
+                    if shortcutsStatus == .pending && showsShortcutsGuide {
+                        ShortcutsOnboardingCard()
+                    }
+                } else if model.syncState.isRelay {
+                    relayQueueDetails
                 } else { queueSummary }
                 if model.canViewResults {
                     Button { resultsPresented = true } label: {
@@ -168,6 +161,81 @@ struct SyncStatusView: View {
         .onChange(of: model.canViewResults) { _, available in
             if !available { resultsPresented = false }
         }
+    }
+
+    private var showsShortcutsGuide: Bool {
+        let state = model.syncState
+        return state.relayCommittedCount > 0 || (!state.isSyncing && state.errorCategory == nil
+            && state.localPendingCount == 0 && model.familyCollectionResult == .queriedSelectedTypes(hasNewData: false))
+    }
+
+    private var familySyncProgress: some View {
+        let state = model.syncState
+        let reading = state.isSyncing && model.syncOperationActive && model.familyCollectionResult == nil
+        let read = state.localPendingCount > 0 || state.relayLastSyncedAt != nil
+            || model.familyCollectionResult == .queriedSelectedTypes(hasNewData: true)
+            || model.familyCollectionResult == .queriedSelectedTypes(hasNewData: false)
+        let sent = state.relayPendingUpload == 0 && state.relayNeedsAttention == 0
+            && (state.relayAwaitingMac > 0 || state.relayCommittedCount > 0)
+        let received = sent && state.relayAwaitingMac == 0 && state.relayCommittedCount > 0
+        let checkedWithoutData = model.familyCollectionResult == .queriedSelectedTypes(hasNewData: false)
+            && state.localPendingCount == 0
+        let sendStatus: String
+        if reading { sendStatus = "待读取" }
+        else if state.relayNeedsAttention > 0 { sendStatus = "需处理" }
+        else if checkedWithoutData { sendStatus = "暂无新数据" }
+        else if sent { sendStatus = "已发送" }
+        else if state.isSyncing && state.relayPendingUpload > 0 { sendStatus = "正在发送" }
+        else { sendStatus = "待发送" }
+        return VStack(alignment: .leading, spacing: 14) {
+            syncStep("读取 Apple 健康", status: reading ? "正在读取" : (read ? "已读取" : "待开始"),
+                     completed: read && !reading)
+            syncStep("加密发送至中转", status: sendStatus, completed: sent && !reading && !checkedWithoutData)
+            syncStep("家人 Mac 已收妥", status: reading ? "待读取" : (received ? "已收妥" : (state.relayAwaitingMac > 0
+                ? "等待 Mac 收取" : "待确认")), completed: received && !reading)
+        }
+        .accessibilityIdentifier("family-sync-progress")
+    }
+
+    private func syncStep(_ title: String, status: String, completed: Bool) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.subheadline.weight(.semibold))
+                Text(status).font(.caption).foregroundStyle(BridgeStyle.secondary)
+            }
+        } icon: {
+            Image(systemName: completed ? "checkmark.circle.fill" : "circle")
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var relayQueueDetails: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(model.isFamilyRelay ? "家庭健康仓库 · 只读采集" : model.syncState.relayDataMode == .personal
+                 ? "密文中转 · 个人健康数据（只读）" : "密文中转 · 仅合成数据").font(.headline)
+                .accessibilityIdentifier("relay-mode-badge")
+            Text("待上传：\(model.syncState.relayPendingUpload)").accessibilityIdentifier("relay-pending-count")
+            Text(model.isFamilyRelay ? "云端已收件（A1），等待 Mac：\(model.syncState.relayAwaitingMac)"
+                 : "云端已收件，等待 Mac：\(model.syncState.relayAwaitingMac)")
+                .accessibilityIdentifier("relay-awaiting-count")
+            Text("需处理：\(model.syncState.relayNeedsAttention)").accessibilityIdentifier("relay-attention-count")
+            if model.isFamilyRelay {
+                Text("Mac 已可靠入库（A2）：\(model.syncState.relayCommittedCount) 批")
+                    .accessibilityIdentifier("relay-committed-count")
+                let date = model.syncState.relayLastSyncedAt ?? model.syncState.lastSuccessAt
+                Text("最近同步：\(date?.formatted(date: .abbreviated, time: .shortened) ?? "尚未同步")")
+                    .foregroundStyle(BridgeStyle.secondary)
+                    .accessibilityIdentifier("relay-last-sync")
+            } else {
+                if !model.canViewResults {
+                    Text("分析更新时间：暂不可用").foregroundStyle(BridgeStyle.secondary)
+                }
+                Text("Mac 入库回执不代表分析已完成。未确认批次保留在本机。")
+                    .font(.caption).foregroundStyle(BridgeStyle.secondary)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("relay-queue-state")
     }
 
     private var queueSummary: some View {

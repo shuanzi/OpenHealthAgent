@@ -174,20 +174,22 @@ enum PhoneRelayStatus {
 
 /// The wire status is ordinary JSON with a small, fixed shape. Parse keys before
 /// constructing a dictionary so duplicate keys and non-integer timestamps fail closed.
-private struct StatusJSON {
+struct StatusJSON {
     enum Value {
-        case text(String), whole(Int64), map([String: Value])
+        case text(String), whole(Int64), map([String: Value]), null
         var string: String? { if case .text(let value) = self { return value }; return nil }
         var integer: Int64? { if case .whole(let value) = self { return value }; return nil }
         var object: [String: Value]? { if case .map(let value) = self { return value }; return nil }
     }
 
     private let bytes: [UInt8]
+    private let allowNull: Bool
     private var offset = 0
 
-    init(_ data: Data) throws {
+    init(_ data: Data, allowNull: Bool = false) throws {
         guard data.count <= PhoneRelayHTTP.responseLimit else { throw PhoneOutboxError.invalidRelayResponse }
         bytes = Array(data)
+        self.allowNull = allowNull
     }
 
     mutating func parse() throws -> [String: Value] {
@@ -209,6 +211,9 @@ private struct StatusJSON {
             case 34: result[key] = .text(try string()) // "
             case 123 where allowNested: result[key] = .map(try object(allowNested: false))
             case 48...57: result[key] = .whole(try integer())
+            case 110 where allowNull && bytes[offset...].starts(with: [110, 117, 108, 108]):
+                offset += 4
+                result[key] = .null
             default: throw PhoneOutboxError.invalidRelayResponse
             }
         } while consume(44) // ,

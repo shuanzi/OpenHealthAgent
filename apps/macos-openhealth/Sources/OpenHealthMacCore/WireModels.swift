@@ -65,6 +65,8 @@ public struct SigningProfileStatus: Decodable, Equatable, Identifiable, Sendable
     }
 }
 public struct SystemStatusModel: Decodable, Equatable, Sendable {
+    /// Older local runtimes omit this field. The setup wizard requires it.
+    public let warehouseId: String?
     public let runtimeReachable: Bool
     public let processorStatus: WorkerProcessorStatus
     public let databaseReady: Bool

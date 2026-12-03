@@ -196,7 +196,10 @@ def test_all_ten_routes_whitelist_no_sensitive_field_or_sentinel(desktop, path):
             for item in value.values():check(item)
         if isinstance(value, list):
             for item in value:check(item)
-    check(result.json())
+    body = result.json()
+    if path == 'status':
+        assert body.pop('warehouse_id') == w.config.warehouse_id
+    check(body)
     for secret in ('PRIVATE_', cfg['token'], str(w.db_path), source['device_id'], source['samples'][0]['external_uuid']):
         assert secret not in result.text
 

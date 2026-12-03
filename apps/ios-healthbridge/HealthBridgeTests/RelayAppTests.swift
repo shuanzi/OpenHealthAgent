@@ -9,6 +9,149 @@ import RelaySecurity
 
 @MainActor
 final class RelayAppTests: XCTestCase {
+    func testFamilyMailboxResumesWithSameEncryptedResponseAndAutoUploadsAfterSignedConfirmation() async throws {
+        let now = Date()
+        let mailbox = FamilyMailboxTestRelay()
+        let f = try PersonalRelayFixture(now: now, mailbox: mailbox)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let domain = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let selection = HealthSelectionStore(userDefaults: defaults)
+        let source = PersonalHealthFake()
+        let initial = try AppModel.buildProduction(root: f.root, personalRelay: f.controller, healthStore: source,
+                                                  selectionStore: selection, defaults: defaults)
+        let started = await initial.startRelaySetup(mode: .personal, familyOnboarding: true)
+        XCTAssertTrue(started)
+        XCTAssertEqual(initial.selectedGroups, Set(HealthDataGroup.allCases))
+        XCTAssertTrue(initial.updateSelection([.sleep]))
+        await initial.requestAuthorization()
+
+        await initial.prepareFamilyPairing(invitation: try mailbox.invitation(f.familyInvitation(expiresAt: now + 600)))
+        let id = try XCTUnwrap(initial.familyMailboxID)
+        let response = try XCTUnwrap(initial.familyResponse)
+        let pairing = try XCTUnwrap(f.controller.draft)
+        let firstMonitor = Task { await initial.monitorFamilyMailbox(id: id, pollInterval: .milliseconds(15)) }
+        defer { firstMonitor.cancel() }
+        await waitForMailboxState(.waiting, in: initial)
+        let submissions = mailbox.submissions
+        let submission = try XCTUnwrap(submissions.first)
+        let binding = try XCTUnwrap(pairing.family?.mailbox)
+        let sealed = try ChaChaPoly.SealedBox(combined: RelayEnvelope.unbase64(submission.sealedResponse))
+        let plaintext = try ChaChaPoly.open(sealed, using: SymmetricKey(data: binding.deriveKeys().aeadKey),
+                                            authenticating: binding.authenticatedData(pairing: pairing))
+        XCTAssertEqual(plaintext, Data(response.json.utf8))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: f.mailboxSubmissionURL.path))
+        XCTAssertFalse(initial.syncState.isPaired)
+        XCTAssertEqual(source.queries, 0)
+        firstMonitor.cancel()
+        let stopped = await firstMonitor.value
+        XCTAssertFalse(stopped)
+
+        let reopened = try f.reopen(now: now, mailbox: mailbox)
+        let resumed = try AppModel.buildProduction(root: f.root, personalRelay: reopened, healthStore: source,
+                                                  selectionStore: selection, defaults: defaults)
+        XCTAssertTrue(resumed.isFamilyOnboarding)
+        XCTAssertEqual(resumed.familyResponse, response)
+        XCTAssertEqual(resumed.familyMailboxID, id)
+        mailbox.completion = .invalidSignature
+        let monitorFinished = expectation(description: "signed confirmation activates the phone and completes its first sync")
+        let resumedMonitor = Task {
+            let paired = await resumed.monitorFamilyMailbox(id: id, pollInterval: .milliseconds(15))
+            monitorFinished.fulfill()
+            return paired
+        }
+        defer { resumedMonitor.cancel() }
+        await waitForMailboxState(.unavailable, in: resumed)
+        XCTAssertFalse(resumed.syncState.isPaired)
+        XCTAssertEqual(source.queries, 0)
+        XCTAssertEqual(mailbox.submissions, [submission, submission])
+
+        mailbox.completion = .verified
+        await fulfillment(of: [monitorFinished], timeout: 3)
+        resumedMonitor.cancel()
+        let automaticallyPaired = await resumedMonitor.value
+        XCTAssertTrue(automaticallyPaired)
+        XCTAssertTrue(resumed.isOnboardingComplete)
+        XCTAssertNil(resumed.familyResponse)
+        XCTAssertNil(resumed.familyMailboxState)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: f.mailboxSubmissionURL.path))
+        XCTAssertGreaterThan(source.queries, 0)
+        let uploaded = await f.relay.uploadedEnvelopes
+        XCTAssertFalse(uploaded.isEmpty)
+        XCTAssertGreaterThan(resumed.syncState.relayAwaitingMac, 0)
+        XCTAssertEqual(resumed.syncState.relayCommittedCount, 0)
+    }
+
+    func testFamilyMailboxOfflineFallbackManualActivationAndDraftCleanup() async throws {
+        let now = Date()
+        let mailbox = FamilyMailboxTestRelay()
+        mailbox.isOffline = true
+        let f = try PersonalRelayFixture(now: now, mailbox: mailbox)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let domain = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let model = try AppModel.buildProduction(root: f.root, personalRelay: f.controller, healthStore: PersonalHealthFake(),
+                                                  selectionStore: HealthSelectionStore(userDefaults: defaults), defaults: defaults)
+
+        func prepareDraft() async throws -> Task<Bool, Never> {
+            if !model.isRelayMode {
+                let started = await model.startRelaySetup(mode: .personal, familyOnboarding: true)
+                XCTAssertTrue(started)
+                XCTAssertTrue(model.updateSelection([.sleep]))
+                await model.requestAuthorization()
+            }
+            await model.prepareFamilyPairing(invitation: try mailbox.invitation(f.familyInvitation(expiresAt: now + 600)))
+            let id = try XCTUnwrap(model.familyMailboxID)
+            let task = Task { await model.monitorFamilyMailbox(id: id, pollInterval: .milliseconds(15)) }
+            await waitForMailboxState(.unavailable, in: model)
+            let response = try XCTUnwrap(model.familyResponse)
+            XCTAssertEqual(response.confirmationCode.count, 6)
+            XCTAssertFalse(response.json.isEmpty)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: f.mailboxSubmissionURL.path))
+            return task
+        }
+
+        let discardedMonitor = try await prepareDraft()
+        let discarded = await model.discardFamilyDraft()
+        XCTAssertTrue(discarded)
+        let pairedAfterDiscard = await discardedMonitor.value
+        XCTAssertFalse(pairedAfterDiscard)
+        XCTAssertFalse(model.hasPendingFamilyDraft)
+        XCTAssertNil(model.familyResponse)
+        XCTAssertNil(model.familyMailboxState)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: f.mailboxSubmissionURL.path))
+
+        let resetMonitor = try await prepareDraft()
+        let staged = f.mailboxSubmissionURL.deletingLastPathComponent().appendingPathComponent(".relay-stage-\(UUID())")
+        try Data("interrupted ciphertext fixture".utf8).write(to: staged)
+        await model.removeLocalData(.deleteLocal)
+        let pairedAfterReset = await resetMonitor.value
+        XCTAssertFalse(pairedAfterReset)
+        XCTAssertFalse(model.isFamilyOnboarding)
+        XCTAssertNil(model.familyMailboxID)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: f.mailboxSubmissionURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path))
+
+        let manualMonitor = try await prepareDraft()
+        let manuallyPaired = await model.activateFamilyPairing()
+        XCTAssertTrue(manuallyPaired)
+        let pairedByMailbox = await manualMonitor.value
+        XCTAssertFalse(pairedByMailbox)
+        XCTAssertTrue(model.isOnboardingComplete)
+        XCTAssertGreaterThan(model.syncState.relayAwaitingMac, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: f.mailboxSubmissionURL.path))
+    }
+
+    private func waitForMailboxState(_ state: FamilyMailboxState, in model: AppModel) async {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while model.familyMailboxState != state && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(model.familyMailboxState, state)
+    }
+
     func testFamilyPendingPairingResumesAndShortcutUsesTheSameSyncGate() async throws {
         let now = ISO8601DateFormatter().date(from: "2026-11-25T00:00:00Z")!
         let f = try PersonalRelayFixture(now: now)
@@ -1680,9 +1823,11 @@ private final class PersonalRelayFixture {
     let offer: RelayMacOffer
     let offerText: String
     let controller: RelayPhoneController
+    var mailboxSubmissionURL: URL { root.appendingPathComponent("personal-relay/family-mailbox-response.json") }
 
     init(mode: RelayDataMode = .personal, now: Date = Date(), withResults: Bool? = nil,
-         countLimit: Int = 1000, writeFailure: RelayBatchWriteFailure? = nil) throws {
+         countLimit: Int = 1000, writeFailure: RelayBatchWriteFailure? = nil,
+         mailbox: FamilyMailboxTestRelay? = nil) throws {
         var fields = ["protocol": "oha-relay-pairing-v1", "origin": "https://example.invalid",
             "warehouse_id": UUID().uuidString.lowercased(), "pairing_epoch": UUID().uuidString.lowercased(),
             "recipient_key_id": UUID().uuidString.lowercased(), "receipt_key_id": UUID().uuidString.lowercased(),
@@ -1702,7 +1847,8 @@ private final class PersonalRelayFixture {
         let server = relay
         let outbox = PhoneOutbox(root: modeRoot.appendingPathComponent("relay-outbox"), keys: keys,
                                  countLimit: countLimit, fileHooks: hooks, resultHooks: hooks) { try await server.send($0) }
-        controller = try RelayPhoneController(root: root, mode: mode, keys: keys, outbox: outbox, now: { now })
+        controller = try RelayPhoneController(root: root, mode: mode, keys: keys, outbox: outbox, now: { now },
+                                              mailboxClient: mailbox?.client(directory: modeRoot))
     }
 
     func activate() async throws {
@@ -1725,13 +1871,110 @@ private final class PersonalRelayFixture {
         return String(decoding: try CanonicalJSON.encode(fields), as: UTF8.self)
     }
 
-    func reopen(now: Date) throws -> RelayPhoneController {
+    func reopen(now: Date, mailbox: FamilyMailboxTestRelay? = nil) throws -> RelayPhoneController {
         let server = relay
         var hooks = PhoneFiles.Hooks()
         hooks.simulateCompleteProtection = true
-        let outbox = PhoneOutbox(root: root.appendingPathComponent("personal-relay/relay-outbox"), keys: keys,
+        let modeRoot = root.appendingPathComponent("personal-relay")
+        let outbox = PhoneOutbox(root: modeRoot.appendingPathComponent("relay-outbox"), keys: keys,
                                  fileHooks: hooks, resultHooks: hooks) { try await server.send($0) }
-        return try RelayPhoneController(root: root, mode: .personal, keys: keys, outbox: outbox, now: { now })
+        return try RelayPhoneController(root: root, mode: .personal, keys: keys, outbox: outbox, now: { now },
+                                         mailboxClient: mailbox?.client(directory: modeRoot))
+    }
+}
+
+@MainActor
+private final class FamilyMailboxTestRelay {
+    enum Completion { case pending, invalidSignature, verified }
+    var completion: Completion = .pending
+    var isOffline = false
+    private(set) var submissions: [PhoneFamilyMailboxSubmission] = []
+    private let adminID = UUID().uuidString.lowercased()
+    private let adminKey = Curve25519.Signing.PrivateKey()
+
+    func client(directory: URL) -> any RelayFamilyMailboxClient {
+        var files = PhoneFiles(root: directory)
+        #if targetEnvironment(simulator)
+        files.hooks.simulateCompleteProtection = true
+        #endif
+        return Client(files: files, relay: self)
+    }
+
+    func invitation(_ bareInvite: String) throws -> String {
+        let wrapper: [String: Any] = [
+            "protocol": "oha-family-pair-mailbox-v1",
+            "invite": try CanonicalJSON.object(Data(bareInvite.utf8)),
+            "mailbox": [
+                "mailbox_id": UUID().uuidString.lowercased(),
+                "mailbox_secret": RelayEnvelope.base64(SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }),
+                "admin_key_id": adminID,
+                "admin_public_key": RelayEnvelope.base64(adminKey.publicKey.rawRepresentation)
+            ]
+        ]
+        return String(decoding: try CanonicalJSON.encode(wrapper), as: UTF8.self)
+    }
+
+    private func poll(pairing: PhonePairing, response: PhoneFamilyResponse, now: Date) throws -> PhoneFamilyMailboxStatus {
+        if isOffline { throw PhoneOutboxError.transportUnavailable }
+        let family = try XCTUnwrap(pairing.family)
+        let binding = try XCTUnwrap(family.mailbox)
+        var body: [String: Any] = [
+            "mailbox_id": binding.mailboxID, "expires_at": Int(family.expiresAt.timeIntervalSince1970)
+        ]
+        switch completion {
+        case .pending:
+            body["status"] = "responded"
+            body["activation"] = NSNull()
+        case .invalidSignature, .verified:
+            let submission = try XCTUnwrap(submissions.last)
+            let key = completion == .verified ? adminKey : Curve25519.Signing.PrivateKey()
+            let signature = try key.signature(for: binding.activationMessage(pairing: pairing, digest: submission.responseSHA256))
+            body["status"] = "completed"
+            body["activation"] = [
+                "device_id": pairing.deviceID, "pairing_epoch": pairing.epoch, "admin_key_id": adminID,
+                "response_sha256": submission.responseSHA256, "activation_signature": RelayEnvelope.base64(signature)
+            ]
+        }
+        return try PhoneFamilyMailboxClient.decodePoll(
+            PhoneHTTPResult(status: 200, body: JSONSerialization.data(withJSONObject: body)),
+            pairing: pairing, response: response, now: now)
+    }
+
+    @MainActor
+    private final class Client: RelayFamilyMailboxClient {
+        private let files: PhoneFiles
+        private let relay: FamilyMailboxTestRelay
+        private let submissionFile = "family-mailbox-response.json"
+
+        init(files: PhoneFiles, relay: FamilyMailboxTestRelay) {
+            self.files = files
+            self.relay = relay
+        }
+
+        func submitMailboxResponse(pairing: PhonePairing, response: PhoneFamilyResponse, now: Date) async throws {
+            let mailbox = try XCTUnwrap(pairing.family?.mailbox)
+            let submission: PhoneFamilyMailboxSubmission
+            if let saved = try files.read(submissionFile, limit: 4096) {
+                submission = try JSONDecoder().decode(PhoneFamilyMailboxSubmission.self, from: saved)
+                XCTAssertEqual(submission.mailboxID, mailbox.mailboxID)
+            } else {
+                submission = try mailbox.sealResponse(pairing: pairing, response: response)
+                try files.write(JSONEncoder().encode(submission), to: submissionFile)
+            }
+            relay.submissions.append(submission)
+            if relay.isOffline { throw PhoneOutboxError.transportUnavailable }
+        }
+
+        func pollMailboxActivation(pairing: PhonePairing, response: PhoneFamilyResponse, now: Date) async throws -> PhoneFamilyMailboxStatus {
+            try relay.poll(pairing: pairing, response: response, now: now)
+        }
+
+        func discardMailboxSubmission(for pairing: PhonePairing) async throws {
+            guard let saved = try files.read(submissionFile, limit: 4096),
+                  try JSONDecoder().decode(PhoneFamilyMailboxSubmission.self, from: saved).mailboxID == pairing.family?.mailbox?.mailboxID
+            else { return }
+            try files.remove(submissionFile)
+        }
     }
 }
 

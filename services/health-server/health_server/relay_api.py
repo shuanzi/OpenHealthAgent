@@ -29,6 +29,18 @@ ADMIN_ROUTES=[
     (re.compile(rb'/relay/v1/admin/pairings'),'POST','admin','enroll'),
     (re.compile(rb'/relay/v1/admin/pairings/revoke'),'POST','admin','revoke'),
 ]
+MAILBOX_ROUTES=[
+    (re.compile(path.encode()), 'POST', role, action)
+    for path,role,action in (
+        ('/relay/v1/admin/status','mailbox_admin','status'),
+        ('/relay/v1/admin/pairing-mailboxes','mailbox_admin','create_mailbox'),
+        ('/relay/v1/admin/pairing-mailboxes/read','mailbox_admin','read_mailbox'),
+        ('/relay/v1/admin/pairing-mailboxes/complete','mailbox_admin','complete_mailbox'),
+        ('/relay/v1/pairing-mailboxes/respond','mailbox_phone','respond'),
+        ('/relay/v1/pairing-mailboxes/poll','mailbox_phone','poll'),
+    )
+]
+MAILBOX_PATHS={route[0].pattern for route in MAILBOX_ROUTES}
 NO_CACHE = {'Cache-Control': 'no-store'}
 
 
@@ -46,15 +58,20 @@ class RelayApp:
     @property
     def routes(self):
         return (ROUTES + (RESULT_ROUTES if self.queue.config.results_enabled else [])
-                + (ADMIN_ROUTES if self.queue.config.admin_key_id else []))
+                + (ADMIN_ROUTES if self.queue.config.admin_key_id else [])
+                + (MAILBOX_ROUTES if self.queue.config.family else []))
 
     def _dispatch(self,route,scope,body):
         match,method,role,action=route
         try:
-            if role=='admin':
+            if role in ('admin','mailbox_admin','mailbox_phone'):
                 media=[v for k,v in scope['headers'] if k.lower()==b'content-type']
                 if len(media)!=1 or media[0].split(b';',1)[0].strip().lower()!=b'application/json':
                     raise RelayError(400)
+                if role=='mailbox_admin':
+                    return JSONResponse(self.queue.manage_mailbox(scope['headers'],body,action),headers=NO_CACHE)
+                if role=='mailbox_phone':
+                    return JSONResponse(self.queue.phone_mailbox(scope['headers'],body,action),headers=NO_CACHE)
                 status,value=self.queue.manage_pairing(scope['headers'],body,action)
                 return JSONResponse(value,status_code=status,headers=NO_CACHE)
             credential=self.queue.authenticate(scope['headers'],method,scope['raw_path'],body,role)
@@ -99,6 +116,7 @@ class RelayApp:
         if scope['type']!='http':return
         path=scope.get('raw_path',b'')
         method=scope['method']
+        no_cache=RESULT_PATH.fullmatch(path) or path.startswith(b'/relay/v1/admin/') or path in MAILBOX_PATHS
         route=None
         if scope.get('query_string'):
             response=error_response(404)
@@ -117,18 +135,18 @@ class RelayApp:
         if route is None:
             if response.status_code==404:
                 response=JSONResponse({'error':'not_found'},status_code=404)
-            if RESULT_PATH.fullmatch(path) or path.startswith(b'/relay/v1/admin/'):
+            if no_cache:
                 response.headers.update(NO_CACHE)
             return await response(scope,receive,send)
         if self.in_flight>=4:
             response = error_response(429)
-            if RESULT_PATH.fullmatch(path) or path.startswith(b'/relay/v1/admin/'):
+            if no_cache:
                 response.headers.update(NO_CACHE)
             return await response(scope, receive, send)
         self.in_flight+=1
         job=None
         try:
-            limit=1024*1024 if route[-1]=='enqueue' else MAX_RESULT
+            limit=4096 if route[2].startswith('mailbox_') else (1024*1024 if route[-1]=='enqueue' else MAX_RESULT)
             lengths=[v for k,v in scope['headers'] if k.lower()==b'content-length']
             encodings=[v for k,v in scope['headers'] if k.lower()==b'content-encoding']
             if encodings and encodings!=[b'identity']:raise RelayError(415)
@@ -154,6 +172,6 @@ class RelayApp:
             response = error_response(503 if job else 408)
         finally:
             if job is None:self.in_flight-=1
-        if RESULT_PATH.fullmatch(path) or path.startswith(b'/relay/v1/admin/'):
+        if no_cache:
             response.headers.update(NO_CACHE)
         await response(scope, receive, send)

@@ -48,6 +48,7 @@
 | FM1 | ACCEPTED | IN_PROGRESS | PARTIAL | [单仓库、桌面与运行时](../contracts/family_warehouse_and_agent_v1.md#fm1-单仓库桌面与运行时)的[本地自动化证据](evidence/fm1_fm3_family_agent_automation_2026_12_01.md)。合成密库迁移和桌面读回归通过，签名 App 与系统钥匙串留待现场验收。 |
 | FM2 | ACCEPTED | IN_PROGRESS | PARTIAL | [Relay 在线签名配对与 iOS](../contracts/family_warehouse_and_agent_v1.md#fm2-relay-在线签名配对与-ios)的[本地自动化证据](evidence/fm1_fm3_family_agent_automation_2026_12_01.md)。合成配对、撤销对账及 iOS 模拟器构建通过，签名真机、快捷指令和实际 Relay 部署留待现场验收。 |
 | FM3 | ACCEPTED | IN_PROGRESS | PARTIAL | [Personal Agent 接口](../contracts/family_warehouse_and_agent_v1.md#fm3-personal-agent-接口)的[本地自动化证据](evidence/fm1_fm3_family_agent_automation_2026_12_01.md)。合成 HTTP、MCP、CLI 和 Webhook 回归通过，实际网络入口和外部 Agent 部署留待现场验收。 |
+| FM-FTUE-V1 | ACCEPTED | IN_PROGRESS | PARTIAL | Mac 初始化与升级向导、首笔数据和 Agent 开箱清单、iPhone 单次扫码配对的[本地联调证据](evidence/ftue_onboarding_v1_2026_12_01.md)。签名 Keychain、用户 LaunchAgent、实体相机、线上 Relay 与真机首次入库待现场验证。 |
 | FM-RELAY-FREE | PROPOSED | NOT_STARTED | NOT_RUN | [免费中转备选与实测门禁](deployment/free_relay_options_2026.md)。机主延后中转平台切换决策。 |
 
 [PR #55 复验](evidence/pr55_family_upgrade_repair_2026_12_01.md)覆盖旧单人密库和非空 Relay 无损切换、主成员失败配对撤销及 CLI 的解释器继承。
