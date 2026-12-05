@@ -5,6 +5,55 @@ import XCTest
 @testable import HealthBridge
 
 final class HealthKitReaderTests: XCTestCase {
+    func testWorkoutDeletionRetainsPersistedSourcesAndOriginalOffsetAcrossTimeZones() async throws {
+        for relay in [false, true] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let state = try HealthStateStore(root: root)
+            let source = ReaderHealthStoreFake()
+            let outbox = ReaderOutboxFake()
+            let identifier = HKObjectType.workoutType().identifier
+            let uuid = UUID()
+            let original = WorkoutRecord(
+                uuid: uuid, workoutType: "running",
+                start: try RFC3339Timestamp("2026-11-06T00:30:00+08:00"),
+                end: try RFC3339Timestamp("2026-11-06T01:00:00+08:00"),
+                durationSec: 1_800, totalEnergyKcal: 220.5, distanceM: 5_000,
+                averageHeartRate: 140, maxHeartRate: 165,
+                sourceName: "Strava", sourceDevice: "Apple Watch", sourceBundleID: "com.strava.stravaride"
+            )
+            source.changes[identifier] = .init(records: [.workout(original)], deletedUUIDs: [], newAnchor: HKQueryAnchor(fromValue: 1))
+            let first = HealthKitReader(healthStore: source, outboxStore: outbox, stateStore: state, groups: [.activity],
+                timeZone: TimeZone(secondsFromGMT: 8 * 3600)!, relayBatchPreflight: relay ? { _ in } : nil)
+            _ = try await first.collectIncremental(deviceID: "device-1", now: instant)
+            let reloaded = try HealthStateStore(root: root)
+            let snapshot = try await reloaded.snapshot(for: uuid)
+            XCTAssertEqual(snapshot?.payload, .workout(HealthPayloadMapper().mapWorkout(original)))
+            source.changes[identifier] = .init(records: [], deletedUUIDs: [uuid], newAnchor: HKQueryAnchor(fromValue: 2))
+            let second = HealthKitReader(healthStore: source, outboxStore: outbox, stateStore: reloaded, groups: [.activity],
+                timeZone: TimeZone(secondsFromGMT: -8 * 3600)!, relayBatchPreflight: relay ? { _ in } : nil)
+            _ = try await second.collectIncremental(deviceID: "device-1", now: instant + 60)
+
+            let batches = await outbox.enqueuedBatches
+            XCTAssertEqual(batches.count, 2)
+            let deletion = try XCTUnwrap(batches.last?.workouts.first)
+            XCTAssertEqual(deletion.externalUUID, uuid.uuidString)
+            XCTAssertEqual(deletion.operation, .delete)
+            XCTAssertEqual(deletion.sourceName, "Strava")
+            XCTAssertEqual(deletion.sourceDevice, "Apple Watch")
+            XCTAssertEqual(deletion.sourceBundleID, "com.strava.stravaride")
+            XCTAssertEqual(deletion.startTime, original.start)
+            XCTAssertEqual(deletion.endTime, original.end)
+            XCTAssertNil(deletion.durationSec)
+            XCTAssertNil(deletion.totalEnergyKcal)
+            XCTAssertNil(deletion.distanceM)
+            XCTAssertNil(deletion.averageHeartRate)
+            XCTAssertNil(deletion.maxHeartRate)
+            let removed = try await reloaded.snapshot(for: uuid)
+            XCTAssertNil(removed)
+        }
+    }
+
     func testRelayDeterministicPreflightFailuresDoNotShrinkAndStillCollectOtherTypes() async throws {
         for cause: Error in [PhoneOutboxError.invalidBatch, RelayError.invalidProtocol] {
             let pages = RelaySizedPagesFake(oversizeSourceLength: 0)
@@ -1196,6 +1245,8 @@ final class HealthKitReaderTests: XCTestCase {
             duration: 1_800,
             totalEnergyBurned: HKQuantity(unit: .kilocalorie(), doubleValue: 120),
             totalDistance: HKQuantity(unit: .meter(), doubleValue: 5_000),
+            device: HKDevice(name: "Apple Watch", manufacturer: nil, model: nil, hardwareVersion: nil,
+                             firmwareVersion: nil, softwareVersion: nil, localIdentifier: nil, udiDeviceIdentifier: nil),
             metadata: nil
         )
         let sleepType = try XCTUnwrap(HKObjectType.categoryType(forIdentifier: .sleepAnalysis))
@@ -1220,6 +1271,12 @@ final class HealthKitReaderTests: XCTestCase {
         XCTAssertEqual(mappedWorkout.totalEnergyKcal, 120)
         XCTAssertEqual(mappedWorkout.distanceM, 5_000)
         XCTAssertEqual(mappedWorkout.startTime.rawValue, "2026-07-12T08:00:00+08:00")
+        XCTAssertEqual(workoutRecord.sourceName, workout.sourceRevision.source.name)
+        XCTAssertEqual(workoutRecord.sourceDevice, "Apple Watch")
+        XCTAssertEqual(workoutRecord.sourceBundleID, workout.sourceRevision.source.bundleIdentifier)
+        XCTAssertEqual(mappedWorkout.sourceName, workout.sourceRevision.source.name)
+        XCTAssertEqual(mappedWorkout.sourceDevice, "Apple Watch")
+        XCTAssertEqual(mappedWorkout.sourceBundleID, workout.sourceRevision.source.bundleIdentifier)
         XCTAssertEqual(mappedSleep.stage, .rem)
         XCTAssertEqual(mappedSleep.startTime.rawValue, "2026-07-12T08:00:00+08:00")
     }

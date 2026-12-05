@@ -159,6 +159,39 @@ struct WorkoutPayload: Codable, Equatable {
     let distanceM: Double?
     let averageHeartRate: Double?
     let maxHeartRate: Double?
+    let sourceName: String?
+    let sourceDevice: String?
+    let sourceBundleID: String?
+
+    init(
+        externalUUID: String,
+        workoutType: String,
+        operation: IngestOperation,
+        startTime: RFC3339Timestamp,
+        endTime: RFC3339Timestamp,
+        durationSec: Int?,
+        totalEnergyKcal: Double?,
+        distanceM: Double?,
+        averageHeartRate: Double?,
+        maxHeartRate: Double?,
+        sourceName: String? = nil,
+        sourceDevice: String? = nil,
+        sourceBundleID: String? = nil
+    ) {
+        self.externalUUID = externalUUID
+        self.workoutType = workoutType
+        self.operation = operation
+        self.startTime = startTime
+        self.endTime = endTime
+        self.durationSec = durationSec
+        self.totalEnergyKcal = totalEnergyKcal
+        self.distanceM = distanceM
+        self.averageHeartRate = averageHeartRate
+        self.maxHeartRate = maxHeartRate
+        self.sourceName = sourceName
+        self.sourceDevice = sourceDevice
+        self.sourceBundleID = sourceBundleID
+    }
 
     enum CodingKeys: String, CodingKey {
         case externalUUID = "external_uuid"
@@ -171,6 +204,9 @@ struct WorkoutPayload: Codable, Equatable {
         case distanceM = "distance_m"
         case averageHeartRate = "avg_heart_rate"
         case maxHeartRate = "max_heart_rate"
+        case sourceName = "source_name"
+        case sourceDevice = "source_device"
+        case sourceBundleID = "source_bundle_id"
     }
 }
 
@@ -236,6 +272,9 @@ struct WorkoutRecord: Equatable {
     let distanceM: Double?
     let averageHeartRate: Double?
     let maxHeartRate: Double?
+    let sourceName: String?
+    let sourceDevice: String?
+    let sourceBundleID: String?
     let operation: IngestOperation
 
     init(
@@ -248,6 +287,9 @@ struct WorkoutRecord: Equatable {
         distanceM: Double?,
         averageHeartRate: Double?,
         maxHeartRate: Double?,
+        sourceName: String? = nil,
+        sourceDevice: String? = nil,
+        sourceBundleID: String? = nil,
         operation: IngestOperation = .upsert
     ) {
         self.uuid = uuid
@@ -259,6 +301,9 @@ struct WorkoutRecord: Equatable {
         self.distanceM = distanceM
         self.averageHeartRate = averageHeartRate
         self.maxHeartRate = maxHeartRate
+        self.sourceName = sourceName
+        self.sourceDevice = sourceDevice
+        self.sourceBundleID = sourceBundleID
         self.operation = operation
     }
 }

@@ -423,7 +423,10 @@ actor HealthKitReader {
                     totalEnergyKcal: nil,
                     distanceM: nil,
                     averageHeartRate: nil,
-                    maxHeartRate: nil
+                    maxHeartRate: nil,
+                    sourceName: workout.sourceName,
+                    sourceDevice: workout.sourceDevice,
+                    sourceBundleID: workout.sourceBundleID
                 )
             )
         case let .sleepSegment(sleep):

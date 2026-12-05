@@ -60,7 +60,10 @@ struct HealthPayloadMapper {
             totalEnergyKcal: record.totalEnergyKcal,
             distanceM: record.distanceM,
             averageHeartRate: record.averageHeartRate,
-            maxHeartRate: record.maxHeartRate
+            maxHeartRate: record.maxHeartRate,
+            sourceName: record.sourceName,
+            sourceDevice: record.sourceDevice,
+            sourceBundleID: record.sourceBundleID
         )
     }
 

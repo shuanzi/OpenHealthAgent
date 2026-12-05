@@ -193,7 +193,10 @@ final class HealthPayloadMapperTests: XCTestCase {
             totalEnergyKcal: 220.5,
             distanceM: 5_000,
             averageHeartRate: 140,
-            maxHeartRate: 165
+            maxHeartRate: 165,
+            sourceName: "Strava",
+            sourceDevice: "Apple Watch",
+            sourceBundleID: "com.strava.stravaride"
         )
 
         let payload = HealthPayloadMapper().mapWorkout(record)
@@ -206,6 +209,65 @@ final class HealthPayloadMapperTests: XCTestCase {
         XCTAssertEqual(payload.distanceM, 5_000)
         XCTAssertEqual(payload.averageHeartRate, 140)
         XCTAssertEqual(payload.maxHeartRate, 165)
+        XCTAssertEqual(payload.sourceName, "Strava")
+        XCTAssertEqual(payload.sourceDevice, "Apple Watch")
+        XCTAssertEqual(payload.sourceBundleID, "com.strava.stravaride")
+    }
+
+    func testWorkoutSourceEncodingUsesExactContractKeysAndRoundTrips() throws {
+        let payload = WorkoutPayload(
+            externalUUID: uuid(13).uuidString, workoutType: "running", operation: .upsert,
+            startTime: iso("2026-06-22T08:00:00+08:00"), endTime: iso("2026-06-22T08:30:00+08:00"),
+            durationSec: 1_800, totalEnergyKcal: 220.5, distanceM: 5_000,
+            averageHeartRate: 140, maxHeartRate: 165,
+            sourceName: "Strava", sourceDevice: "Apple Watch", sourceBundleID: "com.strava.stravaride"
+        )
+        let data = try JSONEncoder().encode(payload)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+
+        XCTAssertEqual(Set(object.keys), [
+            "external_uuid", "workout_type", "operation", "start_time", "end_time", "duration_sec",
+            "total_energy_kcal", "distance_m", "avg_heart_rate", "max_heart_rate",
+            "source_name", "source_device", "source_bundle_id",
+        ])
+        XCTAssertEqual(object["source_name"] as? String, "Strava")
+        XCTAssertEqual(object["source_device"] as? String, "Apple Watch")
+        XCTAssertEqual(object["source_bundle_id"] as? String, "com.strava.stravaride")
+        XCTAssertEqual(try JSONDecoder().decode(WorkoutPayload.self, from: data), payload)
+    }
+
+    func testLegacyWorkoutPayloadDecodesMissingSourcesAndOmitsNilKeys() throws {
+        let data = Data("""
+            {"external_uuid":"00000000-0000-0000-0000-000000000014","workout_type":"walking",
+             "operation":"upsert","start_time":"2026-06-22T08:00:00+08:00",
+             "end_time":"2026-06-22T08:30:00+08:00","duration_sec":1800}
+            """.utf8)
+        let payload = try JSONDecoder().decode(WorkoutPayload.self, from: data)
+
+        XCTAssertNil(payload.sourceName)
+        XCTAssertNil(payload.sourceDevice)
+        XCTAssertNil(payload.sourceBundleID)
+        XCTAssertEqual(payload.durationSec, 1_800)
+        XCTAssertEqual(payload.startTime.rawValue, "2026-06-22T08:00:00+08:00")
+        let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(payload)) as? [String: Any])
+        XCTAssertNil(encoded["source_name"])
+        XCTAssertNil(encoded["source_device"])
+        XCTAssertNil(encoded["source_bundle_id"])
+    }
+
+    func testWorkoutMapperPreservesMissingAndBlankSourceValues() {
+        for source: String? in [nil, "", " \t "] {
+            let record = WorkoutRecord(
+                uuid: uuid(15), workoutType: "walking",
+                start: iso("2026-06-22T08:00:00+08:00"), end: iso("2026-06-22T08:30:00+08:00"),
+                durationSec: nil, totalEnergyKcal: nil, distanceM: nil, averageHeartRate: nil, maxHeartRate: nil,
+                sourceName: source, sourceDevice: source, sourceBundleID: source
+            )
+            let payload = HealthPayloadMapper().mapWorkout(record)
+            XCTAssertEqual(payload.sourceName, source)
+            XCTAssertEqual(payload.sourceDevice, source)
+            XCTAssertEqual(payload.sourceBundleID, source)
+        }
     }
 
     func testMapsSleepStagesAndUnknownFallback() throws {
