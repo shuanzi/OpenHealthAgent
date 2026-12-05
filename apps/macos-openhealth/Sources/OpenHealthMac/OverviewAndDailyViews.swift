@@ -150,17 +150,15 @@ struct DailyTrendsView: View {
                 Text("每日汇总").font(.headline)
                 if rangeLoading { LoadingRows() }
                 else {
-                    ScrollView(.horizontal) {
-                        Table(model.days, selection: $model.selectedDay) {
-                            TableColumn("本地日期", value: \.localDate).width(90)
-                            TableColumn("步数") { MetricValue(value: TriStateMetricValue($0.steps), compact: true) }.width(65)
-                            TableColumn("睡眠 h") { MetricValue(value: TriStateMetricValue($0.sleepHours), compact: true) }.width(65)
-                            TableColumn("静息心率") { MetricValue(value: TriStateMetricValue($0.restingHeartRateBpm), compact: true) }.width(65)
-                            TableColumn("活动能量") { MetricValue(value: TriStateMetricValue($0.activeEnergyKcal), compact: true) }.width(70)
-                            TableColumn("训练") { MetricValue(value: TriStateMetricValue($0.workoutCount), compact: true) }.width(48)
-                            TableColumn("质量") { Text(qualityLabel($0.quality)).font(.caption) }.width(90)
-                        }.frame(minWidth: 650, minHeight: 250)
-                    }
+                    Table(model.days, selection: $model.selectedDay) {
+                        TableColumn("本地日期", value: \.localDate).width(90)
+                        TableColumn("步数") { MetricValue(value: TriStateMetricValue($0.steps), compact: true) }.width(65)
+                        TableColumn("睡眠 h") { MetricValue(value: TriStateMetricValue($0.sleepHours), compact: true) }.width(65)
+                        TableColumn("静息心率") { MetricValue(value: TriStateMetricValue($0.restingHeartRateBpm), compact: true) }.width(65)
+                        TableColumn("活动能量") { MetricValue(value: TriStateMetricValue($0.activeEnergyKcal), compact: true) }.width(70)
+                        TableColumn("训练") { MetricValue(value: TriStateMetricValue($0.workoutCount), compact: true) }.width(48)
+                        TableColumn("质量") { Text(qualityLabel($0.quality)).font(.caption) }.width(90)
+                    }.frame(maxWidth: .infinity).frame(height: 250)
                 }
                 PageControls(model: model, kind: .days)
             }

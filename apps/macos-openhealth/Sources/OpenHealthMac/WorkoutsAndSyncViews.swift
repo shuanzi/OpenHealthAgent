@@ -114,10 +114,7 @@ struct SyncAuditCenterView: View {
                     } else {
                         if model.isLoading { LoadingRows() }
                         else if !pipeline.items.isEmpty {
-                            ViewThatFits(in: .horizontal) {
-                                batchTable(pipeline.items, chrome: 34)
-                                ScrollView(.horizontal) { batchTable(pipeline.items, chrome: 48) }
-                            }
+                            batchTable(pipeline.items)
                         } else { Text("暂无同步批次").foregroundStyle(style.secondary) }
                         PageControls(model: model, kind: .pipeline)
                     }
@@ -153,7 +150,7 @@ struct SyncAuditCenterView: View {
         }
     }
 
-    private func batchTable(_ items: [SyncPipelineRow], chrome: CGFloat) -> some View {
+    private func batchTable(_ items: [SyncPipelineRow]) -> some View {
         Table(items) {
             TableColumn("关联简码", value: \.shortRef).width(95)
             TableColumn("入库时间（本地）") { Text(DesktopDisplay.localTime($0.committedAt)) }.width(min: 145, ideal: 155)
@@ -161,7 +158,8 @@ struct SyncAuditCenterView: View {
             TableColumn("A2 回执") { StatusBadge(text: $0.a2ReceiptPosted ? "已发布" : "待发布", tone: $0.a2ReceiptPosted ? .info : .warning) }.width(90)
             TableColumn("本地任务") { StatusBadge(text: $0.jobLabel, tone: $0.jobState == "done" ? .healthy : .neutral) }.width(85)
             TableColumn("密文结果") { StatusBadge(text: $0.resultPublished ? "已发布" : "未生成 / 待发布", tone: $0.resultPublished ? .healthy : .neutral) }.width(115)
-        }.frame(minWidth: 760).frame(height: tableHeight(rows: items.count, rowHeight: 29, chrome: chrome))
+        // 为原生表头与常驻横向滚动条统一留白。
+        }.frame(maxWidth: .infinity).frame(height: tableHeight(rows: items.count, rowHeight: 29, chrome: 48))
     }
 
     private func tableHeight(rows: Int, rowHeight: CGFloat, chrome: CGFloat) -> CGFloat {
