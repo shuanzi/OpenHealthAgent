@@ -1,0 +1,182 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img">
+  <title>息室 · HealthBridge</title>
+  <desc>斜向错开的月白陶瓷片在深靛底上交接一束电光黄。</desc>
+  <defs>
+    <linearGradient id="sol62-ios-field" gradientUnits="userSpaceOnUse" x1="170" y1="0" x2="780" y2="1054">
+      <stop offset="0" stop-color="#344674"/>
+      <stop offset="0.52" stop-color="#222F54"/>
+      <stop offset="1" stop-color="#0F1629"/>
+    </linearGradient>
+    <radialGradient id="sol62-ios-ambient" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(328 186) scale(710 640)">
+      <stop offset="0" stop-color="#829CDE" stop-opacity="0.25"/>
+      <stop offset="0.56" stop-color="#829CDE" stop-opacity="0.09"/>
+      <stop offset="1" stop-color="#829CDE" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sol62-ios-ground" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(541 777) scale(445 200)">
+      <stop offset="0" stop-color="#070B16" stop-opacity="0.51"/>
+      <stop offset="0.6" stop-color="#070B16" stop-opacity="0.27"/>
+      <stop offset="1" stop-color="#070B16" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sol62-ios-roof-bevel" gradientUnits="userSpaceOnUse" x1="242" y1="206" x2="699" y2="566">
+      <stop offset="0" stop-color="#F5F5F7"/>
+      <stop offset="0.26" stop-color="#ABBBD8"/>
+      <stop offset="0.56" stop-color="#667898"/>
+      <stop offset="0.78" stop-color="#394A69"/>
+      <stop offset="1" stop-color="#7D8FAC"/>
+    </linearGradient>
+    <linearGradient id="sol62-ios-base-bevel" gradientUnits="userSpaceOnUse" x1="665" y1="487" x2="466" y2="876">
+      <stop offset="0" stop-color="#8295B4"/>
+      <stop offset="0.27" stop-color="#F5F5F7"/>
+      <stop offset="0.52" stop-color="#A0B2D2"/>
+      <stop offset="0.84" stop-color="#526383"/>
+      <stop offset="1" stop-color="#344360"/>
+    </linearGradient>
+    <linearGradient id="sol62-ios-upper-face" gradientUnits="userSpaceOnUse" x1="247" y1="170" x2="590" y2="570">
+      <stop offset="0" stop-color="#F9FAFC"/>
+      <stop offset="0.34" stop-color="#E0E6F1"/>
+      <stop offset="0.7" stop-color="#ACBBD4"/>
+      <stop offset="1" stop-color="#859ABD"/>
+    </linearGradient>
+    <linearGradient id="sol62-ios-lower-face" gradientUnits="userSpaceOnUse" x1="375" y1="539" x2="652" y2="879">
+      <stop offset="0" stop-color="#F4F6FC"/>
+      <stop offset="0.4" stop-color="#DDE5F3"/>
+      <stop offset="0.75" stop-color="#A7BAD9"/>
+      <stop offset="1" stop-color="#8295B8"/>
+    </linearGradient>
+    <radialGradient id="sol62-ios-softbox" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(329 220) scale(510 239)">
+      <stop offset="0" stop-color="#FDFEFF" stop-opacity="0.4"/>
+      <stop offset="0.46" stop-color="#FDFEFF" stop-opacity="0.18400000000000002"/>
+      <stop offset="1" stop-color="#FDFEFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sol62-ios-facet" gradientUnits="userSpaceOnUse" x1="227" y1="664" x2="821" y2="365">
+      <stop offset="0" stop-color="#344777" stop-opacity="0.04"/>
+      <stop offset="0.56" stop-color="#344777" stop-opacity="0.3"/>
+      <stop offset="1" stop-color="#344777" stop-opacity="0.05"/>
+    </linearGradient>
+    <linearGradient id="sol62-ios-rim" gradientUnits="userSpaceOnUse" x1="246" y1="180" x2="694" y2="495">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.82"/>
+      <stop offset="0.24" stop-color="#FFFFFF" stop-opacity="0.533"/>
+      <stop offset="0.72" stop-color="#FFFFFF" stop-opacity="0.13"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="sol62-ios-lower-rim" gradientUnits="userSpaceOnUse" x1="238" y1="651" x2="720" y2="521">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.19679999999999997"/>
+      <stop offset="0.35" stop-color="#FFFFFF" stop-opacity="0.574"/>
+      <stop offset="0.77" stop-color="#FFFFFF" stop-opacity="0.164"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="sol62-ios-volt" gradientUnits="userSpaceOnUse" x1="381" y1="555" x2="656" y2="455">
+      <stop offset="0" stop-color="#AAB740" stop-opacity="0.55"/>
+      <stop offset="0.29" stop-color="#E9F24D"/>
+      <stop offset="0.49" stop-color="#F5FD50"/>
+      <stop offset="0.74" stop-color="#F5FD50"/>
+      <stop offset="1" stop-color="#A8B74D" stop-opacity="0.75"/>
+    </linearGradient>
+    <linearGradient id="sol62-ios-volt-reflection" gradientUnits="userSpaceOnUse" x1="443" y1="606" x2="638" y2="442">
+      <stop offset="0" stop-color="#FFFFC6" stop-opacity="0"/>
+      <stop offset="0.47" stop-color="#FFFFC6" stop-opacity="0.63"/>
+      <stop offset="1" stop-color="#FFFFC6" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <!-- Full-bleed substrate -->
+  <g>
+    <rect width="1024" height="1024" fill="url(#sol62-ios-field)"/>
+    <rect width="1024" height="1024" fill="url(#sol62-ios-ambient)"/>
+    <rect width="1024" height="1024" fill="url(#sol62-ios-ground)"/>
+  </g>
+  <!-- Ceramic assembly -->
+  <g transform="translate(512 512) scale(.98) rotate(-12) translate(-512 -512)">
+    <g transform="translate(15 -17)">
+      <path fill="#03060D" opacity="0.34" transform="translate(0 12)" d="M 176 546
+      C 168 477 183 406 220 342 L 273 251
+      C 301 202 340 174 393 174 H 693
+      C 771 174 822 224 822 294 V 324
+      C 822 345 807 362 786 365 L 729 373
+      C 685 379 651 398 622 426 L 588 449
+      C 542 491 494 507 435 499 L 355 487
+      C 309 480 275 497 244 529 L 211 562
+      C 198 576 179 567 176 546 Z"/>
+      <path fill="url(#sol62-ios-roof-bevel)" d="M 176 546
+      C 168 477 183 406 220 342 L 273 251
+      C 301 202 340 174 393 174 H 693
+      C 771 174 822 224 822 294 V 324
+      C 822 345 807 362 786 365 L 729 373
+      C 685 379 651 398 622 426 L 588 449
+      C 542 491 494 507 435 499 L 355 487
+      C 309 480 275 497 244 529 L 211 562
+      C 198 576 179 567 176 546 Z"/>
+      <path fill="url(#sol62-ios-upper-face)" stroke="#6F81A1" stroke-width="1.5" stroke-opacity="0.58" d="M 190 540
+      C 183 476 198 413 233 352 L 287 259
+      C 313 214 348 190 393 190 H 692
+      C 757 190 807 232 807 294 V 319
+      C 807 336 796 346 779 349 L 722 357
+      C 675 363 638 383 608 411 L 573 436
+      C 529 476 487 489 436 481 L 356 469
+      C 306 461 266 477 231 513 L 203 542
+      C 197 548 191 546 190 540 Z"/>
+      <path fill="url(#sol62-ios-softbox)" d="M 190 540
+      C 183 476 198 413 233 352 L 287 259
+      C 313 214 348 190 393 190 H 692
+      C 757 190 807 232 807 294 V 319
+      C 807 336 796 346 779 349 L 722 357
+      C 675 363 638 383 608 411 L 573 436
+      C 529 476 487 489 436 481 L 356 469
+      C 306 461 266 477 231 513 L 203 542
+      C 197 548 191 546 190 540 Z"/>
+      <path fill="url(#sol62-ios-facet)" d="M 223 523
+      C 261 477 306 452 360 460 L 442 471
+      C 489 477 529 463 572 426 L 613 396
+      C 650 369 686 349 729 346 L 788 340
+      C 798 339 805 332 809 324
+      C 809 338 798 346 779 349 L 722 357
+      C 675 363 638 383 608 411 L 573 436
+      C 529 476 487 489 436 481 L 356 469
+      C 306 461 266 477 231 513 Z"/>
+      <path fill="none" stroke="url(#sol62-ios-rim)" stroke-width="3" stroke-linecap="round" d="M 214 386 L 285 263 C 313 214 350 191 395 191 H 668"/>
+    </g>
+    <g transform="translate(-15 17)">
+      <path fill="#03060D" opacity="0.34" transform="translate(0 12)" d="M 839 478
+      C 849 476 856 483 856 493
+      C 859 555 842 615 810 669 L 749 773
+      C 721 823 680 850 627 850 H 333
+      C 254 850 204 799 204 726 V 667
+      C 204 647 219 632 240 632 H 308
+      C 361 632 408 620 449 603 L 550 552
+      C 595 529 641 520 694 526 L 751 532
+      C 783 535 806 521 826 493
+      C 831 486 834 480 839 478 Z"/>
+      <path fill="url(#sol62-ios-base-bevel)" d="M 839 478
+      C 849 476 856 483 856 493
+      C 859 555 842 615 810 669 L 749 773
+      C 721 823 680 850 627 850 H 333
+      C 254 850 204 799 204 726 V 667
+      C 204 647 219 632 240 632 H 308
+      C 361 632 408 620 449 603 L 550 552
+      C 595 529 641 520 694 526 L 751 532
+      C 783 535 806 521 826 493
+      C 831 486 834 480 839 478 Z"/>
+      <path fill="url(#sol62-ios-lower-face)" stroke="#6F81A1" stroke-width="1.5" stroke-opacity="0.58" d="M 841 497
+      C 843 554 825 612 795 663 L 734 768
+      C 708 811 675 833 627 833 H 334
+      C 266 833 220 787 220 726 V 668
+      C 220 656 229 648 242 648 H 309
+      C 364 648 414 635 457 614 L 559 565
+      C 602 544 645 536 692 541 L 752 547
+      C 788 550 817 533 841 497 Z"/>
+      <path fill="url(#sol62-ios-facet)" d="M 237 652 H 309
+      C 364 652 416 640 462 618 L 564 570
+      C 606 550 646 542 692 547 L 752 553
+      C 784 556 807 541 832 512
+      C 817 534 788 550 752 547 L 692 541
+      C 645 536 602 544 559 565 L 457 614
+      C 414 635 364 648 309 648 H 242 Z"/>
+      <path fill="none" stroke="url(#sol62-ios-lower-rim)" stroke-width="2.7" stroke-linecap="round" d="M 239 649 H 310 C 370 649 414 635 457 614 L 551 569"/>
+      <path fill="url(#sol62-ios-volt)" d="M 372 636
+      C 399 631 425 621 451 608 L 552 558
+      C 590 538 625 528 659 531
+      C 639 537 606 549 563 571 L 461 621
+      C 431 636 401 643 372 636 Z"/>
+      <path fill="none" stroke="url(#sol62-ios-volt-reflection)" stroke-width="2.1" stroke-linecap="round" d="M 451 621 L 551 571 C 576 558 600 546 625 539"/>
+    </g>
+  </g>
+</svg>
