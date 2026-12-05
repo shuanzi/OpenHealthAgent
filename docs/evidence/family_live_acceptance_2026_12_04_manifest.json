@@ -1,0 +1,22 @@
+{
+  "evidence_id": "family-live-acceptance-2026-12-04",
+  "code_baseline": "c729b6306b40749d220e1044de7e73a7b50deee1",
+  "files": [
+    {
+      "path": "services/health-server/health_server/mac_bootstrap.py",
+      "sha256": "9efd955fdd75de908be12441f14e5d2ec7dd3e943dc4c6e06b32cc6c2d5bf03a"
+    },
+    {
+      "path": "services/health-server/tests/test_ftue_mailbox_and_bootstrap.py",
+      "sha256": "c3ebe9d544afbbaa165dceaf72dce88a1f5c7b017942988b2708d20612444f1b"
+    },
+    {
+      "path": "docs/STATUS.md",
+      "sha256": "3efb95230655d8a420122a275012fe220e81d1c1ea14aa289e645a36d9301eef"
+    },
+    {
+      "path": "docs/catalog.yaml",
+      "sha256": "af24f73ff454ec6793723d3e0b630aaf73d4b64ec664d8ea641d44dc58c0d640"
+    }
+  ]
+}

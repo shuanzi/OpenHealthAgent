@@ -25,6 +25,10 @@ documents:
   kind: evidence
   scope: fm-ftue-onboarding-v1
   source: contracts/family_warehouse_and_agent_v1.md
+- path: docs/evidence/family_live_acceptance_2026_12_04.md
+  kind: evidence
+  scope: family-live-acceptance-and-launchd-fix
+  source: contracts/family_warehouse_and_agent_v1.md
 - path: docs/decisions/0009-family-single-db-and-personal-agent-v1.md
   kind: decision
   scope: family-personal-agent-v1
