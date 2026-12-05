@@ -277,8 +277,8 @@ def bootstrap(setup_dir,warehouse_dir,relay_origin,*,owner_name=None,port=None,h
         return _result(setup,config,relay_config=relay_config,started=started)
 
 
-def _launchctl(runner,*arguments):
-    return runner(['/bin/launchctl',*arguments],capture_output=True,timeout=8,check=False)
+def _launchctl(runner,*arguments,timeout=8):
+    return runner(['/bin/launchctl',*arguments],capture_output=True,timeout=timeout,check=False)
 
 
 def _plist_owner(plist):
@@ -300,8 +300,20 @@ def _plist_owner(plist):
 
 
 def _unload(runner,target):
-    if _launchctl(runner,'bootout',target).returncode and not _launchctl(runner,'print',target).returncode:
-        raise MacConfigError('could not unload the owner LaunchAgent')
+    _launchctl(runner,'bootout',target)
+    # bootout can return before launchd removes the old service definition.
+    deadline=time.monotonic()+8
+    while True:
+        remaining=deadline-time.monotonic()
+        if remaining<=0:
+            raise MacConfigError('could not unload the owner LaunchAgent')
+        state=_launchctl(runner,'print',target,timeout=remaining)
+        if state.returncode==113:  # Could not find service.
+            return
+        remaining=deadline-time.monotonic()
+        if state.returncode or remaining<=0:
+            raise MacConfigError('could not unload the owner LaunchAgent')
+        time.sleep(min(0.05,remaining))
 
 
 def _stop_known_services(config_paths,agents,runner):
@@ -395,9 +407,23 @@ def _install(setup,config,python_executable,server_pythonpath,launch_agents_dir,
     # An unloaded target is the expected first-run case.
     _unload(runner,target)
     publish_private(plist,plistlib.dumps(value))
-    if _launchctl(runner,'bootstrap',domain,str(plist)).returncode:
-        raise MacConfigError('could not register the owner LaunchAgent')
-    kicked=not _launchctl(runner,'kickstart','-kp',target).returncode
+    deadline=time.monotonic()+3
+    delay=0.1
+    while True:
+        remaining=deadline-time.monotonic()
+        if remaining<=0:
+            raise MacConfigError('could not register the owner LaunchAgent')
+        registered=_launchctl(runner,'bootstrap',domain,str(plist),timeout=remaining)
+        if not registered.returncode:
+            break
+        # launchd may still be finishing bootout even after print reports absence.
+        remaining=deadline-time.monotonic()
+        if registered.returncode!=5 or remaining<=0:
+            raise MacConfigError('could not register the owner LaunchAgent')
+        time.sleep(min(delay,remaining))
+        delay=min(delay*2,0.5)
+    # RunAtLoad already started the service; -k would kill it and trigger throttling.
+    kicked=not _launchctl(runner,'kickstart','-p',target).returncode
     if kicked and _wait_for_status(setup,config,health_probe):
         return True
     if not allow_retry:
