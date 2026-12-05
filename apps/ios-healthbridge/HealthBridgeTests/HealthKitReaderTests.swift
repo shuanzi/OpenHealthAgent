@@ -1,8 +1,35 @@
 import HealthKit
+import RelayPhone
+import RelaySecurity
 import XCTest
 @testable import HealthBridge
 
 final class HealthKitReaderTests: XCTestCase {
+    func testRelayDeterministicPreflightFailuresDoNotShrinkAndStillCollectOtherTypes() async throws {
+        for cause: Error in [PhoneOutboxError.invalidBatch, RelayError.invalidProtocol] {
+            let pages = RelaySizedPagesFake(oversizeSourceLength: 0)
+            let state = ReaderStateStoreFake()
+            let outbox = ReaderOutboxFake()
+            let reader = HealthKitReader(healthStore: pages, outboxStore: outbox, stateStore: state,
+                groups: [.sleep, .body], relayBatchPreflight: { batch in
+                    if !batch.sleepSegments.isEmpty { throw cause }
+                }, maxRelayPagesPerType: 10)
+            do { _ = try await reader.collectRelayIncremental(deviceID: "device-1", now: instant); XCTFail("must report failed type") }
+            catch {
+                let failure = try XCTUnwrap(error as? RelayTypeCollectionFailure)
+                XCTAssertEqual(failure.typeIdentifier, HKCategoryTypeIdentifier.sleepAnalysis.rawValue)
+                XCTAssertFalse(failure.hasMorePages)
+            }
+            XCTAssertEqual(pages.sleepLimits, [100])
+            let sleepAnchor = try await state.anchor(for: HKCategoryTypeIdentifier.sleepAnalysis.rawValue)
+            let bodyAnchor = try await state.anchor(for: HKQuantityTypeIdentifier.bodyMass.rawValue)
+            let batches = await outbox.enqueuedBatches
+            XCTAssertNil(sleepAnchor)
+            XCTAssertEqual(bodyAnchor, HKQueryAnchor(fromValue: 1))
+            XCTAssertEqual(batches.flatMap(\.samples).map(\.metricType), ["body_mass_kg"])
+        }
+    }
+
     func testRelayBackfillAcrossTimeZonesSkipsKnownImmutableObjectAndPreservesDeletionPayload() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -130,7 +157,11 @@ final class HealthKitReaderTests: XCTestCase {
         do {
             _ = try await reader.collectIncremental(deviceID: "device-1", now: instant)
             XCTFail("a partial query failure must not report success")
-        } catch { XCTAssertEqual(error as? ReaderTestError, .queryFailed) }
+        } catch {
+            let failure = try XCTUnwrap(error as? RelayTypeCollectionFailure)
+            XCTAssertEqual(failure.typeIdentifier, identifier)
+            XCTAssertEqual(failure.underlying as? ReaderTestError, .queryFailed)
+        }
         let sleep = try await state.anchor(for: identifier)
         let body = try await state.anchor(for: HKQuantityTypeIdentifier.bodyMass.rawValue)
         let batches = await outbox.enqueuedBatches
@@ -149,7 +180,7 @@ final class HealthKitReaderTests: XCTestCase {
         let reader = HealthKitReader(healthStore: source, outboxStore: outbox, stateStore: state,
             groups: [.sleep], relayBatchPreflight: { _ in })
         do { _ = try await reader.collectIncremental(deviceID: "device-1", now: instant); XCTFail("commit must fail") }
-        catch { XCTAssertEqual(error as? ReaderTestError, .stateCommitFailed) }
+        catch { XCTAssertEqual((error as? RelayTypeCollectionFailure)?.underlying as? ReaderTestError, .stateCommitFailed) }
         let recovered = try await reader.collectIncremental(deviceID: "device-1", now: instant)
         XCTAssertEqual(recovered, .recoveredCheckpoints)
         XCTAssertEqual(source.sleepLimits, [100])
@@ -248,7 +279,7 @@ final class HealthKitReaderTests: XCTestCase {
         let reader = HealthKitReader(healthStore: RelaySizedPagesFake(oversizeSourceLength: 0), outboxStore: outbox,
             stateStore: state, groups: [.sleep], relayBatchPreflight: { _ in })
         do { _ = try await reader.collectRelayIncremental(deviceID: "device-1", now: instant); XCTFail("commit must fail") }
-        catch { XCTAssertEqual(error as? ReaderTestError, .stateCommitFailed) }
+        catch { XCTAssertEqual((error as? RelayTypeCollectionFailure)?.underlying as? ReaderTestError, .stateCommitFailed) }
         let recovered = try await reader.collectRelayIncremental(deviceID: "device-1", now: instant)
         XCTAssertEqual(recovered, RelayCollectionOutcome(result: .recoveredCheckpoints, hasMorePages: false))
     }
@@ -276,7 +307,7 @@ final class HealthKitReaderTests: XCTestCase {
             let reader = HealthKitReader(healthStore: pages, outboxStore: outbox, stateStore: state, groups: [.sleep],
                 relayBatchPreflight: { _ in
                     preflightCount += 1
-                    if failure == 1 && preflightCount > 1 { throw RelayPageFailure.tooLarge }
+                    if failure == 1 && preflightCount > 1 { throw PhoneOutboxError.batchTooLarge }
                 }, maxRelayPagesPerType: 10)
             let task = Task { try await reader.collectIncremental(deviceID: "device-1", now: instant) }
             do { _ = try await task.value; XCTFail("must stop failed page") } catch {}
@@ -295,7 +326,7 @@ final class HealthKitReaderTests: XCTestCase {
         let outbox = ReaderOutboxFake()
         let reader = HealthKitReader(healthStore: pages, outboxStore: outbox, stateStore: state, groups: [.sleep],
             relayBatchPreflight: { batch in
-                if try JSONEncoder().encode(batch).count > 512 * 1024 { throw RelayPageFailure.tooLarge }
+                if try JSONEncoder().encode(batch).count > 512 * 1024 { throw PhoneOutboxError.batchTooLarge }
             }, maxRelayPagesPerType: 10)
         try await reader.collectIncremental(deviceID: "device-1", now: instant)
         XCTAssertEqual(pages.sleepLimits, [100, 100, 50, 25, 100])
@@ -313,10 +344,14 @@ final class HealthKitReaderTests: XCTestCase {
         let outbox = ReaderOutboxFake()
         let reader = HealthKitReader(healthStore: pages, outboxStore: outbox, stateStore: state, groups: [.sleep, .body],
             relayBatchPreflight: { batch in
-                if try JSONEncoder().encode(batch).count > 512 * 1024 { throw RelayPageFailure.tooLarge }
+                if try JSONEncoder().encode(batch).count > 512 * 1024 { throw PhoneOutboxError.batchTooLarge }
             }, maxRelayPagesPerType: 10)
         do { try await reader.collectIncremental(deviceID: "device-1", now: instant); XCTFail("oversize record must fail") }
-        catch { XCTAssertEqual(error as? RelayPageFailure, .tooLarge) }
+        catch {
+            let failure = try XCTUnwrap(error as? RelayTypeCollectionFailure)
+            XCTAssertEqual(failure.typeIdentifier, HKCategoryTypeIdentifier.sleepAnalysis.rawValue)
+            XCTAssertEqual(failure.underlying as? PhoneOutboxError, .batchTooLarge)
+        }
         XCTAssertEqual(pages.sleepLimits, [100, 100, 50, 25, 12, 6, 3, 1])
         XCTAssertTrue(pages.sleepAnchors.dropFirst().allSatisfy { $0 == HKQueryAnchor(fromValue: 1) })
         let sleepAnchor = try await state.anchor(for: HKCategoryTypeIdentifier.sleepAnalysis.rawValue)
@@ -1198,7 +1233,7 @@ final class HealthKitReaderTests: XCTestCase {
         await state.seed(anchor: old, for: identifier)
         let reader = HealthKitReader(healthStore: page, outboxStore: outbox, stateStore: state, groups: [.sleep],
             batchIDGenerator: { self.batchUUID }, relayBatchPreflight: { batch in
-                if batch.sleepSegments.count > 25 { throw RelayPageFailure.tooLarge }
+                if batch.sleepSegments.count > 25 { throw PhoneOutboxError.batchTooLarge }
             })
         try await reader.collectIncremental(deviceID: UUID().uuidString.lowercased(), now: instant)
         XCTAssertEqual(page.limits, [100, 50, 25])
@@ -1222,10 +1257,14 @@ final class HealthKitReaderTests: XCTestCase {
             if capacityFailure { await outbox.setFailure(RelayPageFailure.capacity) }
             let reader = HealthKitReader(healthStore: page, outboxStore: outbox, stateStore: state,
                 groups: [.sleep], relayBatchPreflight: { _ in
-                    if !capacityFailure { throw RelayPageFailure.tooLarge }
+                    if !capacityFailure { throw PhoneOutboxError.batchTooLarge }
                 })
             do { try await reader.collectIncremental(deviceID: UUID().uuidString.lowercased(), now: instant); XCTFail("must pause") }
-            catch { XCTAssertEqual(error as? RelayPageFailure, capacityFailure ? .capacity : .tooLarge) }
+            catch {
+                let failure = try XCTUnwrap(error as? RelayTypeCollectionFailure)
+                if capacityFailure { XCTAssertEqual(failure.underlying as? RelayPageFailure, .capacity) }
+                else { XCTAssertEqual(failure.underlying as? PhoneOutboxError, .batchTooLarge) }
+            }
             let committed = try await state.anchor(for: identifier)
             let batches = await outbox.enqueuedBatches
             XCTAssertEqual(committed, old)
@@ -1752,7 +1791,7 @@ private final class RelaySizedPagesFake: HealthStorePageReading {
     }
 }
 
-private enum RelayPageFailure: Error, Equatable { case tooLarge, capacity }
+private enum RelayPageFailure: Error, Equatable { case capacity }
 private final class RelayPageFake: HealthStorePageReading {
     var isHealthDataAvailable = true
     let record: HealthStoreRecord

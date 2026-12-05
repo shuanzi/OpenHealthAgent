@@ -9,6 +9,457 @@ import RelaySecurity
 
 @MainActor
 final class RelayAppTests: XCTestCase {
+    func testQueueWatermarkOnlyBlocksExplicitBackfillForManualAndShortcut() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
+        try await f.controller.activateFamily()
+        _ = try await f.controller.collect(groups: [.sleep], healthStore: PersonalHealthFake(), now: Date())
+        let anchor = try await f.controller.healthState.anchor(for: HKCategoryTypeIdentifier.sleepAnalysis.rawValue)
+        XCTAssertNotNil(anchor)
+        let source = HistoricalPagesFake(fullPages: 500)
+        _ = try await f.controller.collectWithProgress(groups: [.sleep], healthStore: source, now: Date())
+        try await seedRelayQueue(f, to: 400)
+        let model = relayIssueModel(f, source: source)
+        XCTAssertTrue(model.collectionPending)
+        XCTAssertFalse(model.historicalBackfillPending)
+        var queries = source.queries
+        await model.syncNow()
+        XCTAssertEqual(source.queries, queries + 10)
+        XCTAssertGreaterThanOrEqual(model.syncState.localPendingCount, 400)
+        queries = source.queries
+        let ordinaryMessage = await model.syncFromShortcut()
+        XCTAssertEqual(source.queries, queries + 10)
+        XCTAssertTrue(ordinaryMessage.contains("还有数据待读取"), ordinaryMessage)
+        XCTAssertFalse(model.historicalBackfillPending)
+        _ = try await f.controller.startHistoricalBackfill(days: 120)
+        queries = source.queries
+        let beforeManualHTTP = await f.relay.requestCount
+        await model.syncNow()
+        let afterManualHTTP = await f.relay.requestCount
+        XCTAssertEqual(source.queries, queries)
+        XCTAssertGreaterThan(afterManualHTTP, beforeManualHTTP)
+        XCTAssertTrue(model.historicalBackfillPending)
+        XCTAssertGreaterThanOrEqual(model.syncState.localPendingCount, 400)
+        let historicalMessage = await model.syncFromShortcut()
+        let afterShortcutHTTP = await f.relay.requestCount
+        XCTAssertEqual(source.queries, queries)
+        XCTAssertGreaterThan(afterShortcutHTTP, afterManualHTTP)
+        XCTAssertTrue(historicalMessage.contains("等待 Mac"), historicalMessage)
+    }
+
+    func testFamilySelectionBeforeActivationDoesNotCreateOrFreezeCutoff() async throws {
+        let t0 = Date(timeIntervalSince1970: 1_795_478_400)
+        var clock = t0
+        let f = try PersonalRelayFixture(now: t0, currentTime: { clock })
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: t0 + 600))
+        let executor = PersonalCutoffExecutor()
+        let adapter = HealthStoreAdapter(anchoredQueryExecutor: executor)
+        let model = relayIssueModel(f, source: adapter, groups: HealthDataGroup.coreGroups, paired: false)
+        XCTAssertTrue(model.updateSelection(HealthDataGroup.coreGroups.subtracting([.body])))
+        XCTAssertNil(f.controller.initialSyncCutoff)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: f.root.appendingPathComponent("personal-relay/personal-sync-metadata.json").path))
+        clock += 7 * 86_400
+        try await f.controller.activateFamily()
+        let cutoff = t0 + 7 * 86_400 - 14 * 86_400
+        XCTAssertEqual(f.controller.initialSyncCutoff, cutoff)
+        _ = try await f.controller.collect(groups: model.selectedGroups, healthStore: adapter, now: clock)
+        XCTAssertFalse(executor.dates.isEmpty)
+        XCTAssertTrue(executor.dates.allSatisfy { $0 == cutoff })
+    }
+
+    func testOrdinaryAnchoredContinuationKeepsOneRoundAcrossTwoManualSyncsAndRestart() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        _ = try await f.controller.collect(groups: [.sleep], healthStore: PersonalHealthFake(), now: Date())
+        let source = HistoricalPagesFake(fullPages: 30)
+        let model = relayIssueModel(f, source: source)
+        await model.syncNow()
+        XCTAssertEqual(source.queries, 10)
+        XCTAssertTrue(model.collectionPending)
+        XCTAssertFalse(model.historicalBackfillPending)
+        XCTAssertNil(model.historicalBackfillStatusText)
+        let reopened = try f.reopen(now: Date())
+        XCTAssertFalse(reopened.explicitBackfillPending)
+        let second = relayIssueModel(f, source: source, controller: reopened)
+        await second.syncNow()
+        XCTAssertEqual(source.queries, 20)
+        XCTAssertTrue(second.collectionPending)
+        XCTAssertFalse(second.historicalBackfillPending)
+    }
+
+    func testUnreadPagesWithAllQueuedBatchesAtA1ShowSentBatchesWaitingForMac() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
+        try await f.controller.activateFamily()
+        let now = Date()
+        let source = HistoricalPagesFake(fullPages: 30)
+        _ = try await f.controller.collectWithProgress(groups: [.sleep], healthStore: source, now: now)
+        _ = try await f.controller.outbox.synchronize(now: now)
+        _ = try await f.controller.outbox.synchronize(now: now + 1)
+        let model = relayIssueModel(f, source: source)
+        await model.pollRelayReceipts(now: now + 2)
+        XCTAssertTrue(model.collectionPending)
+        XCTAssertEqual(model.syncState.relayPendingUpload, 0)
+        XCTAssertGreaterThan(model.syncState.relayAwaitingMac, 0)
+        XCTAssertEqual(model.familySendStatusText, "已发批次等待 Mac")
+        XCTAssertEqual(model.familyReceiveStatusText, "等待 Mac 收取")
+        XCTAssertFalse(model.familySentComplete)
+        XCTAssertFalse(model.familyReceivedComplete)
+        XCTAssertEqual(source.queries, 10)
+    }
+
+    func testChangedSelectionInvalidatesOldA2UntilSelectedRangeIsQueriedAcrossRestart() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
+        try await f.controller.activateFamily()
+        let source = PersonalHealthFake()
+        let model = relayIssueModel(f, source: source, groups: [.activity])
+        await model.syncNow()
+        try await f.relay.commit(pairing: XCTUnwrap(f.controller.draft), receiptKey: f.receipt)
+        await model.pollRelayReceipts(now: Date() + 61)
+        XCTAssertTrue(model.familyReceivedComplete)
+        let enabled = await model.setOptionalEnhancedEnabled(true)
+        XCTAssertTrue(enabled)
+        XCTAssertNil(model.familyCollectionResult)
+        XCTAssertTrue(model.collectionPending)
+        XCTAssertFalse(model.familyReadComplete)
+        XCTAssertFalse(model.familySentComplete)
+        XCTAssertFalse(model.familyReceivedComplete)
+        XCTAssertNotEqual(model.familySyncStatusTitle, "家人 Mac 已收妥")
+        let queried = source.queries
+        let reopened = try f.reopen(now: Date())
+        XCTAssertTrue(reopened.hasUnreadSelectedRange([.activity, .optionalEnhanced]))
+        let resumed = relayIssueModel(f, source: source, groups: [.activity, .optionalEnhanced], paused: true, controller: reopened)
+        await resumed.syncOnForeground()
+        XCTAssertEqual(source.queries, queried)
+        XCTAssertGreaterThan(resumed.syncState.relayCommittedCount, 0)
+        XCTAssertFalse(resumed.familyReceivedComplete)
+        XCTAssertNotEqual(resumed.familySyncStatusTitle, "家人 Mac 已收妥")
+        resumed.setPaused(false)
+        await resumed.syncNow()
+        XCTAssertFalse(resumed.collectionPending)
+        XCTAssertFalse(reopened.hasUnreadSelectedRange([.activity, .optionalEnhanced]))
+        XCTAssertTrue(resumed.familyReadComplete)
+        // A core-group change invalidates the same persistent completion evidence.
+        XCTAssertTrue(resumed.updateSelection([.heart]))
+        XCTAssertTrue(reopened.hasUnreadSelectedRange(resumed.selectedGroups))
+        XCTAssertTrue(resumed.collectionPending)
+        XCTAssertFalse(resumed.familyReceivedComplete)
+    }
+
+    func testTypeFailureSummarySurvivesPausedRestartAndClearsOnlyAfterValidQuery() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
+        try await f.controller.activateFamily()
+        let identifier = HKQuantityTypeIdentifier.activeEnergyBurned.rawValue
+        let stamp = try RFC3339Timestamp("2026-11-24T08:00:00Z")
+        let sampleID = UUID()
+        let record = HealthStoreRecord.quantity(.init(uuid: sampleID, originalType: identifier,
+            value: 1, unit: "kcal", start: stamp, end: stamp, sourceName: "PRIVATE_SOURCE", sourceDevice: nil))
+        let source = PayloadHealthStoreFake(records: [identifier: [record]])
+        let model = relayIssueModel(f, source: source, groups: [.activity])
+        await model.syncNow()
+        try await f.relay.commit(pairing: XCTUnwrap(f.controller.draft), receiptKey: f.receipt)
+        await model.pollRelayReceipts(now: Date() + 61)
+        XCTAssertTrue(model.familyReceivedComplete)
+        source.failedIdentifier = identifier
+        source.failure = NSError(domain: "PRIVATE_ERROR_PAYLOAD", code: 99)
+        await model.syncNow()
+        XCTAssertNotNil(f.controller.collectionFailure)
+        model.setPaused(true)
+        let metadataURL = f.root.appendingPathComponent("personal-relay/personal-sync-metadata.json")
+        let raw = try Data(contentsOf: metadataURL)
+        let metadata = try XCTUnwrap(JSONSerialization.jsonObject(with: raw) as? [String: Any])
+        let summary = try XCTUnwrap(metadata["collectionFailure"] as? [String: String])
+        XCTAssertEqual(Set(summary.keys), ["typeIdentifier", "category"])
+        let text = String(decoding: raw, as: UTF8.self)
+        for secret in [sampleID.uuidString, "PRIVATE_SOURCE", "PRIVATE_ERROR_PAYLOAD"] { XCTAssertFalse(text.contains(secret)) }
+        let queries = source.limits[identifier]?.count
+        let reopened = try f.reopen(now: Date())
+        let resumed = relayIssueModel(f, source: source, groups: [.activity], paused: true, controller: reopened)
+        await resumed.syncOnForeground()
+        await resumed.pollRelayReceipts(now: Date() + 61)
+        XCTAssertEqual(source.limits[identifier]?.count, queries)
+        XCTAssertGreaterThan(resumed.syncState.relayCommittedCount, 0)
+        XCTAssertTrue(resumed.syncState.relayLocalIssue?.contains("活动能量（读取或受保护存储不可用）") == true)
+        XCTAssertFalse(resumed.familyReadComplete)
+        XCTAssertFalse(resumed.familySentComplete)
+        XCTAssertFalse(resumed.familyReceivedComplete)
+        XCTAssertNotEqual(resumed.familySyncStatusTitle, "家人 Mac 已收妥")
+        // A no-query pass and receipt-only pass retain the persisted summary.
+        _ = try await reopened.collect(groups: [], healthStore: source, now: Date())
+        XCTAssertNotNil(reopened.collectionFailure)
+        source.failedIdentifier = nil
+        resumed.setPaused(false)
+        await resumed.syncNow()
+        XCTAssertNil(resumed.syncState.relayLocalIssue)
+        XCTAssertNil(reopened.collectionFailure)
+        XCTAssertNil(try f.reopen(now: Date()).collectionFailure)
+        XCTAssertTrue(resumed.familyCheckedWithoutData)
+        XCTAssertEqual(resumed.familySendStatusText, "暂无新数据")
+        XCTAssertEqual(resumed.familyReceiveStatusText, "暂无新数据")
+        XCTAssertFalse(resumed.familySentComplete)
+        XCTAssertFalse(resumed.familyReceivedComplete)
+    }
+
+    func testMetadataWriteFailureKeepsOriginalTypeFailureAndRetriesPendingFacts() async throws {
+        let security = HistoricalStateSecurityFailure()
+        let f = try PersonalRelayFixture(metadataSecurity: security)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
+        try await f.controller.activateFamily()
+        let source = PayloadHealthStoreFake(records: [:])
+        let continuingType = HKQuantityTypeIdentifier.heartRate.rawValue
+        source.fullPageIdentifier = continuingType
+        source.failedIdentifier = HKQuantityTypeIdentifier.activeEnergyBurned.rawValue
+        source.beforeQuery = { security.shouldFail = true }
+        let model = relayIssueModel(f, source: source, groups: [.activity, .heart, .body, .optionalEnhanced])
+        await model.syncNow()
+        XCTAssertTrue(model.syncState.relayLocalIssue?.contains("活动能量（数据编码校验失败）") == true)
+        XCTAssertTrue(model.collectionPending)
+        XCTAssertTrue(f.controller.backfillRemaining)
+        XCTAssertTrue(f.controller.collectionMetadataNeedsPersistence)
+        XCTAssertEqual(f.controller.collectionFailure?.category, .encoding)
+        let firstAnchor = try await f.controller.healthState.anchor(for: continuingType)
+        XCTAssertEqual(firstAnchor, HKQueryAnchor(fromValue: 10))
+        await model.syncNow()
+        let secondAnchor = try await f.controller.healthState.anchor(for: continuingType)
+        XCTAssertEqual(source.limits[continuingType]?.count, 20)
+        XCTAssertEqual(secondAnchor, HKQueryAnchor(fromValue: 20))
+        XCTAssertTrue(model.syncState.relayLocalIssue?.contains("活动能量（数据编码校验失败）") == true)
+        XCTAssertTrue(f.controller.collectionMetadataNeedsPersistence)
+        let disabled = await model.setOptionalEnhancedEnabled(false)
+        XCTAssertTrue(disabled)
+        XCTAssertTrue(model.updateSelection([.activity, .heart]))
+        XCTAssertTrue(security.shouldFail)
+        source.beforeQuery = nil
+        security.shouldFail = false
+        await model.syncNow()
+        XCTAssertFalse(f.controller.collectionMetadataNeedsPersistence)
+        let reopened = try f.reopen(now: Date())
+        XCTAssertTrue(reopened.backfillRemaining)
+        XCTAssertEqual(reopened.collectionFailure?.typeIdentifier, source.failedIdentifier)
+        XCTAssertEqual(reopened.collectionFailure?.category, .encoding)
+        // A direct caller still receives the original typed failure, including other types' more-pages fact.
+        security.shouldFail = true
+        do {
+            _ = try await f.controller.collectWithProgress(groups: [.activity, .heart], healthStore: source, now: Date())
+            XCTFail("must retain original failure")
+        } catch let failure as RelayTypeCollectionFailure {
+            XCTAssertEqual(failure.typeIdentifier, source.failedIdentifier)
+            XCTAssertEqual(failure.underlying as? PhoneOutboxError, .invalidBatch)
+            XCTAssertTrue(failure.hasMorePages)
+        }
+    }
+
+    func testRealControllerShrinksOnlyWrapperOversizePageFromSameAnchorAndQueuesAllRecords() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        let pairing = try XCTUnwrap(f.controller.draft)
+        let now = Date()
+        let stamp = try RFC3339TimestampFormatter(timeZone: .current).timestamp(for: now)
+        let identifier = HKQuantityTypeIdentifier.activeEnergyBurned.rawValue
+        let ids = (0..<100).map { _ in UUID() }
+        func records(padding: Int) -> [HealthStoreRecord] {
+            ids.enumerated().map { index, id in
+                .quantity(.init(uuid: id, originalType: identifier, value: 1e-7, unit: "kcal", start: stamp, end: stamp,
+                    sourceName: index == 0 ? String(repeating: "x", count: padding) : "SYNTHETIC", sourceDevice: nil))
+            }
+        }
+        func batchData(_ records: [HealthStoreRecord]) throws -> Data {
+            let samples = try records.compactMap { record -> HealthSamplePayload? in
+                guard case .quantity(let quantity) = record else { return nil }
+                return try HealthPayloadMapper().mapQuantity(quantity)
+            }
+            return try JSONEncoder().encode(IngestBatch(deviceID: pairing.deviceID, batchID: UUID().uuidString.lowercased(),
+                sentAt: stamp, source: .healthkit, samples: samples, workouts: [], sleepSegments: []))
+        }
+        func wrappedSize(_ data: Data) throws -> Int {
+            let body = try CanonicalJSON.object(CanonicalJSON.normalize(data))
+            return try CanonicalJSON.encode(["warehouse_id": pairing.warehouseID, "device_id": pairing.deviceID,
+                "pairing_epoch": pairing.epoch, "batch_id": try XCTUnwrap(body["batch_id"]), "batch": body]).count
+        }
+        let padding = try 512 * 1024 + 1 - wrappedSize(batchData(records(padding: 0)))
+        let page = records(padding: padding)
+        let data = try batchData(page)
+        XCTAssertLessThanOrEqual(try CanonicalJSON.normalize(data).count, 512 * 1024)
+        XCTAssertEqual(try wrappedSize(data), 512 * 1024 + 1)
+        XCTAssertThrowsError(try PhoneOutbox.validateBatchPayload(data, pairing: pairing)) {
+            XCTAssertEqual($0 as? PhoneOutboxError, .batchTooLarge)
+        }
+        let source = WrappedLimitPagesFake(identifier: identifier, records: page)
+        let outcome = try await f.controller.collectWithProgress(groups: [.activity], healthStore: source, now: now)
+        XCTAssertEqual(outcome, RelayCollectionOutcome(result: .queriedSelectedTypes(hasNewData: true), hasMorePages: false))
+        XCTAssertEqual(source.limits, [100, 50, 100])
+        XCTAssertNil(source.anchors[0])
+        XCTAssertNil(source.anchors[1])
+        XCTAssertEqual(source.anchors[2], HKQueryAnchor(fromValue: 50))
+        _ = try await f.controller.outbox.synchronize(now: now)
+        let envelopes = await f.relay.uploadedEnvelopes
+        let samples = try envelopes.flatMap { raw -> [HealthSamplePayload] in
+            let plaintext = try RelayEnvelope.open(raw, pairing: pairing.cryptoPairing(), key: f.recipient)
+            let batch = try JSONDecoder().decode(IngestBatch.self, from: CanonicalJSON.encode(XCTUnwrap(plaintext["batch"])))
+            return batch.samples
+        }
+        XCTAssertEqual(samples.count, 100)
+        XCTAssertEqual(Set(samples.map(\.externalUUID)), Set(ids.map(\.uuidString)))
+    }
+
+    func testDecimalEnergyAndWorkoutFieldsPassControllerPreflightAndEncryptedEnqueueUnchanged() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        let value = 0.056116920884138145
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let adapter = HealthStoreAdapter(timeZone: TimeZone(secondsFromGMT: 0)!)
+        let energyType = try XCTUnwrap(HKObjectType.quantityType(forIdentifier: .activeEnergyBurned))
+        let energy = HKQuantitySample(type: energyType, quantity: HKQuantity(unit: .kilocalorie(), doubleValue: value),
+            start: start, end: start + 60)
+        let workout = HKWorkout(activityType: .running, start: start, end: start + 60, duration: 60,
+            totalEnergyBurned: HKQuantity(unit: .kilocalorie(), doubleValue: value),
+            totalDistance: HKQuantity(unit: .meter(), doubleValue: value), metadata: nil)
+        let energyRecord = try adapter.record(for: energy)
+        let workoutRecord = try adapter.record(for: workout)
+        guard case .workout(let mapped) = workoutRecord else { return XCTFail("expected workout") }
+        // HKWorkout's synthetic initializer has no statistics; supply a synthetic heart-rate record too.
+        let heartRateWorkoutID = UUID()
+        let heartRateWorkout = HealthStoreRecord.workout(WorkoutRecord(uuid: heartRateWorkoutID, workoutType: mapped.workoutType,
+            start: mapped.start, end: mapped.end, durationSec: mapped.durationSec, totalEnergyKcal: value,
+            distanceM: value, averageHeartRate: value, maxHeartRate: 1e-7))
+        let source = PayloadHealthStoreFake(records: [energyType.identifier: [energyRecord],
+            HKObjectType.workoutType().identifier: [workoutRecord, heartRateWorkout]])
+        let result = try await f.controller.collectWithProgress(groups: [.activity], healthStore: source, now: start)
+        XCTAssertEqual(result.result, .queriedSelectedTypes(hasNewData: true))
+        XCTAssertFalse(result.hasMorePages)
+        _ = try await f.controller.outbox.synchronize(now: start)
+        let pairing = try XCTUnwrap(f.controller.draft)
+        let uploaded = await f.relay.uploadedEnvelopes
+        let batches = try uploaded.map { raw in
+            let plaintext = try RelayEnvelope.open(raw, pairing: pairing.cryptoPairing(), key: f.recipient)
+            return try JSONDecoder().decode(IngestBatch.self, from: CanonicalJSON.encode(XCTUnwrap(plaintext["batch"])))
+        }
+        let energies = batches.flatMap(\.samples).filter { $0.metricType == "active_energy_kcal" }
+        XCTAssertEqual(energies.count, 1)
+        XCTAssertEqual(energies.first?.value?.bitPattern, value.bitPattern)
+        let workouts = batches.flatMap(\.workouts)
+        XCTAssertEqual(workouts.count, 2)
+        XCTAssertTrue(workouts.allSatisfy { $0.totalEnergyKcal?.bitPattern == value.bitPattern && $0.distanceM?.bitPattern == value.bitPattern })
+        XCTAssertEqual(workouts.first { $0.externalUUID == heartRateWorkoutID.uuidString }?.averageHeartRate?.bitPattern, value.bitPattern)
+    }
+
+    func testNewEnhancedTypePageCapAndPartialFailurePersistRemainingPages() async throws {
+        for failOtherType in [false, true] {
+            let now = Date()
+            let f = try PersonalRelayFixture(now: now)
+            defer { try? FileManager.default.removeItem(at: f.root) }
+            _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: now + 600))
+            try await f.controller.activateFamily()
+            // First finish the core types, then enable a type with no prior anchor.
+            _ = try await f.controller.collectWithProgress(groups: [.sleep], healthStore: PersonalHealthFake(), now: now)
+            XCTAssertFalse(f.controller.backfillRemaining)
+            let identifier = HKQuantityTypeIdentifier.respiratoryRate.rawValue
+            let source = PayloadHealthStoreFake(records: [:])
+            source.fullPageIdentifier = identifier
+            source.failedIdentifier = failOtherType ? HKQuantityTypeIdentifier.activeEnergyBurned.rawValue : nil
+            do {
+                let outcome = try await f.controller.collectWithProgress(groups: [.activity, .optionalEnhanced], healthStore: source, now: now)
+                XCTAssertFalse(failOtherType)
+                XCTAssertTrue(outcome.hasMorePages)
+            } catch {
+                XCTAssertTrue(failOtherType)
+                let failure = try XCTUnwrap(error as? RelayTypeCollectionFailure)
+                XCTAssertEqual(failure.typeIdentifier, source.failedIdentifier)
+                XCTAssertTrue(failure.hasMorePages)
+            }
+            XCTAssertEqual(source.limits[identifier], Array(repeating: 100, count: 10))
+            XCTAssertTrue(f.controller.backfillRemaining)
+            XCTAssertTrue(try f.reopen(now: now).backfillRemaining)
+            // A subsequent failed pass with no full pages cannot erase the durable pending flag.
+            source.fullPageIdentifier = nil
+            source.failedIdentifier = HKQuantityTypeIdentifier.activeEnergyBurned.rawValue
+            do { _ = try await f.controller.collectWithProgress(groups: [.activity], healthStore: source, now: now); XCTFail("must fail") }
+            catch { XCTAssertTrue(error is RelayTypeCollectionFailure) }
+            XCTAssertTrue(f.controller.backfillRemaining)
+        }
+    }
+
+    func testEmptyUploadQueueWithOldA2DoesNotCompleteStepsOrShortcutWhenHistoryOrTypeFailed() async throws {
+        for pendingHistory in [false, true] {
+            let now = Date()
+            let f = try PersonalRelayFixture(now: now)
+            defer { try? FileManager.default.removeItem(at: f.root) }
+            _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: now + 600))
+            try await f.controller.activateFamily()
+            let identifier = HKQuantityTypeIdentifier.activeEnergyBurned.rawValue
+            let stamp = try RFC3339Timestamp("2026-11-24T08:00:00Z")
+            let record = HealthStoreRecord.quantity(.init(uuid: UUID(), originalType: identifier,
+                value: 1, unit: "kcal", start: stamp, end: stamp, sourceName: "SYNTHETIC", sourceDevice: nil))
+            let source = PayloadHealthStoreFake(records: [identifier: [record]])
+            let model = relayIssueModel(f, source: source, groups: [.activity])
+            await model.syncNow()
+            try await f.relay.commit(pairing: XCTUnwrap(f.controller.draft), receiptKey: f.receipt)
+            await model.pollRelayReceipts(now: now + 61)
+            XCTAssertGreaterThan(model.syncState.relayCommittedCount, 0)
+            XCTAssertTrue(model.familyReadComplete)
+            XCTAssertTrue(model.familySentComplete)
+            XCTAssertTrue(model.familyReceivedComplete)
+            source.records = [:]
+            if pendingHistory {
+                source.fullPageIdentifier = identifier
+                source.deletionOnly = true
+            } else {
+                source.failedIdentifier = identifier
+            }
+            let message = await model.syncFromShortcut()
+            XCTAssertEqual(model.syncState.relayPendingUpload, 0)
+            XCTAssertEqual(model.syncState.localPendingCount, 0)
+            XCTAssertFalse(model.familyReadComplete)
+            XCTAssertFalse(model.familySentComplete)
+            XCTAssertFalse(model.familyReceivedComplete)
+            XCTAssertFalse(message.contains("已完成"), message)
+            if pendingHistory {
+                XCTAssertFalse(model.historicalBackfillPending)
+                XCTAssertTrue(model.collectionPending)
+                XCTAssertTrue(message.contains("还有数据待读取"), message)
+            } else {
+                let issue = try XCTUnwrap(model.syncState.relayLocalIssue)
+                XCTAssertTrue(issue.contains("活动能量（数据编码校验失败）"), issue)
+                XCTAssertFalse(issue.contains("invalidBatch"))
+                XCTAssertFalse(issue.contains("SYNTHETIC"))
+            }
+        }
+    }
+
+    func testTypeFailureMessagesUseChineseNamesAndSanitizedErrorCategories() async throws {
+        let cases: [(String, Error, String)] = [
+            (HKQuantityTypeIdentifier.activeEnergyBurned.rawValue, PhoneOutboxError.invalidBatch, "活动能量（数据编码校验失败）"),
+            (HKObjectType.workoutType().identifier, PhoneOutboxError.batchTooLarge, "体能训练（批次体积超限）"),
+            (HKObjectType.workoutType().identifier, NSError(domain: "PRIVATE_PAYLOAD_SENTINEL", code: 1), "体能训练（读取或受保护存储不可用）")
+        ]
+        for (identifier, cause, expected) in cases {
+            let f = try PersonalRelayFixture()
+            defer { try? FileManager.default.removeItem(at: f.root) }
+            try await f.activate()
+            let source = PayloadHealthStoreFake(records: [:])
+            source.failedIdentifier = identifier
+            source.failure = cause
+            let model = relayIssueModel(f, source: source, groups: [.activity])
+            await model.syncNow()
+            let issue = try XCTUnwrap(model.syncState.relayLocalIssue)
+            XCTAssertTrue(issue.contains(expected), issue)
+            XCTAssertFalse(issue.contains("PRIVATE_PAYLOAD_SENTINEL"))
+            XCTAssertFalse(issue.contains(identifier))
+            XCTAssertEqual(source.limits[identifier], [100])
+        }
+    }
+
     func testCoveredHistoricalWindowDoesNotResetOldPairingOrCollectAgain() async throws {
         let now = Date()
         let f = try PersonalRelayFixture(now: now - 200 * 86_400)
@@ -50,40 +501,42 @@ final class RelayAppTests: XCTestCase {
         XCTAssertFalse(model.historicalBackfillPending)
     }
 
-    func testOrdinaryIncrementalPageCapNeverCreatesHistoricalTaskOrMultiPassBudget() async throws {
+    func testFirstSyncPageCapPersistsRemainingPagesAcrossRestartAndClearsOnExhaustion() async throws {
         let f = try PersonalRelayFixture()
         defer { try? FileManager.default.removeItem(at: f.root) }
         try await f.activate()
-        let source = HistoricalPagesFake(fullPages: 100)
+        let source = HistoricalPagesFake(fullPages: 11)
         let outcome = try await f.controller.collectWithProgress(groups: [.sleep], healthStore: source, now: Date())
         XCTAssertTrue(outcome.hasMorePages)
-        XCTAssertFalse(f.controller.backfillRemaining)
+        XCTAssertTrue(f.controller.backfillRemaining)
         let reopened = try f.reopen(now: Date())
-        XCTAssertFalse(reopened.backfillRemaining)
+        XCTAssertTrue(reopened.backfillRemaining)
         let model = relayIssueModel(f, source: source, controller: reopened)
         XCTAssertFalse(model.historicalBackfillPending)
+        XCTAssertTrue(model.collectionPending)
         XCTAssertNil(model.historicalBackfillStatusText)
         await model.syncNow()
-        XCTAssertEqual(source.queries, 20)
+        XCTAssertEqual(source.queries, 12)
         XCTAssertFalse(model.historicalBackfillPending)
     }
 
     func testFamilyShortcutKeepsSinglePassAndReportsRemainingHistoryIncludingDeletionOnlyPages() async throws {
-        for deletionOnly in [false, true] {
+        for (explicitBackfill, deletionOnly) in [(false, false), (false, true), (true, false), (true, true)] {
             let now = Date()
             let f = try PersonalRelayFixture(now: now)
             defer { try? FileManager.default.removeItem(at: f.root) }
             _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: now + 600))
             try await f.controller.activateFamily()
-            _ = try await f.controller.startHistoricalBackfill(days: 120, now: now)
+            if explicitBackfill { _ = try await f.controller.startHistoricalBackfill(days: 120, now: now) }
             let source = HistoricalPagesFake(fullPages: 100)
             source.deletionOnly = deletionOnly
             let model = relayIssueModel(f, source: source)
             XCTAssertTrue(model.isFamilyRelay)
             let message = await model.syncFromShortcut()
             XCTAssertEqual(source.queries, 10)
-            XCTAssertTrue(model.historicalBackfillPending)
-            XCTAssertTrue(message.contains("历史回补"), message)
+            XCTAssertEqual(model.historicalBackfillPending, explicitBackfill)
+            XCTAssertTrue(model.collectionPending)
+            XCTAssertTrue(message.contains(explicitBackfill ? "历史回补还有剩余分页" : "还有数据待读取"), message)
             XCTAssertFalse(message.contains("已完成"), message)
             let uploaded = await f.relay.uploadedEnvelopes
             XCTAssertEqual(uploaded.isEmpty, deletionOnly)
@@ -277,27 +730,35 @@ final class RelayAppTests: XCTestCase {
         XCTAssertFalse(resumed.historicalBackfillPending)
     }
 
-    func testHistoricalBackfillModelStopsAtQueueWatermark() async throws {
+    func testHistoricalBackfillModelStopsAtQueueWatermarkAndShortcutReportsUploadFailure() async throws {
         let f = try PersonalRelayFixture()
         defer { try? FileManager.default.removeItem(at: f.root) }
-        try await f.activate()
+        _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
+        try await f.controller.activateFamily()
         let source = HistoricalPagesFake(fullPages: 500)
         // Seed the durable queue just below the safe collection watermark.
-        let pairing = try XCTUnwrap(f.controller.draft)
-        for _ in 0..<395 {
-            let batch = IngestBatch(deviceID: pairing.deviceID, batchID: UUID().uuidString.lowercased(),
-                sentAt: try RFC3339Timestamp("2026-11-24T09:00:00Z"), source: .healthkit,
-                samples: [], workouts: [], sleepSegments: [])
-            _ = try await f.controller.outbox.enqueue(batch: JSONEncoder().encode(batch), checkpoint: nil, now: Date())
-        }
+        try await seedRelayQueue(f, to: 395)
         let model = relayIssueModel(f, source: source)
         await model.startHistoricalBackfill(.days120)
         XCTAssertEqual(source.queries, 10)
         XCTAssertEqual(model.syncState.localPendingCount, 405)
         XCTAssertTrue(model.historicalBackfillPending)
-        await model.syncNow()
+        let resumed = relayIssueModel(f, source: source, controller: try f.reopen(now: Date()))
+        XCTAssertNil(resumed.familyCollectionResult)
+        await f.relay.observeRequests {
+            await MainActor.run {
+                XCTAssertFalse(resumed.isCollectingBackfill)
+                XCTAssertFalse(resumed.isCollectingRelay)
+                XCTAssertEqual(resumed.familyReadStatusText, "历史待继续")
+                XCTAssertFalse(resumed.historicalBackfillStatusText?.contains("正在分批") == true)
+            }
+        }
+        await f.relay.failNextUpload()
+        let message = await resumed.syncFromShortcut()
+        XCTAssertTrue(message.contains("重试失败项"), message)
+        XCTAssertTrue(message.contains("等待 Mac"), message)
         XCTAssertEqual(source.queries, 10)
-        XCTAssertTrue(model.historicalBackfillPending)
+        XCTAssertTrue(resumed.historicalBackfillPending)
     }
 
     func testHistoricalBackfillModelPauseAndBusyGuardsStopFurtherRounds() async throws {
@@ -312,6 +773,8 @@ final class RelayAppTests: XCTestCase {
                 checkedBusy = true
                 XCTAssertTrue(model.syncOperationActive)
                 XCTAssertTrue(model.isCollectingBackfill)
+                XCTAssertTrue(model.isCollectingRelay)
+                XCTAssertEqual(model.familyReadStatusText, "正在读取")
                 await model.syncNow()
                 await model.startHistoricalBackfill(.days30)
                 model.setPaused(true)
@@ -1195,6 +1658,7 @@ final class RelayAppTests: XCTestCase {
         let model = relayIssueModel(f, source: source, groups: [.sleep, .heart])
         await model.syncNow()
         XCTAssertNotNil(model.syncState.relayLocalIssue)
+        XCTAssertTrue(model.syncState.relayLocalIssue?.contains("睡眠（读取或受保护存储不可用）") == true)
         let sleep = try await f.controller.healthState.anchor(for: HKCategoryTypeIdentifier.sleepAnalysis.rawValue)
         let heart = try await f.controller.healthState.anchor(for: HKQuantityTypeIdentifier.heartRate.rawValue)
         XCTAssertNil(sleep)
@@ -1289,14 +1753,26 @@ final class RelayAppTests: XCTestCase {
         XCTAssertEqual(source.queries, queries, "no local issue means no automatic collection retry")
     }
 
+    private func seedRelayQueue(_ f: PersonalRelayFixture, to count: Int) async throws {
+        let pairing = try XCTUnwrap(f.controller.draft)
+        let current = try await f.controller.outbox.snapshot().unconfirmedCount
+        for _ in current..<count {
+            let batch = IngestBatch(deviceID: pairing.deviceID, batchID: UUID().uuidString.lowercased(),
+                sentAt: try RFC3339Timestamp("2026-11-24T09:00:00Z"), source: .healthkit,
+                samples: [], workouts: [], sleepSegments: [])
+            _ = try await f.controller.outbox.enqueue(batch: JSONEncoder().encode(batch), checkpoint: nil, now: Date())
+        }
+    }
+
     private func relayIssueModel(_ f: PersonalRelayFixture, source: any HealthStoreReading,
                                  groups: Set<HealthDataGroup> = [.sleep], issue: String? = nil,
                                  paired: Bool = true,
+                                 paused: Bool = false,
                                  authorizationStates: [HealthDataGroup: AuthorizationGroupState]? = nil,
                                  pendingRemoval: @escaping @Sendable () -> Bool = { false },
                                  protectedDataAvailable: @escaping @MainActor () -> Bool = { true },
                                  isAvailable: Bool = true, controller: RelayPhoneController? = nil) -> AppModel {
-        let initial = SyncViewState(isPaired: paired,
+        let initial = SyncViewState(isPaired: paired, isPaused: paused,
             authorizationStates: authorizationStates ?? Dictionary(uniqueKeysWithValues: groups.map { ($0, .requested) }),
             isRelay: true, relayDataMode: .personal, relayLocalIssue: issue)
         let coordinator = SyncCoordinator(initialState: initial, loadPairing: { nil }, loadSecret: { _ in nil },
@@ -2317,7 +2793,8 @@ private final class PersonalRelayFixture {
 
     init(mode: RelayDataMode = .personal, now: Date = Date(), withResults: Bool? = nil,
          countLimit: Int = 1000, writeFailure: RelayBatchWriteFailure? = nil,
-         mailbox: FamilyMailboxTestRelay? = nil, healthStateSecurity: HistoricalStateSecurityFailure? = nil) throws {
+         mailbox: FamilyMailboxTestRelay? = nil, healthStateSecurity: HistoricalStateSecurityFailure? = nil,
+         metadataSecurity: HistoricalStateSecurityFailure? = nil, currentTime: (() -> Date)? = nil) throws {
         var fields = ["protocol": "oha-relay-pairing-v1", "origin": "https://example.invalid",
             "warehouse_id": UUID().uuidString.lowercased(), "pairing_epoch": UUID().uuidString.lowercased(),
             "recipient_key_id": UUID().uuidString.lowercased(), "receipt_key_id": UUID().uuidString.lowercased(),
@@ -2341,8 +2818,9 @@ private final class PersonalRelayFixture {
             try HealthStateStore(root: modeRoot.appendingPathComponent("relay-checkpoints"),
                 protectedFileStore: ProtectedFileStore(securityApplier: $0))
         }
-        controller = try RelayPhoneController(root: root, mode: mode, keys: keys, outbox: outbox, healthState: healthState, now: { now },
-                                              mailboxClient: mailbox?.client(directory: modeRoot))
+        controller = try RelayPhoneController(root: root, mode: mode, keys: keys, outbox: outbox, healthState: healthState, now: currentTime ?? { now },
+                                              mailboxClient: mailbox?.client(directory: modeRoot),
+                                              protectedFileStore: metadataSecurity.map { ProtectedFileStore(securityApplier: $0) } ?? ProtectedFileStore())
     }
 
     func activate() async throws {
@@ -2548,6 +3026,66 @@ private final class HistoricalStateSecurityFailure: FileSecurityApplying {
         try FileManagerSecurityApplier().applyCompleteProtection(to: file)
     }
     func excludeFromBackup(_ file: URL) throws { try FileManagerSecurityApplier().excludeFromBackup(file) }
+}
+
+private final class PayloadHealthStoreFake: HealthStorePageReading, @unchecked Sendable {
+    let isHealthDataAvailable = true
+    var records: [String: [HealthStoreRecord]]
+    var fullPageIdentifier: String?
+    var failedIdentifier: String?
+    var failure: Error = PhoneOutboxError.invalidBatch
+    var beforeQuery: (() -> Void)?
+    var deletionOnly = false
+    var limits: [String: [Int]] = [:]
+    private var pages: [String: Int] = [:]
+
+    init(records: [String: [HealthStoreRecord]]) { self.records = records }
+    func requestReadAuthorization(readTypes: Set<HKObjectType>) async throws {}
+    func anchoredChanges(for type: HKSampleType, anchor: HKQueryAnchor?) async throws -> AnchoredChanges {
+        try await anchoredChanges(for: type, anchor: anchor, limit: 100)
+    }
+    func anchoredChanges(for type: HKSampleType, anchor: HKQueryAnchor?, limit: Int) async throws -> AnchoredChanges {
+        limits[type.identifier, default: []].append(limit)
+        beforeQuery?()
+        if type.identifier == failedIdentifier { throw failure }
+        if type.identifier == fullPageIdentifier {
+            pages[type.identifier, default: 0] += 1
+            let stamp = try RFC3339Timestamp("2026-11-24T08:00:00Z")
+            let page: [HealthStoreRecord] = deletionOnly ? [] : (0..<limit).map { _ in
+                .quantity(.init(uuid: UUID(), originalType: type.identifier, value: 1e-7, unit: "count/min",
+                    start: stamp, end: stamp, sourceName: "SYNTHETIC", sourceDevice: nil))
+            }
+            return AnchoredChanges(records: page, deletedUUIDs: deletionOnly ? [UUID()] : [],
+                newAnchor: HKQueryAnchor(fromValue: pages[type.identifier]!))
+        }
+        return AnchoredChanges(records: anchor == nil ? (records[type.identifier] ?? []) : [], deletedUUIDs: [],
+            newAnchor: HKQueryAnchor(fromValue: 1))
+    }
+}
+
+private final class WrappedLimitPagesFake: HealthStorePageReading, @unchecked Sendable {
+    let isHealthDataAvailable = true
+    let identifier: String
+    let records: [HealthStoreRecord]
+    var limits: [Int] = []
+    var anchors: [HKQueryAnchor?] = []
+    private var offsets: [HKQueryAnchor: Int] = [:]
+
+    init(identifier: String, records: [HealthStoreRecord]) { self.identifier = identifier; self.records = records }
+    func requestReadAuthorization(readTypes: Set<HKObjectType>) async throws {}
+    func anchoredChanges(for type: HKSampleType, anchor: HKQueryAnchor?) async throws -> AnchoredChanges {
+        try await anchoredChanges(for: type, anchor: anchor, limit: 100)
+    }
+    func anchoredChanges(for type: HKSampleType, anchor: HKQueryAnchor?, limit: Int) async throws -> AnchoredChanges {
+        guard type.identifier == identifier else { return AnchoredChanges(records: [], deletedUUIDs: [], newAnchor: anchor) }
+        limits.append(limit)
+        anchors.append(anchor)
+        let offset = anchor.flatMap { offsets[$0] } ?? 0
+        let page = Array(records.dropFirst(offset).prefix(limit))
+        let next = HKQueryAnchor(fromValue: offset + page.count)
+        offsets[next] = offset + page.count
+        return AnchoredChanges(records: page, deletedUUIDs: [], newAnchor: next)
+    }
 }
 
 private final class HistoricalPagesFake: HealthStorePageReading, @unchecked Sendable {
