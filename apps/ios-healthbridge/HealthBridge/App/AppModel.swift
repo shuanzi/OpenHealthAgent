@@ -27,6 +27,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var familyMailboxState: FamilyMailboxState?
     @Published private(set) var isFamilyOnboarding = false
     @Published private(set) var familyCollectionResult: HealthCollectionResult?
+    @Published private(set) var historicalSyncCutoff: Date?
+    @Published private(set) var historicalBackfillPending = false
+    @Published private(set) var historicalBackfillMessage: String?
+    @Published private(set) var isCollectingBackfill = false
     @Published private(set) var resultSnapshot: PhoneResultSnapshot?
     @Published private(set) var resultRefreshing = false
     @Published private(set) var resultLoadFailed = false
@@ -190,6 +194,7 @@ final class AppModel: ObservableObject {
         self.savePendingRelayMode = savePendingRelayMode
         self.saveFamilyOnboarding = saveFamilyOnboarding
         self.protectedDataAvailable = protectedDataAvailable
+        refreshHistoricalBackfillState()
         networkMonitor?.onNetworkRestored = { [weak self] in
             Task { @MainActor [weak self] in
                 await self?.sync(trigger: .networkRestored)
@@ -460,6 +465,7 @@ final class AppModel: ObservableObject {
             isRelayMode = true
             syncState.isRelay = true
             syncState.relayDataMode = mode
+            refreshHistoricalBackfillState()
             syncState.errorCategory = nil
             syncState.authorizationStates = mode == .synthetic
                 ? Dictionary(uniqueKeysWithValues: selectedGroups.map { ($0, .requested) })
@@ -540,6 +546,59 @@ final class AppModel: ObservableObject {
         await sync(trigger: .manual)
     }
 
+    func startHistoricalBackfill(_ window: HistoricalBackfillWindow) async {
+        guard isAvailable, isRelayMode, syncState.relayDataMode == .personal, syncState.isPaired,
+              !isBusy, !syncState.isPaused, !pendingRemoval(), protectedDataAvailable(),
+              hasRequestedAllSelectedGroups, let relayController else { return }
+        syncOperationActive = true
+        syncState.isSyncing = true
+        defer {
+            syncOperationActive = false
+            syncState.isSyncing = false
+        }
+        do {
+            let result = try await relayController.startHistoricalBackfill(days: window.rawValue)
+            refreshHistoricalBackfillState()
+            if case .alreadyCovered = result {
+                historicalBackfillMessage = "所选范围已覆盖，无需重新读取。已同步记录会自动跳过或按身份去重。"
+                return
+            }
+            historicalBackfillMessage = nil
+            await synchronizeRelay(allowBackfillRounds: true)
+        } catch {
+            refreshHistoricalBackfillState()
+            historicalBackfillMessage = relayController.hasPendingHistoricalAnchorReset
+                ? "历史回补请求已保存，将在下次同步自动恢复。原队列与已同步记录保留。"
+                : "暂时无法启动历史回补，请解锁手机后重试。原队列与已同步记录保留。"
+        }
+    }
+
+    func historicalBackfillDisposition(for window: HistoricalBackfillWindow, now: Date = Date()) -> HistoricalBackfillStartResult {
+        let requested = now.addingTimeInterval(-Double(window.rawValue) * 86_400)
+        if let historicalSyncCutoff, historicalSyncCutoff <= requested {
+            return historicalBackfillPending ? .resumedExisting(cutoff: historicalSyncCutoff) : .alreadyCovered(cutoff: historicalSyncCutoff)
+        }
+        return .started(cutoff: requested)
+    }
+
+    var historicalBackfillStatusText: String? {
+        guard historicalBackfillPending || isCollectingBackfill else { return nil }
+        if isCollectingBackfill { return "正在分批补同步历史数据…已同步记录会自动跳过或按身份去重。" }
+        let action: String
+        if syncState.isPaused { action = "点击「恢复同步」后继续" }
+        else if !syncState.isPaired { action = "请先完成配对" }
+        else if !hasRequestedAllSelectedGroups || syncState.errorCategory == .healthData { action = "请先「确认读取权限」" }
+        else if syncState.errorCategory == .contract || syncState.errorCategory == .conflict { action = "处理问题后点击「修复后重试」" }
+        else if syncState.errorCategory != nil || syncState.relayNeedsAttention > 0 {
+            action = syncState.localPendingCount >= 400
+                ? "点击「重试失败项」恢复上传，并等待 Mac 确认已有批次后继续读取"
+                : "点击「重试失败项」继续"
+        }
+        else if syncState.localPendingCount >= 400 { action = "请等待 Mac 确认已有批次、释放队列容量后继续" }
+        else { action = "点击「立即同步」继续" }
+        return "历史回补还有剩余分页，\(action)。已同步记录会自动跳过或按身份去重；批次入库确认与历史读取进度分别显示。"
+    }
+
     func syncFromShortcut() async -> String {
         guard protectedDataAvailable() else { return ProtectedAppHost.lockedSyncMessage }
         guard isAvailable else { return "受保护的本机存储暂不可用，请稍后重试" }
@@ -547,8 +606,17 @@ final class AppModel: ObservableObject {
         guard hasRequestedAllSelectedGroups else { return "请先在 HealthBridge 确认 Apple 健康读取权限" }
         guard !syncState.isPaused, !pendingRemoval() else { return "同步已暂停，请在 HealthBridge 恢复同步" }
         guard !isBusy else { return "HealthBridge 正在执行其他操作，请稍后查看同步状态" }
-        let collection = await sync(trigger: .manual)
+        let collection = await sync(trigger: .manual, allowMultiPassBackfill: false)
         guard protectedDataAvailable() else { return ProtectedAppHost.lockedSyncMessage }
+        if Task.isCancelled { return "同步已中断，请在 HealthBridge 查看进度" }
+        if syncState.isPaused { return "同步已暂停，请在 HealthBridge 恢复同步" }
+        if historicalBackfillPending {
+            if syncState.localPendingCount >= 400 { return "历史回补还有剩余分页，请等待 Mac 确认已有批次后，在 HealthBridge 继续同步。" }
+            if syncState.errorCategory != nil || syncState.relayLocalIssue != nil {
+                return "历史回补还有剩余分页，本次同步暂未完成，请在 HealthBridge 查看并重试。"
+            }
+            return "历史回补还有剩余分页，请打开 HealthBridge 点击「立即同步」继续。已同步记录会自动跳过或按身份去重。"
+        }
         if syncState.relayLocalIssue != nil { return "读取健康数据暂未完成，请在 HealthBridge 查看同步状态" }
         if syncState.errorCategory != nil || syncState.localPendingCount > 0 {
             return "还有待同步或等待 Mac 入库确认的批次，请在 HealthBridge 查看进度"
@@ -635,6 +703,10 @@ final class AppModel: ObservableObject {
             familyCollectionResult = nil
             pairingConfiguration = nil
             if action == .deleteLocal {
+                historicalSyncCutoff = nil
+                historicalBackfillPending = false
+                historicalBackfillMessage = nil
+                isCollectingBackfill = false
                 selectedGroups = HealthDataGroup.coreGroups
                 isRelayMode = false; relayEnrollment = nil; relayFingerprint = nil
                 syncState.isRelay = false
@@ -652,7 +724,7 @@ final class AppModel: ObservableObject {
     }
 
     @discardableResult
-    private func sync(trigger: SyncTrigger) async -> HealthCollectionResult? {
+    private func sync(trigger: SyncTrigger, allowMultiPassBackfill: Bool = true) async -> HealthCollectionResult? {
         #if DEBUG
         if trigger != .manual,
            queueObservation.map({ $0.blocksAutomaticUpload || $0.testsResults }) == true { return nil }
@@ -676,7 +748,7 @@ final class AppModel: ObservableObject {
             syncOperationActive = false
             syncState.isSyncing = false
         }
-        if isRelayMode { return await synchronizeRelay() }
+        if isRelayMode { return await synchronizeRelay(allowBackfillRounds: trigger == .manual && allowMultiPassBackfill) }
         syncState = await coordinator.sync(trigger: trigger)
         return nil
     }
@@ -896,6 +968,7 @@ final class AppModel: ObservableObject {
 
     private func refreshRelayState() async {
         guard let relayController else { return }
+        refreshHistoricalBackfillState()
         syncState.isRelay = true
         do {
             syncState.isPaired = try await relayController.outbox.activePairing() != nil
@@ -908,6 +981,12 @@ final class AppModel: ObservableObject {
             syncState.relayLastSyncedAt = snapshot.lastSyncedAt
             syncState.lastSuccessAt = snapshot.lastCommittedAt
         } catch { syncState.errorCategory = .unknown }
+    }
+
+    private func refreshHistoricalBackfillState() {
+        let controller = isRelayMode && syncState.relayDataMode == .personal ? personalRelayController : nil
+        historicalSyncCutoff = controller?.initialSyncCutoff
+        historicalBackfillPending = controller?.backfillRemaining ?? false
     }
 
     func pollRelayReceipts(now: Date? = nil) async {
@@ -950,59 +1029,88 @@ final class AppModel: ObservableObject {
     }
 
     @discardableResult
-    private func synchronizeRelay(collect: Bool = true, now: Date? = nil, synchronizeRemote: Bool = true) async -> HealthCollectionResult? {
+    private func synchronizeRelay(collect: Bool = true, now: Date? = nil, synchronizeRemote: Bool = true,
+                                  allowBackfillRounds: Bool = false) async -> HealthCollectionResult? {
         guard let relayController, protectedDataAvailable() else { return nil }
         if synchronizeRemote { syncState.errorCategory = nil }
         await refreshRelayState()
         guard !syncState.isPaused, syncState.isPaired, protectedDataAvailable() else { return nil }
+        isCollectingBackfill = collect && historicalBackfillPending
+        defer { isCollectingBackfill = false }
         var collection: HealthCollectionResult?
-        if collect {
-            guard !Task.isCancelled else { return nil }
-            if isFamilyRelay { familyCollectionResult = nil }
-            let collectionNow = now ?? Date()
-            lastRelayCollectionAttemptAt = collectionNow
-            do {
-                #if DEBUG
-                let selected = queueObservation?.beginCollection(groups: selectedGroups) ?? selectedGroups
-                #else
-                let selected = selectedGroups
-                #endif
-                let store: any HealthStoreReading = syncState.relayDataMode == .personal
-                    ? relayHealthStore : SyntheticRelayHealthStore()
-                let result = try await relayController.collect(groups: selected, healthStore: store, now: collectionNow)
-                try Task.checkCancellation()
-                collection = result
-                if isFamilyRelay { familyCollectionResult = result }
-                if case .queriedSelectedTypes = result { syncState.relayLocalIssue = nil }
-                await refreshRelayState() // Publish durable queued batches before beginning HTTP.
-                #if DEBUG
-                if syncState.relayPendingUpload > 0 { try await queueObservation?.waitForUpload() }
-                #endif
-            }
-            catch is CancellationError { return nil }
-            catch {
-                switch error as? PhoneOutboxError {
-                case .capacity: syncState.relayLocalIssue = "本机队列容量已满，采集暂停；旧批次保留，等待 Mac 回执后可继续。"
-                case .batchTooLarge: syncState.relayLocalIssue = "单条数据超过批次上限，该类型采集暂停，原读取位置保留。"
-                default: syncState.relayLocalIssue = "本机读取或受保护存储暂不可用，原读取位置与队列保留。"
+        var hasNewData = false
+        // A previous local failure gets the existing single-pass retry before multi-round collection resumes.
+        let backfillRounds = collect && allowBackfillRounds && historicalBackfillPending && syncState.relayLocalIssue == nil
+        for _ in 0..<(backfillRounds ? 8 : 1) {
+            guard !Task.isCancelled, !syncState.isPaused, protectedDataAvailable() else { break }
+            // A personal collection can enqueue hundreds of pages. Leave room below the 1000-batch cap.
+            // Even at the watermark, run the existing upload/receipt pass to release queue capacity.
+            let canCollectBackfill = syncState.errorCategory == nil && syncState.relayLocalIssue == nil
+                && syncState.localPendingCount < 400
+            let atBackfillWatermark = historicalBackfillPending && syncState.localPendingCount >= 400
+            if collect && !atBackfillWatermark && (!backfillRounds || canCollectBackfill) {
+                guard !Task.isCancelled else { return nil }
+                if isFamilyRelay { familyCollectionResult = nil }
+                let collectionNow = now ?? Date()
+                lastRelayCollectionAttemptAt = collectionNow
+                let wasResetPending = relayController.hasPendingHistoricalAnchorReset
+                do {
+                    #if DEBUG
+                    let selected = queueObservation?.beginCollection(groups: selectedGroups) ?? selectedGroups
+                    #else
+                    let selected = selectedGroups
+                    #endif
+                    let store: any HealthStoreReading = syncState.relayDataMode == .personal
+                        ? relayHealthStore : SyntheticRelayHealthStore()
+                    let outcome = try await relayController.collectWithProgress(groups: selected, healthStore: store, now: collectionNow)
+                    refreshHistoricalBackfillState()
+                    if case .queriedSelectedTypes = outcome.result { historicalBackfillMessage = nil }
+                    else if wasResetPending && !relayController.hasPendingHistoricalAnchorReset { historicalBackfillMessage = nil }
+                    try Task.checkCancellation()
+                    collection = outcome.result
+                    if case .queriedSelectedTypes(let newData) = outcome.result {
+                        hasNewData = hasNewData || newData
+                        collection = .queriedSelectedTypes(hasNewData: hasNewData)
+                        syncState.relayLocalIssue = nil
+                    }
+                    if isFamilyRelay { familyCollectionResult = collection }
+                    await refreshRelayState() // Publish durable queued batches before beginning HTTP.
+                    #if DEBUG
+                    if syncState.relayPendingUpload > 0 { try await queueObservation?.waitForUpload() }
+                    #endif
+                }
+                catch is CancellationError {
+                    if wasResetPending && !relayController.hasPendingHistoricalAnchorReset { historicalBackfillMessage = nil }
+                    return nil
+                }
+                catch {
+                    if wasResetPending && !relayController.hasPendingHistoricalAnchorReset { historicalBackfillMessage = nil }
+                    switch error as? PhoneOutboxError {
+                    case .capacity: syncState.relayLocalIssue = "本机队列容量已满，采集暂停；旧批次保留，等待 Mac 回执后可继续。"
+                    case .batchTooLarge: syncState.relayLocalIssue = "单条数据超过批次上限，该类型采集暂停，原读取位置保留。"
+                    default: syncState.relayLocalIssue = "本机读取或受保护存储暂不可用，原读取位置与队列保留。"
+                    }
                 }
             }
+            #if DEBUG
+            if queueObservation?.blocksAutomaticUpload == true { return collection }
+            #endif
+            guard synchronizeRemote else { await refreshRelayState(); return collection }
+            guard !syncState.isPaused, protectedDataAvailable() else { await refreshRelayState(); return collection }
+            // The UI prevents removal/pairing during a pass. Pausing stops the next request.
+            do {
+                _ = try await relayController.outbox.synchronize(shouldContinue: { [coordinator] in
+                    !coordinator.isPaused()
+                }, now: now ?? Date())
+            } catch {
+                syncState.errorCategory = .network
+                if await relayController.outbox.processingResultsAuthorizationDenied() { hideProcessingResults() }
+            }
+            await refreshRelayState()
+            guard backfillRounds, canCollectBackfill, historicalBackfillPending,
+                  syncState.errorCategory == nil, syncState.relayLocalIssue == nil,
+                  case .queriedSelectedTypes = collection else { break }
         }
-        #if DEBUG
-        if queueObservation?.blocksAutomaticUpload == true { return collection }
-        #endif
-        guard synchronizeRemote else { await refreshRelayState(); return collection }
-        guard !syncState.isPaused, protectedDataAvailable() else { await refreshRelayState(); return collection }
-        // The UI prevents removal/pairing during a pass. Pausing stops the next request.
-        do {
-            _ = try await relayController.outbox.synchronize(shouldContinue: { [coordinator] in
-                !coordinator.isPaused()
-            }, now: now ?? Date())
-        } catch {
-            syncState.errorCategory = .network
-            if await relayController.outbox.processingResultsAuthorizationDenied() { hideProcessingResults() }
-        }
-        await refreshRelayState()
         return collection
     }
 
@@ -1176,6 +1284,7 @@ extension AppModel {
         syncState.isRelay = true
         syncState.relayDataMode = mode
         syncState.isPaired = isPaired
+        refreshHistoricalBackfillState()
         familyResponse = try? relayController?.pendingFamilyResponse()
         if mode == .synthetic {
             syncState.authorizationStates = Dictionary(uniqueKeysWithValues: selectedGroups.map { ($0, .requested) })
@@ -1203,9 +1312,9 @@ extension AppModel {
                                   lastSuccessAt: Date(timeIntervalSince1970: 1_794_013_260),
                                   serverStatus: "ok", serverStatusIsCurrent: true)
         switch stateName {
-        case "relay-queued", "relay-awaiting", "relay-committed", "relay-attention", "relay-results-ready", "relay-results-waiting", "relay-personal-ready":
+        case "relay-queued", "relay-awaiting", "relay-committed", "relay-attention", "relay-results-ready", "relay-results-waiting", "relay-personal-ready", "relay-backfill-pending", "relay-backfill-error", "relay-backfill-watermark", "relay-backfill-error-watermark":
             state.isRelay = true
-            state.relayDataMode = stateName == "relay-personal-ready" ? .personal : .synthetic
+            state.relayDataMode = stateName == "relay-personal-ready" || stateName?.hasPrefix("relay-backfill-") == true ? .personal : .synthetic
             state.serverStatusIsCurrent = false
             let committed = ["relay-committed", "relay-results-ready", "relay-results-waiting", "relay-personal-ready"].contains(stateName)
             state.lastSuccessAt = committed ? Date(timeIntervalSince1970: 1_794_013_260) : nil
@@ -1247,6 +1356,13 @@ extension AppModel {
             state.authorizationStates = onboardingSelection!.authorizationStates()
         } else { onboardingSelection = nil }
         let model = testFixture(state: state, scenario: stateName, selectionStore: onboardingSelection)
+        if stateName?.hasPrefix("relay-backfill-") == true {
+            model.historicalBackfillPending = true
+            model.historicalSyncCutoff = Date().addingTimeInterval(-120 * 86_400)
+            model.syncState.localPendingCount = stateName?.contains("watermark") == true ? 400 : 0
+            model.syncState.relayCommittedCount = 3
+            model.syncState.errorCategory = stateName?.contains("error") == true ? .network : nil
+        }
         if let pendingMode = onboardingSelection?.pendingRelayMode() {
             model.restoreRelaySetup(mode: pendingMode)
             model.isFamilyOnboarding = onboardingSelection?.isFamilyOnboarding == true

@@ -61,6 +61,7 @@ struct SyncStatusView: View {
         if state.relayNeedsAttention > 0 || state.relayLocalIssue != nil { return "需处理" }
         if state.relayPendingUpload > 0 { return "待上传" }
         if state.relayAwaitingMac > 0 { return model.isFamilyRelay ? "已加密发送，等待家人 Mac" : "云端已收件，等待 Mac" }
+        if model.historicalBackfillPending { return "历史回补待继续" }
         if model.isFamilyRelay {
             if model.familyCollectionResult == .queriedSelectedTypes(hasNewData: false) { return "本次没有可见的新数据" }
             return state.relayCommittedCount > 0 ? "家人 Mac 已收妥" : "等待首次同步"
@@ -125,6 +126,11 @@ struct SyncStatusView: View {
                 }
                 if let issue = model.syncState.relayLocalIssue {
                     BridgeError(message: issue, identifier: "relay-local-issue")
+                }
+                if let status = model.historicalBackfillStatusText, !model.isCollectingBackfill {
+                    Text(status)
+                        .font(.subheadline).foregroundStyle(BridgeStyle.secondary)
+                        .accessibilityIdentifier("historical-backfill-pending")
                 }
                 if let error = model.syncState.errorText {
                     BridgeError(message: error, identifier: "sync-error-text")
@@ -211,6 +217,11 @@ struct SyncStatusView: View {
 
     private var relayQueueDetails: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if model.historicalBackfillPending {
+                Text("以下为已提交批次的上传和 Mac 确认状态；历史读取进度见回补提示。")
+                    .font(.caption).foregroundStyle(BridgeStyle.secondary)
+                    .accessibilityIdentifier("historical-backfill-batch-status")
+            }
             Text(model.isFamilyRelay ? "家庭健康仓库 · 只读采集" : model.syncState.relayDataMode == .personal
                  ? "密文中转 · 个人健康数据（只读）" : "密文中转 · 仅合成数据").font(.headline)
                 .accessibilityIdentifier("relay-mode-badge")
@@ -273,7 +284,7 @@ struct SyncStatusView: View {
                 Button { Task { if retry { await model.retryFailed() } else { await model.syncNow() } } } label: {
                     if model.syncState.isSyncing { ProgressView("正在同步…").tint(.white) }
                     else {
-                        Label(model.isFamilyRelay ? "立即同步" : (needsRemediation ? "修复后重试" : (retry ? "重试失败项" : "立即同步")),
+                        Label(needsRemediation ? "修复后重试" : (retry ? "重试失败项" : "立即同步"),
                               systemImage: "arrow.triangle.2.circlepath")
                     }
                 }
