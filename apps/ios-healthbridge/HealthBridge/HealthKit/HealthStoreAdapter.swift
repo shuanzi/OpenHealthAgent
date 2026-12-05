@@ -226,7 +226,10 @@ final class HealthStoreAdapter: HealthStorePageReading, @unchecked Sendable {
                     totalEnergyKcal: workout.totalEnergyBurned?.doubleValue(for: .kilocalorie()),
                     distanceM: workout.totalDistance?.doubleValue(for: .meter()),
                     averageHeartRate: heartRateStatistics?.averageQuantity()?.doubleValue(for: heartRateUnit),
-                    maxHeartRate: heartRateStatistics?.maximumQuantity()?.doubleValue(for: heartRateUnit)
+                    maxHeartRate: heartRateStatistics?.maximumQuantity()?.doubleValue(for: heartRateUnit),
+                    sourceName: workout.sourceRevision.source.name,
+                    sourceDevice: workout.device?.name,
+                    sourceBundleID: workout.sourceRevision.source.bundleIdentifier
                 )
             )
         }

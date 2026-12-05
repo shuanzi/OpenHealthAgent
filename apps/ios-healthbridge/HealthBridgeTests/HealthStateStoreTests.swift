@@ -3,6 +3,40 @@ import XCTest
 @testable import HealthBridge
 
 final class HealthStateStoreTests: XCTestCase {
+    func testLegacyWorkoutSnapshotDecodesAndLoadsPersistedHealthStateWithoutMigration() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let uuid = UUID(uuidString: "00000000-0000-0000-0000-000000000016")!
+        let identifier = HKObjectType.workoutType().identifier
+        let snapshotJSON = """
+            {"uuid":"\(uuid.uuidString)","typeIdentifier":"\(identifier)",
+             "payload":{"workout":{"_0":{
+               "external_uuid":"\(uuid.uuidString)","workout_type":"running","operation":"upsert",
+               "start_time":"2026-06-22T08:00:00+08:00","end_time":"2026-06-22T08:30:00+08:00",
+               "duration_sec":1800,"total_energy_kcal":220.5,"distance_m":5000,
+               "avg_heart_rate":140,"max_heart_rate":165}}}}
+            """
+        let snapshot = try JSONDecoder().decode(HealthObjectSnapshot.self, from: Data(snapshotJSON.utf8))
+        guard case let .workout(payload) = snapshot.payload else { return XCTFail("Expected legacy workout") }
+        XCTAssertNil(payload.sourceName)
+        XCTAssertNil(payload.sourceDevice)
+        XCTAssertNil(payload.sourceBundleID)
+        XCTAssertEqual(payload.durationSec, 1_800)
+
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let stateJSON = """
+            {"anchors":{},"snapshots":{"\(uuid.uuidString)":\(snapshotJSON)}}
+            """
+        try Data(stateJSON.utf8).write(to: root.appendingPathComponent("health-state.json"))
+        let store = try HealthStateStore(root: root)
+        let loaded = try await store.snapshot(for: uuid)
+        XCTAssertEqual(loaded, snapshot)
+        try await store.clearAnchors()
+        let reloaded = try HealthStateStore(root: root)
+        let retained = try await reloaded.snapshot(for: uuid)
+        XCTAssertEqual(retained, snapshot)
+    }
+
     func testClearAnchorsPreservesEverySnapshotAcrossReload() async throws {
         let root = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
