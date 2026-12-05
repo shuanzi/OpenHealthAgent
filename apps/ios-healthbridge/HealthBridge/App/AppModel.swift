@@ -29,8 +29,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var familyCollectionResult: HealthCollectionResult?
     @Published private(set) var historicalSyncCutoff: Date?
     @Published private(set) var historicalBackfillPending = false
+    @Published private(set) var collectionPending = false
     @Published private(set) var historicalBackfillMessage: String?
     @Published private(set) var isCollectingBackfill = false
+    @Published private(set) var isCollectingRelay = false
     @Published private(set) var resultSnapshot: PhoneResultSnapshot?
     @Published private(set) var resultRefreshing = false
     @Published private(set) var resultLoadFailed = false
@@ -401,8 +403,11 @@ final class AppModel: ObservableObject {
     }
 
     private func persistSelection(_ groups: Set<HealthDataGroup>) throws {
+        let changed = groups != selectedGroups
         try selectionSave(groups)
         selectedGroups = groups
+        if changed, isRelayMode, syncState.relayDataMode == .personal { familyCollectionResult = nil }
+        refreshHistoricalBackfillState()
     }
 
     func requestAuthorization() async {
@@ -599,6 +604,62 @@ final class AppModel: ObservableObject {
         return "历史回补还有剩余分页，\(action)。已同步记录会自动跳过或按身份去重；批次入库确认与历史读取进度分别显示。"
     }
 
+    var familyReadComplete: Bool {
+        !isCollectingRelay && !collectionPending && !historicalBackfillPending && syncState.relayLocalIssue == nil
+            && (syncState.localPendingCount > 0 || syncState.relayLastSyncedAt != nil
+                || familyCollectionResult == .queriedSelectedTypes(hasNewData: true)
+                || familyCollectionResult == .queriedSelectedTypes(hasNewData: false))
+    }
+
+    var familySentComplete: Bool {
+        familyReadComplete && !familyCheckedWithoutData && syncState.relayPendingUpload == 0 && syncState.relayNeedsAttention == 0
+            && (syncState.relayAwaitingMac > 0 || syncState.relayCommittedCount > 0)
+    }
+
+    var familyReceivedComplete: Bool {
+        familySentComplete && syncState.relayAwaitingMac == 0 && syncState.relayCommittedCount > 0
+    }
+
+    var familyCheckedWithoutData: Bool {
+        familyReadComplete && familyCollectionResult == .queriedSelectedTypes(hasNewData: false)
+            && syncState.localPendingCount == 0
+    }
+
+    var familyReadStatusText: String {
+        if isCollectingRelay { return "正在读取" }
+        if syncState.relayLocalIssue != nil { return "读取未完成" }
+        if historicalBackfillPending { return "历史待继续" }
+        if collectionPending { return "还有数据待读取" }
+        return familyReadComplete ? "已读取" : "待开始"
+    }
+
+    var familySendStatusText: String {
+        if isCollectingRelay { return "待读取" }
+        if syncState.relayNeedsAttention > 0 { return "需处理" }
+        if familyCheckedWithoutData { return "暂无新数据" }
+        if familySentComplete { return "已发送" }
+        if syncState.relayPendingUpload == 0 && syncState.relayAwaitingMac > 0 { return "已发批次等待 Mac" }
+        if syncState.isSyncing && syncState.relayPendingUpload > 0 { return "正在发送" }
+        return "待发送"
+    }
+
+    var familyReceiveStatusText: String {
+        if isCollectingRelay { return "待读取" }
+        if familyCheckedWithoutData { return "暂无新数据" }
+        if familyReceivedComplete { return "已收妥" }
+        return syncState.relayAwaitingMac > 0 ? "等待 Mac 收取" : "待确认"
+    }
+
+    var familySyncStatusTitle: String {
+        if syncState.relayNeedsAttention > 0 || syncState.relayLocalIssue != nil { return "需处理" }
+        if syncState.relayPendingUpload > 0 { return "待上传" }
+        if syncState.relayAwaitingMac > 0 { return "已加密发送，等待家人 Mac" }
+        if historicalBackfillPending { return "历史回补待继续" }
+        if collectionPending { return "还有数据待读取" }
+        if familyCheckedWithoutData { return "本次没有可见的新数据" }
+        return familyReceivedComplete ? "家人 Mac 已收妥" : "等待首次同步"
+    }
+
     func syncFromShortcut() async -> String {
         guard protectedDataAvailable() else { return ProtectedAppHost.lockedSyncMessage }
         guard isAvailable else { return "受保护的本机存储暂不可用，请稍后重试" }
@@ -611,12 +672,14 @@ final class AppModel: ObservableObject {
         if Task.isCancelled { return "同步已中断，请在 HealthBridge 查看进度" }
         if syncState.isPaused { return "同步已暂停，请在 HealthBridge 恢复同步" }
         if historicalBackfillPending {
-            if syncState.localPendingCount >= 400 { return "历史回补还有剩余分页，请等待 Mac 确认已有批次后，在 HealthBridge 继续同步。" }
             if syncState.errorCategory != nil || syncState.relayLocalIssue != nil {
+                if syncState.localPendingCount >= 400 { return "历史回补还有剩余分页，请打开 HealthBridge 查看并重试失败项，等待 Mac 确认已有批次后继续读取。" }
                 return "历史回补还有剩余分页，本次同步暂未完成，请在 HealthBridge 查看并重试。"
             }
+            if syncState.localPendingCount >= 400 { return "历史回补还有剩余分页，请等待 Mac 确认已有批次后，在 HealthBridge 继续同步。" }
             return "历史回补还有剩余分页，请打开 HealthBridge 点击「立即同步」继续。已同步记录会自动跳过或按身份去重。"
         }
+        if collectionPending { return "还有数据待读取，本次同步暂未完成，请打开 HealthBridge 查看并继续同步。" }
         if syncState.relayLocalIssue != nil { return "读取健康数据暂未完成，请在 HealthBridge 查看同步状态" }
         if syncState.errorCategory != nil || syncState.localPendingCount > 0 {
             return "还有待同步或等待 Mac 入库确认的批次，请在 HealthBridge 查看进度"
@@ -634,6 +697,8 @@ final class AppModel: ObservableObject {
     func syncOnForeground() async {
         scheduleResultCacheExpiry()
         if isFamilyRelay { await relayController?.discardActivatedMailboxSubmission() }
+        // Paused/error recovery still shows local receipt facts without starting HealthKit or HTTP.
+        if isRelayMode, protectedDataAvailable() { await refreshRelayState() }
         await sync(trigger: .foreground)
     }
 
@@ -705,8 +770,10 @@ final class AppModel: ObservableObject {
             if action == .deleteLocal {
                 historicalSyncCutoff = nil
                 historicalBackfillPending = false
+                collectionPending = false
                 historicalBackfillMessage = nil
                 isCollectingBackfill = false
+                isCollectingRelay = false
                 selectedGroups = HealthDataGroup.coreGroups
                 isRelayMode = false; relayEnrollment = nil; relayFingerprint = nil
                 syncState.isRelay = false
@@ -986,7 +1053,9 @@ final class AppModel: ObservableObject {
     private func refreshHistoricalBackfillState() {
         let controller = isRelayMode && syncState.relayDataMode == .personal ? personalRelayController : nil
         historicalSyncCutoff = controller?.initialSyncCutoff
-        historicalBackfillPending = controller?.backfillRemaining ?? false
+        historicalBackfillPending = controller?.explicitBackfillPending ?? false
+        collectionPending = controller?.hasUnreadSelectedRange(selectedGroups) ?? false
+        if let failure = controller?.collectionFailure { syncState.relayLocalIssue = failure.message }
     }
 
     func pollRelayReceipts(now: Date? = nil) async {
@@ -1035,8 +1104,10 @@ final class AppModel: ObservableObject {
         if synchronizeRemote { syncState.errorCategory = nil }
         await refreshRelayState()
         guard !syncState.isPaused, syncState.isPaired, protectedDataAvailable() else { return nil }
-        isCollectingBackfill = collect && historicalBackfillPending
-        defer { isCollectingBackfill = false }
+        defer {
+            isCollectingBackfill = false
+            isCollectingRelay = false
+        }
         var collection: HealthCollectionResult?
         var hasNewData = false
         // A previous local failure gets the existing single-pass retry before multi-round collection resumes.
@@ -1049,6 +1120,7 @@ final class AppModel: ObservableObject {
                 && syncState.localPendingCount < 400
             let atBackfillWatermark = historicalBackfillPending && syncState.localPendingCount >= 400
             if collect && !atBackfillWatermark && (!backfillRounds || canCollectBackfill) {
+                isCollectingBackfill = historicalBackfillPending
                 guard !Task.isCancelled else { return nil }
                 if isFamilyRelay { familyCollectionResult = nil }
                 let collectionNow = now ?? Date()
@@ -1062,7 +1134,9 @@ final class AppModel: ObservableObject {
                     #endif
                     let store: any HealthStoreReading = syncState.relayDataMode == .personal
                         ? relayHealthStore : SyntheticRelayHealthStore()
+                    isCollectingRelay = true
                     let outcome = try await relayController.collectWithProgress(groups: selected, healthStore: store, now: collectionNow)
+                    isCollectingRelay = false
                     refreshHistoricalBackfillState()
                     if case .queriedSelectedTypes = outcome.result { historicalBackfillMessage = nil }
                     else if wasResetPending && !relayController.hasPendingHistoricalAnchorReset { historicalBackfillMessage = nil }
@@ -1080,18 +1154,28 @@ final class AppModel: ObservableObject {
                     #endif
                 }
                 catch is CancellationError {
+                    isCollectingRelay = false
                     if wasResetPending && !relayController.hasPendingHistoricalAnchorReset { historicalBackfillMessage = nil }
                     return nil
                 }
                 catch {
+                    isCollectingRelay = false
+                    refreshHistoricalBackfillState()
                     if wasResetPending && !relayController.hasPendingHistoricalAnchorReset { historicalBackfillMessage = nil }
-                    switch error as? PhoneOutboxError {
-                    case .capacity: syncState.relayLocalIssue = "本机队列容量已满，采集暂停；旧批次保留，等待 Mac 回执后可继续。"
-                    case .batchTooLarge: syncState.relayLocalIssue = "单条数据超过批次上限，该类型采集暂停，原读取位置保留。"
-                    default: syncState.relayLocalIssue = "本机读取或受保护存储暂不可用，原读取位置与队列保留。"
+                    let failure = error as? RelayTypeCollectionFailure
+                    let cause = failure?.underlying ?? error
+                    if let summary = failure?.summary ?? relayController.collectionFailure {
+                        syncState.relayLocalIssue = summary.message
+                    } else {
+                        switch cause as? PhoneOutboxError {
+                        case .capacity: syncState.relayLocalIssue = "本机队列容量已满，采集暂停；旧批次保留，等待 Mac 回执后可继续。"
+                        case .batchTooLarge: syncState.relayLocalIssue = "单条数据超过批次上限，该类型采集暂停，原读取位置保留。"
+                        default: syncState.relayLocalIssue = "本机读取或受保护存储暂不可用，原读取位置与队列保留。"
+                        }
                     }
                 }
             }
+            isCollectingBackfill = false
             #if DEBUG
             if queueObservation?.blocksAutomaticUpload == true { return collection }
             #endif

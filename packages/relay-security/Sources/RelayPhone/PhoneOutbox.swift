@@ -267,7 +267,7 @@ public actor PhoneOutbox {
                 guard pending.checkpoint == nil else { throw PhoneOutboxError.storageUnavailable }
                 try finishAcknowledged(pending, control: &previous, now: now)
             } else if (try? verifyEnvelopeBinding(pending, pairing: crypto)) == nil {
-                let (_, body, batchID) = try canonicalBatch(pending.batch, pairing: pairing)
+                let (_, body, batchID) = try Self.canonicalBatch(pending.batch, pairing: pairing)
                 guard batchID == id, pending.createdEnvelopes < Int.max else {
                     throw PhoneOutboxError.storageUnavailable
                 }
@@ -346,7 +346,7 @@ public actor PhoneOutbox {
         guard checkpoint.map({ $0.count <= Self.checkpointLimit }) ?? true else {
             throw PhoneOutboxError.capacity
         }
-        let (raw, body, id) = try canonicalBatch(batch, pairing: saved.pairing)
+        let (raw, body, id) = try Self.canonicalBatch(batch, pairing: saved.pairing)
         if ids.contains(id) {
             let existing = try entry(id)
             guard existing.batch == raw, existing.checkpoint == checkpoint else {
@@ -682,7 +682,12 @@ public actor PhoneOutbox {
         }
     }
 
-    private func canonicalBatch(_ data: Data, pairing: PhonePairing) throws -> (Data, [String: Any], String) {
+    /// Checks the exact payload and identity wrapper used by enqueue without touching keys or disk.
+    public static func validateBatchPayload(_ data: Data, pairing: PhonePairing) throws {
+        _ = try canonicalBatch(data, pairing: pairing)
+    }
+
+    private static func canonicalBatch(_ data: Data, pairing: PhonePairing) throws -> (Data, [String: Any], String) {
         guard data.count <= Self.envelopeLimit else { throw PhoneOutboxError.batchTooLarge }
         let raw: Data
         do {

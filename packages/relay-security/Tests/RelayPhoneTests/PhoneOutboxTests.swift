@@ -8,6 +8,88 @@ import XCTest
 final class PhoneOutboxTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_900_000_000)
 
+    func testPayloadPreflightAndEnqueueHonorExactWrappedLimitRawLimitAndLowercaseUUID() async throws {
+        let fixture = try makeFixture()
+        let box = fixture.outbox()
+        try await box.activate(fixture.pairing, uploadKey: fixture.upload, now: now)
+        func wrappedSize(_ raw: Data) throws -> Int {
+            let body = try CanonicalJSON.object(CanonicalJSON.normalize(raw))
+            return try CanonicalJSON.encode(["warehouse_id": fixture.pairing.warehouseID,
+                "device_id": fixture.pairing.deviceID, "pairing_epoch": fixture.pairing.epoch,
+                "batch_id": try XCTUnwrap(body["batch_id"]), "batch": body]).count
+        }
+        let exactID = uuid()
+        let padding = try 512 * 1024 - wrappedSize(fixture.batch(exactID, padding: 0))
+        let exact = fixture.batch(exactID, padding: padding)
+        XCTAssertEqual(try wrappedSize(exact), 512 * 1024)
+        try PhoneOutbox.validateBatchPayload(exact, pairing: fixture.pairing)
+        let queued = try await box.enqueue(batch: exact, checkpoint: nil, now: now)
+        XCTAssertEqual(queued, exactID)
+        let plusOne = fixture.batch(uuid(), padding: padding + 1)
+        XCTAssertEqual(try wrappedSize(plusOne), 512 * 1024 + 1)
+        let rawTooLarge = Data(repeating: 0x20, count: 1024 * 1024 + 1)
+        let uppercase = fixture.batch("AAAAAAAA-AAAA-4AAA-AAAA-AAAAAAAAAAAA")
+        for (raw, expected) in [(plusOne, PhoneOutboxError.batchTooLarge),
+                                (rawTooLarge, .batchTooLarge), (uppercase, .invalidBatch)] {
+            XCTAssertThrowsError(try PhoneOutbox.validateBatchPayload(raw, pairing: fixture.pairing)) {
+                XCTAssertEqual($0 as? PhoneOutboxError, expected)
+            }
+            await expect(expected) { try await box.enqueue(batch: raw, checkpoint: nil, now: self.now) }
+        }
+    }
+
+    func testPayloadPreflightMatchesEnqueueForBinary64NumbersAndUnicode() async throws {
+        let fixture = try makeFixture()
+        let box = fixture.outbox()
+        try await box.activate(fixture.pairing, uploadKey: fixture.upload, now: now)
+        for value in ["0.056116920884138145", "1e-7", "9007199254740991", "9007199254740992"] {
+            let id = uuid()
+            let raw = Data(#"{"batch_id":"\#(id)","device_id":"\#(fixture.pairing.deviceID)","value":\#(value),"source":"合成🧪"}"#.utf8)
+            let before = try await box.snapshot()
+            try PhoneOutbox.validateBatchPayload(raw, pairing: fixture.pairing)
+            let after = try await box.snapshot()
+            XCTAssertEqual(after, before, "preflight must have no side effects")
+            let queued = try await box.enqueue(batch: raw, checkpoint: Data([1]), now: now)
+            XCTAssertEqual(queued, id)
+            let checkpoint = try await box.checkpoint(for: id)
+            XCTAssertEqual(checkpoint, Data([1]))
+        }
+    }
+
+    func testPayloadPreflightAndEnqueueRejectInvalidNumbersIdentityUnicodeAndSizeEqually() async throws {
+        let fixture = try makeFixture()
+        let box = fixture.outbox()
+        try await box.activate(fixture.pairing, uploadKey: fixture.upload, now: now)
+        let id = uuid()
+        let invalidValues = ["NaN", "Infinity", "-Infinity", "1e999", #""\ud800""#]
+        var cases = invalidValues.map { value in
+            (Data(#"{"batch_id":"\#(id)","device_id":"\#(fixture.pairing.deviceID)","value":\#(value)}"#.utf8), PhoneOutboxError.invalidBatch)
+        }
+        cases.append((Data(#"{"batch_id":"\#(id)","device_id":"wrong-device"}"#.utf8), .invalidBatch))
+        cases.append((fixture.batch(id, padding: 512 * 1024), .batchTooLarge))
+        // The batch alone fits; its required identity wrapper crosses the plaintext limit.
+        cases.append((fixture.batch(id, padding: 512 * 1024 - 200), .batchTooLarge))
+        for (raw, expected) in cases {
+            XCTAssertThrowsError(try PhoneOutbox.validateBatchPayload(raw, pairing: fixture.pairing)) {
+                XCTAssertEqual($0 as? PhoneOutboxError, expected)
+            }
+            await expect(expected) { try await box.enqueue(batch: raw, checkpoint: nil, now: self.now) }
+        }
+        let after = try await box.snapshot()
+        XCTAssertEqual(after.unconfirmedCount, 0)
+    }
+
+    func testNativeUnsafeIntegersRemainRejectedBeforePayloadSerialization() throws {
+        // Preserve the existing distinction: native unsafe integers are rejected, binary64 is supported.
+        // Raw JSON has no native Int/Double distinction once normalized; do not change the JCS contract.
+        let fixture = try makeFixture()
+        for value in [Int64(9_007_199_254_740_992), Int64(9_007_199_254_740_993)] {
+            let object: [String: Any] = ["device_id": fixture.pairing.deviceID, "batch_id": uuid(), "value": value]
+            XCTAssertThrowsError(try CanonicalJSON.encode(object))
+        }
+        XCTAssertThrowsError(try CanonicalJSON.encode(["value": NSDecimalNumber(string: "9007199254740993")]))
+    }
+
     func testEqualTimestampBatchesUploadInEnqueueOrderAfterRestart() async throws {
         let fixture = try makeFixture()
         let box = fixture.outbox()

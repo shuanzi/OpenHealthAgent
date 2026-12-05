@@ -1,6 +1,8 @@
 import Foundation
 import HealthKit
 import OSLog
+import RelayPhone
+import RelaySecurity
 
 protocol HealthBatchEnqueuing: Actor {
     func enqueue(
@@ -51,6 +53,49 @@ enum HealthCollectionResult: Equatable, Sendable {
 struct RelayCollectionOutcome: Equatable, Sendable {
     let result: HealthCollectionResult
     let hasMorePages: Bool
+}
+
+struct RelayTypeCollectionFailure: Error {
+    let typeIdentifier: String
+    let underlying: Error
+    let hasMorePages: Bool
+
+    var summary: RelayCollectionFailureSummary {
+        RelayCollectionFailureSummary(typeIdentifier: typeIdentifier, category: .init(underlying))
+    }
+}
+
+enum RelayCollectionFailureCategory: String, Codable {
+    case encoding, size, capacity, healthData, storage
+
+    init(_ error: Error) {
+        switch error {
+        case PhoneOutboxError.invalidBatch, RelayError.invalidProtocol, is EncodingError: self = .encoding
+        case PhoneOutboxError.batchTooLarge: self = .size
+        case PhoneOutboxError.capacity: self = .capacity
+        case is HKError: self = .healthData
+        default: self = .storage
+        }
+    }
+
+    var text: String {
+        switch self {
+        case .encoding: "数据编码校验失败"
+        case .size: "批次体积超限"
+        case .capacity: "本机队列容量已满"
+        case .healthData: "健康数据读取失败"
+        case .storage: "读取或受保护存储不可用"
+        }
+    }
+}
+
+struct RelayCollectionFailureSummary: Codable, Equatable {
+    let typeIdentifier: String
+    let category: RelayCollectionFailureCategory
+
+    var message: String {
+        "\(HealthDataCatalog.displayName(for: typeIdentifier))（\(category.text)），原读取位置与队列保留。"
+    }
 }
 
 actor HealthKitReader {
@@ -214,7 +259,7 @@ actor HealthKitReader {
     private func collectRelayPages(types: [HKSampleType], deviceID: String, now: Date,
                                    preflight: (IngestBatch) throws -> Void) async throws -> RelayCollectionOutcome {
         guard let paged = healthStore as? any HealthStorePageReading else { throw CancellationError() }
-        var firstFailure: Error?
+        var firstFailure: (typeIdentifier: String, error: Error)?
         var hasNewData = false
         var hasMorePages = false
         for type in types {
@@ -267,7 +312,7 @@ actor HealthKitReader {
                         samples: samples, workouts: workouts, sleepSegments: sleep)
                         do { try preflight(batch) }
                         catch {
-                            guard limit > 1 else { throw error }
+                            guard error as? PhoneOutboxError == .batchTooLarge, limit > 1 else { throw error }
                             limit = max(1, limit / 2)
                             continue
                         }
@@ -285,10 +330,13 @@ actor HealthKitReader {
                 }
             } catch is CancellationError { throw CancellationError() }
             catch {
-                if firstFailure == nil { firstFailure = error }
+                if firstFailure == nil { firstFailure = (type.identifier, error) }
             }
         }
-        if let firstFailure { throw firstFailure }
+        if let firstFailure {
+            throw RelayTypeCollectionFailure(typeIdentifier: firstFailure.typeIdentifier,
+                underlying: firstFailure.error, hasMorePages: hasMorePages)
+        }
         try Task.checkCancellation()
         return RelayCollectionOutcome(result: .queriedSelectedTypes(hasNewData: hasNewData), hasMorePages: hasMorePages)
     }

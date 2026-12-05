@@ -151,14 +151,21 @@ final class RelayPhoneController {
         let initialSyncCutoff: Date
         let backfillRemaining: Bool?
         let anchorResetPending: Bool?
+        let explicitBackfillPending: Bool?
+        let queriedGroups: [String]?
+        let collectionFailure: RelayCollectionFailureSummary?
     }
     private(set) var initialSyncCutoff: Date?
     private(set) var backfillRemaining = false
+    private(set) var explicitBackfillPending = false
+    private var queriedGroups: [String]?
+    private(set) var collectionFailure: RelayCollectionFailureSummary?
+    private(set) var collectionMetadataNeedsPersistence = false
     private var anchorResetPending = false
     private(set) var draft: PhonePairing?
     private(set) var isActive: Bool
     private var persistedOwner: PhonePairing?
-    private let files = ProtectedFileStore()
+    private let files: ProtectedFileStore
     var hasIdentity: Bool { draft != nil }
     var hasRetainedPersonalOwner: Bool { mode == .personal && persistedOwner != nil && !isActive }
     var hasPendingFamilyDraft: Bool { !isActive && draft?.family != nil && draft != persistedOwner }
@@ -167,10 +174,12 @@ final class RelayPhoneController {
     init(root: URL, mode: RelayDataMode = .synthetic, keys: any PhoneKeyAccess = PhoneKeychain(),
          outbox: PhoneOutbox? = nil, healthState: HealthStateStore? = nil,
          personalLookbackDays: Int = defaultPersonalLookbackDays,
-         now: @escaping () -> Date = Date.init, mailboxClient: (any RelayFamilyMailboxClient)? = nil) throws {
+         now: @escaping () -> Date = Date.init, mailboxClient: (any RelayFamilyMailboxClient)? = nil,
+         protectedFileStore: ProtectedFileStore = ProtectedFileStore()) throws {
         self.mode = mode
         modeOperationID = root.standardizedFileURL.resolvingSymlinksInPath().path
         self.keys = keys
+        files = protectedFileStore
         warehouseModesURL = root.appendingPathComponent("relay-mode-warehouses.json")
         self.personalLookbackDays = max(1, personalLookbackDays)
         self.now = now
@@ -193,6 +202,10 @@ final class RelayPhoneController {
             initialSyncCutoff = metadata.initialSyncCutoff
             backfillRemaining = metadata.backfillRemaining ?? false
             anchorResetPending = metadata.anchorResetPending ?? false
+            // Legacy metadata predates ordinary-page continuation and described explicit backfill only.
+            explicitBackfillPending = metadata.explicitBackfillPending ?? backfillRemaining
+            queriedGroups = metadata.queriedGroups
+            collectionFailure = metadata.collectionFailure
         }
         if FileManager.default.fileExists(atPath: draftURL.path) {
             draft = try JSONDecoder().decode(PhonePairing.self, from: Data(contentsOf: draftURL))
@@ -269,13 +282,29 @@ final class RelayPhoneController {
         return cutoff
     }
 
-    private func persistPersonalMetadata(cutoff: Date, backfillRemaining: Bool, anchorResetPending: Bool = false) throws {
+    private func persistPersonalMetadata(cutoff: Date, backfillRemaining: Bool, anchorResetPending: Bool = false,
+                                         explicitBackfillPending: Bool? = nil) throws {
+        let explicit = explicitBackfillPending ?? self.explicitBackfillPending
         let metadata = PersonalSyncMetadata(initialSyncCutoff: cutoff, backfillRemaining: backfillRemaining,
-                                            anchorResetPending: anchorResetPending)
+            anchorResetPending: anchorResetPending, explicitBackfillPending: explicit,
+            queriedGroups: queriedGroups, collectionFailure: collectionFailure)
         try files.write(JSONEncoder().encode(metadata), to: metadataURL)
         initialSyncCutoff = cutoff
         self.backfillRemaining = backfillRemaining
         self.anchorResetPending = anchorResetPending
+        self.explicitBackfillPending = explicit
+        collectionMetadataNeedsPersistence = false
+    }
+
+    func hasUnreadSelectedRange(_ groups: Set<HealthDataGroup>) -> Bool {
+        backfillRemaining || collectionFailure != nil
+            || queriedGroups != groups.map(\.rawValue).sorted()
+    }
+
+    private func persistHintMetadataIfNeeded() {
+        guard collectionMetadataNeedsPersistence, let initialSyncCutoff else { return }
+        try? persistPersonalMetadata(cutoff: initialSyncCutoff, backfillRemaining: backfillRemaining,
+            anchorResetPending: anchorResetPending)
     }
 
     private func finishHistoricalAnchorReset() async throws {
@@ -296,7 +325,7 @@ final class RelayPhoneController {
 
         let requestedCutoff = (now ?? self.now()).addingTimeInterval(-Double(max(1, days)) * 24 * 60 * 60)
         if let initialSyncCutoff, initialSyncCutoff <= requestedCutoff {
-            return backfillRemaining ? .resumedExisting(cutoff: initialSyncCutoff) : .alreadyCovered(cutoff: initialSyncCutoff)
+            return explicitBackfillPending ? .resumedExisting(cutoff: initialSyncCutoff) : .alreadyCovered(cutoff: initialSyncCutoff)
         }
 
         // Old outbox checkpoints must never restore a pre-reset anchor on the next collection.
@@ -308,7 +337,8 @@ final class RelayPhoneController {
             }
         }
         let effectiveCutoff = initialSyncCutoff.map { min($0, requestedCutoff) } ?? requestedCutoff
-        try persistPersonalMetadata(cutoff: effectiveCutoff, backfillRemaining: true, anchorResetPending: true)
+        try persistPersonalMetadata(cutoff: effectiveCutoff, backfillRemaining: true, anchorResetPending: true,
+            explicitBackfillPending: true)
         try await finishHistoricalAnchorReset()
         return .started(cutoff: effectiveCutoff)
     }
@@ -623,6 +653,10 @@ final class RelayPhoneController {
         // The warehouse-to-mode ledger intentionally survives all local health-data cleanup.
         initialSyncCutoff = nil
         backfillRemaining = false
+        explicitBackfillPending = false
+        queriedGroups = nil
+        collectionFailure = nil
+        collectionMetadataNeedsPersistence = false
         anchorResetPending = false
         draft = nil
         persistedOwner = nil
@@ -647,15 +681,39 @@ final class RelayPhoneController {
             ? groups : groups.intersection(HealthDataGroup.coreGroups)
         let reader = HealthKitReader(healthStore: healthStore, outboxStore: RelayHealthOutbox(outbox),
             stateStore: healthState, groups: readGroups, relayBatchPreflight: { batch in
-                let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(batch))
-                let plaintext: [String: Any] = ["warehouse_id": pairing.warehouseID, "device_id": pairing.deviceID,
-                    "pairing_epoch": pairing.epoch, "batch_id": batch.batchID, "batch": object]
-                guard try CanonicalJSON.encode(plaintext).count <= 512 * 1024 else { throw PhoneOutboxError.batchTooLarge }
+                try PhoneOutbox.validateBatchPayload(JSONEncoder().encode(batch), pairing: pairing)
             }, sampleStartDate: try ensurePersonalCutoff(now: now), maxRelayPagesPerType: mode == .personal ? 10 : 1)
-        let outcome = try await reader.collectRelayIncremental(deviceID: pairing.deviceID, now: now)
-        if mode == .personal, backfillRemaining, case .queriedSelectedTypes = outcome.result,
-           !outcome.hasMorePages, let initialSyncCutoff {
-            try persistPersonalMetadata(cutoff: initialSyncCutoff, backfillRemaining: false)
+        let outcome: RelayCollectionOutcome
+        do {
+            outcome = try await reader.collectRelayIncremental(deviceID: pairing.deviceID, now: now)
+        } catch let failure as RelayTypeCollectionFailure {
+            // A failed type must not hide another type's exhausted page budget.
+            if mode == .personal {
+                backfillRemaining = backfillRemaining || failure.hasMorePages
+                collectionFailure = failure.summary
+                collectionMetadataNeedsPersistence = true
+                // Keep the original type diagnosis even if protected metadata becomes unavailable here.
+                // Keep hints in memory and retry at the next natural metadata write point.
+                persistHintMetadataIfNeeded()
+            }
+            throw failure
+        }
+        if mode == .personal, case .queriedSelectedTypes = outcome.result {
+            let selected = groups.map(\.rawValue).sorted()
+            let explicitFinished = explicitBackfillPending && !outcome.hasMorePages
+            let changed = backfillRemaining != outcome.hasMorePages
+                || explicitFinished
+                || queriedGroups != selected || collectionFailure != nil
+            backfillRemaining = outcome.hasMorePages
+            queriedGroups = selected
+            collectionFailure = nil
+            collectionMetadataNeedsPersistence = collectionMetadataNeedsPersistence || changed
+            if explicitFinished, let initialSyncCutoff {
+                try persistPersonalMetadata(cutoff: initialSyncCutoff, backfillRemaining: false,
+                    anchorResetPending: anchorResetPending, explicitBackfillPending: false)
+            } else {
+                persistHintMetadataIfNeeded()
+            }
         }
         return outcome
     }

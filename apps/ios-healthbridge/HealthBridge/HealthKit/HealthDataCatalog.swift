@@ -30,6 +30,22 @@ struct MetricDefinition {
 }
 
 enum HealthDataCatalog {
+    static func displayName(for identifier: String) -> String {
+        if identifier == HKObjectType.workoutType().identifier { return "体能训练" }
+        if identifier == HKCategoryTypeIdentifier.sleepAnalysis.rawValue { return "睡眠" }
+        if identifier == HKCategoryTypeIdentifier.mindfulSession.rawValue { return "正念" }
+        let names = [
+            "steps": "步数", "walking_running_distance_m": "步行与跑步距离", "active_energy_kcal": "活动能量",
+            "exercise_minutes": "锻炼时间", "stand_hours": "站立时间", "heart_rate_bpm": "心率",
+            "resting_heart_rate_bpm": "静息心率", "hrv_ms": "心率变异性", "vo2_max_ml_kg_min": "有氧适能",
+            "walking_heart_rate_avg_bpm": "步行平均心率", "body_mass_kg": "体重", "bmi": "身体质量指数",
+            "body_fat_percentage": "体脂率", "respiratory_rate_bpm": "呼吸频率", "wrist_temperature_delta_c": "手腕温度",
+            "oxygen_saturation_pct": "血氧", "walking_steadiness_pct": "步行稳定性", "walking_speed_mps": "步行速度",
+            "dietary_caffeine_mg": "咖啡因摄入", "dietary_water_ml": "饮水量", "workout_effort_score": "训练努力程度"
+        ]
+        return quantityMetric(forRawIdentifier: identifier).flatMap { names[$0.metricType] } ?? "健康数据"
+    }
+
     static let quantityMetrics: [HKQuantityTypeIdentifier: MetricDefinition] = [
         .stepCount: .init(metricType: "steps", healthKitUnit: .count(), serverUnit: "count"),
         .distanceWalkingRunning: .init(metricType: "walking_running_distance_m", healthKitUnit: .meter(), serverUnit: "m"),
