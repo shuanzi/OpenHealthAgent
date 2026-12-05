@@ -379,7 +379,7 @@ def test_bootstrap_recovery_cli_and_launchd(tmp_path,monkeypatch):
     commands=[]
     def runner(command,**kwargs):
         commands.append(command)
-        return SimpleNamespace(returncode=int(command[1] in ('bootout','print')))
+        return SimpleNamespace(returncode={'bootout':3,'print':113}.get(command[1],0))
     agents=tmp_path/'agents'
     probes=[]
     def status(config,binding,path,token,timeout):
@@ -406,6 +406,7 @@ def test_bootstrap_recovery_cli_and_launchd(tmp_path,monkeypatch):
     assert service['EnvironmentVariables']=={'PYTHONPATH':str(Path(__file__).resolve().parents[1])}
     assert service['KeepAlive'] is service['RunAtLoad'] is True
     assert [command[1] for command in commands]==['print','bootout','print','bootstrap','kickstart']
+    assert commands[-1]==['/bin/launchctl','kickstart','-p',f'gui/{os.getuid()}/{mac_bootstrap.LABEL}']
     assert plist.stat().st_mode&0o777==0o600
     paths=[setup/name for name in ('mac-owner.json','desktop-read.json','desktop-admin.json',
                                    'relay-family-config.json','bootstrap-state.json')]
@@ -429,6 +430,224 @@ def test_bootstrap_recovery_cli_and_launchd(tmp_path,monkeypatch):
     assert b64(relay.credentials[0].secret).encode() not in cli
     with pytest.raises(ValueError):
         mac_bootstrap.bootstrap(setup,root,'https://other.example.test',**options)
+
+
+@pytest.mark.parametrize('bootout_code',(0,3))
+@pytest.mark.parametrize('loaded_checks',(0,2))
+def test_launchd_unload_waits_until_target_disappears(monkeypatch,bootout_code,loaded_checks):
+    commands=[]
+    sleeps=[]
+    checks=iter([0]*loaded_checks+[113])
+    def runner(command,**kwargs):
+        commands.append(command[1:])
+        return SimpleNamespace(returncode=bootout_code if command[1]=='bootout' else next(checks))
+    monkeypatch.setattr(mac_bootstrap.time,'sleep',sleeps.append)
+    mac_bootstrap._unload(runner,'gui/501/owner')
+    assert commands==[['bootout','gui/501/owner']]+[['print','gui/501/owner']]*(loaded_checks+1)
+    assert sleeps==[0.05]*loaded_checks
+
+
+def test_launchd_unload_rejects_target_that_stays_loaded(monkeypatch):
+    now=[0]
+    def sleep(seconds):
+        now[0]+=seconds
+    monkeypatch.setattr(mac_bootstrap,'time',SimpleNamespace(monotonic=lambda:now[0],sleep=sleep))
+    commands=[]
+    def runner(command,**kwargs):
+        commands.append(command[1])
+        return SimpleNamespace(returncode=0)
+    with pytest.raises(MacConfigError,match='could not unload'):
+        mac_bootstrap._unload(runner,'gui/501/owner')
+    assert 8<=now[0]<8.1
+    assert commands[0]=='bootout' and set(commands[1:])=={'print'}
+
+
+@pytest.mark.parametrize('exit_delay',(3,7.5))
+def test_launchd_unload_allows_slow_owner_exit(monkeypatch,exit_delay):
+    now=[0]
+    def sleep(seconds):
+        now[0]+=seconds
+    monkeypatch.setattr(mac_bootstrap,'time',SimpleNamespace(monotonic=lambda:now[0],sleep=sleep))
+    def runner(command,**kwargs):
+        return SimpleNamespace(returncode=113 if command[1]=='print' and now[0]>=exit_delay else 0)
+    mac_bootstrap._unload(runner,'gui/501/owner')
+    assert exit_delay<=now[0]<exit_delay+0.1
+
+
+@pytest.mark.parametrize('command_cost,error',((7.98,MacConfigError),(7.9,subprocess.TimeoutExpired)))
+def test_launchd_unload_bounds_slow_print_commands(monkeypatch,command_cost,error):
+    now=[0]
+    timeouts=[]
+    sleeps=[]
+    def sleep(seconds):
+        assert 0<seconds<=8-now[0]
+        sleeps.append(seconds)
+        now[0]+=seconds
+    monkeypatch.setattr(mac_bootstrap,'time',SimpleNamespace(monotonic=lambda:now[0],sleep=sleep))
+    def runner(command,**kwargs):
+        if command[1]=='bootout':
+            assert kwargs['timeout']==8
+            return SimpleNamespace(returncode=0)
+        assert now[0]<8
+        timeout=kwargs['timeout']
+        assert timeout==pytest.approx(8-now[0])
+        timeouts.append(timeout)
+        now[0]+=min(command_cost,timeout)
+        if command_cost>timeout:
+            raise subprocess.TimeoutExpired(command,timeout)
+        return SimpleNamespace(returncode=0)
+    with pytest.raises(error):
+        mac_bootstrap._unload(runner,'gui/501/owner')
+    assert now[0]==pytest.approx(8)
+    assert sleeps==pytest.approx([min(0.05,8-command_cost)])
+    assert len(timeouts)==(1 if error is MacConfigError else 2)
+
+
+@pytest.mark.parametrize('bootout_code',(0,3,77))
+@pytest.mark.parametrize('print_code',(1,5,77))
+def test_launchd_unload_rejects_query_errors(monkeypatch,bootout_code,print_code):
+    def runner(command,**kwargs):
+        return SimpleNamespace(returncode=bootout_code if command[1]=='bootout' else print_code)
+    monkeypatch.setattr(mac_bootstrap.time,'sleep',lambda _:pytest.fail('query failure must not be retried'))
+    with pytest.raises(MacConfigError,match='could not unload'):
+        mac_bootstrap._unload(runner,'gui/501/owner')
+
+
+@pytest.mark.parametrize('reusable_after,terminal_code',((0,0),(0.7,0),(1.5,0),(None,5),(0,77),(1.5,77)))
+def test_launchd_install_retries_only_transient_bootstrap_failure(tmp_path,monkeypatch,reusable_after,terminal_code):
+    setup=tmp_path/'setup'
+    agents=tmp_path/'agents'
+    setup.mkdir()
+    agents.mkdir()
+    plist=agents/(mac_bootstrap.LABEL+'.plist')
+    plist.write_bytes(plistlib.dumps(dict(Label=mac_bootstrap.LABEL,
+        ProgramArguments=[sys.executable,'-m','health_server.mac_runtime','--config',str(setup/'mac-owner.json')])))
+    commands=[]
+    sleeps=[]
+    checks=iter((0,0,113))
+    now=[0]
+    attempts=[]
+    def sleep(seconds):
+        sleeps.append(seconds)
+        now[0]+=seconds
+    monkeypatch.setattr(mac_bootstrap,'time',SimpleNamespace(monotonic=lambda:now[0],sleep=sleep))
+    def runner(command,**kwargs):
+        commands.append(command[1:])
+        action=command[1]
+        code=0
+        if action=='print':
+            code=next(checks)
+        elif action=='bootstrap':
+            attempts.append(now[0])
+            code=5 if reusable_after is None or now[0]-attempts[0]<reusable_after else terminal_code
+        return SimpleNamespace(returncode=code)
+    probes=[]
+    monkeypatch.setattr(mac_bootstrap,'_wait_for_status',lambda *args:probes.append(args) or True)
+    arguments=(setup,SimpleNamespace(),None,None,agents,runner,None)
+    if terminal_code:
+        with pytest.raises(MacConfigError,match='could not register'):
+            mac_bootstrap._install(*arguments)
+        assert not probes and all(command[0]!='kickstart' for command in commands)
+    else:
+        assert mac_bootstrap._install(*arguments)
+        assert len(probes)==1
+        assert commands[-1]==['kickstart','-p',f'gui/{os.getuid()}/{mac_bootstrap.LABEL}']
+    assert [command[0] for command in commands[:4]]==['bootout','print','print','print']
+    assert sleeps[:2]==[0.05,0.05]
+    assert all(0<delay<=0.5 for delay in sleeps[2:])
+    assert sum(sleeps[2:])<=3.01
+    if reusable_after is None:
+        assert sum(sleeps[2:])==pytest.approx(3)
+        assert attempts[-1]-attempts[0]<3
+    elif reusable_after==0:
+        assert len(attempts)==1 and sleeps==[0.05,0.05]
+    else:
+        assert reusable_after<=attempts[-1]-attempts[0]<=reusable_after+0.5
+
+
+@pytest.mark.parametrize('command_cost,error',((1,subprocess.TimeoutExpired),(2.98,MacConfigError),
+                                            (4,subprocess.TimeoutExpired)))
+def test_launchd_install_bounds_slow_bootstrap_commands(tmp_path,monkeypatch,command_cost,error):
+    now=[0]
+    timeouts=[]
+    def sleep(seconds):
+        assert 0<seconds<=3-now[0]
+        now[0]+=seconds
+    monkeypatch.setattr(mac_bootstrap,'time',SimpleNamespace(monotonic=lambda:now[0],sleep=sleep))
+    def runner(command,**kwargs):
+        action=command[1]
+        if action!='bootstrap':
+            return SimpleNamespace(returncode=113 if action=='print' else 3)
+        assert now[0]<3
+        timeout=kwargs['timeout']
+        assert timeout==pytest.approx(3-now[0])
+        timeouts.append(timeout)
+        now[0]+=min(command_cost,timeout)
+        if command_cost>timeout:
+            raise subprocess.TimeoutExpired(command,timeout)
+        return SimpleNamespace(returncode=5)
+    monkeypatch.setattr(mac_bootstrap,'_wait_for_status',lambda *args:pytest.fail('must not confirm readiness'))
+    with pytest.raises(error):
+        mac_bootstrap._install(tmp_path/'setup',SimpleNamespace(),None,None,tmp_path/'agents',runner,None)
+    assert now[0]==pytest.approx(3)
+    assert timeouts[0]==3
+    if command_cost==1:
+        assert 0<timeouts[-1]<1
+    else:
+        assert len(timeouts)==1
+
+
+def test_launchd_rollback_keeps_plist_when_unload_cannot_be_confirmed(tmp_path,monkeypatch):
+    setup=tmp_path/'setup'
+    agents=tmp_path/'agents'
+    loaded=False
+    def runner(command,**kwargs):
+        nonlocal loaded
+        action=command[1]
+        if action=='print':
+            return SimpleNamespace(returncode=77 if loaded else 113)
+        if action=='bootout':
+            return SimpleNamespace(returncode=77 if loaded else 3)
+        if action=='bootstrap':
+            loaded=True
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(mac_bootstrap,'_wait_for_status',lambda *args:False)
+    with pytest.raises(MacConfigError,match='could not unload'):
+        mac_bootstrap._install(setup,SimpleNamespace(),None,None,agents,runner,None,allow_retry=True)
+    assert loaded and (agents/(mac_bootstrap.LABEL+'.plist')).exists()
+
+
+@pytest.mark.parametrize('action',('bootout','print','bootstrap','kickstart'))
+def test_launchd_install_does_not_hide_command_timeouts(tmp_path,monkeypatch,action):
+    setup=tmp_path/'setup'
+    agents=tmp_path/'agents'
+    agents.mkdir()
+    (agents/(mac_bootstrap.LABEL+'.plist')).write_bytes(plistlib.dumps(dict(Label=mac_bootstrap.LABEL,
+        ProgramArguments=[sys.executable,'-m','health_server.mac_runtime','--config',str(setup/'mac-owner.json')])))
+    def runner(command,**kwargs):
+        assert 0<kwargs['timeout']<=(3 if command[1]=='bootstrap' else 8)
+        if command[1] in ('bootout','kickstart'):
+            assert kwargs['timeout']==8
+        if command[1]==action:
+            raise subprocess.TimeoutExpired(command,kwargs['timeout'])
+        return SimpleNamespace(returncode=113 if command[1]=='print' else 0)
+    monkeypatch.setattr(mac_bootstrap,'_wait_for_status',lambda *args:pytest.fail('must not confirm readiness'))
+    with pytest.raises(subprocess.TimeoutExpired):
+        mac_bootstrap._install(setup,SimpleNamespace(),None,None,agents,runner,None)
+
+
+def test_launchd_install_preserves_another_setups_agent(tmp_path):
+    agents=tmp_path/'agents'
+    agents.mkdir()
+    plist=agents/(mac_bootstrap.LABEL+'.plist')
+    original=plistlib.dumps(dict(Label=mac_bootstrap.LABEL,
+        ProgramArguments=[sys.executable,'-m','health_server.mac_runtime','--config',str(tmp_path/'other-owner.json')]))
+    plist.write_bytes(original)
+    def runner(*args,**kwargs):
+        pytest.fail('must not change another setup\'s service')
+    with pytest.raises(MacConfigError,match='belongs to another setup'):
+        mac_bootstrap._install(tmp_path/'setup',SimpleNamespace(),None,None,agents,runner,None)
+    assert plist.read_bytes()==original
 
 
 def test_runtime_binding_requires_active_private_proof(tmp_path):
@@ -462,6 +681,8 @@ def test_launchd_port_conflict_withholds_credentials_and_allows_retry(tmp_path):
     paths=[setup/'desktop-read.json',setup/'desktop-admin.json']
     job=None
     registration=None
+    started=[]
+    kicked=[]
 
     def stop():
         nonlocal job,registration
@@ -476,14 +697,18 @@ def test_launchd_port_conflict_withholds_credentials_and_allows_retry(tmp_path):
         nonlocal job,registration
         action=command[1]
         if action=='print':
-            return SimpleNamespace(returncode=int(registration is None))
+            return SimpleNamespace(returncode=113 if registration is None else 0)
         if action=='bootout':
             stop()
         elif action=='bootstrap':
             registration=plistlib.loads(plist.read_bytes())
-        elif action=='kickstart':
+            assert registration['RunAtLoad'] is True
             job=subprocess.Popen(registration['ProgramArguments'],env=registration['EnvironmentVariables'],
                                  stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            started.append(job)
+        elif action=='kickstart':
+            assert command[2]=='-p' and job is started[-1]
+            kicked.append(job)
         else:
             pytest.fail(f'unexpected launchctl command {action}')
         return SimpleNamespace(returncode=0)
@@ -508,6 +733,7 @@ def test_launchd_port_conflict_withholds_credentials_and_allows_retry(tmp_path):
             new_port=free_port()
             second=mac_bootstrap.bootstrap(*args,port=new_port,**options)
             assert second['service_started'] and second['origin']==f'http://127.0.0.1:{new_port}'
+            assert started==kicked and len(started)==2 and job.poll() is None
             config=MacConfig.read(second['config_path'])
             assert first['warehouse_id']==second['warehouse_id']==config.warehouse_id
             assert len(keys)==5 and {file.name:file.read_bytes() for file in key_dir.glob('*.key')}==keys
@@ -621,7 +847,7 @@ def test_bootstrap_rejects_unready_owner_after_binding(tmp_path,monkeypatch,fail
     monkeypatch.setattr(mac_bootstrap,'_bound_status',status)
     monkeypatch.setattr(mac_bootstrap,'live_binding',lambda _: (1,2))
     def runner(command,**kwargs):
-        return SimpleNamespace(returncode=int(command[1] in ('bootout','print')))
+        return SimpleNamespace(returncode={'bootout':3,'print':113}.get(command[1],0))
     result=mac_bootstrap.bootstrap(setup,root,'https://relay.example.test',port=18887,key_provider_name='file',
                                    key_directory=key_dir,install_launchd=True,launch_agents_dir=tmp_path/'agents',
                                    runner=runner)
@@ -661,7 +887,7 @@ def test_bootstrap_upgrade_preserves_relay_and_legacy_data(old_results_owner,tmp
     def runner(command,**kwargs):
         commands.append(command)
         if command[1] in ('print','bootout'):
-            result=int(command[2] not in loaded)
+            result=(113 if command[1]=='print' else 3) if command[2] not in loaded else 0
             if command[1]=='bootout':
                 loaded.discard(command[2])
             return SimpleNamespace(returncode=result)
@@ -726,6 +952,8 @@ mac_runtime.main()
 """
     job=None
     loaded=True
+    started=[]
+    kicked=[]
 
     def stop():
         nonlocal job
@@ -747,17 +975,21 @@ mac_runtime.main()
         assert all(not (directory/SETUP_REDIRECT).exists() for directory in bridged)
         action=args[1]
         if action=='print':
-            return SimpleNamespace(returncode=int(not loaded))
+            return SimpleNamespace(returncode=113 if not loaded else 0)
         if action=='bootout':
             stop()
             loaded=False
         elif action=='bootstrap':
             loaded=True
-        elif action=='kickstart':
             service=plistlib.loads(plist.read_bytes())
+            assert service['RunAtLoad'] is True
             job=subprocess.Popen([sys.executable,'-c',command,str(tmp_path/'keychain'),
                                   '--config',service['ProgramArguments'][-1]],
                                  env=service['EnvironmentVariables'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            started.append(job)
+        elif action=='kickstart':
+            assert args[2]=='-p' and job is started[-1]
+            kicked.append(job)
         else:
             pytest.fail(f'unexpected launchctl command {action}')
         return SimpleNamespace(returncode=0)
@@ -799,6 +1031,7 @@ mac_runtime.main()
 
         result=mac_bootstrap.bootstrap_upgrade(source,setup,**options)
         assert result['service_started'] and result['warehouse_id']==value['warehouse_id']
+        assert started==kicked and len(started)==2 and job.poll() is None
         assert not any(marker.exists() for marker in markers)
         assert live_binding(MacConfig.read(result['config_path']))
         assert desktop.read_bytes()==original_read and admin.read_bytes()==original_admin
