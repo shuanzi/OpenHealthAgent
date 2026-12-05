@@ -10,6 +10,8 @@ public struct PhoneOutboxSnapshot: Equatable, Sendable {
     public let lastCommittedAt: Date?
     public let committedCount: UInt64
     public let lastSyncedAt: Date?
+    /// Completed A2 facts observed by this actor, including cleanup across a paused/error boundary.
+    public let settledBatchIDs: Set<String>
 
     public var unconfirmedCount: Int { pendingUpload + awaitingMac + needsAttention }
 }
@@ -110,8 +112,10 @@ public actor PhoneOutbox {
     private var checkingResults = false
     private var resultGeneration = UUID()
     private var resultAuthorizationDenied = false
-    private var recentUploadTimes: [ContinuousClock.Instant] = []
+    private var recentRequestTimes: [ContinuousClock.Instant] = []
     private var globalRateLimitUntil: ContinuousClock.Instant?
+    private var completedBatchIDs: Set<String> = []
+    private var quotaDeviceID: String?
 
     /// The injected clock must advance monotonically; wall dates only sign and schedule entries.
     public init(
@@ -149,6 +153,7 @@ public actor PhoneOutbox {
         initialIsActive = saved?.phase == .active
         initialRemovalPending = saved?.phase == .deleting
         initialDisconnectPending = saved?.phase == .disconnecting
+        quotaDeviceID = saved?.pairing.deviceID
     }
 
     public func owner() throws -> PhonePairing? {
@@ -174,6 +179,7 @@ public actor PhoneOutbox {
 
     public func activate(_ pairing: PhonePairing, uploadKey: Data, now: Date = Date()) async throws {
         try requireIdle()
+        guard !checkingResults else { throw PhoneOutboxError.busy }
         try pairing.validate(allowLoopbackHTTP: allowLoopbackHTTP)
         guard pairing.family == nil else { throw PhoneOutboxError.invalidPairing }
         guard uploadKey.count == 32 else { throw PhoneOutboxError.credentialUnavailable }
@@ -204,9 +210,18 @@ public actor PhoneOutbox {
         // random ID. This sends no batch and accepts no pairing material from relay.
         syncing = true
         defer { syncing = false }
+        useRequestQuota(for: pairing)
         let challenge = try PhoneRelayHTTP.request(pairing: pairing, uploadKey: uploadKey,
                                                    envelopeID: UUID().uuidString.lowercased(), envelope: nil, now: now)
+        guard rateLimitDeadline(at: monotonicNow()) == nil, requestDeadline(at: monotonicNow()) == nil else {
+            throw PhoneOutboxError.transportUnavailable
+        }
+        recentRequestTimes.append(monotonicNow())
         let response = try await send(challenge)
+        if response.status == 429 {
+            registerRateLimit(response.retryAfter, failures: 0)
+            throw PhoneOutboxError.transportUnavailable
+        }
         try Task.checkCancellation()
         guard response.status == 404, PhoneRelayStatus.isRelayRejection(response.body) else {
             throw PhoneOutboxError.relayRejected
@@ -333,7 +348,7 @@ public actor PhoneOutbox {
         try files.discardInterruptedWrites()
         saved.phase = .disconnecting
         try writeControl(saved)
-        clearPacing()
+        completedBatchIDs.removeAll()
         resultGeneration = UUID()
         if saved.pairing.resultKeys != nil { try results.clearCache(for: saved.pairing, now: Date()) }
         try deleteKey(.upload, pairing: saved.pairing, keyID: saved.pairing.uploadKeyID)
@@ -355,7 +370,7 @@ public actor PhoneOutbox {
             saved.phase = .deleting
             try writeControl(saved)
         }
-        clearPacing()
+        completedBatchIDs.removeAll()
         resultGeneration = UUID()
         for id in ids { try files.remove(Self.fileName(id)) }
         do {
@@ -450,6 +465,15 @@ public actor PhoneOutbox {
         try queueState().snapshot
     }
 
+    public func unconfirmedBatchIDs() throws -> Set<String> {
+        guard !erasing else { throw PhoneOutboxError.removalPending }
+        _ = try requireActive()
+        return try Set(entryIDs().filter { try entry($0).committedAt == nil })
+    }
+
+    /// A read-only in-memory ledger; callers deduplicate and filter by their session's batch IDs.
+    public func settledBatchIDs() -> Set<String> { completedBatchIDs }
+
     /// Snapshot and optional scheduling hints share one protected queue traversal.
     private func queueState(now: Date? = nil) throws -> (
         snapshot: PhoneOutboxSnapshot, rateLimitedUntil: Date?, pacedUploadUntil: Date?, hasMoreReadyWork: Bool
@@ -457,7 +481,7 @@ public actor PhoneOutbox {
         let saved = try control()
         let instant = monotonicNow()
         let rateLimitedUntil = now.flatMap { wallDeadline(rateLimitDeadline(at: instant), at: instant, now: $0) }
-        let uploadUntil = now.flatMap { wallDeadline(uploadDeadline(at: instant), at: instant, now: $0) }
+        let requestUntil = now.flatMap { wallDeadline(requestDeadline(at: instant), at: instant, now: $0) }
         var pacedUploadUntil: Date?
         var hasMoreReadyWork = false
         var pendingUpload = 0
@@ -482,15 +506,16 @@ public actor PhoneOutbox {
             }
             guard pending.nextAttemptAt <= now,
                   pending.attention == nil || pending.attention == .quarantined else { continue }
-            if !pending.accepted, let uploadUntil {
-                pacedUploadUntil = uploadUntil
+            if let requestUntil {
+                pacedUploadUntil = requestUntil
             } else if rateLimitedUntil == nil {
                 hasMoreReadyWork = true
             }
         }
         let snapshot = PhoneOutboxSnapshot(pendingUpload: pendingUpload, awaitingMac: awaitingMac,
                                            needsAttention: needsAttention, lastCommittedAt: lastCommittedAt,
-                                           committedCount: saved?.familyReceipts?.count ?? 0, lastSyncedAt: saved?.lastSyncedAt)
+                                           committedCount: saved?.familyReceipts?.count ?? 0, lastSyncedAt: saved?.lastSyncedAt,
+                                           settledBatchIDs: completedBatchIDs)
         return (snapshot, rateLimitedUntil, pacedUploadUntil, hasMoreReadyWork)
     }
 
@@ -524,7 +549,9 @@ public actor PhoneOutbox {
         onStep: (@Sendable (PhoneOutboxStep) -> Void)? = nil
     ) async throws -> PhoneOutboxPassResult {
         try requireIdle()
+        guard !checkingResults else { throw PhoneOutboxError.busy }
         var saved = try requireActive()
+        useRequestQuota(for: saved.pairing)
         syncing = true
         defer { syncing = false }
         guard shouldContinue() else {
@@ -564,14 +591,14 @@ public actor PhoneOutbox {
             guard pending.nextAttemptAt <= requestTime, requestCount < max(1, maxRequests) else { break }
             // Local verified receipts sort first and settle even during a global wait.
             guard rateLimitDeadline(at: monotonicNow()) == nil else { break }
+            guard requestDeadline(at: monotonicNow()) == nil else { break }
             let uploading = !pending.accepted
-            if uploading, uploadDeadline(at: monotonicNow()) != nil { continue }
 
             let request = try makeRequest(for: pending, pairing: saved.pairing, now: requestTime)
             guard shouldContinue() else { break }
             requestCount += 1
+            recentRequestTimes.append(monotonicNow())
             if uploading {
-                recentUploadTimes.append(monotonicNow())
                 uploadCount += 1
             }
             let response: PhoneHTTPResult
@@ -591,8 +618,7 @@ public actor PhoneOutbox {
             if response.status == 429 {
                 // Keep the global wait even if cancellation won the response race.
                 let delay = rateLimitDelay(retryAfter: response.retryAfter, failures: pending.transientFailures)
-                let until = monotonicNow().advanced(by: .seconds(delay))
-                globalRateLimitUntil = max(globalRateLimitUntil ?? until, until)
+                registerRateLimit(response.retryAfter, failures: pending.transientFailures)
                 try Task.checkCancellation()
                 try postpone(&pending, now: currentTime(), delay: delay)
                 throw PhoneOutboxError.transportUnavailable
@@ -601,13 +627,13 @@ public actor PhoneOutbox {
             guard shouldContinue() else { break }
             let outcome = try apply(response, to: &pending, control: &saved, now: requestTime,
                                     shouldContinue: shouldContinue)
-            if saved.pairing.family != nil, [200, 202].contains(response.status), shouldContinue() {
-                saved.lastSyncedAt = requestTime
-                try writeControl(saved)
-            }
             if let outcome {
                 if outcome == .confirmedA2 { confirmedCount += 1 }
                 try notifyStep(outcome, batchID: pending.id, onStep: onStep, shouldContinue: shouldContinue)
+            }
+            if saved.pairing.family != nil, [200, 202].contains(response.status), shouldContinue() {
+                saved.lastSyncedAt = requestTime
+                try writeControl(saved)
             }
         }
         return try passResult(requestsSent: requestCount, uploadsSent: uploadCount,
@@ -617,6 +643,16 @@ public actor PhoneOutbox {
     public func rateLimitDeadline(now: Date = Date()) -> Date? {
         let instant = monotonicNow()
         return wallDeadline(rateLimitDeadline(at: instant), at: instant, now: now)
+    }
+
+    public func pacingDeadline(now: Date = Date()) -> Date? {
+        let instant = monotonicNow()
+        return wallDeadline(requestDeadline(at: instant), at: instant, now: now)
+    }
+
+    private func registerRateLimit(_ retryAfter: TimeInterval?, failures: Int) {
+        let until = monotonicNow().advanced(by: .seconds(rateLimitDelay(retryAfter: retryAfter, failures: failures)))
+        globalRateLimitUntil = max(globalRateLimitUntil ?? until, until)
     }
 
     private func rateLimitDeadline(at instant: ContinuousClock.Instant) -> ContinuousClock.Instant? {
@@ -643,14 +679,17 @@ public actor PhoneOutbox {
         return min(300, TimeInterval(5 * (1 << failures)))
     }
 
-    private func clearPacing() {
-        recentUploadTimes.removeAll()
-        globalRateLimitUntil = nil
+    private func useRequestQuota(for pairing: PhonePairing) {
+        if let quotaDeviceID, quotaDeviceID != pairing.deviceID {
+            recentRequestTimes.removeAll()
+            globalRateLimitUntil = nil
+        }
+        quotaDeviceID = pairing.deviceID
     }
 
-    private func uploadDeadline(at instant: ContinuousClock.Instant) -> ContinuousClock.Instant? {
-        recentUploadTimes.removeAll { $0.duration(to: instant) >= .seconds(Self.uploadRateWindow) }
-        guard recentUploadTimes.count >= Self.uploadLimitPerMinute, let oldest = recentUploadTimes.first else { return nil }
+    private func requestDeadline(at instant: ContinuousClock.Instant) -> ContinuousClock.Instant? {
+        recentRequestTimes.removeAll { $0.duration(to: instant) >= .seconds(Self.uploadRateWindow) }
+        guard recentRequestTimes.count >= Self.uploadLimitPerMinute, let oldest = recentRequestTimes.first else { return nil }
         return oldest.advanced(by: .seconds(Self.uploadRateWindow))
     }
 
@@ -667,9 +706,10 @@ public actor PhoneOutbox {
         _ outcome: PhoneOutboxStepOutcome, batchID: String,
         onStep: (@Sendable (PhoneOutboxStep) -> Void)?, shouldContinue: @Sendable () -> Bool
     ) throws {
-        guard let onStep, shouldContinue() else { return }
+        let completedA2 = outcome == .confirmedA2 || outcome == .settledLocalReceipt
+        guard let onStep, completedA2 || shouldContinue() else { return }
         let step = PhoneOutboxStep(snapshot: try snapshot(), outcome: outcome, batchID: batchID)
-        if shouldContinue() { onStep(step) }
+        if completedA2 || shouldContinue() { onStep(step) }
     }
 
     private func apply(
@@ -810,6 +850,7 @@ public actor PhoneOutbox {
             try writeControl(saved)
         }
         guard shouldContinue() else { return false }
+        completedBatchIDs.insert(pending.id)
         try files.remove(Self.fileName(pending.id))
         return true
     }
@@ -826,6 +867,7 @@ public actor PhoneOutbox {
                     throw PhoneOutboxError.storageUnavailable
                 }
                 try verifyReceipt(receipt, entry: counted, pairing: saved.pairing)
+                completedBatchIDs.insert(counted.id)
                 try files.remove(Self.fileName(counted.id))
             }
         }
@@ -958,7 +1000,8 @@ public actor PhoneOutbox {
 
     /// Without an explicit refresh this only reads the current protected local state.
     public func processingResults(
-        refresh: Bool = false, now: @Sendable () -> Date = { Date() }
+        refresh: Bool = false, now: @Sendable () -> Date = { Date() },
+        shouldContinue: @Sendable () -> Bool = { true }
     ) async throws -> PhoneResultSnapshot? {
         try Task.checkCancellation()
         guard let pairing = try activePairing(), let keys = pairing.resultKeys else { return nil }
@@ -968,9 +1011,10 @@ public actor PhoneOutbox {
         }
         let state = try results.load(for: pairing, now: now())
         guard refresh else { return try resultSnapshot(state, pairing: pairing, keys: keys, now: now()) }
-        guard !checkingResults else { throw PhoneOutboxError.busy }
+        guard !checkingResults, !syncing, !erasing else { throw PhoneOutboxError.busy }
         checkingResults = true
         defer { checkingResults = false }
+        useRequestQuota(for: pairing)
 
         let generation = resultGeneration
         let clock = ContinuousClock()
@@ -979,6 +1023,8 @@ public actor PhoneOutbox {
         _ = try resultRecipientKey(for: pairing, resultKeys: keys)
         for anchor in state.anchors where anchor.order >= state.displayedOrder && anchor.isCurrent(at: now()) {
             try Task.checkCancellation()
+            guard shouldContinue(), rateLimitDeadline(at: monotonicNow()) == nil,
+                  requestDeadline(at: monotonicNow()) == nil else { unavailable = true; break }
             guard clock.now < deadline else {
                 unavailable = true
                 break
@@ -989,13 +1035,21 @@ public actor PhoneOutbox {
                                                     now: now(), readResult: true)
             let response: PhoneHTTPResult
             do {
+                guard shouldContinue() else { unavailable = true; break }
+                recentRequestTimes.append(monotonicNow())
                 response = try await sendResult(request)
             } catch {
                 try Task.checkCancellation()
                 unavailable = true
                 break
             }
+            if response.status == 429 {
+                registerRateLimit(response.retryAfter, failures: 0)
+                unavailable = true
+                break
+            }
             try Task.checkCancellation()
+            guard shouldContinue() else { unavailable = true; break }
             guard resultGeneration == generation, try activePairing() == pairing else { return nil }
             if response.status == 401 {
                 try denyResults(for: pairing, now: now())
