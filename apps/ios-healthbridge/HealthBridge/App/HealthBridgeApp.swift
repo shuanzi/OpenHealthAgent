@@ -27,26 +27,14 @@ struct HealthBridgeApp: App {
                     host.model.startNetworkMonitoring()
                 }
                 .onDisappear { host.model.stopNetworkMonitoring() }
-                .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
-                    host.model.hideProcessingResults()
-                    #if DEBUG
-                    host.model.invalidateRM5USBCredential()
-                    #endif
-                }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
                     host.model.hideProcessingResults()
                     host.model.scheduleResultCacheExpiry()
                 }
-                .task(id: scenePhase) {
-                    guard scenePhase == .active, !host.isFixture else { return }
-                    while !Task.isCancelled {
-                        do { try await Task.sleep(for: .seconds(60)) } catch { return }
-                        guard UIApplication.shared.isProtectedDataAvailable else { continue }
-                        await host.model.pollRelayReceipts()
-                    }
-                }
+                .modifier(RelayForegroundPolling(model: host.model, scenePhase: scenePhase, isFixture: host.isFixture))
         }
         .onChange(of: scenePhase, initial: true) { _, newPhase in
+            host.setRelayForegroundActive(newPhase == .active)
             if newPhase != .active { host.model.hideProcessingResults() }
             guard newPhase == .active,
                   ProcessInfo.processInfo.arguments.contains("--ui-test-state") == false else {
@@ -59,6 +47,37 @@ struct HealthBridgeApp: App {
     }
 }
 
+struct RelayForegroundPolling: ViewModifier {
+    @ObservedObject var model: AppModel
+    let scenePhase: ScenePhase
+    let isFixture: Bool
+
+    func body(content: Content) -> some View {
+        content.task(id: ForegroundPollSchedule(modelID: ObjectIdentifier(model), scenePhase: scenePhase,
+            pacedUploadUntil: model.sessionProgress.pacedUploadUntil,
+            rateLimitedUntil: model.sessionProgress.rateLimitedUntil)) {
+            guard scenePhase == .active, !isFixture else { return }
+            while !Task.isCancelled {
+                let interval = model.nextForegroundPollInterval()
+                if interval > 0 {
+                    do { try await Task.sleep(for: .seconds(interval)) } catch { return }
+                }
+                guard !Task.isCancelled, UIApplication.shared.isProtectedDataAvailable else { continue }
+                // A new deadline restarts the sleeper, not the pass that just published it.
+                // Scene/protection changes cancel the model's actual collection/HTTP work.
+                await Task { @MainActor in await model.foregroundPollWake() }.value
+            }
+        }
+    }
+}
+
+struct ForegroundPollSchedule: Equatable {
+    let modelID: ObjectIdentifier
+    let scenePhase: ScenePhase
+    let pacedUploadUntil: Date?
+    let rateLimitedUntil: Date?
+}
+
 
 @MainActor
 final class ProtectedAppHost: ObservableObject {
@@ -68,7 +87,9 @@ final class ProtectedAppHost: ObservableObject {
     let isFixture: Bool
     private let build: @MainActor () -> AppModel
     private let dataAvailable: @MainActor () -> Bool
-    private var protectedDataObserver: AnyCancellable?
+    private var relayForegroundActive = false
+    private let protectedDataStopSignal = SyncPauseState()
+    private var protectedDataObservers: Set<AnyCancellable> = []
     init(stateName: String?, build: @escaping @MainActor () -> AppModel = { .production() },
          dataAvailable: @escaping @MainActor () -> Bool = { UIApplication.shared.isProtectedDataAvailable }) {
         isFixture = stateName != nil
@@ -76,30 +97,54 @@ final class ProtectedAppHost: ObservableObject {
         self.dataAvailable = dataAvailable
         model = stateName.map(AppModel.uiTest(stateName:)) ?? build()
         if !isFixture {
-            protectedDataObserver = NotificationCenter.default
-                .publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)
-                .sink { [weak self] _ in
-                    Task { @MainActor in await self?.handleProtectedDataAvailable() }
-                }
+            model.useProtectedDataStopSignal(protectedDataStopSignal)
+            model.setRelayForegroundActive(false)
+            for (notification, stopped) in [
+                (UIApplication.protectedDataWillBecomeUnavailableNotification, true),
+                (UIApplication.protectedDataDidBecomeAvailableNotification, false)
+            ] {
+                let signal = protectedDataStopSignal
+                NotificationCenter.default.publisher(for: notification)
+                    .sink { [weak self] _ in
+                        // The stop flag changes synchronously even without a window or MainActor access.
+                        signal.setPaused(stopped)
+                        Task { @MainActor in await self?.handleProtectedDataSignalChanged() }
+                    }.store(in: &protectedDataObservers)
+            }
         }
     }
 
     func syncFromShortcut() async -> String {
-        guard dataAvailable() else { return Self.lockedSyncMessage }
+        guard dataAvailable(), !protectedDataStopSignal.isPaused() else { return Self.lockedSyncMessage }
         reopenProtectedStores()
         let message = await model.syncFromShortcut()
-        return dataAvailable() ? message : Self.lockedSyncMessage
+        return dataAvailable() && !protectedDataStopSignal.isPaused() ? message : Self.lockedSyncMessage
     }
 
-    private func handleProtectedDataAvailable() async {
+    func setRelayForegroundActive(_ active: Bool) {
+        relayForegroundActive = active
+        model.setRelayForegroundActive(active)
+    }
+
+    private func handleProtectedDataSignalChanged() async {
+        let available = dataAvailable() && !protectedDataStopSignal.isPaused()
+        model.setRelayProtectedDataAvailable(available)
+        if !available {
+            #if DEBUG
+            model.invalidateRM5USBCredential()
+            #endif
+            return
+        }
         reopenProtectedStores()
         model.scheduleResultCacheExpiry()
         await model.retryRelayCollectionIfNeeded()
     }
     func reopenProtectedStores() {
-        guard !isFixture, !model.isAvailable, dataAvailable() else { return }
+        guard !isFixture, !model.isAvailable, dataAvailable(), !protectedDataStopSignal.isPaused() else { return }
         model.stopNetworkMonitoring()
         model = build()
+        model.useProtectedDataStopSignal(protectedDataStopSignal)
+        model.setRelayForegroundActive(relayForegroundActive)
         model.startNetworkMonitoring()
     }
 }

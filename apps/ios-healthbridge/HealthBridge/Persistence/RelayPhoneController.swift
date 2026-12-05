@@ -668,7 +668,9 @@ final class RelayPhoneController {
         try await collectWithProgress(groups: groups, healthStore: healthStore, now: now).result
     }
 
-    func collectWithProgress(groups: Set<HealthDataGroup>, healthStore: any HealthStoreReading, now: Date) async throws -> RelayCollectionOutcome {
+    func collectWithProgress(groups: Set<HealthDataGroup>, healthStore: any HealthStoreReading, now: Date,
+                             onProgress: (@Sendable (RelayCollectionProgress) -> Void)? = nil,
+                             shouldContinue: @Sendable () -> Bool = { true }) async throws -> RelayCollectionOutcome {
         try beginModeOperation()
         defer { endModeOperation() }
         try await requireModeIsolation()
@@ -685,7 +687,8 @@ final class RelayPhoneController {
             }, sampleStartDate: try ensurePersonalCutoff(now: now), maxRelayPagesPerType: mode == .personal ? 10 : 1)
         let outcome: RelayCollectionOutcome
         do {
-            outcome = try await reader.collectRelayIncremental(deviceID: pairing.deviceID, now: now)
+            outcome = try await reader.collectRelayIncremental(deviceID: pairing.deviceID, now: now,
+                onProgress: onProgress, shouldContinue: shouldContinue)
         } catch let failure as RelayTypeCollectionFailure {
             // A failed type must not hide another type's exhausted page budget.
             if mode == .personal {

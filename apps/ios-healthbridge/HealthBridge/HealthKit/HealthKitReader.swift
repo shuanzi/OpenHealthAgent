@@ -55,6 +55,14 @@ struct RelayCollectionOutcome: Equatable, Sendable {
     let hasMorePages: Bool
 }
 
+struct RelayCollectionProgress: Equatable, Sendable {
+    var completedTypes: Int
+    let totalTypes: Int
+    var currentTypeIdentifier: String?
+    var enqueuedBatches: Int
+    var enqueuedBatchIDs: Set<String> = []
+}
+
 struct RelayTypeCollectionFailure: Error {
     let typeIdentifier: String
     let underlying: Error
@@ -141,13 +149,16 @@ actor HealthKitReader {
         try await collectRelayIncremental(deviceID: deviceID, now: now).result
     }
 
-    func collectRelayIncremental(deviceID: String, now: Date = Date()) async throws -> RelayCollectionOutcome {
+    func collectRelayIncremental(deviceID: String, now: Date = Date(),
+                                 onProgress: (@Sendable (RelayCollectionProgress) -> Void)? = nil,
+                                 shouldContinue: @Sendable () -> Bool = { true }) async throws -> RelayCollectionOutcome {
         guard !isCollecting else {
             return RelayCollectionOutcome(result: .noQuery, hasMorePages: false)
         }
         isCollecting = true
         defer { isCollecting = false }
         try Task.checkCancellation()
+        guard shouldContinue() else { throw CancellationError() }
         if try await recoverExistingCheckpoints() {
             try Task.checkCancellation()
             return RelayCollectionOutcome(result: .recoveredCheckpoints, hasMorePages: false)
@@ -163,7 +174,8 @@ actor HealthKitReader {
 
         if let preflight = relayBatchPreflight {
             return try await collectRelayPages(
-                types: coreTypes + enhancedTypes, deviceID: deviceID, now: now, preflight: preflight
+                types: coreTypes + enhancedTypes, deviceID: deviceID, now: now, preflight: preflight,
+                onProgress: onProgress, shouldContinue: shouldContinue
             )
         }
 
@@ -257,24 +269,33 @@ actor HealthKitReader {
     // Each relay page owns its checkpoint. A failed page never advances that type's anchor.
     // Requery from the old anchor with a smaller limit; never truncate a page and keep its anchor.
     private func collectRelayPages(types: [HKSampleType], deviceID: String, now: Date,
-                                   preflight: (IngestBatch) throws -> Void) async throws -> RelayCollectionOutcome {
+                                   preflight: (IngestBatch) throws -> Void,
+                                   onProgress: (@Sendable (RelayCollectionProgress) -> Void)? = nil,
+                                   shouldContinue: @Sendable () -> Bool = { true }) async throws -> RelayCollectionOutcome {
         guard let paged = healthStore as? any HealthStorePageReading else { throw CancellationError() }
         var firstFailure: (typeIdentifier: String, error: Error)?
         var hasNewData = false
         var hasMorePages = false
+        var progress = RelayCollectionProgress(completedTypes: 0, totalTypes: types.count,
+                                               currentTypeIdentifier: nil, enqueuedBatches: 0)
         for type in types {
             try Task.checkCancellation()
+            guard shouldContinue() else { throw CancellationError() }
+            progress.currentTypeIdentifier = type.identifier
+            onProgress?(progress)
             do {
                 var oldAnchor = try await stateStore.anchor(for: type.identifier)
                 var limit = HealthStoreAdapter.pageLimit
                 var committedPages = 0
                 while committedPages < maxRelayPagesPerType {
                     try Task.checkCancellation()
+                    guard shouldContinue() else { throw CancellationError() }
                     let changes = try await queryChanges(for: type) {
                         try await paged.anchoredChanges(for: type, anchor: oldAnchor, limit: limit,
                                                         sampleStartDate: sampleStartDate)
                     }
                     try Task.checkCancellation()
+                    guard shouldContinue() else { throw CancellationError() }
                     guard let changes else { break }
                     var samples: [HealthSamplePayload] = []
                     var workouts: [WorkoutPayload] = []
@@ -317,7 +338,11 @@ actor HealthKitReader {
                             continue
                         }
                         try Task.checkCancellation()
+                        guard shouldContinue() else { throw CancellationError() }
                         let id = try await outboxStore.enqueue(batch: batch, checkpoint: checkpoint, now: now)
+                        progress.enqueuedBatches += 1
+                        progress.enqueuedBatchIDs.insert(batch.batchID)
+                        onProgress?(progress)
                         try await stateStore.commit(checkpoint: checkpoint)
                         try await outboxStore.markCheckpointCommitted(id)
                         hasNewData = true
@@ -332,6 +357,9 @@ actor HealthKitReader {
             catch {
                 if firstFailure == nil { firstFailure = (type.identifier, error) }
             }
+            progress.completedTypes += 1
+            progress.currentTypeIdentifier = nil
+            onProgress?(progress)
         }
         if let firstFailure {
             throw RelayTypeCollectionFailure(typeIdentifier: firstFailure.typeIdentifier,

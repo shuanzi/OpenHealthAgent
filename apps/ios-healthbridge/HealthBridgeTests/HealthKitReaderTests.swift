@@ -5,6 +5,56 @@ import XCTest
 @testable import HealthBridge
 
 final class HealthKitReaderTests: XCTestCase {
+    func testRelayProgressReportsActualTypesAndEveryEnqueuedPageInOrder() async throws {
+        let source = RelayOrderedPagesFake()
+        let outbox = ReaderOutboxFake()
+        let recorder = CollectionProgressRecorder()
+        let groups: Set<HealthDataGroup> = [.sleep, .heart]
+        let types = Set(groups.flatMap(HealthDataCatalog.readTypes(for:))).sorted { $0.identifier < $1.identifier }
+        let reader = HealthKitReader(healthStore: source, outboxStore: outbox,
+            stateStore: ReaderStateStoreFake(), groups: groups, relayBatchPreflight: { _ in }, maxRelayPagesPerType: 10)
+        _ = try await reader.collectRelayIncremental(deviceID: "device-1", now: instant,
+                                                    onProgress: { recorder.append($0) })
+        let events = recorder.events
+        let batches = await outbox.enqueuedBatches
+        XCTAssertTrue(events.allSatisfy { $0.totalTypes == types.count })
+        var expected: [RelayCollectionProgress] = []
+        var enqueued = 0
+        for (index, type) in types.enumerated() {
+            expected.append(.init(completedTypes: index, totalTypes: types.count,
+                                  currentTypeIdentifier: type.identifier, enqueuedBatches: enqueued))
+            if type.identifier == HKCategoryTypeIdentifier.sleepAnalysis.rawValue {
+                for _ in 0..<2 {
+                    enqueued += 1
+                    expected.append(.init(completedTypes: index, totalTypes: types.count,
+                                          currentTypeIdentifier: type.identifier, enqueuedBatches: enqueued))
+                }
+            }
+            expected.append(.init(completedTypes: index + 1, totalTypes: types.count,
+                                  currentTypeIdentifier: nil, enqueuedBatches: enqueued))
+        }
+        for index in expected.indices {
+            expected[index].enqueuedBatchIDs = Set(batches.prefix(expected[index].enqueuedBatches).map(\.batchID))
+        }
+        XCTAssertEqual(events, expected)
+        XCTAssertEqual(enqueued, batches.count)
+    }
+
+    func testRelayProgressCountsEnqueueEvenWhenCheckpointCommitFails() async throws {
+        let store = ReaderStateStoreFake()
+        await store.failNextCheckpointCommit(with: ReaderTestError.stateCommitFailed)
+        let recorder = CollectionProgressRecorder()
+        let reader = HealthKitReader(healthStore: RelayOrderedPagesFake(), outboxStore: ReaderOutboxFake(),
+            stateStore: store, groups: [.sleep], relayBatchPreflight: { _ in })
+        do {
+            _ = try await reader.collectRelayIncremental(deviceID: "device-1", now: instant,
+                                                         onProgress: { recorder.append($0) })
+            XCTFail("checkpoint failure must remain fail closed")
+        } catch { XCTAssertTrue(error is RelayTypeCollectionFailure) }
+        XCTAssertEqual(recorder.events.map(\.enqueuedBatches), [0, 1, 1])
+        XCTAssertEqual(recorder.events.map(\.completedTypes), [0, 0, 1])
+    }
+
     func testWorkoutDeletionRetainsPersistedSourcesAndOriginalOffsetAcrossTimeZones() async throws {
         for relay in [false, true] {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1716,6 +1766,13 @@ private actor ReaderWarningsFake: HealthReaderWarningReporting {
         messages.append("Partial HealthKit sync for \(typeIdentifier)")
         if cancelOnRecord { withUnsafeCurrentTask { $0?.cancel() } }
     }
+}
+
+private final class CollectionProgressRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [RelayCollectionProgress] = []
+    var events: [RelayCollectionProgress] { lock.withLock { storage } }
+    func append(_ progress: RelayCollectionProgress) { lock.withLock { storage.append(progress) } }
 }
 
 private final class ReaderEventRecorder: @unchecked Sendable {
