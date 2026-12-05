@@ -19,8 +19,12 @@ import OpenHealthMacCore
                     Button("刷新只读数据") { model.requestRefresh() }.keyboardShortcut("r", modifiers: .command)
                 }
             }
-        MenuBarExtra("OpenHealth", systemImage: "heart.text.square") {
+        MenuBarExtra {
             WorkspaceMenu(model: model)
+        } label: {
+            Image(nsImage: StillChamberBrandMark.menuBarImage)
+                .renderingMode(.template)
+                .accessibilityLabel("OpenHealth")
         }.menuBarExtraStyle(.window)
     }
     @ViewBuilder private var rootContent: some View {

@@ -42,7 +42,13 @@ struct WelcomeSetupWizardView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                Label("OpenHealth Mac", systemImage: "heart.text.square").font(.headline)
+                Label {
+                    Text("OpenHealth Mac")
+                } icon: {
+                    StillChamberMarkShape().fill(.primary)
+                        .frame(width: 18, height: 18)
+                        .accessibilityHidden(true)
+                }.font(.headline)
                 PageHeader(title: "欢迎使用 OpenHealth", subtitle: "在这台 Mac 上建立家庭健康仓库，并通过 HealthBridge 同步手机数据。")
                 Card(secondary: true, radius: 20, verticalPadding: 24) {
                     if case .complete(let result) = progress { ready(result) }
