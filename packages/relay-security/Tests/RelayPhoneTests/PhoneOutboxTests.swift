@@ -8,10 +8,100 @@ import XCTest
 final class PhoneOutboxTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_900_000_000)
 
+    func testActivationPOSTStatusAndResultGETShareExactlySixtyRequests() async throws {
+        let f = try makeFixture(resultEnabled: true)
+        let box = f.outbox()
+        try await box.activate(f.pairing, uploadKey: f.upload, now: now)
+        let confirmed = uuid()
+        try await box.enqueue(batch: f.batch(confirmed), checkpoint: nil, now: now)
+        let envelope = try XCTUnwrap(entryState(f, confirmed)["envelope"] as? Data)
+        await f.relay.set(.committed(try f.receipt(for: envelope)), forBatchID: confirmed)
+        _ = try await box.synchronizePass(now: now)
+        try await box.enqueue(batch: f.batch(uuid()), checkpoint: nil, now: now)
+        _ = try await box.synchronizePass(now: now)
+        _ = try await box.synchronizePass(now: now + 61) // One due status GET, same monotonic window.
+        let resultNow = now + 61
+        _ = try await box.processingResults(refresh: true, now: { resultNow })
+        for _ in 0..<55 { try await box.enqueue(batch: f.batch(uuid()), checkpoint: nil, now: now + 61) }
+        let mixed = try await box.synchronizePass(maxRequests: 100, now: now + 61)
+        XCTAssertEqual(mixed.requestsSent, 55)
+        let requests = await f.relay.requests
+        let activation = await f.relay.activationRequests
+        let results = await f.relay.resultRequests
+        XCTAssertEqual(requests.count + activation.count + results.count, 60)
+        XCTAssertEqual(requests.filter { $0.httpMethod == "GET" }.count, 1)
+        XCTAssertEqual(results.count, 1)
+        try await box.enqueue(batch: f.batch(uuid()), checkpoint: nil, now: now + 61)
+        let stopped = try await box.synchronizePass(now: now + 61)
+        XCTAssertEqual(stopped.requestsSent, 0)
+        XCTAssertNotNil(stopped.pacedUploadUntil)
+        _ = try await box.processingResults(refresh: true, now: { resultNow })
+        let stillOne = await f.relay.resultRequests.count
+        XCTAssertEqual(stillOne, 1)
+        f.clock.advance(by: 60)
+        let resumed = try await box.synchronizePass(maxRequests: 1, now: now + 121)
+        XCTAssertEqual(resumed.uploadsSent, 1)
+    }
+
+    func testResultRefreshSerializesWithOutboxAnd429EstablishesGlobalCooldown() async throws {
+        let f = try makeFixture(resultEnabled: true)
+        let held = HeldResponse()
+        let box = PhoneOutbox(root: f.root, keys: f.keys, monotonicNow: { f.clock.now },
+            sendResult: { request in await held.wait(); return try await f.relay.send(request) },
+            send: { try await f.relay.send($0) })
+        try await box.activate(f.pairing, uploadKey: f.upload, now: now)
+        let id = uuid()
+        try await box.enqueue(batch: f.batch(id), checkpoint: nil, now: now)
+        let envelope = try XCTUnwrap(entryState(f, id)["envelope"] as? Data)
+        await f.relay.set(.committed(try f.receipt(for: envelope)))
+        _ = try await box.synchronizePass(now: now)
+        await f.relay.setResultReply(.rateLimited(12))
+        let instant = now
+        let refresh = Task { try await box.processingResults(refresh: true, now: { instant }) }
+        await held.waitUntilStarted()
+        await expect(.busy) { try await box.synchronizePass(now: self.now) }
+        await expect(.busy) { try await box.processingResults(refresh: true, now: { instant }) }
+        await held.release()
+        _ = try await refresh.value
+        let deadline = await box.rateLimitDeadline(now: now)
+        XCTAssertEqual(deadline, now + 12)
+        try await box.enqueue(batch: f.batch(uuid()), checkpoint: nil, now: now)
+        let stopped = try await box.synchronizePass(now: now)
+        XCTAssertEqual(stopped.requestsSent, 0)
+        XCTAssertEqual(stopped.rateLimitedUntil, deadline)
+        _ = try await box.processingResults(refresh: true, now: { instant })
+        let results = await f.relay.resultRequests
+        XCTAssertEqual(results.count, 1)
+        f.clock.advance(by: 12)
+        await f.relay.set(.accepted)
+        let resumed = try await box.synchronizePass(now: now + 12)
+        XCTAssertEqual(resumed.requestsSent, 1)
+    }
+
+    func testUnconfirmedIDsIncludeCheckpointedButExcludeAlreadyCommittedEntries() async throws {
+        let f = try makeFixture()
+        let box = f.outbox()
+        try await box.activate(f.pairing, uploadKey: f.upload, now: now)
+        let ids = (0..<3).map { _ in uuid() }
+        try await box.enqueue(batch: f.batch(ids[0]), checkpoint: nil, now: now)
+        try await box.enqueue(batch: f.batch(ids[1]), checkpoint: Data("checkpoint".utf8), now: now)
+        try await box.enqueue(batch: f.batch(ids[2]), checkpoint: nil, now: now)
+        var old = try entryState(f, ids[2])
+        old["verifiedReceipt"] = try f.receipt(for: XCTUnwrap(old["envelope"] as? Data))
+        old["committedAt"] = now
+        try PropertyListSerialization.data(fromPropertyList: old, format: .binary, options: 0).write(to: f.entry(ids[2]))
+        let unconfirmed = try await box.unconfirmedBatchIDs()
+        XCTAssertEqual(unconfirmed, [ids[0], ids[1]])
+        _ = try await box.synchronizePass(now: now)
+        let settled = await box.settledBatchIDs()
+        XCTAssertEqual(settled, [ids[2]])
+    }
+
     func testUploadSlidingWindowStopsAtSixtyAndResumesAtOldestDeadline() async throws {
         let fixture = try makeFixture()
         let box = fixture.outbox()
         try await box.activate(fixture.pairing, uploadKey: fixture.upload, now: now)
+        fixture.clock.advance(by: 61)
         let ids = (0..<61).map { _ in uuid() }
         for id in ids { try await box.enqueue(batch: fixture.batch(id), checkpoint: nil, now: now) }
         let first = try await box.synchronizePass(maxRequests: 100, now: now)
@@ -38,32 +128,34 @@ final class PhoneOutboxTests: XCTestCase {
         XCTAssertTrue(resumed.hasMoreReadyWork, "A2 work is now due")
     }
 
-    func testPacedUploadDoesNotBlockLaterDueA2Query() async throws {
+    func testSharedWindowBlocksDueA2AndPOSTUntilTheOldestRequestExpires() async throws {
         let fixture = try makeFixture()
         let box = fixture.outbox()
         try await box.activate(fixture.pairing, uploadKey: fixture.upload, now: now)
         let awaiting = uuid()
+        fixture.clock.advance(by: 61)
         try await box.enqueue(batch: fixture.batch(awaiting), checkpoint: nil, now: now - 81)
         _ = try await box.synchronizePass(now: now - 81)
         fixture.clock.advance(by: 61)
-        _ = try await box.synchronizePass(now: now - 20)
-        for _ in 0..<60 { try await box.enqueue(batch: fixture.batch(uuid()), checkpoint: nil, now: now - 10) }
-        fixture.clock.advance(by: 10)
+        for _ in 0..<59 { try await box.enqueue(batch: fixture.batch(uuid()), checkpoint: nil, now: now - 10) }
         let filled = try await box.synchronizePass(maxRequests: 100, now: now - 10)
-        XCTAssertEqual(filled.uploadsSent, 60)
+        XCTAssertEqual(filled.requestsSent, 60)
+        XCTAssertEqual(filled.uploadsSent, 59)
         let blocked = uuid()
         try await box.enqueue(batch: fixture.batch(blocked), checkpoint: nil, now: now - 5)
         let steps = StepRecorder()
-        fixture.clock.advance(by: 51)
+        fixture.clock.advance(by: 1)
         let result = try await box.synchronizePass(now: now + 41, onStep: { steps.append($0) })
-        XCTAssertEqual(result.requestsSent, 1)
+        XCTAssertEqual(result.requestsSent, 0)
         XCTAssertEqual(result.uploadsSent, 0)
         XCTAssertNotNil(result.pacedUploadUntil)
         XCTAssertFalse(result.hasMoreReadyWork)
-        XCTAssertEqual(steps.values.map(\.batchID), [awaiting])
-        XCTAssertEqual(steps.values.map(\.outcome), [.polledAwaitingMac])
-        let requests = await fixture.relay.requests
-        XCTAssertEqual(requests.last?.httpMethod, "GET")
+        XCTAssertTrue(steps.values.isEmpty)
+        fixture.clock.advance(by: 59)
+        let resumed = try await box.synchronizePass(maxRequests: 1, now: now + 101, onStep: { steps.append($0) })
+        XCTAssertEqual(resumed.requestsSent, 1)
+        XCTAssertEqual(resumed.uploadsSent, 1)
+        XCTAssertEqual(steps.values.map(\.batchID), [blocked])
     }
 
     func testWallClockJumpsDoNotReleaseUploadAllowance() async throws {
@@ -71,6 +163,7 @@ final class PhoneOutboxTests: XCTestCase {
             let fixture = try makeFixture()
             let box = fixture.outbox()
             try await box.activate(fixture.pairing, uploadKey: fixture.upload, now: now)
+            fixture.clock.advance(by: 61)
             for _ in 0..<60 { try await box.enqueue(batch: fixture.batch(uuid()), checkpoint: nil, now: now) }
             let filled = try await box.synchronizePass(maxRequests: 100, now: now)
             XCTAssertEqual(filled.uploadsSent, 60)
@@ -90,10 +183,11 @@ final class PhoneOutboxTests: XCTestCase {
         }
     }
 
-    func testA2QueriesDoNotConsumeUploadAllowance() async throws {
+    func testA2QueriesConsumeTheSameUploadRoleAllowance() async throws {
         let fixture = try makeFixture()
         let box = fixture.outbox()
         try await box.activate(fixture.pairing, uploadKey: fixture.upload, now: now)
+        fixture.clock.advance(by: 61)
         for _ in 0..<60 { try await box.enqueue(batch: fixture.batch(uuid()), checkpoint: nil, now: now - 61) }
         _ = try await box.synchronizePass(maxRequests: 100, now: now - 61)
         fixture.clock.advance(by: 61)
@@ -103,9 +197,12 @@ final class PhoneOutboxTests: XCTestCase {
         for _ in 0..<60 { try await box.enqueue(batch: fixture.batch(uuid()), checkpoint: nil, now: now + 2) }
         fixture.clock.advance(by: 2)
         let uploads = try await box.synchronizePass(maxRequests: 100, now: now + 2)
-        XCTAssertEqual(uploads.requestsSent, 60)
-        XCTAssertEqual(uploads.uploadsSent, 60)
-        XCTAssertNil(uploads.pacedUploadUntil)
+        XCTAssertEqual(uploads.requestsSent, 0)
+        XCTAssertEqual(uploads.uploadsSent, 0)
+        XCTAssertNotNil(uploads.pacedUploadUntil)
+        fixture.clock.advance(by: 58)
+        let resumed = try await box.synchronizePass(maxRequests: 1, now: now + 60)
+        XCTAssertEqual(resumed.uploadsSent, 1)
     }
 
     func testGlobal429StopsPassAndOtherEntriesWaitWithoutFailures() async throws {
@@ -263,7 +360,7 @@ final class PhoneOutboxTests: XCTestCase {
         XCTAssertEqual(requests.count, 12)
     }
 
-    func testDisconnectAndDeletionClearGlobalCooldown() async throws {
+    func testDisconnectAndDeletionPreserveServerCooldownForSameDevice() async throws {
         let fixture = try makeFixture()
         let box = fixture.outbox()
         try await box.activate(fixture.pairing, uploadKey: fixture.upload, now: now)
@@ -272,19 +369,22 @@ final class PhoneOutboxTests: XCTestCase {
         await expect(.transportUnavailable) { try await box.synchronizePass(now: self.now) }
         try await box.disconnect()
         let disconnected = await box.rateLimitDeadline(now: now)
-        XCTAssertNil(disconnected)
+        XCTAssertEqual(disconnected, now + 45)
+        await expect(.transportUnavailable) { try await box.activate(fixture.pairing, uploadKey: fixture.upload, now: self.now) }
+        fixture.clock.advance(by: 46)
         try await box.activate(fixture.pairing, uploadKey: fixture.upload, now: now)
         await expect(.transportUnavailable) { try await box.synchronizePass(now: self.now + 46) }
         try await box.deleteLocalData {}
         let deleted = await box.rateLimitDeadline(now: now + 46)
-        XCTAssertNil(deleted)
+        XCTAssertEqual(deleted, now + 91)
     }
 
-    func testDisconnectAndDeletionClearUploadWindow() async throws {
+    func testDisconnectAndDeletionPreserveSameDeviceRequestWindow() async throws {
         for deleting in [false, true] {
             let fixture = try makeFixture()
             let box = fixture.outbox()
             try await box.activate(fixture.pairing, uploadKey: fixture.upload, now: now)
+            fixture.clock.advance(by: 61)
             for _ in 0..<60 { try await box.enqueue(batch: fixture.batch(uuid()), checkpoint: nil, now: now) }
             _ = try await box.synchronizePass(maxRequests: 100, now: now)
             if deleting {
@@ -294,6 +394,8 @@ final class PhoneOutboxTests: XCTestCase {
             } else {
                 try await box.disconnect()
             }
+            await expect(.transportUnavailable) { try await box.activate(fixture.pairing, uploadKey: fixture.upload, now: self.now + 1) }
+            fixture.clock.advance(by: 61)
             try await box.activate(fixture.pairing, uploadKey: fixture.upload, now: now + 1)
             try await box.enqueue(batch: fixture.batch(uuid()), checkpoint: nil, now: now + 1)
             let resumed = try await box.synchronizePass(now: now + 1)
@@ -444,7 +546,7 @@ final class PhoneOutboxTests: XCTestCase {
             let result = try await box.synchronizePass(shouldContinue: { !paused.value }, now: now,
                                                         onStep: { steps.append($0) })
             XCTAssertTrue(paused.value)
-            XCTAssertTrue(steps.values.isEmpty)
+            XCTAssertEqual(steps.values.map(\.outcome), localReceipt ? [.settledLocalReceipt] : [])
             XCTAssertEqual(result.uploadsSent, localReceipt ? 0 : 1)
             XCTAssertEqual(result.a2ConfirmedCount, localReceipt ? 1 : 0)
             XCTAssertEqual(result.snapshot.awaitingMac, localReceipt ? 0 : 1)
@@ -535,6 +637,7 @@ final class PhoneOutboxTests: XCTestCase {
         let fixture = try makeFixture()
         let box = fixture.outbox()
         try await box.activate(fixture.pairing, uploadKey: fixture.upload, now: now)
+        fixture.clock.advance(by: 61)
         for _ in 0..<61 { try await box.enqueue(batch: fixture.batch(uuid()), checkpoint: nil, now: now) }
         let delayed = LockedFlag()
         delayed.value = true
@@ -1009,13 +1112,20 @@ final class PhoneOutboxTests: XCTestCase {
         await fixture.relay.set(.committed(try fixture.receipt(for: envelope)))
         await expect(.storageUnavailable) { try await box.synchronize(now: self.now + 61) }
         XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.entry(id).path))
+        let failedCleanup = try await box.snapshot()
+        XCTAssertEqual(failedCleanup.settledBatchIDs, [id])
+        XCTAssertEqual(failedCleanup.unconfirmedCount, 0)
+        let settled = await box.settledBatchIDs()
+        XCTAssertEqual(settled, [id])
 
         let reopened = fixture.outbox()
         let before = try await reopened.snapshot()
         XCTAssertEqual(before.unconfirmedCount, 0)
         XCTAssertNotNil(before.lastCommittedAt)
         let after = try await reopened.synchronize(now: now + 62)
-        XCTAssertEqual(after, before)
+        XCTAssertEqual(after.unconfirmedCount, before.unconfirmedCount)
+        XCTAssertEqual(after.lastCommittedAt, before.lastCommittedAt)
+        XCTAssertEqual(after.settledBatchIDs, [id])
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.entry(id).path))
         let requests = await fixture.relay.requests
         XCTAssertEqual(requests.count, 2)
@@ -1356,15 +1466,20 @@ private actor ScriptedRelay {
     private(set) var activationRequests: [URLRequest] = []
     private(set) var resultRequests: [URLRequest] = []
     private var results: [String: Data] = [:]
+    private var resultReply: Reply?
 
     func set(_ reply: Reply) { self.reply = reply }
     func set(_ reply: Reply, forBatchID id: String) { batchReplies[id] = reply }
     func setActivationStatus(_ code: Int) { activationStatus = code }
     func setResult(envelopeID: String, body: Data?) { results[envelopeID] = body }
+    func setResultReply(_ reply: Reply) { resultReply = reply }
 
     func send(_ request: URLRequest) throws -> PhoneHTTPResult {
         if request.url?.lastPathComponent == "result" {
             resultRequests.append(request)
+            if case .rateLimited(let delay) = resultReply {
+                return PhoneHTTPResult(status: 429, body: Data(), retryAfter: delay)
+            }
             let envelopeID = try XCTUnwrap(request.url?.deletingLastPathComponent().lastPathComponent)
             if let result = results[envelopeID] { return PhoneHTTPResult(status: 200, body: result) }
             return PhoneHTTPResult(status: 404, body: Data(#"{"error":"relay_request_rejected"}"#.utf8))
