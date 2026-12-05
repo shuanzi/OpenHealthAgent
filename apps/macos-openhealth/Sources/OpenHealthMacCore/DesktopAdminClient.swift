@@ -4,6 +4,15 @@ public enum DesktopAdminError: Error, Equatable, LocalizedError, Sendable {
     case configurationMissing, configurationInvalid, originMismatch
     case unauthorized, forbidden, conflict, invalidInput, invalidDeviceResponse, notFound, unsupportedEndpoint
     case runtimeOffline, pausedKey, serviceUnavailable, invalidResponse
+    case memoryEtagConflict(currentEtag: String?)
+    case memoryFormatCorrupted
+
+    public var requiresMemoryReload: Bool {
+        switch self {
+        case .memoryEtagConflict, .memoryFormatCorrupted: true
+        default: false
+        }
+    }
 
     public var errorDescription: String? {
         switch self {
@@ -12,6 +21,8 @@ public enum DesktopAdminError: Error, Equatable, LocalizedError, Sendable {
         case .originMismatch: "管理凭据与只读凭据的本机服务地址不一致。"
         case .unauthorized: "本机管理凭据无效或已撤销。请更新凭据并刷新。"
         case .forbidden: "本机服务拒绝了管理操作。"
+        case .memoryEtagConflict: "记忆文件已在外部更新。请刷新，核对最新内容后再操作。"
+        case .memoryFormatCorrupted: "记忆文件格式需要修复。请在编辑器中检查文件头，再刷新。"
         case .conflict: "操作与当前状态冲突。请刷新后核对成员、邀请或设备状态。"
         case .invalidInput: "本机服务拒绝了提交内容。请核对输入。"
         case .invalidDeviceResponse: "回码格式无效或与当前邀请不符。请重新复制手机回码。"
@@ -89,7 +100,15 @@ public enum DesktopAdminAction: Sendable {
     case enroll(memberId: String, deviceResponse: FamilyDeviceResponse, confirmationCode: String, mailboxId: String? = nil)
     case revokeDevice(deviceId: String, pairingEpoch: String)
     case retryPairing(deviceId: String, pairingEpoch: String)
-    case issueAgentToken(memberId: String, label: String, allowL3Samples: Bool, canWriteRecords: Bool)
+    case issueAgentToken(memberId: String, label: String, allowL3Samples: Bool, canWriteRecords: Bool,
+                         canWriteMemory: Bool = false, canReadMemory: Bool? = nil)
+    case savePreferences(memberId: String, preferences: MemberPreferences)
+    case resolveMemoryProposal(memberId: String, entryId: String, action: MemoryProposalAction,
+                               expectedEtag: String, targetSection: String? = nil)
+    case compactMemory(memberId: String, expectedEtag: String? = nil)
+    case createExperiment(memberId: String, tagKey: String, title: String, targetMetric: String, startedDate: String? = nil)
+    case updateExperiment(memberId: String, experimentId: String, status: ExperimentStatus? = nil,
+                          logCorrection: BehaviorLogCorrection? = nil)
     case revokeAgentToken(tokenId: String)
     case saveWebhook(memberId: String, webhookId: String? = nil, label: String, targetURL: String,
                      events: [FamilyWebhookEvent], debounceSeconds: Int, enabled: Bool, sign: Bool)
@@ -138,10 +157,64 @@ public enum DesktopAdminAction: Sendable {
             try requireID(device)
             try requireID(epoch)
             return ("pairings/\(device)/retry", ["pairing_epoch": .string(epoch)], [200, 202])
-        case let .issueAgentToken(member, label, l3, write):
+        case let .issueAgentToken(member, label, l3, write, writeMemory, readMemory):
             try requireID(member)
-            return ("agent-tokens", ["member_id": .string(member), "label": .string(label),
-                                     "allow_l3_samples": .bool(l3), "can_write_records": .bool(write)], [201])
+            var body: [String: JSONValue] = [
+                "member_id": .string(member), "label": .string(label),
+                "allow_l3_samples": .bool(l3), "can_write_records": .bool(write)
+            ]
+            if writeMemory { body["can_write_memory"] = .bool(true) }
+            if let readMemory {
+                var scopes = ["read:l1", "read:l2", "records:read"]
+                if l3 { scopes.append("read:l3") }
+                if write { scopes.append("records:write") }
+                if readMemory { scopes.append("memory:read") }
+                if writeMemory { scopes.append("memory:write") }
+                body["scopes"] = .array(scopes.map(JSONValue.string))
+            }
+            return ("agent-tokens", body, [201])
+        case let .savePreferences(member, preferences):
+            try requireID(member)
+            let body: [String: JSONValue] = [
+                "sleep_target_min": preferences.sleepTargetMin.map { .integer(Int64($0)) } ?? .null,
+                "max_hr_override": preferences.maxHrOverride.map { .integer(Int64($0)) } ?? .null,
+                "age_years": preferences.ageYears.map { .integer(Int64($0)) } ?? .null,
+                "step_target": preferences.stepTarget.map { .integer(Int64($0)) } ?? .null
+            ].merging([
+                "elder_mobility_enabled": preferences.elderMobilityEnabled,
+                "hide_scores_mode": preferences.hideScoresMode,
+                "health_age_opt_in": preferences.healthAgeOptIn
+            ].compactMapValues { $0.map(JSONValue.bool) }) { _, new in new }
+            return ("members/\(member)/preferences", body, [200])
+        case let .resolveMemoryProposal(member, entry, action, etag, section):
+            try requireID(member)
+            guard entry.wholeMatch(of: /mem_[0-9]{8}_[0-9]{2,}/) != nil else { throw DesktopAdminError.invalidInput }
+            var body: [String: JSONValue] = ["member_id": .string(member), "action": .string(action.rawValue),
+                                             "expected_etag": .string(etag)]
+            if let section { body["target_section"] = .string(section) }
+            return ("memory/proposals/\(entry)/resolve", body, [200])
+        case let .compactMemory(member, etag):
+            try requireID(member)
+            var body: [String: JSONValue] = ["member_id": .string(member)]
+            if let etag { body["expected_etag"] = .string(etag) }
+            return ("memory/compact", body, [200])
+        case let .createExperiment(member, tag, title, metric, started):
+            try requireID(member)
+            var body: [String: JSONValue] = ["member_id": .string(member), "tag_key": .string(tag),
+                                             "title": .string(title), "target_metric": .string(metric)]
+            if let started { body["started_date"] = .string(started) }
+            return ("experiments", body, [201])
+        case let .updateExperiment(member, experiment, status, correction):
+            try requireID(member)
+            try requireID(experiment)
+            var body: [String: JSONValue] = ["member_id": .string(member)]
+            if let status { body["status"] = .string(status.rawValue) }
+            if let correction {
+                var fields: [String: JSONValue] = ["local_date": .string(correction.localDate), "occurred": .bool(correction.occurred)]
+                if let value = correction.valueText { fields["value_text"] = .string(value) }
+                body["log_correction"] = .object(fields)
+            }
+            return ("experiments/\(experiment)", body, [200])
         case .revokeAgentToken(let token):
             try requireID(token)
             return ("agent-tokens/\(token)/revoke", [:], [204])
@@ -309,6 +382,15 @@ public struct DesktopAdminClient: Sendable {
         catch is CancellationError { throw CancellationError() }
         catch { throw DesktopAdminError.runtimeOffline }
 
+        if response.statusCode == 409 || response.statusCode == 422,
+           let body = try? WireJSON.decode(ManagementErrorResponse.self, from: data) {
+            if response.statusCode == 409, body.error == "memory_etag_conflict" {
+                throw DesktopAdminError.memoryEtagConflict(currentEtag: body.currentEtag)
+            }
+            if response.statusCode == 422, body.error == "memory_format_corrupted" {
+                throw DesktopAdminError.memoryFormatCorrupted
+            }
+        }
         switch response.statusCode {
         case 400, 422: throw DesktopAdminError.invalidInput
         case 401: throw DesktopAdminError.unauthorized
@@ -321,4 +403,10 @@ public struct DesktopAdminClient: Sendable {
         default: throw DesktopAdminError.serviceUnavailable
         }
     }
+}
+
+
+private struct ManagementErrorResponse: Decodable {
+    let error: String
+    let currentEtag: String?
 }

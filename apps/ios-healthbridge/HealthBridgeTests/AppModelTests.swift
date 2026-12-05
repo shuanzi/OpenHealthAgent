@@ -6,6 +6,35 @@ import RelaySecurity
 @testable import HealthBridge
 
 final class AppModelTests: XCTestCase {
+    @MainActor
+    func testDirectPairingDoesNotOfferEnhancedAuthorizationAndKeepsCoreSyncAvailable() async {
+        let recorder = AppModelRecorder()
+        let model = makeModel(selectedGroups: [.sleep], recorder: recorder,
+                              initialState: .init(isPaired: true, authorizationStates: [.sleep: .requested]))
+
+        XCTAssertFalse(model.supportsOptionalEnhancedRead)
+        let enabled = await model.setOptionalEnhancedEnabled(true)
+        await model.syncOnForeground()
+
+        XCTAssertFalse(enabled)
+        XCTAssertEqual(model.selectedGroups, [.sleep])
+        XCTAssertTrue(recorder.snapshot().authorizationRequests.isEmpty)
+        XCTAssertEqual(recorder.snapshot().collectCount, 1)
+    }
+
+    func testEnhancedSelectionIsOffForNewAndExistingSelectionsAndSurvivesRestart() throws {
+        let defaults = try makeDefaults()
+        let store = HealthSelectionStore(userDefaults: defaults)
+        XCTAssertEqual(store.selectedGroups(), HealthDataGroup.coreGroups)
+        try store.saveSelectedGroups([.heart])
+        XCTAssertEqual(store.selectedGroups(), [.heart])
+        try store.saveSelectedGroups([.heart, .optionalEnhanced])
+        let reloaded = HealthSelectionStore(userDefaults: defaults)
+        XCTAssertEqual(reloaded.selectedGroups(), [.heart, .optionalEnhanced])
+        reloaded.clear()
+        XCTAssertEqual(store.selectedGroups(), HealthDataGroup.coreGroups)
+    }
+
     #if DEBUG
     @MainActor
     func testRM5USBImportsPythonVectorOnlyOnceAndRejectsChangedBinding() throws {
@@ -397,7 +426,7 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(text.components(separatedBy: "model.syncOnForeground()").count - 1, 1)
     }
 
-    func testSelectedCollectorReadsPersistedSelectionOnEveryCollection() async throws {
+    func testDirectCollectorReadsOnlyPersistedCoreSelectionOnEveryCollection() async throws {
         let defaults = try makeDefaults()
         let store = HealthSelectionStore(userDefaults: defaults)
         try store.saveSelectedGroups([.sleep])
@@ -407,7 +436,7 @@ final class AppModelTests: XCTestCase {
         }
 
         try await collector.collect(deviceID: "iphone-1", now: Date())
-        try store.saveSelectedGroups([.heart])
+        try store.saveSelectedGroups([.heart, .optionalEnhanced])
         try await collector.collect(deviceID: "iphone-1", now: Date())
 
         XCTAssertEqual(recorder.snapshot().savedSelections, [[.sleep], [.heart]])

@@ -43,7 +43,7 @@ final class HealthSelectionStore: @unchecked Sendable {
 
     func selectedGroups() -> Set<HealthDataGroup> {
         guard let rawValues = userDefaults.stringArray(forKey: Key.selectedGroups) else {
-            return Set(HealthDataGroup.allCases)
+            return HealthDataGroup.coreGroups
         }
         return Set(rawValues.compactMap(HealthDataGroup.init(rawValue:)))
     }

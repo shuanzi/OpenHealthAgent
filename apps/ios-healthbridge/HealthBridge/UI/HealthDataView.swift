@@ -3,6 +3,7 @@ import SwiftUI
 struct HealthDataView: View {
     @ObservedObject var model: AppModel
     @State private var selectionPresented = false
+    @State private var enhancedSelectionFailed = false
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
@@ -23,6 +24,9 @@ struct HealthDataView: View {
                         if group != HealthDataGroup.displayOrder.last { Divider().overlay(BridgeStyle.line) }
                     }
                 }
+                if model.supportsOptionalEnhancedRead {
+                    optionalEnhancedSection
+                }
                 if model.syncState.errorCategory == .healthData {
                     BridgeError(message: SyncErrorCategory.healthData.userMessage, identifier: "health-read-error")
                 }
@@ -37,6 +41,34 @@ struct HealthDataView: View {
         }
         .sheet(isPresented: $selectionPresented) {
             NavigationStack { HealthSelectionView(model: model) }
+        }
+    }
+
+    private var optionalEnhancedSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle(isOn: Binding(
+                get: { model.selectedGroups.contains(.optionalEnhanced) },
+                set: { enabled in
+                    Task {
+                        enhancedSelectionFailed = false
+                        let saved = await model.setOptionalEnhancedEnabled(enabled)
+                        enhancedSelectionFailed = !saved
+                    }
+                }
+            )) {
+                HStack(spacing: 14) {
+                    BridgeIcon(name: HealthDataGroup.optionalEnhanced.systemImage)
+                    Text(HealthDataGroup.optionalEnhanced.displayName).font(.headline)
+                }
+            }
+            .tint(.black)
+            .disabled(model.isBusy || model.requiresRemovalRetry)
+            .accessibilityIdentifier("select-optional-enhanced")
+            Text("家庭配对可选读夜间体征、长辈机能、运动努力度和生活记录。核心数据可独立授权与同步。")
+                .font(.subheadline).foregroundStyle(BridgeStyle.secondary)
+            if enhancedSelectionFailed {
+                BridgeError(message: "未能更新可选增强指标的读取范围，请重试。", identifier: "optional-enhanced-error")
+            }
         }
     }
 }

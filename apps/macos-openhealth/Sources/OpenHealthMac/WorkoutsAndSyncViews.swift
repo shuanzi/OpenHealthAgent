@@ -19,7 +19,12 @@ struct WorkoutsView: View {
             Spacer()
             Toggle("显示已删除记录", isOn: Binding(get: { model.deletedWorkouts }, set: { model.showDeleted($0, for: .workouts) })).toggleStyle(.checkbox)
         }
-        HStack(alignment: .top, spacing: 16) {
+        if let acwr = model.workoutsForQuery?.acwr7D28D {
+            ACWRStatusBand(payload: acwr, hideScores: model.hideScoresMode)
+        }
+        let layout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
+                             : AnyLayout(HStackLayout(alignment: .top, spacing: 20))
+        layout {
             VStack(alignment: .leading, spacing: 12) {
                 if queryLoading { LoadingRows() }
                 else {
@@ -41,7 +46,7 @@ struct WorkoutsView: View {
                     if model.visibleWorkouts.isEmpty { Text("所选范围暂无训练记录").foregroundStyle(style.tertiary).padding(20) }
                 }
                 PageControls(model: model, kind: .workouts)
-            }.frame(width: 270)
+            }.frame(maxWidth: compact ? .infinity : 270)
             Card {
                 if queryLoading {
                     ProgressView("正在加载所选范围的训练…").frame(maxWidth: .infinity, minHeight: 260)
@@ -57,9 +62,13 @@ struct WorkoutsView: View {
                             workoutMetric("最大心率", value: workout.maxHeartRateBpm, unit: "次/分")
                             VStack(alignment: .leading, spacing: 8) { Text("记录状态").font(.caption).foregroundStyle(style.secondary); StatusBadge(text: workout.isDeleted ? "已删除" : "有效") }
                         }
+                        if workout.trainingStatus != nil, !workout.isDeleted {
+                            Divider()
+                            WorkoutHRZonesView(workout: workout, hideScores: model.hideScoresMode, preferences: model.memberPreferences)
+                        }
                     }
                 } else { Text("选择训练查看详情").foregroundStyle(style.tertiary).frame(maxWidth: .infinity, minHeight: 260) }
-            }.frame(minWidth: 420, maxWidth: .infinity)
+            }.frame(maxWidth: .infinity)
         }
         Text(scopeNote).font(.caption).foregroundStyle(style.secondary)
     }

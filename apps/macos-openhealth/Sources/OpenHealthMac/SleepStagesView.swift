@@ -14,10 +14,17 @@ struct SleepStagesView: View {
         }
         SleepDateControls(model: model, compact: compact)
         if let sleep = model.sleepForSelection {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 16) {
-                summaryCard("实际睡眠", value: sleep.summary.state.classify(sleep.summary.asleepTotalMinutes))
-                summaryCard("卧床时长", value: TriStateMetricValue(sleep.summary.inBedMinutes))
-                summaryCard("清醒时长", value: TriStateMetricValue(sleep.summary.awakeMinutes))
+            if let dimensions = sleep.sleepDimensions {
+                SleepDimensionsGrid(dimensions: dimensions, hideScores: model.hideScoresMode, compact: compact)
+                BedtimeWindowStrip(window: dimensions.suggestedBedtimeWindow,
+                                   historicalDate: model.selectedSleepDate == nil || model.selectedSleepDate == model.today
+                                       ? nil : sleep.attributedLocalDate)
+            } else {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 16) {
+                    summaryCard("实际睡眠", value: sleep.summary.state.classify(sleep.summary.asleepTotalMinutes))
+                    summaryCard("卧床时长", value: TriStateMetricValue(sleep.summary.inBedMinutes))
+                    summaryCard("清醒时长", value: TriStateMetricValue(sleep.summary.awakeMinutes))
+                }
             }
             Card {
                 VStack(alignment: .leading, spacing: 12) {

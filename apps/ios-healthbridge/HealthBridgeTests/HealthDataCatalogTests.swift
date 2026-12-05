@@ -28,7 +28,7 @@ final class HealthDataCatalogTests: XCTestCase {
     }
 
     func testReadTypesAreLimitedToFourCoreGroups() {
-        XCTAssertEqual(Set(HealthDataGroup.allCases), [.activity, .heart, .body, .sleep])
+        XCTAssertEqual(HealthDataGroup.coreGroups, [.activity, .heart, .body, .sleep])
 
         XCTAssertEqual(
             identifiers(for: .activity),
@@ -63,6 +63,25 @@ final class HealthDataCatalogTests: XCTestCase {
             identifiers(for: .sleep),
             Set([HKCategoryTypeIdentifier.sleepAnalysis.rawValue])
         )
+    }
+
+    func testEnhancedReadTypesAreOptInAndDisjointFromCore() {
+        var expected: Set<String> = [
+            HKQuantityTypeIdentifier.respiratoryRate.rawValue,
+            HKQuantityTypeIdentifier.appleSleepingWristTemperature.rawValue,
+            HKQuantityTypeIdentifier.oxygenSaturation.rawValue,
+            HKQuantityTypeIdentifier.appleWalkingSteadiness.rawValue,
+            HKQuantityTypeIdentifier.walkingSpeed.rawValue,
+            HKQuantityTypeIdentifier.dietaryCaffeine.rawValue,
+            HKQuantityTypeIdentifier.dietaryWater.rawValue,
+            HKCategoryTypeIdentifier.mindfulSession.rawValue,
+        ]
+        if #available(iOS 18.0, *) {
+            expected.insert(HKQuantityTypeIdentifier.workoutEffortScore.rawValue)
+        }
+        let core = Set(HealthDataGroup.coreGroups.flatMap { identifiers(for: $0) })
+        XCTAssertEqual(identifiers(for: .optionalEnhanced), expected)
+        XCTAssertTrue(core.isDisjoint(with: expected))
     }
 
     func testReadTypesExcludeAllDeferredHealthDataFamilies() {

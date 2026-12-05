@@ -2,11 +2,13 @@ import Foundation
 import Observation
 
 public enum DesktopSection: String, CaseIterable, Identifiable, Sendable {
-    case overview = "概览", daily = "每日汇总", metrics = "全部指标", sleep = "睡眠分期", workouts = "体能训练", syncAudit = "同步与审计"
-    case agentRecords = "简报与记录", familyControl = "家庭与管控"
+    case overview = "概览", longevity = "长寿与实验", daily = "每日趋势", metrics = "指标探索", sleep = "睡眠分期"
+    case workouts = "体能训练", agentRecords = "Agent 协作", syncAudit = "同步与审计", familyControl = "家庭与管控"
     public var id: String { rawValue }
+    public var shortcut: String { String((Self.allCases.firstIndex(of: self) ?? 0) + 1) }
+
     public var symbol: String {
-        switch self { case .overview: "square.grid.2x2"; case .daily: "chart.bar.xaxis"; case .metrics: "waveform.path.ecg"; case .sleep: "moon.zzz"; case .workouts: "figure.run"; case .syncAudit: "arrow.triangle.2.circlepath"; case .agentRecords: "doc.text"; case .familyControl: "person.2" }
+        switch self { case .overview: "square.grid.2x2"; case .longevity: "chart.line.uptrend.xyaxis"; case .daily: "chart.bar.xaxis"; case .metrics: "waveform.path.ecg"; case .sleep: "moon.zzz"; case .workouts: "figure.run"; case .syncAudit: "arrow.triangle.2.circlepath"; case .agentRecords: "doc.text"; case .familyControl: "person.2" }
     }
 }
 public enum DesktopConnectionPhase: Equatable, Sendable {
@@ -96,6 +98,24 @@ public final class WorkspaceModel {
     public private(set) var memberDetails: FamilyMemberDetails?
     public private(set) var memberDetailsUnavailable = false
     public private(set) var recordType: AgentRecordType?
+    public private(set) var recordFilter: AgentRecordFilter?
+    public private(set) var showsPersonalMemory = false
+    public private(set) var memoryIncludesExpired = false
+    public private(set) var personalMemory: PersonalMemoryResponse?
+    public private(set) var memoryError: DesktopAdminError?
+    public private(set) var showsExperiments = false
+    public private(set) var longevity: LongevityResponse?
+    public private(set) var experiments: ExperimentsResponse?
+    public private(set) var experimentError: DesktopAdminError?
+    public private(set) var memberPreferences: MemberPreferences?
+
+    public var hideScoresMode: Bool { memberPreferences?.hideScoresMode == true }
+    public var pendingMemoryProposalCount: Int {
+        let date = today
+        return personalMemory?.activeContext?.entries.count {
+            $0.status == "proposed" && ($0.expiresAt.map { $0 >= date } ?? true)
+        } ?? 0
+    }
     public private(set) var records: KeysetPage<AgentRecord>?
     public var selectedRecordId: String?
     public private(set) var isSubmittingFamilyChange = false
@@ -390,6 +410,7 @@ public final class WorkspaceModel {
             }
             if section == .agentRecords {
                 recordType = nil
+                recordFilter = nil
                 resetRecords()
             }
             if section == .workouts {
@@ -415,10 +436,84 @@ public final class WorkspaceModel {
     }
 
     public func setRecordType(_ value: AgentRecordType?) {
-        guard recordType != value else { return }
+        guard recordType != value || recordFilter != nil else { return }
+        recordFilter = nil
         recordType = value
         resetRecords()
         requestRefresh()
+    }
+
+    public func setRecordFilter(_ filter: AgentRecordFilter?) {
+        guard recordFilter != filter || recordType != filter?.recordType else { return }
+        recordFilter = filter
+        recordType = filter?.recordType
+        resetRecords()
+        requestRefresh()
+    }
+
+    public func showPersonalMemory(_ value: Bool) {
+        guard showsPersonalMemory != value else { return }
+        showsPersonalMemory = value
+        requestRefresh()
+    }
+
+    public func setMemoryIncludesExpired(_ value: Bool) {
+        guard memoryIncludesExpired != value else { return }
+        memoryIncludesExpired = value
+        requestRefresh()
+    }
+
+    public func showExperiments(_ value: Bool) {
+        guard showsExperiments != value else { return }
+        showsExperiments = value
+        requestRefresh()
+    }
+
+    public func saveMemberPreferences(_ preferences: MemberPreferences) async throws {
+        guard let memberId = selectedMemberId, beginFamilyChange() else { throw DesktopAdminError.forbidden }
+        defer { endFamilyChange() }
+        let saved = try await managementClient().send(MemberPreferences.self, .savePreferences(memberId: memberId, preferences: preferences))
+        if selectedMemberId == memberId { memberPreferences = saved }
+        requestRefresh()
+    }
+
+    public func resolveMemoryProposal(_ entry: MemoryEntry, action: MemoryProposalAction) async {
+        guard let memberId = selectedMemberId, let etag = personalMemory?.etag,
+              personalMemory?.activeContext?.entries.contains(entry) == true, entry.status == "proposed",
+              entry.expiresAt.map({ $0 >= today }) ?? true else { return }
+        await changeMemory(.resolveMemoryProposal(memberId: memberId, entryId: entry.id, action: action, expectedEtag: etag))
+    }
+
+    public func compactMemory() async {
+        guard let memberId = selectedMemberId, let etag = personalMemory?.etag,
+              (personalMemory?.expiredPendingCount ?? 0) > 0 else { return }
+        await changeMemory(.compactMemory(memberId: memberId, expectedEtag: etag))
+    }
+
+    private func changeMemory(_ action: DesktopAdminAction) async {
+        guard personalMemory?.canModify == true, memoryError?.requiresMemoryReload != true, beginFamilyChange() else { return }
+        defer { endFamilyChange() }
+        do {
+            _ = try await managementClient().send(MemoryMutationResponse.self, action)
+            personalMemory = nil
+            memoryError = nil
+            requestRefresh()
+        } catch is CancellationError { return }
+        catch { memoryError = error as? DesktopAdminError ?? .invalidResponse }
+    }
+
+    public func updateExperiment(_ experiment: HabitExperiment, status: ExperimentStatus? = nil,
+                                 correction: BehaviorLogCorrection? = nil) async {
+        guard let memberId = selectedMemberId, experiments?.items?.contains(experiment) == true,
+              beginFamilyChange() else { return }
+        defer { endFamilyChange() }
+        experimentError = nil
+        do {
+            _ = try await managementClient().send(HabitExperiment.self, .updateExperiment(memberId: memberId,
+                experimentId: experiment.id, status: status, logCorrection: correction))
+            requestRefresh()
+        } catch is CancellationError { return }
+        catch { experimentError = error as? DesktopAdminError ?? .invalidResponse }
     }
 
     private func resetRecords() {
@@ -429,6 +524,12 @@ public final class WorkspaceModel {
 
     private func clearMemberSnapshots() {
         overview = nil
+        memberPreferences = nil
+        longevity = nil
+        experiments = nil
+        experimentError = nil
+        personalMemory = nil
+        memoryError = nil
         days = []
         catalog = []
         trend = nil
@@ -556,6 +657,7 @@ public final class WorkspaceModel {
     public func trendQuery() -> DesktopQuery {
         var query = query()
         query.limit = range == .all ? 365 : range.dayCount ?? 30
+        query.includeBaseline = true
         return query
     }
     private var metricsQueryKey: MetricsQueryKey {
@@ -609,6 +711,32 @@ public final class WorkspaceModel {
                 adminConfigurationError = error as? DesktopAdminError ?? .configurationInvalid
             }
         }
+    }
+
+    private func fetchRecords(client: DesktopClient) async throws -> KeysetPage<AgentRecord> {
+        let first = try await fetchPage(KeysetPage<AgentRecord>.self, .records, kind: .records, client: client)
+        guard let filter = recordFilter else { return first }
+        var page = first
+        var query = query(for: .records)
+        var visited = Set<String>()
+        while true {
+            let matches = page.items.filter(filter.matches)
+            guard matches.isEmpty, page.hasMore, let cursor = page.nextCursor, visited.insert(cursor).inserted else {
+                return KeysetPage(items: matches, nextCursor: page.nextCursor, prevCursor: first.prevCursor,
+                                  limit: first.limit, hasMore: page.hasMore)
+            }
+            try Task.checkCancellation()
+            query.cursor = cursor
+            page = try await client.fetch(KeysetPage<AgentRecord>.self, .records, query: query)
+        }
+    }
+
+    private func loadMemberPreferences(client: DesktopClient, generation: Int, key: String) async throws {
+        guard let memberId = selectedMemberId else { return }
+        let overview = try await client.fetch(OverviewResponse.self, .overview, query: DesktopQuery(memberId: memberId))
+        try Task.checkCancellation()
+        guard generation == loadGeneration, key == loadKey else { throw CancellationError() }
+        memberPreferences = overview.memberPreferences
     }
 
     private static func optionalEndpoint<T>(_ request: () async throws -> T) async throws -> T? {
@@ -665,7 +793,7 @@ public final class WorkspaceModel {
             }
             let hasData = selectedMember.map { $0.lastIngestedAt != nil } ?? status.hasIngestedData
             phase = .ready(hasIngestedData: hasData)
-            guard hasData || target == .syncAudit || target == .agentRecords || target == .familyControl else { return }
+            guard hasData || [.longevity, .syncAudit, .agentRecords, .familyControl].contains(target) else { return }
             switch target {
             case .overview:
                 let date = overviewSelectedDate
@@ -674,6 +802,24 @@ public final class WorkspaceModel {
                 guard generation == loadGeneration, key == loadKey else { return }
                 loadedOverviewDate = date
                 overview = result
+                memberPreferences = result.memberPreferences
+            case .longevity:
+                if supportsFamily { try await loadMemberPreferences(client: client, generation: generation, key: key) }
+                if showsExperiments {
+                    let result = try await Self.optionalEndpoint {
+                        try await client.fetch(ExperimentsResponse.self, .experiments, query: DesktopQuery(memberId: selectedMemberId))
+                    }
+                    try Task.checkCancellation()
+                    guard generation == loadGeneration, key == loadKey else { return }
+                    experiments = result
+                } else {
+                    let result = try await Self.optionalEndpoint {
+                        try await client.fetch(LongevityResponse.self, .longevity, query: DesktopQuery(memberId: selectedMemberId))
+                    }
+                    try Task.checkCancellation()
+                    guard generation == loadGeneration, key == loadKey else { return }
+                    longevity = result
+                }
             case .daily:
                 let rangeQuery = dateRangeQuery
                 let result = try await fetchPage(KeysetPage<DailySummaryRow>.self, .days, kind: .days, client: client)
@@ -683,18 +829,27 @@ public final class WorkspaceModel {
                 if !days.contains(where: { $0.id == selectedDay }) { selectedDay = days.first?.id }
                 finishPage(.days, next: result.nextCursor, hasMore: result.hasMore, count: result.items.count)
             case .metrics:
-                let items = try await client.fetch(MetricCatalogResponse.self, .catalog, query: DesktopQuery(memberId: selectedMemberId))
+                let items = try await client.fetch(MetricCatalogResponse.self, .catalog, query: DesktopQuery(memberId: selectedMemberId, includeOptional: true))
                 try Task.checkCancellation()
                 guard generation == loadGeneration, key == loadKey else { return }
-                let trend = try await client.fetch(MetricTrendResponse.self, .trend(selectedMetric), query: trendQuery())
+                if selectedMetric.isOptional && !items.items.contains(where: { $0.metricType == selectedMetric }) {
+                    selectedMetric = .steps
+                    pages[.samples] = nil
+                }
+                let metric = selectedMetric
+                let trend = try await client.fetch(MetricTrendResponse.self, .trend(metric), query: trendQuery())
                 try Task.checkCancellation()
                 guard generation == loadGeneration, key == loadKey else { return }
-                let samples = try await fetchPage(MetricSamplesResponse.self, .samples(selectedMetric), kind: .samples, client: client)
+                let samples = metric == .nightHrvMs ? nil :
+                    try await fetchPage(MetricSamplesResponse.self, .samples(metric), kind: .samples, client: client)
                 try Task.checkCancellation(); guard generation == loadGeneration, key == loadKey else { return }
                 catalog = items.items; self.trend = trend; self.samples = samples
                 loadedMetricsQuery = metricsQueryKey
-                finishPage(.samples, next: samples.nextCursor, hasMore: samples.hasMore, count: samples.items.count)
+                if let samples {
+                    finishPage(.samples, next: samples.nextCursor, hasMore: samples.hasMore, count: samples.items.count)
+                }
             case .sleep:
+                if supportsFamily { try await loadMemberPreferences(client: client, generation: generation, key: key) }
                 let date = selectedSleepDate
                 let result = try await client.fetch(SleepResponse.self, .sleep, query: DesktopQuery(date: date, includeDeleted: deletedSleep, memberId: selectedMemberId))
                 try Task.checkCancellation()
@@ -702,6 +857,7 @@ public final class WorkspaceModel {
                 loadedSleepDate = date
                 sleep = result
             case .workouts:
+                if supportsFamily { try await loadMemberPreferences(client: client, generation: generation, key: key) }
                 let result = try await fetchPage(WorkoutsResponse.self, .workouts, kind: .workouts, client: client)
                 try Task.checkCancellation()
                 guard generation == loadGeneration, key == loadKey else { return }
@@ -721,9 +877,18 @@ public final class WorkspaceModel {
                 finishPage(.audit, next: audit.nextCursor, hasMore: audit.hasMore, count: audit.items.count)
             case .agentRecords:
                 guard supportsFamily else { return }
-                let result = try await Self.optionalEndpoint {
-                    try await fetchPage(KeysetPage<AgentRecord>.self, .records, kind: .records, client: client)
+                if showsPersonalMemory {
+                    let result = try await Self.optionalEndpoint {
+                        try await client.fetch(PersonalMemoryResponse.self, .memory,
+                            query: DesktopQuery(memberId: selectedMemberId, includeExpired: memoryIncludesExpired))
+                    }
+                    try Task.checkCancellation()
+                    guard generation == loadGeneration, key == loadKey else { return }
+                    personalMemory = result
+                    memoryError = nil
+                    return
                 }
+                let result = try await Self.optionalEndpoint { try await fetchRecords(client: client) }
                 try Task.checkCancellation()
                 guard generation == loadGeneration, key == loadKey else { return }
                 records = result
@@ -732,6 +897,14 @@ public final class WorkspaceModel {
                 }
                 if let result {
                     finishPage(.records, next: result.nextCursor, hasMore: result.hasMore, count: result.items.count)
+                }
+                if personalMemory == nil, result != nil {
+                    // A missing memory endpoint must not interrupt record browsing on an older runtime.
+                    let snapshot = try? await client.fetch(PersonalMemoryResponse.self, .memory,
+                        query: DesktopQuery(memberId: selectedMemberId, includeExpired: memoryIncludesExpired))
+                    try Task.checkCancellation()
+                    guard generation == loadGeneration, key == loadKey else { return }
+                    personalMemory = snapshot
                 }
             case .familyControl:
                 guard let memberId = selectedMemberId else { return }
@@ -742,6 +915,7 @@ public final class WorkspaceModel {
                 guard generation == loadGeneration, key == loadKey else { return }
                 memberDetails = details ?? .empty
                 memberDetailsUnavailable = details == nil
+                if details != nil { try await loadMemberPreferences(client: client, generation: generation, key: key) }
             }
         } catch is CancellationError { return }
         catch {

@@ -16,7 +16,8 @@ actor FixtureTransport: DesktopTransport {
         if failure { throw URLError(.timedOut, userInfo: [NSLocalizedDescriptionKey: Fixtures.token]) }
         let path = request.url!.path
         let data = Fixtures.data(responses[path] ?? "{}")
-        let defaultStatus = path == "/local/v2/members" && responses[path] == nil ? 404 : statusCode
+        let optionalPaths = ["/local/v2/members", "/local/v2/longevity", "/local/v2/memory", "/local/v2/experiments"]
+        let defaultStatus = optionalPaths.contains(path) && responses[path] == nil ? 404 : statusCode
         return (data, HTTPURLResponse(url: request.url!, statusCode: statusCodesByPath[path] ?? defaultStatus, httpVersion: nil, headerFields: nil)!)
     }
 }
@@ -253,7 +254,7 @@ final class PaginationTests: XCTestCase {
             XCTAssertEqual(model.phase, .ready(hasIngestedData: true))
         }
         let paths = await transport.requests.compactMap { $0.url?.path }
-        XCTAssertEqual(Set(paths.filter { $0 != "/local/v2/members" }).count, 10)
+        XCTAssertEqual(Set(paths.filter { $0 != "/local/v2/members" && $0 != "/local/v2/longevity" }).count, 10)
     }
     func testOfflineAuthAndConfigurationAreDistinctPhases() async throws {
         let config = try DesktopConfig(protocolName: "oha-desktop-read-v2", origin: "http://127.0.0.1:18789", token: Fixtures.token)

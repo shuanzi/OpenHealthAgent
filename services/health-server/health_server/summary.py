@@ -1,19 +1,38 @@
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
+from collections import defaultdict
 from contextlib import nullcontext
 import hashlib
 import json
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from statistics import median
 from typing import Any, Dict, Iterable, List, Optional, Sequence
+from uuid import NAMESPACE_URL, uuid5
 
 from .secure_auth import is_secure
 from .database import connect, utc_now_iso
-from .family_schema import primary_member
+from .family_schema import P1_METRIC_UNITS, WRIST_TEMPERATURE_RANGE_C, primary_member
+from .insights_engine import (
+    BASELINE_RULES,
+    TRUE_SLEEP_STAGES,
+    VITAL_METRICS,
+    SleepNight,
+    compute_daily_readiness,
+    compute_night_hrv,
+    compute_robust_baseline,
+    compute_sleep_dimensions,
+    evaluate_baseline_observation,
+    evaluate_vitals_cluster,
+    night_sample_window,
+    summarize_sleep_night,
+)
 
 
 SUMMARY_VERSION = "p3_summary_v1"
+INSIGHTS_SUMMARY_VERSION = "p4_insights_v1"
 PERSONAL_BASELINE_METRICS = ["steps", "sleep_duration_h", "workout_count"]
 SUMMARY_METRICS = [
     "steps",
@@ -22,7 +41,15 @@ SUMMARY_METRICS = [
     "hrv_ms",
     "workouts",
 ]
-TRUE_SLEEP_STAGES = {"asleep", "rem", "core", "deep"}
+
+
+HEALTHKIT_BEHAVIOR_METRICS = {
+    "mindful_minutes": "mindful_minutes", "mindful_session": "mindful_minutes",
+    "caffeine": "dietary_caffeine_mg", "dietary_caffeine_mg": "dietary_caffeine_mg",
+    "water": "dietary_water_ml", "dietary_water_ml": "dietary_water_ml",
+}
+BEHAVIOR_LOG_COLUMNS = ("log_id", "local_date", "tag_key", "occurred", "value_text",
+                        "logged_time_local", "source", "created_at", "updated_at")
 
 
 class SummaryRepository:
@@ -38,13 +65,86 @@ class SummaryRepository:
     def _member(self, db):
         return self.member_id or primary_member(db)
 
+    @staticmethod
+    def _healthkit_behavior_tags(db, member):
+        tags = db.execute(
+            "SELECT tag_key, MAX(status='active') FROM member_experiments WHERE member_id=? GROUP BY tag_key",
+            (member,),
+        )
+        return {tag: bool(active) for tag, active in tags if tag in HEALTHKIT_BEHAVIOR_METRICS}
+
+    @staticmethod
+    def _healthkit_behavior_logs(db, member, start, end, tags, now):
+        logs = {}
+        totals = {}
+        for tag in tags:
+            metric = HEALTHKIT_BEHAVIOR_METRICS[tag]
+            if metric not in totals:
+                totals[metric] = db.execute(
+                    "SELECT local_date,SUM(value),MAX(updated_at) FROM health_samples "
+                    "WHERE member_id=? AND metric_type=? AND is_deleted=0 AND value>=0 AND unit=? "
+                    "AND local_date BETWEEN ? AND ? GROUP BY local_date",
+                    (member, metric, P1_METRIC_UNITS[metric], start, end),
+                ).fetchall()
+            for day, value, updated in totals[metric]:
+                log_id = str(uuid5(NAMESPACE_URL, f"openhealthagent:behavior:{member}:{day}:{tag}"))
+                logs[(day, tag)] = dict(log_id=log_id, local_date=day, tag_key=tag, occurred=value > 0,
+                                        value_text=str(value), logged_time_local=None, source="healthkit_auto",
+                                        created_at=now or updated, updated_at=now or updated)
+        return logs
+
+    def sync_healthkit_behavior_logs(self, start, end, now, *, changed_dates=None):
+        with self._connect() as db:
+            member = self._member(db)
+            tags = self._healthkit_behavior_tags(db, member)
+            if not tags:
+                return
+            logs = self._healthkit_behavior_logs(db, member, start, end, tags, now)
+
+            def affected(day, tag):
+                return changed_dates is None or day in changed_dates.get(HEALTHKIT_BEHAVIOR_METRICS[tag], ())
+
+            existing = set(db.execute(
+                "SELECT local_date,tag_key FROM member_behavior_logs WHERE member_id=? "
+                "AND source='healthkit_auto' AND local_date BETWEEN ? AND ?", (member, start, end),
+            ))
+            db.executemany(
+                "DELETE FROM member_behavior_logs WHERE member_id=? AND local_date=? AND tag_key=? AND source='healthkit_auto'",
+                ((member, day, tag) for day, tag in existing
+                 if tag in tags and affected(day, tag) and (day, tag) not in logs),
+            )
+            # Inactive tags still reconcile existing logs but only active tags start logging new dates.
+            db.executemany(
+                f"INSERT INTO member_behavior_logs(member_id,{','.join(BEHAVIOR_LOG_COLUMNS)}) VALUES (?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(member_id,local_date,tag_key) DO UPDATE SET occurred=excluded.occurred,"
+                "value_text=excluded.value_text,updated_at=excluded.updated_at "
+                "WHERE member_behavior_logs.source='healthkit_auto' "
+                "AND (member_behavior_logs.occurred IS NOT excluded.occurred "
+                "OR member_behavior_logs.value_text IS NOT excluded.value_text)",
+                ((member, *(log[key] for key in BEHAVIOR_LOG_COLUMNS)) for (day, tag), log in logs.items()
+                 if affected(day, tag) and (tags[tag] or (day, tag) in existing)),
+            )
+
+    def get_behavior_logs(self, start, end):
+        with self._connect() as db:
+            member = self._member(db)
+            tags = [tag for tag, active in self._healthkit_behavior_tags(db, member).items() if active]
+            logs = self._healthkit_behavior_logs(db, member, start, end, tags, None)
+            for row in db.execute(
+                f"SELECT {','.join(BEHAVIOR_LOG_COLUMNS)} FROM member_behavior_logs "
+                "WHERE member_id=? AND local_date BETWEEN ? AND ?", (member, start, end),
+            ):
+                log = dict(zip(BEHAVIOR_LOG_COLUMNS, row))
+                log["occurred"] = bool(log["occurred"])
+                logs[(log["local_date"], log["tag_key"])] = log
+            return sorted(logs.values(), key=lambda log: (-_parse_date(log["local_date"]).toordinal(), log["tag_key"]))
+
     def refresh_ingest_windows(self, dates, now):
         if not dates:
             return
         member=self._member(self.connection)
-        computed={}
-        for day in dates:
-            computed[day]=self.rebuild_daily_summary(day,now=now)
+        changed = [_parse_date(day) for day in dates]
+        computed = self._rebuild_daily_summaries(dates, now, refresh_dependencies=True)
 
         def snapshot(days):
             for day in days:
@@ -58,33 +158,197 @@ class SummaryRepository:
             'SELECT metric_type,window_start_date,window_end_date FROM health_baseline WHERE member_id=?',
             (member,),
         ).fetchall():
+            if metric in BASELINE_RULES:
+                left = _parse_date(start) - timedelta(days=1)
+                right = _parse_date(end) + timedelta(days=1)
+                if any(left <= affected <= right for affected in changed):
+                    self.rebuild_baseline(metric,start,end,now=now,daily_snapshot=snapshot)
+                continue
             if any(start<=day<=end for day in dates):
                 self.rebuild_baseline(metric,start,end,now=now,daily_snapshot=snapshot)
 
-    def _daily_snapshot(self, connection, local_date):
-        metrics=self._daily_metrics(connection,local_date)
+    def _daily_snapshot(self, connection, local_date, *, night=None):
+        metrics=self._daily_metrics(connection,local_date,night=night)
         return {
             "summary": {"date":local_date,"metrics":metrics,"recent_workouts":self._daily_workouts(connection,local_date)},
             "data_quality":self._data_quality(metrics),
         }
 
+    def get_member_preferences(self):
+        """Read one member's optional insight preferences. An absent row uses defaults."""
+        with self._connect() as connection:
+            return self._member_preferences(connection)
+
+    def _member_preferences(self, connection):
+        fields = ("sleep_target_min", "max_hr_override", "age_years", "step_target", "elder_mobility_enabled",
+                  "hide_scores_mode", "health_age_opt_in")
+        row = connection.execute(
+            "SELECT " + ", ".join(fields) + " FROM member_preferences WHERE member_id=?",
+            (self._member(connection),),
+        ).fetchone()
+        return dict(zip(fields, row)) if row else {}
+
+    def _sleep_nights(self, connection, start_date, end_date):
+        # Query by end time so long records beginning before the range can
+        # still be assigned by the existing affected-dates attribution rule.
+        earliest_end = (_parse_date(start_date) - timedelta(days=1)).isoformat()
+        groups = defaultdict(list)
+        rows = connection.execute(
+            """
+            SELECT stage, start_time_utc, end_time_utc, local_date, metadata_json
+            FROM health_sleep_segments
+            WHERE member_id=? AND is_deleted=0 AND end_time_utc>=? AND local_date<=?
+              AND stage IN ('asleep','core','deep','rem','awake','in_bed')
+            """,
+            (self._member(connection), earliest_end, end_date),
+        )
+        for stage, start, end, local_date, raw_metadata in rows:
+            metadata = _sleep_metadata(raw_metadata)
+            day = _sleep_summary_date(local_date, metadata)
+            if start_date <= day <= end_date:
+                groups[day].append({"stage": stage, "start_time_utc": start, "end_time_utc": end,
+                                    "timezone_offset": metadata.get("_mvp_timezone"),
+                                    "end_timezone_offset": metadata.get("_mvp_end_timezone")})
+        return {day: summarize_sleep_night(segments) for day, segments in groups.items()}
+
+    def get_insight_observations(self, start_date: str, end_date: str):
+        """Read (sleep_by_date, daily_metrics) for inclusive, member-local dates."""
+        with self._connect() as connection:
+            return self._insight_observations(connection, start_date, end_date)
+
+    def _insight_observations(self, connection, start_date, end_date):
+        member = self._member(connection)
+        nights = self._sleep_nights(connection, start_date, end_date)
+        observations = defaultdict(dict)
+        for day, resting_hr in connection.execute(
+            """
+            SELECT local_date, AVG(value) FROM health_samples
+            WHERE member_id=? AND is_deleted=0 AND metric_type='resting_heart_rate_bpm'
+              AND local_date BETWEEN ? AND ?
+            GROUP BY local_date
+            """,
+            (member, start_date, end_date),
+        ):
+            observations[day]["resting_heart_rate_bpm"] = resting_hr
+        windows = {day: window for day, night in nights.items()
+                   if (window := night_sample_window(night)) is not None}
+        if not windows:
+            return nights, dict(observations)
+
+        query_start = min(start for start, _ in windows.values())
+        query_end = max(end for _, end in windows.values())
+        # Use timezone-free UTC prefixes for SQL bounds to include historical
+        # rows ending in either Z or +00:00, then apply exact UTC comparisons.
+        boundary_start = query_start.replace(microsecond=0, tzinfo=None).isoformat()
+        boundary_end = (query_end + timedelta(seconds=1)).replace(microsecond=0, tzinfo=None).isoformat()
+        samples = [
+            (_parse_datetime(start).astimezone(timezone.utc), metric, value)
+            for start, metric, value in connection.execute(
+                """
+                SELECT start_time_utc, metric_type, value FROM health_samples
+                WHERE member_id=? AND is_deleted=0 AND value IS NOT NULL
+                  AND metric_type IN ('hrv_ms','respiratory_rate_bpm','wrist_temperature_delta_c','oxygen_saturation_pct')
+                  AND (metric_type<>'wrist_temperature_delta_c' OR (unit='degC' AND value BETWEEN ? AND ?))
+                  AND start_time_utc>=? AND start_time_utc<?
+                """,
+                (member, *WRIST_TEMPERATURE_RANGE_C, boundary_start, boundary_end),
+            )
+        ]
+        samples.sort(key=lambda sample: sample[0])
+        times = [sample[0] for sample in samples]
+        for day, (start, end) in windows.items():
+            window_samples = defaultdict(list)
+            for stamp, metric, value in samples[bisect_left(times, start):bisect_right(times, end)]:
+                window_samples[metric].append({"start_time_utc": stamp, "value": value})
+            night = nights[day]
+            observations[day].update(
+                sleep_duration_h=night.duration_h,
+                sleep_efficiency_pct=night.efficiency_pct,
+                night_hrv_ms=compute_night_hrv(night, window_samples["hrv_ms"]),
+            )
+            for metric in VITAL_METRICS[2:]:
+                values = window_samples[metric]
+                if values:
+                    observations[day][metric] = median(item["value"] for item in values)
+        return nights, dict(observations)
+
+    def daily_insights(self, local_date: str) -> Dict[str, Any]:
+        """Compute a member's current insights directly from facts in the read snapshot."""
+        with self._connect() as connection:
+            preferences = self._member_preferences(connection)
+            start_date = (_parse_date(local_date) - timedelta(days=29)).isoformat()
+            nights, observations = self._insight_observations(connection, start_date, local_date)
+            return self._daily_insights(local_date, nights, observations, preferences)
+
+    def _daily_insights(self, local_date, nights, observations, preferences):
+        today = observations.get(local_date, {})
+        day = _parse_date(local_date)
+        prior_date = (day - timedelta(days=1)).isoformat()
+        historical_dates = _date_range((day - timedelta(days=29)).isoformat(), prior_date)
+        history = {metric: {key: observations[key].get(metric) for key in historical_dates if key in observations}
+                   for metric in BASELINE_RULES}
+        prior = observations.get(prior_date, {})
+        baselines = {metric: compute_robust_baseline(metric, local_date, history[metric])
+                     for metric in BASELINE_RULES}
+        current = {metric: baseline | evaluate_baseline_observation(today.get(metric), baseline)
+                   for metric, baseline in baselines.items()}
+        prior_tiers = {
+            metric: evaluate_baseline_observation(
+                prior.get(metric), compute_robust_baseline(metric, prior_date, history[metric]),
+            )["baseline_tier"]
+            for metric in VITAL_METRICS[:2] if prior.get(metric) is not None
+        }
+        cluster = evaluate_vitals_cluster(
+            {metric: current[metric]["baseline_tier"] for metric in VITAL_METRICS}, prior_tiers,
+        )
+        sleep = compute_sleep_dimensions(local_date, nights, sleep_target_min=preferences.get("sleep_target_min"))
+        readiness = compute_daily_readiness(
+            local_date, today, baselines, sleep_debt_7d_h=sleep["sleep_debt_7d_h"],
+            vitals_cluster=cluster, hide_scores_mode=bool(preferences.get("hide_scores_mode")),
+        )
+        hrv = today.get("night_hrv_ms") or compute_night_hrv(SleepNight(), ())
+        return {
+            "night_hrv": hrv, "night_hrv_ms": hrv["value"], "night_hrv_state": hrv["state"],
+            "night_hrv_sample_count": hrv["sample_count"], "night_hrv_confidence": hrv["confidence"],
+            "sleep_dimensions": sleep, "readiness": readiness, "baseline_summary": current,
+            "vitals_cluster": cluster, "derived_insights": readiness["derived_insights"],
+        }
+
     def _period_summaries(self, dates, now, snapshot):
         if snapshot is not None:
             return snapshot(dates)
-        for day in dates:
-            self.rebuild_daily_summary(day,now=now)
-        return self._load_daily_summaries(dates)
+        return list(self._rebuild_daily_summaries(dates, now).values())
 
     def rebuild_daily_summary(
-        self, local_date: str, now: Optional[str] = None
+        self, local_date: str, now: Optional[str] = None, *, include_insights: bool = False,
     ) -> Dict[str, Any]:
-        generated_at = now or utc_now_iso()
+        """Rebuild storage while preserving the legacy return projection by default."""
+        built = self._rebuild_daily_summaries([local_date], now or utc_now_iso())[local_date]
+        if include_insights:
+            return built
+        summary = built["summary"]
+        return dict(built, version=SUMMARY_VERSION, summary={
+            key: summary[key] for key in ("date", "metrics", "recent_workouts")
+        })
+
+    def _rebuild_daily_summaries(self, dates, generated_at, *, refresh_dependencies=False):
+        if not dates:
+            return {}
         with self._connect() as connection:
-            built=self._daily_snapshot(connection,local_date)
-            summary=built["summary"]
-            data_quality=built["data_quality"]
-            source_window = {"local_date": local_date}
-            connection.execute(
+            member = self._member(connection)
+            if refresh_dependencies:
+                dates = self._dates_with_dependent_summaries(connection, member, dates)
+            preferences = self._member_preferences(connection)
+            start_date = (_parse_date(min(dates)) - timedelta(days=29)).isoformat()
+            nights, observations = self._insight_observations(connection, start_date, max(dates))
+            built_by_day = {}
+            for local_date in dates:
+                built = self._daily_snapshot(connection, local_date, night=nights.get(local_date, SleepNight()))
+                built["summary"].update(self._daily_insights(local_date, nights, observations, preferences))
+                built.update(source_window={"local_date": local_date},
+                             generated_at=generated_at, version=INSIGHTS_SUMMARY_VERSION)
+                built_by_day[local_date] = built
+            connection.executemany(
                 """
                 INSERT INTO health_daily_summary(
                   member_id, local_date, summary_json, source_window_json,
@@ -98,22 +362,28 @@ class SummaryRepository:
                   generated_at = excluded.generated_at,
                   version = excluded.version
                 """,
-                (
-                    self._member(connection), local_date,
-                    _stable_json(summary),
-                    _stable_json(source_window),
-                    _stable_json(data_quality),
-                    generated_at,
-                    SUMMARY_VERSION,
-                ),
+                ((member, local_date, _stable_json(built["summary"]),
+                  _stable_json(built["source_window"]), _stable_json(built["data_quality"]),
+                  generated_at, INSIGHTS_SUMMARY_VERSION)
+                 for local_date, built in built_by_day.items()),
             )
-        return {
-            "summary": summary,
-            "source_window": source_window,
-            "data_quality": data_quality,
-            "generated_at": generated_at,
-            "version": SUMMARY_VERSION,
-        }
+        return built_by_day
+
+    def _dates_with_dependent_summaries(self, connection, member, dates):
+        changed = sorted(_parse_date(day) for day in dates)
+        # Samples around midnight can belong to the preceding or following
+        # night. Its tier can also affect the next day after the rolling baseline.
+        first, last = changed[0] - timedelta(days=1), changed[-1] + timedelta(days=30)
+        existing = connection.execute(
+            'SELECT local_date FROM health_daily_summary WHERE member_id=? AND local_date BETWEEN ? AND ?',
+            (member, first.isoformat(), last.isoformat()),
+        )
+        refresh_dates = set(dates)
+        for (key,) in existing:
+            day = _parse_date(key)
+            if bisect_left(changed, day - timedelta(days=30)) < bisect_right(changed, day + timedelta(days=1)):
+                refresh_dates.add(key)
+        return sorted(refresh_dates)
 
     def rebuild_weekly_summary(
         self, week_id: str, now: Optional[str] = None, *, daily_snapshot=None
@@ -213,7 +483,19 @@ class SummaryRepository:
     ) -> Dict[str, Any]:
         generated_at = now or utc_now_iso()
         dates = _date_range(start_date, end_date)
-        values = _metric_values(self._period_summaries(dates,generated_at,daily_snapshot),metric)
+        robust = None
+        if metric in BASELINE_RULES and (metric != "sleep_duration_h" or len(dates) == 28):
+            _, observations = self.get_insight_observations(start_date, end_date)
+            series = {key: metrics.get(metric) for key, metrics in observations.items()}
+            if metric == "night_hrv_ms":
+                series = {key: item["value"] for key, item in series.items() if item is not None}
+            values = [value for value in series.values() if value is not None]
+            if metric == "sleep_duration_h":
+                values = [_round(value) for value in values]
+            if len(dates) == 28:
+                robust = compute_robust_baseline(metric, _parse_date(end_date) + timedelta(days=1), series)
+        else:
+            values = _metric_values(self._period_summaries(dates,generated_at,daily_snapshot),metric)
         baseline = {
             "metric": metric,
             "window": {"start_date": start_date, "end_date": end_date},
@@ -222,6 +504,11 @@ class SummaryRepository:
             "min": _round(min(values)) if values else None,
             "max": _round(max(values)) if values else None,
         }
+        version = SUMMARY_VERSION
+        if robust is not None:
+            baseline.update({key: robust[key] for key in
+                             ("status", "p50", "p25", "p75", "iqr", "robust_sigma", "sigma_floor", "observed_days")})
+            version = INSIGHTS_SUMMARY_VERSION
         data_quality = {"missing_days": len(dates) - len(values)}
         baseline_id = "%s:%s:%s" % (metric, start_date, end_date)
         with self._connect() as connection:
@@ -246,14 +533,14 @@ class SummaryRepository:
                     _stable_json(baseline),
                     _stable_json(data_quality),
                     generated_at,
-                    SUMMARY_VERSION,
+                    version,
                 ),
             )
         return {
             "baseline": baseline,
             "data_quality": data_quality,
             "generated_at": generated_at,
-            "version": SUMMARY_VERSION,
+            "version": version,
         }
 
     def _context_personal_baselines(
@@ -289,7 +576,7 @@ class SummaryRepository:
                     "count": baseline["count"],
                     "mean": baseline["mean"],
                     "data_quality": rebuilt["data_quality"],
-                    "version": rebuilt["version"],
+                    "version": SUMMARY_VERSION,
                 }
             )
         return baselines
@@ -312,9 +599,7 @@ class SummaryRepository:
         start = _parse_date(end_date) - timedelta(days=days - 1)
         dates = [_date_to_text(start + timedelta(days=offset)) for offset in range(days)]
 
-        daily_summaries = [
-            self.rebuild_daily_summary(local_date, now=generated_at) for local_date in dates
-        ]
+        daily_summaries = list(self._rebuild_daily_summaries(dates, generated_at).values())
         personal_baselines = self._context_personal_baselines(dates, generated_at)
         active_daily_summaries = [
             item for item in daily_summaries if item["summary"]["metrics"]
@@ -362,10 +647,8 @@ class SummaryRepository:
     ) -> Dict[str, Any]:
         generated_at = now or utc_now_iso()
         unique_dates = sorted({value for value in affected_dates if value})
-        affected_daily_summaries = [
-            self.rebuild_daily_summary(local_date, now=generated_at)
-            for local_date in unique_dates
-        ]
+        rebuilt = self._rebuild_daily_summaries(unique_dates, generated_at, refresh_dependencies=True)
+        affected_daily_summaries = [rebuilt[day] for day in unique_dates]
         affected_weekly_summaries = [
             self.rebuild_weekly_summary(week_id, now=generated_at)
             for week_id in sorted({_iso_week_id(_parse_date(value)) for value in unique_dates})
@@ -385,7 +668,7 @@ class SummaryRepository:
         return context
 
     def _daily_metrics(
-        self, connection: sqlite3.Connection, local_date: str
+        self, connection: sqlite3.Connection, local_date: str, *, night: SleepNight | None = None,
     ) -> Dict[str, float]:
         metrics: Dict[str, float] = {}
         row = connection.execute(
@@ -459,9 +742,11 @@ class SummaryRepository:
             if row and row[0] is not None:
                 metrics[summary_key] = _round(row[0])
 
-        sleep_duration_h = self._sleep_duration_hours(connection, local_date)
+        if night is None:
+            night = self._sleep_nights(connection, local_date, local_date).get(local_date, SleepNight())
+        sleep_duration_h = night.duration_h
         if sleep_duration_h is not None:
-            metrics["sleep_duration_h"] = sleep_duration_h
+            metrics["sleep_duration_h"] = _round(sleep_duration_h)
 
         row = connection.execute(
             """
@@ -507,32 +792,6 @@ class SummaryRepository:
             )
         return workouts
 
-    def _sleep_duration_hours(
-        self, connection: sqlite3.Connection, local_date: str
-    ) -> Optional[float]:
-        rows = connection.execute(
-            """
-            SELECT start_time_utc, end_time_utc, local_date, metadata_json
-            FROM health_sleep_segments
-            WHERE member_id = ? AND is_deleted = 0
-              AND stage IN (%s)
-            """
-            % ", ".join("?" for _ in TRUE_SLEEP_STAGES),
-            (self._member(connection), *sorted(TRUE_SLEEP_STAGES)),
-        ).fetchall()
-        intervals = []
-        for start_time, end_time, stored_local_date, metadata_json in rows:
-            if _sleep_summary_date(stored_local_date, metadata_json) != local_date:
-                continue
-            start = _parse_datetime(start_time)
-            end = _parse_datetime(end_time)
-            if end > start:
-                intervals.append((start, end))
-        total_seconds = _merged_interval_seconds(intervals)
-        if total_seconds == 0:
-            return None
-        return _round(total_seconds / 3600.0)
-
     def _data_quality(self, metrics: Dict[str, Any]) -> Dict[str, Any]:
         reasons = []
         for metric in SUMMARY_METRICS:
@@ -557,31 +816,6 @@ class SummaryRepository:
             "partial_authorization": partial,
             "low_confidence_reasons": reasons,
         }
-
-    def _load_daily_summaries(self, dates: Sequence[str]) -> List[Dict[str, Any]]:
-        if not dates:
-            return []
-        placeholders = ",".join("?" for _ in dates)
-        with self._connect() as connection:
-            rows = connection.execute(
-                """
-                SELECT local_date, summary_json, data_quality_json, generated_at, version
-                FROM health_daily_summary
-                WHERE member_id = ? AND local_date IN (%s)
-                ORDER BY local_date
-                """
-                % placeholders,
-                (self._member(connection), *dates),
-            ).fetchall()
-        return [
-            {
-                "summary": json.loads(row[1]),
-                "data_quality": json.loads(row[2]),
-                "generated_at": row[3],
-                "version": row[4],
-            }
-            for row in rows
-        ]
 
     def _latest_observed_date(self) -> Optional[str]:
         dates: List[str] = []
@@ -689,11 +923,16 @@ def _parse_datetime(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
-def _sleep_summary_date(local_date: str, metadata_json: str) -> str:
+def _sleep_metadata(metadata_json):
     try:
         metadata = json.loads(metadata_json or "{}")
     except json.JSONDecodeError:
-        metadata = {}
+        return {}
+    return metadata if isinstance(metadata, dict) else {}
+
+
+def _sleep_summary_date(local_date: str, metadata_json: str | dict) -> str:
+    metadata = metadata_json if isinstance(metadata_json, dict) else _sleep_metadata(metadata_json)
     affected_dates = metadata.get("_mvp_affected_dates") or metadata.get("affected_dates")
     if isinstance(affected_dates, list) and affected_dates:
         dates = [item for item in affected_dates if isinstance(item, str)]

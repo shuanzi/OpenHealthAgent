@@ -13,30 +13,29 @@ struct OverviewDashboardView: View {
             overviewNavigation(date: overview?.localDate)
         }
         if let overview {
-            Card(secondary: true, radius: 20) {
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack { Text("每日健康简报").font(.headline); Spacer(); StatusBadge(text: "本地确定性摘要 · 零模型调用") }
-                    if let brief = overview.brief, brief.provenance == "local_deterministic" {
-                        Text(brief.headline).font(.title2.weight(.semibold))
-                        ForEach(Array(brief.summaryParagraphs.enumerated()), id: \.offset) { _, paragraph in Text(paragraph).lineSpacing(5) }
-                        Text("生成于 \(DesktopDisplay.localTime(brief.generatedAt))（本地时间） · 本地只读摘要").font(.caption).foregroundStyle(.secondary)
-                        DisclosureGroup("受控云模型简报预留") {
-                            Text("未启用。模型档位、脱敏聚合范围、审计追踪与确定性摘要回退将在后续阶段单独确认。").font(.caption).foregroundStyle(.secondary)
-                        }
-                    } else {
-                        Text("当日确定性摘要尚未生成").foregroundStyle(.secondary)
-                    }
-                    Text("非医疗建议：本摘要仅用于个人健康数据自我管理，不构成医疗诊断、治疗或临床决策依据。").font(.caption).foregroundStyle(.secondary)
+            let heroLayout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
+                                     : AnyLayout(HStackLayout(alignment: .top, spacing: 20))
+            let overviewHidesScores = overview.memberPreferences?.hideScoresMode == true || overview.readiness?.hideScoresMode == true
+            let hideScores = model.hideScoresMode || overviewHidesScores
+            heroLayout {
+                ReadinessStatusCard(readiness: overview.readiness, baseline: overview.baselineSummary,
+                                    hideScores: hideScores, compact: compact)
+                AgentBriefPreviewCard(brief: overview.latestAgentBrief, hidesUnprojectedText: hideScores && !overviewHidesScores) {
+                    model.showPersonalMemory(false)
+                    model.setRecordFilter(nil)
+                    model.section = .agentRecords
                 }
             }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .topLeading), count: compact ? 2 : 4), spacing: 16) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .topLeading), count: compact ? 2 : 4), spacing: compact ? 16 : 20) {
                 kpi("步数", value: overview.kpis.steps.metric, unit: displayUnit(overview.kpis.steps.unit, metric: .steps),
                     foot: "近 7 日已记录均值 \(overview.kpis.steps.sevenDayAvg.map(formatNumber) ?? "—")") { model.selectMetric(.steps); model.section = .metrics }
                 kpi("睡眠", value: overview.kpis.sleepHours.metric, unit: displayUnit(overview.kpis.sleepHours.unit), foot: "查看 7 分期记录 →", sleep: overview.kpis.sleepHours.stages) { model.openSleep(for: overview.localDate) }
                 kpi("静息心率", value: overview.kpis.heartRate.metric, unit: displayUnit(overview.kpis.heartRate.unit),
-                    foot: "全天 \(overview.kpis.heartRate.minBpm.map(formatNumber) ?? "—")–\(overview.kpis.heartRate.maxBpm.map(formatNumber) ?? "—")") { model.selectMetric(HeartKPI.metricType); model.section = .metrics }
+                    foot: "全天 \(overview.kpis.heartRate.minBpm.map(formatNumber) ?? "—")–\(overview.kpis.heartRate.maxBpm.map(formatNumber) ?? "—")\n"
+                        + "夜间 HRV \(overview.baselineSummary?.nightHrv?.value.map { "\(formatNumber($0)) ms" } ?? "—")") { model.selectMetric(HeartKPI.metricType); model.section = .metrics }
                 kpi("体能训练", value: overview.kpis.workouts.metric, unit: "次",
-                    foot: "总时长 \(overview.kpis.workouts.totalDurationSec.map { formatNumber($0 / 60) } ?? "—") 分钟") { model.section = .workouts }
+                    foot: "总时长 \(overview.kpis.workouts.totalDurationSec.map { formatNumber($0 / 60) } ?? "—") 分钟\n"
+                        + "ACWR · \(overview.acwr7D28D?.bandLabel ?? "暂无数据")") { model.section = .workouts }
             }
             if !overview.kpis.sleepHours.stages.structure.parts.isEmpty {
                 Text(SleepStructure.note).font(.caption).foregroundStyle(.secondary)
@@ -48,6 +47,24 @@ struct OverviewDashboardView: View {
                     Text("A2 已发布不代表手机已取回").font(.caption).foregroundStyle(.secondary)
                 }
             }
+            Button { model.showExperiments(false); model.section = .longevity } label: {
+                Card(secondary: true) {
+                    HStack(alignment: .top, spacing: 12) {
+                        Image(systemName: "chart.line.uptrend.xyaxis").font(.title3)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("长期轨迹速览").font(.headline)
+                            Text(overview.longevityTeaser?.overallVelocityLabel ?? "长期观测数据积累中")
+                                .font(.callout).foregroundStyle(.secondary)
+                            if let caption = overview.longevityTeaser?.elderMobilityCaption {
+                                Text(caption).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        Text("⌘2 长寿与实验").font(.caption)
+                        Image(systemName: "chevron.right").font(.caption)
+                    }
+                }
+            }.buttonStyle(.plain)
         } else {
             Card {
                 ProgressView("正在加载概览…").frame(maxWidth: .infinity, minHeight: 160)

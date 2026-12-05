@@ -555,8 +555,10 @@ final class RelayPhoneController {
         // Check protected identity before reading HealthKit; never collect with an unavailable key.
         _ = try keys.load(warehouseID: pairing.warehouseID, purpose: .deviceSignature, keyID: pairing.deviceSigningKeyID)
         _ = try keys.load(warehouseID: pairing.warehouseID, purpose: .upload, keyID: pairing.uploadKeyID)
+        let readGroups = mode == .personal && pairing.family != nil
+            ? groups : groups.intersection(HealthDataGroup.coreGroups)
         let reader = HealthKitReader(healthStore: healthStore, outboxStore: RelayHealthOutbox(outbox),
-            stateStore: healthState, groups: groups, relayBatchPreflight: { batch in
+            stateStore: healthState, groups: readGroups, relayBatchPreflight: { batch in
                 let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(batch))
                 let plaintext: [String: Any] = ["warehouse_id": pairing.warehouseID, "device_id": pairing.deviceID,
                     "pairing_epoch": pairing.epoch, "batch_id": batch.batchID, "batch": object]

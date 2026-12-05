@@ -8,7 +8,8 @@ import re
 import threading
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives import hashes
@@ -16,13 +17,15 @@ from cryptography.hazmat.primitives.asymmetric import ed25519
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from .family_schema import ensure_legacy_revoked_ops, primary_member
+from .family_schema import ALLOWED_SAMPLE_METRIC_TYPES, ensure_legacy_revoked_ops, primary_member
 from .mac_keys import KeyUnavailable
 from .mac_relay import RelayAdminClient, RelayAdminPairingNotFound, RelayUnavailable
 from .mac_store import audit, driver, MacConflict
 from .mac_webhooks import parse_target, reconcile_webhook_queue, RejectedTarget
+from .memory_store import MarkdownMemoryStore, MemoryError, MemoryPathError, MemoryWriteTransaction
 from .relay_config import FAMILY_RELAY_PROFILE, pairing_mapping, parse_pairing
 from .relay_crypto import ProtocolError, b64, canonical, decode_canonical, unb64, valid_uuid
+from .summary import HEALTHKIT_BEHAVIOR_METRICS, SummaryRepository
 
 SLUG=re.compile(r'[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?')
 PAIR_PROTOCOL='oha-family-pair-v1'
@@ -30,9 +33,18 @@ DEVICE_DOMAIN=b'OHA-FAMILY-DEVICE-v1\n'
 DEVICE_FIELDS={'protocol','kind','invite_id','invite_sha256','device_id','pairing_epoch',
                'device_signing_key_id','device_signing_public','proof'}
 EVENTS={'daily_sync_updated','sleep_ingested','workout_ingested'}
-SCOPES={'read:l1','read:l2','read:l3','records:read','records:write'}
+SCOPES={'read:l1','read:l2','read:l3','records:read','records:write','memory:read','memory:write'}
+INSIGHTS_WRITE_ONLY = r'members/[^/]+/preferences|memory/(?:compact|proposals/[^/]+/resolve)|experiments/[^/]+'
+INSIGHTS_WRITE_ONLY_PATH = re.compile(r'/local/v2/(?:'+INSIGHTS_WRITE_ONLY+r')')
 ADMIN_PATH=re.compile(r'/local/v2/(?:members(?:/[^/]+/delete)?|pairings/(?:enroll|invitations|[^/]+/(?:revoke|retry))|relay/verify'
-                      r'|agent-tokens(?:/[^/]+/revoke)?|webhooks(?:/[^/]+/delete)?)')
+                      r'|agent-tokens(?:/[^/]+/revoke)?|webhooks(?:/[^/]+/delete)?|experiments|'+INSIGHTS_WRITE_ONLY+r')')
+EXPERIMENT_STATUSES = ('active', 'paused', 'completed', 'archived')
+EXPERIMENT_COLUMNS = ('experiment_id', 'tag_key', 'title', 'target_metric', 'status',
+                      'started_date', 'ended_date', 'created_at', 'updated_at')
+EXPERIMENT_TARGETS = ALLOWED_SAMPLE_METRIC_TYPES | {'night_hrv_ms', 'sleep_duration_h', 'sleep_efficiency_pct'}
+PREFERENCE_RANGES = {'sleep_target_min': (240, 720), 'max_hr_override': (100, 230), 'age_years': (10, 120),
+                     'step_target': (1, 2**63 - 1)}
+PREFERENCE_SWITCHES = ('elder_mobility_enabled', 'hide_scores_mode', 'health_age_opt_in')
 
 MAILBOX_PATH=re.compile(r'/local/v2/pairings/mailboxes/([^/]+)')
 
@@ -127,6 +139,36 @@ def resolve_member(db,member=None):
     if row is None:
         raise AdminError(404)
     return member
+
+
+def member_slug(db, member):
+    return db.execute('SELECT slug FROM family_members WHERE member_id=?', (member,)).fetchone()[0]
+
+
+def member_memory_slug(db, member):
+    slug = member_slug(db, member)
+    if db.execute('SELECT 1 FROM member_deletions WHERE slug=? AND member_id<>?', (slug, member)).fetchone():
+        raise MemoryPathError("member slug was previously deleted")
+    return slug
+
+
+def member_today(warehouse):
+    return datetime.fromtimestamp(warehouse.clock(), ZoneInfo(warehouse.config.timezone)).date()
+
+
+def preferences_view(values):
+    return {key: values.get(key) for key in PREFERENCE_RANGES} | {
+        key: bool(values.get(key)) for key in PREFERENCE_SWITCHES
+    }
+
+
+def local_date(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', value):
+        raise AdminError(400)
+    try:
+        return date.fromisoformat(value).isoformat()
+    except ValueError:
+        raise AdminError(400) from None
 
 
 def members(db,member=None):
@@ -228,12 +270,20 @@ class MacFamilyAdmin:
                                        (member,device)).fetchone()
                 if revoked:
                     self._reconcile_ops(member,device=device,action='revoke')
-            with self.warehouse.transaction() as db:
+            with MemoryWriteTransaction() as memory_transaction, self.warehouse.transaction() as db:
                 self.warehouse.authorize_desktop_admin(db,token)
                 member=body.get('member_id')
                 if parts==['members']:
                     result=self.save_member(db,body,now)
+                    if result[0]==409:
+                        return result
                     member=result[1]['member_id']
+                elif parts[0]=='members' and parts[-1]=='preferences':
+                    member=resolve_member(db,parts[1])
+                    result=self.save_preferences(db,member,body,now)
+                    if body:
+                        self._audit(db,'members.preferences',member)
+                    return 200,result
                 elif parts[0]=='members':
                     fields(body,{'confirm_slug'})
                     member=valid_uuid(parts[1])
@@ -262,6 +312,26 @@ class MacFamilyAdmin:
                     result=204,None
                 elif parts==['webhooks']:
                     result=self.save_webhook(db,body,now)
+                elif parts[0]=='memory':
+                    member=resolve_member(db,valid_uuid(member) if 'member_id' in body else None)
+                    action='memory.compact' if parts[-1]=='compact' else 'memory.proposals.resolve'
+                    self._audit(db,action+'.pending',member)
+                    audit_row=db.execute('SELECT last_insert_rowid()').fetchone()[0]
+                    memory=self.manage_memory(db,member,parts,body,memory_transaction)
+                    db.execute('UPDATE audit_log SET action=? WHERE rowid=?', ('family.'+action,audit_row))
+                    return 200,memory
+                elif parts[0]=='experiments':
+                    member=resolve_member(db,valid_uuid(member) if 'member_id' in body else None)
+                    if len(parts)==1:
+                        result=self.create_experiment(db,member,body,now)
+                        self._audit(db,'experiments.create',member)
+                        return 201,result
+                    result=self.update_experiment(db,member,valid_uuid(parts[1]),body,now)
+                    if 'status' in body:
+                        self._audit(db,'experiments.update',member)
+                    if 'log_correction' in body:
+                        self._audit(db,'experiments.correct_log',member)
+                    return 200,result
                 else:
                     fields(body,set())
                     hook=valid_uuid(parts[1])
@@ -289,6 +359,123 @@ class MacFamilyAdmin:
                 self._settle(request)
             return self.operation_result(request)
 
+    def save_preferences(self, db, member, body, now):
+        fields(body, (), (*PREFERENCE_RANGES, *PREFERENCE_SWITCHES))
+        repository = SummaryRepository(self.warehouse.db_path, self.warehouse.config.root,
+                                       member_id=member, connection=db)
+        values = preferences_view(repository.get_member_preferences())
+        for key, (minimum, maximum) in PREFERENCE_RANGES.items():
+            if key in body:
+                value = body[key]
+                if value is not None and (type(value) is not int or not minimum <= value <= maximum):
+                    raise AdminError(400)
+                values[key] = value
+        for key in PREFERENCE_SWITCHES:
+            values[key] = flags(body,key,values[key])
+        if body:
+            columns = tuple(values)
+            db.execute(f"INSERT INTO member_preferences(member_id,{','.join(columns)},updated_at) "
+                       f"VALUES ({','.join('?' for _ in range(len(columns) + 2))}) ON CONFLICT(member_id) DO UPDATE SET "
+                       + ','.join(f'{key}=excluded.{key}' for key in (*columns, 'updated_at')),
+                       (member, *values.values(), stamp(now)))
+        return values
+
+    def manage_memory(self, db, member, parts, body, transaction):
+        store = MarkdownMemoryStore(self.warehouse.config.resolve_memory_root())
+        slug = member_memory_slug(db, member)
+        today = member_today(self.warehouse)
+        if parts[-1]=='compact':
+            fields(body, (), ('member_id','expected_etag'))
+            if 'expected_etag' in body and not isinstance(body['expected_etag'],str):
+                raise AdminError(400)
+            return store.compact_member_memory(slug,expected_etag=body.get('expected_etag'),
+                                               source='mac-ui',today=today,member_id=member,transaction=transaction)
+        fields(body, ('action','expected_etag'), ('member_id','target_section'))
+        options = {'target_section':body['target_section']} if 'target_section' in body else {}
+        return store.resolve_memory_proposal(slug,entry_id=parts[2],action=body['action'],
+                                             expected_etag=body['expected_etag'],source='mac-ui',
+                                             today=today,member_id=member,transaction=transaction,**options)
+
+    def create_experiment(self, db, member, body, now):
+        fields(body, ('tag_key','title','target_metric'), ('member_id','started_date'))
+        tag = body['tag_key']
+        if not isinstance(tag,str) or not re.fullmatch(r'[a-z][a-z0-9_-]{0,63}',tag):
+            raise AdminError(400)
+        title = text(body['title'])
+        target = body['target_metric']
+        if not isinstance(target,str) or target not in EXPERIMENT_TARGETS:
+            raise AdminError(400)
+        today = member_today(self.warehouse).isoformat()
+        started = local_date(body['started_date']) if 'started_date' in body else today
+        if started > today:
+            raise AdminError(400)
+        if db.execute('SELECT 1 FROM member_experiments WHERE member_id=? AND tag_key=? AND started_date=?',
+                      (member,tag,started)).fetchone():
+            raise AdminError(409)
+        result = dict(experiment_id=uid(),tag_key=tag,title=title,target_metric=target,status='active',
+                      started_date=started,ended_date=None,created_at=stamp(now),updated_at=stamp(now))
+        db.execute('INSERT INTO member_experiments(member_id,'+','.join(EXPERIMENT_COLUMNS)+') VALUES (?,?,?,?,?,?,?,?,?,?)',
+                   (member,*(result[key] for key in EXPERIMENT_COLUMNS)))
+        self.sync_experiment_behavior_logs(db, member, tag, stamp(now))
+        return self.with_active_experiment_count(db,member,result)
+
+    def sync_experiment_behavior_logs(self, db, member, tag, now, *, observed_date=None):
+        if tag in HEALTHKIT_BEHAVIOR_METRICS:
+            if observed_date is None:
+                today = member_today(self.warehouse)
+                start, end = (today - timedelta(days=90)).isoformat(), today.isoformat()
+            else:
+                start = end = observed_date
+            repo = SummaryRepository(self.warehouse.db_path, self.warehouse.config.root, member_id=member, connection=db)
+            repo.sync_healthkit_behavior_logs(start, end, now)
+
+    @staticmethod
+    def with_active_experiment_count(db, member, result):
+        count = db.execute("SELECT COUNT(*) FROM member_experiments WHERE member_id=? AND status='active'", (member,)).fetchone()[0]
+        return dict(result,active_experiment_count=count,
+                    active_experiment_warning='建议同时聚焦 3–5 项活跃实验。' if count > 5 else None)
+
+    def update_experiment(self, db, member, experiment_id, body, now):
+        fields(body, (), ('member_id','status','log_correction'))
+        if 'status' not in body and 'log_correction' not in body:
+            raise AdminError(400)
+        row = db.execute('SELECT '+','.join(EXPERIMENT_COLUMNS)+' FROM member_experiments WHERE member_id=? AND experiment_id=?',
+                         (member,experiment_id)).fetchone()
+        if row is None:
+            raise AdminError(404)
+        result = dict(zip(EXPERIMENT_COLUMNS,row))
+        when = stamp(now)
+        if 'status' in body:
+            status = body['status']
+            if status not in EXPERIMENT_STATUSES:
+                raise AdminError(400)
+            ended = (result['ended_date'] or member_today(self.warehouse).isoformat()
+                     if status in ('completed','archived') else None)
+            db.execute('UPDATE member_experiments SET status=?,ended_date=?,updated_at=? WHERE member_id=? AND experiment_id=?',
+                       (status,ended,when,member,experiment_id))
+            result.update(status=status,ended_date=ended,updated_at=when)
+            if status == 'active':
+                self.sync_experiment_behavior_logs(db, member, result['tag_key'], when)
+        if 'log_correction' in body:
+            correction = body['log_correction']
+            if not isinstance(correction,dict):
+                raise AdminError(400)
+            fields(correction, ('local_date','occurred'), ('value_text',))
+            corrected_date = local_date(correction['local_date'])
+            occurred = flags(correction,'occurred',False)
+            value = correction.get('value_text')
+            if value is not None and not isinstance(value,str):
+                raise AdminError(400)
+            self.sync_experiment_behavior_logs(db, member, result['tag_key'], when, observed_date=corrected_date)
+            changed = db.execute("UPDATE member_behavior_logs SET occurred=?,source='mac_correction',updated_at=?"
+                                 + (',value_text=?' if 'value_text' in correction else '')
+                                 + ' WHERE member_id=? AND tag_key=? AND local_date=?',
+                                 [occurred,when] + ([value] if 'value_text' in correction else [])
+                                 + [member,result['tag_key'],corrected_date]).rowcount
+            if not changed:
+                raise AdminError(404)
+        return self.with_active_experiment_count(db,member,result)
+
     def save_member(self,db,body,now):
         name=text(body.get('display_name'))
         when=stamp(now)
@@ -304,6 +491,8 @@ class MacFamilyAdmin:
                 raise AdminError(400)
             if db.execute('SELECT 1 FROM family_members WHERE slug=?',(slug,)).fetchone():
                 raise AdminError(409)
+            if db.execute('SELECT 1 FROM member_deletions WHERE slug=?',(slug,)).fetchone():
+                return 409,{'error':'conflict'}
             member=uid()
             db.execute("INSERT INTO family_members VALUES (?,?,?,'member',0,?,?)",(member,slug,name,when,when))
             code=201
@@ -773,8 +962,18 @@ class MacFamilyAdmin:
 
     def finish_delete(self,member):
         with self.warehouse.transaction() as db:
+            deletion=db.execute('SELECT d.slug FROM member_deletions d JOIN family_members m USING(member_id) '
+                                'WHERE d.member_id=?',(member,)).fetchone()
+            if deletion is None:
+                return 204,None
             if db.execute("SELECT 1 FROM rm3_admin_ops WHERE member_id=? AND (state='pending' OR "
                           "(state='failed' AND action='revoke'))",(member,)).fetchone():
+                return 202,{'status':'pending'}
+            try:
+                store=MarkdownMemoryStore(self.warehouse.config.resolve_memory_root())
+                store.archive_deleted_member_files(deletion[0],member)
+            except (MemoryError,OSError):
+                self._audit(db,'members.memory_archive_failed',member)
                 return 202,{'status':'pending'}
             if self.warehouse.has_historical_results:
                 db.execute('DELETE FROM rm3_result_deliveries WHERE commit_id IN (SELECT commit_id FROM rm3_batches WHERE member_id=?)',(member,))
@@ -788,17 +987,19 @@ class MacFamilyAdmin:
         return 204,None
 
     def issue_agent_token(self,db,body,now):
-        from .mac_desktop_read import METRIC_MAP
-        fields(body,{'member_id','label'},{'scopes','allow_l3_samples','allowed_metrics','can_write_records'})
+        fields(body,{'member_id','label'},{'scopes','allow_l3_samples','allowed_metrics','can_write_records','can_write_memory'})
         member=resolve_member(db,valid_uuid(body['member_id']))
         label=text(body['label'])
         l3=flags(body,'allow_l3_samples',False)
         write=flags(body,'can_write_records',True)
+        write_memory=flags(body,'can_write_memory',False)
         allowed=SCOPES-({'read:l3'} if not l3 else set())-({'records:write'} if not write else set())
+        if not write_memory:
+            allowed=allowed-{'memory:write'}
         scopes=sorted(subset(body['scopes'],allowed)) if 'scopes' in body else sorted(allowed)
         metrics=body.get('allowed_metrics')
         if metrics is not None:
-            metrics=subset(metrics,METRIC_MAP)
+            metrics=subset(metrics,ALLOWED_SAMPLE_METRIC_TYPES)
         token=os.urandom(32)
         token_id=uid()
         db.execute('INSERT INTO member_agent_tokens(token_id,member_id,label,token_sha256,scopes_json,allow_l3_samples,'
