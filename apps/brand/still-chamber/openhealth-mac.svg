@@ -1,0 +1,182 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img">
+  <title>息室 · OpenHealth Mac</title>
+  <desc>两片石墨陶瓷之间留有一段亮缝，嵌在白瓷底板上。</desc>
+  <defs>
+    <linearGradient id="sol62-mac-field" gradientUnits="userSpaceOnUse" x1="170" y1="0" x2="780" y2="1054">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.55" stop-color="#F8F8F6"/>
+      <stop offset="1" stop-color="#DCDDDC"/>
+    </linearGradient>
+    <radialGradient id="sol62-mac-ambient" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(328 186) scale(710 640)">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.91"/>
+      <stop offset="0.56" stop-color="#FFFFFF" stop-opacity="0.3"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sol62-mac-ground" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(541 777) scale(445 200)">
+      <stop offset="0" stop-color="#282D34" stop-opacity="0.2"/>
+      <stop offset="0.6" stop-color="#282D34" stop-opacity="0.09"/>
+      <stop offset="1" stop-color="#282D34" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sol62-mac-roof-bevel" gradientUnits="userSpaceOnUse" x1="242" y1="206" x2="699" y2="566">
+      <stop offset="0" stop-color="#686C70"/>
+      <stop offset="0.29" stop-color="#2D3034"/>
+      <stop offset="0.63" stop-color="#101114"/>
+      <stop offset="1" stop-color="#434449"/>
+    </linearGradient>
+    <linearGradient id="sol62-mac-base-bevel" gradientUnits="userSpaceOnUse" x1="665" y1="487" x2="466" y2="876">
+      <stop offset="0" stop-color="#303236"/>
+      <stop offset="0.44" stop-color="#53565C"/>
+      <stop offset="0.73" stop-color="#1D1F23"/>
+      <stop offset="1" stop-color="#0B0B0D"/>
+    </linearGradient>
+    <linearGradient id="sol62-mac-upper-face" gradientUnits="userSpaceOnUse" x1="247" y1="170" x2="590" y2="570">
+      <stop offset="0" stop-color="#464B50"/>
+      <stop offset="0.36" stop-color="#282B2E"/>
+      <stop offset="0.76" stop-color="#17191C"/>
+      <stop offset="1" stop-color="#101113"/>
+    </linearGradient>
+    <linearGradient id="sol62-mac-lower-face" gradientUnits="userSpaceOnUse" x1="375" y1="539" x2="652" y2="879">
+      <stop offset="0" stop-color="#44494F"/>
+      <stop offset="0.34" stop-color="#292B30"/>
+      <stop offset="0.76" stop-color="#17181A"/>
+      <stop offset="1" stop-color="#0C0D0F"/>
+    </linearGradient>
+    <radialGradient id="sol62-mac-softbox" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(329 220) scale(510 239)">
+      <stop offset="0" stop-color="#C8D1DC" stop-opacity="0.15"/>
+      <stop offset="0.46" stop-color="#C8D1DC" stop-opacity="0.069"/>
+      <stop offset="1" stop-color="#C8D1DC" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sol62-mac-facet" gradientUnits="userSpaceOnUse" x1="227" y1="664" x2="821" y2="365">
+      <stop offset="0" stop-color="#858B91" stop-opacity="0.04"/>
+      <stop offset="0.56" stop-color="#858B91" stop-opacity="0.2"/>
+      <stop offset="1" stop-color="#858B91" stop-opacity="0.05"/>
+    </linearGradient>
+    <linearGradient id="sol62-mac-rim" gradientUnits="userSpaceOnUse" x1="246" y1="180" x2="694" y2="495">
+      <stop offset="0" stop-color="#F5F5F7" stop-opacity="0.48"/>
+      <stop offset="0.24" stop-color="#F5F5F7" stop-opacity="0.312"/>
+      <stop offset="0.72" stop-color="#F5F5F7" stop-opacity="0.13"/>
+      <stop offset="1" stop-color="#F5F5F7" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="sol62-mac-lower-rim" gradientUnits="userSpaceOnUse" x1="238" y1="651" x2="720" y2="521">
+      <stop offset="0" stop-color="#F5F5F7" stop-opacity="0.1152"/>
+      <stop offset="0.35" stop-color="#F5F5F7" stop-opacity="0.33599999999999997"/>
+      <stop offset="0.77" stop-color="#F5F5F7" stop-opacity="0.096"/>
+      <stop offset="1" stop-color="#F5F5F7" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="sol62-mac-volt" gradientUnits="userSpaceOnUse" x1="381" y1="555" x2="656" y2="455">
+      <stop offset="0" stop-color="#A4A92F" stop-opacity="0.5"/>
+      <stop offset="0.24" stop-color="#DCE646"/>
+      <stop offset="0.5" stop-color="#F5FD50"/>
+      <stop offset="0.75" stop-color="#F5FD50"/>
+      <stop offset="1" stop-color="#A3AB31" stop-opacity="0.58"/>
+    </linearGradient>
+    <linearGradient id="sol62-mac-volt-reflection" gradientUnits="userSpaceOnUse" x1="443" y1="606" x2="638" y2="442">
+      <stop offset="0" stop-color="#FAFFAA" stop-opacity="0"/>
+      <stop offset="0.47" stop-color="#FAFFAA" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#FAFFAA" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <!-- Full-bleed substrate -->
+  <g>
+    <rect width="1024" height="1024" fill="url(#sol62-mac-field)"/>
+    <rect width="1024" height="1024" fill="url(#sol62-mac-ambient)"/>
+    <rect width="1024" height="1024" fill="url(#sol62-mac-ground)"/>
+  </g>
+  <!-- Ceramic assembly -->
+  <g>
+    <g>
+      <path fill="#252831" opacity="0.11" transform="translate(0 12)" d="M 176 546
+      C 168 477 183 406 220 342 L 273 251
+      C 301 202 340 174 393 174 H 693
+      C 771 174 822 224 822 294 V 324
+      C 822 345 807 362 786 365 L 729 373
+      C 685 379 651 398 622 426 L 588 449
+      C 542 491 494 507 435 499 L 355 487
+      C 309 480 275 497 244 529 L 211 562
+      C 198 576 179 567 176 546 Z"/>
+      <path fill="url(#sol62-mac-roof-bevel)" d="M 176 546
+      C 168 477 183 406 220 342 L 273 251
+      C 301 202 340 174 393 174 H 693
+      C 771 174 822 224 822 294 V 324
+      C 822 345 807 362 786 365 L 729 373
+      C 685 379 651 398 622 426 L 588 449
+      C 542 491 494 507 435 499 L 355 487
+      C 309 480 275 497 244 529 L 211 562
+      C 198 576 179 567 176 546 Z"/>
+      <path fill="url(#sol62-mac-upper-face)" stroke="#131418" stroke-width="1.5" stroke-opacity="0.36" d="M 190 540
+      C 183 476 198 413 233 352 L 287 259
+      C 313 214 348 190 393 190 H 692
+      C 757 190 807 232 807 294 V 319
+      C 807 336 796 346 779 349 L 722 357
+      C 675 363 638 383 608 411 L 573 436
+      C 529 476 487 489 436 481 L 356 469
+      C 306 461 266 477 231 513 L 203 542
+      C 197 548 191 546 190 540 Z"/>
+      <path fill="url(#sol62-mac-softbox)" d="M 190 540
+      C 183 476 198 413 233 352 L 287 259
+      C 313 214 348 190 393 190 H 692
+      C 757 190 807 232 807 294 V 319
+      C 807 336 796 346 779 349 L 722 357
+      C 675 363 638 383 608 411 L 573 436
+      C 529 476 487 489 436 481 L 356 469
+      C 306 461 266 477 231 513 L 203 542
+      C 197 548 191 546 190 540 Z"/>
+      <path fill="url(#sol62-mac-facet)" d="M 223 523
+      C 261 477 306 452 360 460 L 442 471
+      C 489 477 529 463 572 426 L 613 396
+      C 650 369 686 349 729 346 L 788 340
+      C 798 339 805 332 809 324
+      C 809 338 798 346 779 349 L 722 357
+      C 675 363 638 383 608 411 L 573 436
+      C 529 476 487 489 436 481 L 356 469
+      C 306 461 266 477 231 513 Z"/>
+      <path fill="none" stroke="url(#sol62-mac-rim)" stroke-width="2.5" stroke-linecap="round" d="M 214 386 L 285 263 C 313 214 350 191 395 191 H 668"/>
+      <path fill="url(#sol62-mac-volt)" d="M 388 482
+      C 405 478 417 481 435 484
+      C 486 492 529 480 572 441 L 610 413
+      C 624 401 637 391 653 385
+      C 641 398 632 406 622 415 L 586 449
+      C 541 488 493 503 435 496
+      C 414 493 399 487 388 482 Z"/>
+      <path fill="none" stroke="url(#sol62-mac-volt-reflection)" stroke-width="2.1" stroke-linecap="round" d="M 472 491 C 509 490 542 475 575 445 L 598 427"/>
+    </g>
+    <g>
+      <path fill="#252831" opacity="0.11" transform="translate(0 12)" d="M 839 478
+      C 849 476 856 483 856 493
+      C 859 555 842 615 810 669 L 749 773
+      C 721 823 680 850 627 850 H 333
+      C 254 850 204 799 204 726 V 667
+      C 204 647 219 632 240 632 H 308
+      C 361 632 408 620 449 603 L 550 552
+      C 595 529 641 520 694 526 L 751 532
+      C 783 535 806 521 826 493
+      C 831 486 834 480 839 478 Z"/>
+      <path fill="url(#sol62-mac-base-bevel)" d="M 839 478
+      C 849 476 856 483 856 493
+      C 859 555 842 615 810 669 L 749 773
+      C 721 823 680 850 627 850 H 333
+      C 254 850 204 799 204 726 V 667
+      C 204 647 219 632 240 632 H 308
+      C 361 632 408 620 449 603 L 550 552
+      C 595 529 641 520 694 526 L 751 532
+      C 783 535 806 521 826 493
+      C 831 486 834 480 839 478 Z"/>
+      <path fill="url(#sol62-mac-lower-face)" stroke="#131418" stroke-width="1.5" stroke-opacity="0.36" d="M 841 497
+      C 843 554 825 612 795 663 L 734 768
+      C 708 811 675 833 627 833 H 334
+      C 266 833 220 787 220 726 V 668
+      C 220 656 229 648 242 648 H 309
+      C 364 648 414 635 457 614 L 559 565
+      C 602 544 645 536 692 541 L 752 547
+      C 788 550 817 533 841 497 Z"/>
+      <path fill="url(#sol62-mac-facet)" d="M 237 652 H 309
+      C 364 652 416 640 462 618 L 564 570
+      C 606 550 646 542 692 547 L 752 553
+      C 784 556 807 541 832 512
+      C 817 534 788 550 752 547 L 692 541
+      C 645 536 602 544 559 565 L 457 614
+      C 414 635 364 648 309 648 H 242 Z"/>
+      <path fill="none" stroke="url(#sol62-mac-lower-rim)" stroke-width="2.3" stroke-linecap="round" d="M 239 649 H 310 C 370 649 414 635 457 614 L 551 569"/>
+    </g>
+  </g>
+</svg>
