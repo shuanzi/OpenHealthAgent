@@ -37,6 +37,18 @@ final class HealthAuthorizationManagerTests: XCTestCase {
         XCTAssertEqual(healthStore.requestCount, 0)
     }
 
+    func testExplicitOptInRequestsOnlyEnhancedReadTypes() async throws {
+        let healthStore = AuthorizationHealthStoreFake()
+        let manager = HealthAuthorizationManager(healthStore: healthStore)
+
+        let states = try await manager.request(groups: [.optionalEnhanced])
+
+        XCTAssertEqual(healthStore.requestCount, 1)
+        XCTAssertEqual(healthStore.requestedReadIdentifiers,
+                       Set(HealthDataCatalog.optionalEnhancedReadTypes.map(\.identifier)))
+        XCTAssertEqual(states, [.optionalEnhanced: .requested])
+    }
+
     func testVisibilityStatesDoNotClaimReadPermissionGrantedOrDenied() {
         XCTAssertEqual(
             HealthAuthorizationManager.visibilityState(hasVisibleData: true),

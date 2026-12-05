@@ -138,7 +138,7 @@ final class AppModel: ObservableObject {
     init(
         coordinator: SyncCoordinator,
         initialState: SyncViewState = SyncViewState(),
-        selectedGroups: Set<HealthDataGroup> = Set(HealthDataGroup.allCases),
+        selectedGroups: Set<HealthDataGroup> = HealthDataGroup.coreGroups,
         pairingConfiguration: PairingConfiguration? = nil,
         authorizationRequest: @escaping @Sendable (
             Set<HealthDataGroup>
@@ -350,12 +350,11 @@ final class AppModel: ObservableObject {
     }
 
     func setGroup(_ group: HealthDataGroup, selected: Bool) {
-        guard isAvailable, !pendingRemoval(), !isBusy else { return }
+        guard HealthDataGroup.coreGroups.contains(group) else { return }
         var next = selectedGroups
         if selected {
             next.insert(group)
         } else {
-            guard next.count > 1 else { return }
             next.remove(group)
         }
         _ = updateSelection(next)
@@ -363,10 +362,10 @@ final class AppModel: ObservableObject {
 
     @discardableResult
     func updateSelection(_ groups: Set<HealthDataGroup>) -> Bool {
-        guard isAvailable, !pendingRemoval(), !isBusy, !groups.isEmpty else { return false }
+        let core = groups.intersection(HealthDataGroup.coreGroups)
+        guard isAvailable, !pendingRemoval(), !isBusy, !core.isEmpty else { return false }
         do {
-            try selectionSave(groups)
-            selectedGroups = groups
+            try persistSelection(core.union(selectedGroups.intersection([.optionalEnhanced])))
             return true
         } catch {
             syncState.errorCategory = .unknown
@@ -374,23 +373,53 @@ final class AppModel: ObservableObject {
         }
     }
 
+    var supportsOptionalEnhancedRead: Bool {
+        isFamilyRelay && syncState.relayDataMode == .personal && syncState.isPaired
+    }
+
+    func setOptionalEnhancedEnabled(_ enabled: Bool) async -> Bool {
+        guard isAvailable, supportsOptionalEnhancedRead, !pendingRemoval(), !isBusy else { return false }
+        authorizationOperationActive = enabled
+        defer { authorizationOperationActive = false }
+        do {
+            if enabled {
+                _ = try await authorizationRequest([.optionalEnhanced])
+                try persistSelection(selectedGroups.union([.optionalEnhanced]))
+                syncState.authorizationStates[.optionalEnhanced] = .requested
+            } else {
+                try persistSelection(selectedGroups.subtracting([.optionalEnhanced]))
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func persistSelection(_ groups: Set<HealthDataGroup>) throws {
+        try selectionSave(groups)
+        selectedGroups = groups
+    }
+
     func requestAuthorization() async {
         guard isAvailable, !pendingRemoval(), !isBusy else { return }
+        let groups = selectedGroups.intersection(HealthDataGroup.coreGroups)
         if isRelayMode && syncState.relayDataMode == .synthetic {
-            syncState.authorizationStates = Dictionary(uniqueKeysWithValues: selectedGroups.map { ($0, .requested) })
+            syncState.authorizationStates = Dictionary(uniqueKeysWithValues: groups.map { ($0, .requested) })
             if syncState.isPaired { await sync(trigger: .manual) }
             return
         }
         authorizationOperationActive = true
         defer { authorizationOperationActive = false }
-        let groups = selectedGroups
         guard !groups.isEmpty else {
             syncState.errorCategory = .healthData
             return
         }
         do {
-            try selectionSave(groups)
-            let states = try await authorizationRequest(groups)
+            try selectionSave(selectedGroups)
+            var states = try await authorizationRequest(groups)
+            if let enhancedState = syncState.authorizationStates[.optionalEnhanced] {
+                states[.optionalEnhanced] = enhancedState
+            }
             await coordinator.setAuthorizationStates(states)
             if isRelayMode { syncState.authorizationStates = states; syncState.errorCategory = nil }
             else { syncState = await coordinator.currentState() }
@@ -416,9 +445,8 @@ final class AppModel: ObservableObject {
                 return false
             }
             if mode == .personal {
-                let defaults: Set<HealthDataGroup> = familyOnboarding ? Set(HealthDataGroup.allCases) : [.activity, .sleep, .heart]
-                try selectionSave(defaults)
-                selectedGroups = defaults
+                let defaults: Set<HealthDataGroup> = familyOnboarding ? HealthDataGroup.coreGroups : [.activity, .sleep, .heart]
+                try persistSelection(defaults)
             }
             hideProcessingResults()
             #if DEBUG
@@ -607,7 +635,7 @@ final class AppModel: ObservableObject {
             familyCollectionResult = nil
             pairingConfiguration = nil
             if action == .deleteLocal {
-                selectedGroups = Set(HealthDataGroup.allCases)
+                selectedGroups = HealthDataGroup.coreGroups
                 isRelayMode = false; relayEnrollment = nil; relayFingerprint = nil
                 syncState.isRelay = false
                 syncState.relayDataMode = .synthetic
@@ -935,13 +963,13 @@ final class AppModel: ObservableObject {
             lastRelayCollectionAttemptAt = collectionNow
             do {
                 #if DEBUG
-                let groups = queueObservation?.beginCollection(groups: selectedGroups) ?? selectedGroups
+                let selected = queueObservation?.beginCollection(groups: selectedGroups) ?? selectedGroups
                 #else
-                let groups = selectedGroups
+                let selected = selectedGroups
                 #endif
                 let store: any HealthStoreReading = syncState.relayDataMode == .personal
                     ? relayHealthStore : SyntheticRelayHealthStore()
-                let result = try await relayController.collect(groups: groups, healthStore: store, now: collectionNow)
+                let result = try await relayController.collect(groups: selected, healthStore: store, now: collectionNow)
                 try Task.checkCancellation()
                 collection = result
                 if isFamilyRelay { familyCollectionResult = result }
@@ -979,7 +1007,8 @@ final class AppModel: ObservableObject {
     }
 
     var hasRequestedAllSelectedGroups: Bool {
-        !selectedGroups.isEmpty && selectedGroups.allSatisfy { group in
+        let core = selectedGroups.intersection(HealthDataGroup.coreGroups)
+        return !core.isEmpty && core.allSatisfy { group in
             (syncState.authorizationStates[group] ?? .notRequested) != .notRequested
         }
     }
@@ -1155,7 +1184,7 @@ extension AppModel {
 
     static func uiTest(stateName: String?) -> AppModel {
         if stateName == "unavailable" { return unavailable() }
-        let requested = Dictionary(uniqueKeysWithValues: HealthDataGroup.allCases.map { ($0, AuthorizationGroupState.requested) })
+        let requested = Dictionary(uniqueKeysWithValues: HealthDataGroup.coreGroups.map { ($0, AuthorizationGroupState.requested) })
         #if DEBUG
         if stateName == "family-mailbox-offline",
            let invitation = ProcessInfo.processInfo.environment["HEALTHBRIDGE_UI_TEST_FAMILY_INVITE"] {
@@ -1255,7 +1284,7 @@ extension AppModel {
         return AppModel(
             coordinator: coordinator,
             initialState: state,
-            selectedGroups: Set(HealthDataGroup.allCases),
+            selectedGroups: HealthDataGroup.coreGroups,
             authorizationRequest: { _ in throw CancellationError() },
             selectionSave: { _ in throw CancellationError() },
             pairingValidate: { _, _ in throw CancellationError() },
@@ -1290,7 +1319,7 @@ extension AppModel {
         )
         return AppModel(
             coordinator: coordinator, initialState: state,
-            selectedGroups: selectionStore?.selectedGroups() ?? Set(HealthDataGroup.allCases),
+            selectedGroups: selectionStore?.selectedGroups() ?? HealthDataGroup.coreGroups,
             pairingConfiguration: storage.configuration,
             authorizationRequest: { groups in
                 try await Task.sleep(for: .milliseconds(350))
@@ -1389,7 +1418,7 @@ struct SelectedHealthCollector: Sendable {
     let collector: Collector
 
     func collect(deviceID: String, now: Date) async throws {
-        let groups = selectionStore.selectedGroups()
+        let groups = selectionStore.selectedGroups().intersection(HealthDataGroup.coreGroups)
         guard !groups.isEmpty else {
             throw HealthSelectionStoreError.emptySelection
         }

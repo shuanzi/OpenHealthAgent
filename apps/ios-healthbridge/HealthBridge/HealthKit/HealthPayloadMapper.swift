@@ -15,8 +15,8 @@ enum HealthPayloadMappingError: Error, Equatable, LocalizedError {
 }
 
 struct HealthPayloadMapper {
-    func mapQuantity(_ record: QuantityRecord) throws -> HealthSamplePayload {
-        guard let definition = HealthDataCatalog.quantityMetric(
+    func mapQuantity(_ record: QuantityRecord) throws -> HealthSamplePayload? {
+        guard let definition = HealthDataCatalog.metric(
             forRawIdentifier: record.originalType
         ) else {
             throw HealthPayloadMappingError.unsupportedQuantityType(record.originalType)
@@ -27,6 +27,11 @@ struct HealthPayloadMapper {
                 expected: definition.serverUnit,
                 actual: record.unit
             )
+        }
+        if record.operation == .upsert, definition.metricType == "wrist_temperature_delta_c" {
+            guard let value = record.value, value.isFinite, value >= 25.0, value <= 45.0 else {
+                return nil
+            }
         }
 
         return HealthSamplePayload(

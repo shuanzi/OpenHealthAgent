@@ -35,7 +35,20 @@ public enum HealthMetricType: String, CaseIterable, Codable, Identifiable, Senda
     case restingHeartRateBpm = "resting_heart_rate_bpm", hrvMs = "hrv_ms"
     case vo2MaxMlKgMin = "vo2_max_ml_kg_min", walkingHeartRateAvgBpm = "walking_heart_rate_avg_bpm"
     case bodyMassKg = "body_mass_kg", bmi, bodyFatPercentage = "body_fat_percentage"
+    case respiratoryRateBpm = "respiratory_rate_bpm", wristTemperatureDeltaC = "wrist_temperature_delta_c"
+    case oxygenSaturationPct = "oxygen_saturation_pct", walkingSteadinessPct = "walking_steadiness_pct"
+    case walkingSpeedMps = "walking_speed_mps", workoutEffortScore = "workout_effort_score"
+    case mindfulMinutes = "mindful_minutes", dietaryCaffeineMg = "dietary_caffeine_mg", dietaryWaterMl = "dietary_water_ml"
+    case nightHrvMs = "night_hrv_ms"
+
     public var id: String { rawValue }
+    public var isOptional: Bool {
+        switch self {
+        case .respiratoryRateBpm, .wristTemperatureDeltaC, .oxygenSaturationPct, .walkingSteadinessPct, .walkingSpeedMps,
+             .workoutEffortScore, .mindfulMinutes, .dietaryCaffeineMg, .dietaryWaterMl, .nightHrvMs: true
+        default: false
+        }
+    }
 }
 
 public enum WorkerProcessorStatus: String, Codable, Sendable {
@@ -119,6 +132,8 @@ public struct RecentSync: Decodable, Equatable, Sendable {
 }
 public struct OverviewResponse: Decodable, Equatable, Sendable {
     public let localDate: String?, brief: DailyBriefModel?, kpis: OverviewKPIs, recentSync: RecentSync
+    public let readiness: DailyReadinessPayload?, baselineSummary: BaselineSummary?, latestAgentBrief: LatestAgentBrief?
+    public let longevityTeaser: LongevityTeaser?, memberPreferences: MemberPreferences?, acwr7D28D: ACWRPayload?
 }
 
 public struct KeysetPage<Item: Decodable & Equatable & Sendable>: Decodable, Equatable, Sendable {
@@ -166,11 +181,13 @@ public enum ChartKind: String, Codable, Sendable { case bar, line, range }
 public struct TrendPoint: Decodable, Equatable, Identifiable, Sendable {
     public var id: String { localDate }
     public let localDate: String, state: MetricState, value: Double?, minValue: Double?, maxValue: Double?, sampleCount: Int
+    public let confidence: String?
     public var metric: TriStateMetricValue<Double> { state.classify(value) }
 }
 public struct MetricTrendResponse: Decodable, Equatable, Sendable {
     public let metricType: HealthMetricType, displayName: String, normalizedUnit: String
     public let rawUnitNote: String?, aggregationLabel: String, chartKind: ChartKind, points: [TrendPoint]
+    public let baselineBand: BaselineBand?
 }
 public struct MetricSampleRow: Decodable, Equatable, Identifiable, Sendable {
     public var id: String { rowCursorId }
@@ -211,6 +228,7 @@ public struct SleepSegmentRow: Decodable, Equatable, Identifiable, Sendable {
 public struct SleepResponse: Decodable, Equatable, Sendable {
     public let attributedLocalDate: String?, availableDates: [String], attributionRuleNote: String
     public let summary: SleepSummary, segments: [SleepSegmentRow]
+    public let sleepDimensions: SleepDimensions?
 }
 public struct WorkoutRow: Decodable, Equatable, Identifiable, Sendable {
     public var id: String { rowCursorId }
@@ -218,11 +236,15 @@ public struct WorkoutRow: Decodable, Equatable, Identifiable, Sendable {
     public let startTimeLocal: String, endTimeLocal: String, timezoneOffset: String?
     public let durationSec: Double?, totalEnergyKcal: Double?, distanceM: Double?, avgHeartRateBpm: Double?, maxHeartRateBpm: Double?
     public let sourceName: String?, isDeleted: Bool
+    public let hrZonesMinutes: [String: Double]?, trainingLoad: Double?, estimatedHrMax: Bool?, workoutEffortScore: Double?
+    public let trainingStatus: String?, trainingCoverage: TrainingCoverage?, trainingLoadMethod: TrainingLoadMethod?
+
     public var displayType: String { WorkoutTypeLabel.text(for: workoutType) }
     public var distanceLabel: String? { distanceM.map { "\(DesktopDisplay.number($0 / 1000)) 公里" } }
 }
 public struct WorkoutsResponse: Decodable, Equatable, Sendable {
     public let availableTypes: [String], items: [WorkoutRow], nextCursor: String?, prevCursor: String?, limit: Int, hasMore: Bool
+    public let acwr7D28D: ACWRPayload?
 }
 public struct SyncPipelineCounts: Decodable, Equatable, Sendable {
     public let committedBatches: Int, a2ReceiptsPosted: Int, a2ReceiptsPending: Int, jobsDone: Int

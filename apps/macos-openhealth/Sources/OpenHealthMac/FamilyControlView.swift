@@ -238,6 +238,8 @@ private struct MemberResourceControls: View {
     @State private var tokenLabel = ""
     @State private var allowL3 = false
     @State private var writeRecords = false
+    @State private var readMemory = false
+    @State private var writeMemory = false
     @State private var issuedToken: FamilyAgentTokenIssue?
     @State private var webhookLabel = ""
     @State private var webhookURL = ""
@@ -263,6 +265,9 @@ private struct MemberResourceControls: View {
             }
             if model.memberDetailsUnavailable {
                 Text("本机服务未提供设备、凭证和 Webhook 明细。").font(.caption).foregroundStyle(.secondary)
+            }
+            if let preferences = model.memberPreferences {
+                MemberPreferencesCard(model: model, preferences: preferences)
             }
             pairingCard.id(FamilyControlDestination.pairing)
             tokenCard.id(FamilyControlDestination.agent)
@@ -571,6 +576,10 @@ private struct MemberResourceControls: View {
                     TextField("凭证名称", text: $tokenLabel)
                     Toggle("允许 L3 窄窗口样本读取", isOn: $allowL3)
                     Toggle("允许写入简报与监控记录", isOn: $writeRecords)
+                    if model.memberPreferences != nil {
+                        Toggle("允许读取本机 Markdown 记忆 (memory:read)", isOn: $readMemory)
+                        Toggle("允许写入本机 Markdown 记忆 (memory:write)", isOn: $writeMemory)
+                    }
                     Button("签发成员凭证") { issueToken() }.disabled(!canEdit || !validName(trimmed(tokenLabel)) || issuedToken != nil)
                 }
                 if let token = issuedToken {
@@ -610,14 +619,18 @@ private struct MemberResourceControls: View {
 
     private func issueToken() {
         let label = trimmed(tokenLabel), l3 = allowL3, write = writeRecords
+        let memoryRead = model.memberPreferences == nil ? nil : readMemory
+        let memoryWrite = model.memberPreferences != nil && writeMemory
         perform { client in
             let token = try await client.send(FamilyAgentTokenIssue.self, .issueAgentToken(
-                memberId: member.id, label: label, allowL3Samples: l3, canWriteRecords: write))
+                memberId: member.id, label: label, allowL3Samples: l3, canWriteRecords: write, canWriteMemory: memoryWrite, canReadMemory: memoryRead))
             if isCurrent {
                 issuedToken = token
                 tokenLabel = ""
                 allowL3 = false
                 writeRecords = false
+                readMemory = false
+                writeMemory = false
             }
             model.requestRefresh()
         }

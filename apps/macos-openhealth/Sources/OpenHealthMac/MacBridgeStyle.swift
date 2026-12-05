@@ -21,6 +21,13 @@ struct MacBridgeStyle {
     var selected: Color { Color(hex: dark ? 0x242428 : 0x000000) }
     var volt: Color { Color(hex: 0xF5FD50) }
     var borderWidth: CGFloat { highContrast ? 1.5 : 1 }
+    func hrZone(_ zone: Int) -> Color {
+        let light: [UInt] = [0xB8BEC8, 0x7A95B8, 0x3D6EA8, 0x243C6E, 0x111827]
+        let darkColors: [UInt] = [0x525660, 0x6B89B0, 0x6C9BFF, 0xA3BFFF, 0xF5F5F7]
+        guard (1...5).contains(zone) else { return tertiary }
+        return Color(hex: (dark ? darkColors : light)[zone - 1])
+    }
+
     func stage(_ stage: SleepStage) -> Color {
         let light: [SleepStage: UInt] = [.awake: 0xD95338, .rem: 0x4AA3D8, .core: 0x3361B5, .deep: 0x1B2854, .asleep: 0x7D8FA8, .inBed: 0xD1D1D6, .unknown: 0x8E8E93]
         let darkColors: [SleepStage: UInt] = [.awake: 0xFF7458, .rem: 0x62C8F5, .core: 0x6C9BFF, .deep: 0x4E67C8, .asleep: 0x8EA4C4, .inBed: 0x48484E, .unknown: 0x7A7A82]
@@ -54,6 +61,8 @@ struct StatusBadge: View {
             .padding(.horizontal, 8).padding(.vertical, 4).foregroundStyle(color)
             .background(color.opacity(style.highContrast ? 0.04 : 0.07), in: Capsule())
             .overlay(Capsule().stroke(color.opacity(style.highContrast ? 1 : 0.25), lineWidth: style.borderWidth))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: text))
     }
 }
 struct Card<Content: View>: View {

@@ -42,7 +42,7 @@ actor HealthReaderLogger: HealthReaderWarningReporting {
 }
 
 enum HealthCollectionResult: Equatable, Sendable {
-    // Every selected type was queried and its resulting checkpoint safely committed.
+    // Selected types were queried and checkpoints committed where access was available.
     case queriedSelectedTypes(hasNewData: Bool)
     case recoveredCheckpoints
     case noQuery
@@ -66,7 +66,7 @@ actor HealthKitReader {
         healthStore: any HealthStoreReading,
         outboxStore: any HealthBatchEnqueuing,
         stateStore: any HealthStatePersisting,
-        groups: Set<HealthDataGroup> = Set(HealthDataGroup.allCases),
+        groups: Set<HealthDataGroup> = HealthDataGroup.coreGroups,
         timeZone: TimeZone = .current,
         batchIDGenerator: @escaping () -> UUID = UUID.init,
         warningReporter: any HealthReaderWarningReporting = HealthReaderLogger(),
@@ -99,30 +99,46 @@ actor HealthKitReader {
             return .recoveredCheckpoints
         }
 
+        let coreTypes = Set(groups.intersection(HealthDataGroup.coreGroups).flatMap(HealthDataCatalog.readTypes(for:)))
+            .sorted { $0.identifier < $1.identifier }
+        let enhancedTypes = groups.contains(.optionalEnhanced)
+            ? HealthDataCatalog.optionalEnhancedReadTypes.sorted { $0.identifier < $1.identifier } : []
+        guard !coreTypes.isEmpty || !enhancedTypes.isEmpty else { return .noQuery }
+
         if let preflight = relayBatchPreflight {
-            return try await collectRelayPages(deviceID: deviceID, now: now, preflight: preflight)
+            return try await collectRelayPages(
+                types: coreTypes + enhancedTypes, deviceID: deviceID, now: now, preflight: preflight
+            )
         }
 
+        // Keep batches for the frozen ingest contract independent from enhanced batches.
+        let hasCoreData = try await collectBatch(types: coreTypes, deviceID: deviceID, now: now)
+        let hasEnhancedData = try await collectBatch(types: enhancedTypes, deviceID: deviceID, now: now)
+        return .queriedSelectedTypes(hasNewData: hasCoreData || hasEnhancedData)
+    }
+
+    private func collectBatch(types: [HKSampleType], deviceID: String, now: Date) async throws -> Bool {
+        guard !types.isEmpty else { return false }
         var samples: [HealthSamplePayload] = []
         var workouts: [WorkoutPayload] = []
         var sleepSegments: [SleepSegmentPayload] = []
         var pendingChanges: [HealthStateChange] = []
 
-        let selectedTypes = Set(groups.flatMap { HealthDataCatalog.readTypes(for: $0) })
-            .sorted { $0.identifier < $1.identifier }
-
-        for type in selectedTypes {
+        for type in types {
             try Task.checkCancellation()
             let typeIdentifier = type.identifier
             let oldAnchor = try await stateStore.anchor(for: typeIdentifier)
-            let changes = try await healthStore.anchoredChanges(for: type, anchor: oldAnchor)
-            let hasVisibleChanges = !changes.records.isEmpty || !changes.deletedUUIDs.isEmpty
+            let changes = try await queryChanges(for: type) {
+                try await healthStore.anchoredChanges(for: type, anchor: oldAnchor)
+            }
             try Task.checkCancellation()
+            guard let changes else { continue }
+            let hasVisibleChanges = !changes.records.isEmpty || !changes.deletedUUIDs.isEmpty
             var newSnapshots: [HealthObjectSnapshot] = []
             var removedUUIDs: Set<UUID> = []
 
             for record in changes.records {
-                let payload = try map(record)
+                guard let payload = try map(record) else { continue }
                 append(payload, samples: &samples, workouts: &workouts, sleepSegments: &sleepSegments)
                 newSnapshots.append(
                     HealthObjectSnapshot(
@@ -174,21 +190,19 @@ actor HealthKitReader {
             )
             try await stateStore.commit(checkpoint: checkpoint)
             try await outboxStore.markCheckpointCommitted(itemID)
-            return .queriedSelectedTypes(hasNewData: true)
+            return true
         }
 
         try Task.checkCancellation()
         try await stateStore.commit(changes: pendingChanges)
-        return selectedTypes.isEmpty ? .noQuery : .queriedSelectedTypes(hasNewData: false)
+        return false
     }
 
     // Each relay page owns its checkpoint. A failed page never advances that type's anchor.
     // Requery from the old anchor with a smaller limit; never truncate a page and keep its anchor.
-    private func collectRelayPages(deviceID: String, now: Date,
+    private func collectRelayPages(types: [HKSampleType], deviceID: String, now: Date,
                                    preflight: (IngestBatch) throws -> Void) async throws -> HealthCollectionResult {
         guard let paged = healthStore as? any HealthStorePageReading else { throw CancellationError() }
-        let types = Set(groups.flatMap { HealthDataCatalog.readTypes(for: $0) })
-            .sorted { $0.identifier < $1.identifier }
         var firstFailure: Error?
         var hasNewData = false
         for type in types {
@@ -199,16 +213,19 @@ actor HealthKitReader {
                 var committedPages = 0
                 while committedPages < maxRelayPagesPerType {
                     try Task.checkCancellation()
-                    let changes = try await paged.anchoredChanges(for: type, anchor: oldAnchor, limit: limit,
-                                                                sampleStartDate: sampleStartDate)
+                    let changes = try await queryChanges(for: type) {
+                        try await paged.anchoredChanges(for: type, anchor: oldAnchor, limit: limit,
+                                                        sampleStartDate: sampleStartDate)
+                    }
                     try Task.checkCancellation()
+                    guard let changes else { break }
                     var samples: [HealthSamplePayload] = []
                     var workouts: [WorkoutPayload] = []
                     var sleep: [SleepSegmentPayload] = []
                     var snapshots: [HealthObjectSnapshot] = []
                     var removed: Set<UUID> = []
                     for record in changes.records {
-                        let payload = try map(record)
+                        guard let payload = try map(record) else { continue }
                         append(payload, samples: &samples, workouts: &workouts, sleepSegments: &sleep)
                         snapshots.append(HealthObjectSnapshot(uuid: record.uuid, typeIdentifier: type.identifier, payload: payload))
                     }
@@ -257,7 +274,22 @@ actor HealthKitReader {
         }
         if let firstFailure { throw firstFailure }
         try Task.checkCancellation()
-        return types.isEmpty ? .noQuery : .queriedSelectedTypes(hasNewData: hasNewData)
+        return .queriedSelectedTypes(hasNewData: hasNewData)
+    }
+
+    private func queryChanges(
+        for type: HKSampleType, run: () async throws -> AnchoredChanges
+    ) async throws -> AnchoredChanges? {
+        do {
+            return try await run()
+        } catch let error as HKError where HealthDataCatalog.optionalEnhancedReadTypes.contains(type) {
+            switch error.code {
+            case .errorAuthorizationDenied, .errorAuthorizationNotDetermined, .errorNoData:
+                return nil
+            default:
+                throw error
+            }
+        }
     }
 
     private func recoverExistingCheckpoints() async throws -> Bool {
@@ -276,9 +308,9 @@ actor HealthKitReader {
         return true
     }
 
-    private func map(_ record: HealthStoreRecord) throws -> HealthObjectPayload {
+    private func map(_ record: HealthStoreRecord) throws -> HealthObjectPayload? {
         switch record {
-        case let .quantity(quantity): .sample(try mapper.mapQuantity(quantity))
+        case let .quantity(quantity): try mapper.mapQuantity(quantity).map(HealthObjectPayload.sample)
         case let .workout(workout): .workout(mapper.mapWorkout(workout))
         case let .sleep(sleep): .sleepSegment(mapper.mapSleep(sleep))
         }

@@ -9,6 +9,22 @@ entrypoints:
 - docs/STATUS.md
 - docs/maintenance.md
 documents:
+- path: docs/decisions/0010-insights-longevity-and-markdown-memory-v1.md
+  kind: decision
+  scope: insights-longevity-memory-v1
+  source: docs/decisions/0009-family-single-db-and-personal-agent-v1.md
+- path: contracts/insights_longevity_and_memory_v1.md
+  kind: contract
+  scope: insights-longevity-memory-v1
+  source: docs/decisions/0010-insights-longevity-and-markdown-memory-v1.md
+- path: mvp_task_package/contracts/insights_longevity_and_memory_v1.md
+  kind: mirror
+  scope: insights-longevity-memory-v1
+  source: contracts/insights_longevity_and_memory_v1.md
+- path: docs/markdown_memory_spec_v1.md
+  kind: contract
+  scope: oha-memory-md-v1
+  source: docs/decisions/0010-insights-longevity-and-markdown-memory-v1.md
 - path: docs/evidence/fm0_family_contract_2026_12_01.md
   kind: evidence
   scope: fm0-family-contract
@@ -584,6 +600,8 @@ mirror_roots:
 - source: fixtures
   target: mvp_task_package/fixtures
 mirrors:
+- source: contracts/insights_longevity_and_memory_v1.md
+  target: mvp_task_package/contracts/insights_longevity_and_memory_v1.md
 - source: contracts/family_warehouse_and_agent_v1.md
   target: mvp_task_package/contracts/family_warehouse_and_agent_v1.md
 - source: contracts/local_desktop_read_v2.md

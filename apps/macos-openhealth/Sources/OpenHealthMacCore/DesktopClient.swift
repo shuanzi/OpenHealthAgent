@@ -93,24 +93,34 @@ public struct DesktopQuery: Equatable, Sendable {
     public var memberId: String? = nil, recordType: String? = nil
     public var limit: Int = 50
     public var includeDeleted: Bool = false
+    public var includeOptional: Bool, includeBaseline: Bool
+    public var includeExpired: Bool?, experimentStatus: ExperimentStatus?
     public init(from: String? = nil, to: String? = nil, date: String? = nil, cursor: String? = nil,
                 workoutType: String? = nil, limit: Int = 50, includeDeleted: Bool = false,
-                memberId: String? = nil, recordType: String? = nil) {
+                memberId: String? = nil, recordType: String? = nil, includeOptional: Bool = false,
+                includeBaseline: Bool = false, includeExpired: Bool? = nil, experimentStatus: ExperimentStatus? = nil) {
         self.from = from; self.to = to; self.date = date; self.cursor = cursor
         self.memberId = memberId; self.recordType = recordType
+        self.includeOptional = includeOptional
+        self.includeBaseline = includeBaseline
+        self.includeExpired = includeExpired
+        self.experimentStatus = experimentStatus
         self.workoutType = workoutType; self.limit = min(max(limit, 1), 365); self.includeDeleted = includeDeleted
     }
 }
 
 public enum DesktopEndpoint: Equatable, Sendable {
     case status, overview, days, catalog, trend(HealthMetricType), samples(HealthMetricType), sleep, workouts, pipeline, audit
-    case members, member(String), records
+    case members, member(String), records, longevity, memory, experiments
     public var path: String {
         switch self {
         case .status: "/local/v2/status"; case .overview: "/local/v2/overview"; case .days: "/local/v2/days"
         case .members: "/local/v2/members"
         case .member(let id): "/local/v2/members/\(id)"
         case .records: "/local/v2/records"
+        case .longevity: "/local/v2/longevity"
+        case .memory: "/local/v2/memory"
+        case .experiments: "/local/v2/experiments"
         case .catalog: "/local/v2/metrics/catalog"
         case .trend(let metric): "/local/v2/metrics/\(metric.rawValue)/trend"
         case .samples(let metric): "/local/v2/metrics/\(metric.rawValue)/samples"
@@ -122,17 +132,22 @@ public enum DesktopEndpoint: Equatable, Sendable {
         var items: [URLQueryItem] = []
         func add(_ key: String, _ value: String?) { if let value { items.append(URLQueryItem(name: key, value: value)) } }
         switch self {
-        case .status, .members, .member, .catalog: break
+        case .status, .members, .member: break
+        case .catalog: if q.includeOptional { add("include_optional", "true") }
+        case .memory: add("include_expired", q.includeExpired?.description)
+        case .experiments: add("status", q.experimentStatus?.rawValue)
         case .records:
             add("record_type", q.recordType); add("from", q.from); add("to", q.to)
             add("cursor", q.cursor); add("limit", String(min(max(q.limit, 1), 100)))
-        case .overview: add("date", q.date)
+        case .overview, .longevity: add("date", q.date)
         case .sleep: add("date", q.date); add("include_deleted", q.includeDeleted.description)
         case .days, .trend, .samples, .workouts:
             let maximum: Int
             switch self { case .days: maximum = 90; case .trend: maximum = 365; default: maximum = 200 }
             add("from", q.from); add("to", q.to); add("limit", String(min(max(q.limit, 1), maximum)))
-            if case .trend = self {} else { add("cursor", q.cursor) }
+            if case .trend = self {
+                if q.includeBaseline { add("include_baseline", "true") }
+            } else { add("cursor", q.cursor) }
             if case .samples = self { add("include_deleted", q.includeDeleted.description) }
             if case .workouts = self { add("include_deleted", q.includeDeleted.description); add("workout_type", q.workoutType) }
         case .pipeline, .audit: add("cursor", q.cursor); add("limit", String(min(max(q.limit, 1), 100)))
@@ -217,8 +232,20 @@ public struct DesktopClient: Sendable {
         if response.statusCode == 401 || response.statusCode == 403 { throw DesktopError.authInvalid }
         if response.statusCode == 404 {
             switch endpoint {
-            case .members, .member, .records: throw DesktopError.notFound
+            case .members, .member, .records, .longevity, .memory, .experiments: throw DesktopError.notFound
             case .status where query.memberId?.isEmpty == false: throw DesktopError.notFound
+            default: break
+            }
+        }
+        if response.statusCode == 400 {
+            var legacyQuery = query
+            switch endpoint {
+            case .catalog where query.includeOptional:
+                legacyQuery.includeOptional = false
+                return try await fetch(type, endpoint, query: legacyQuery)
+            case .trend(let metric) where query.includeBaseline && !metric.isOptional:
+                legacyQuery.includeBaseline = false
+                return try await fetch(type, endpoint, query: legacyQuery)
             default: break
             }
         }

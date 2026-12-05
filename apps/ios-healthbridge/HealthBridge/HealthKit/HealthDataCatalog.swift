@@ -5,6 +5,9 @@ enum HealthDataGroup: String, CaseIterable, Sendable {
     case heart
     case body
     case sleep
+    case optionalEnhanced
+
+    static let coreGroups: Set<Self> = [.activity, .heart, .body, .sleep]
 }
 
 struct MetricDefinition {
@@ -48,6 +51,56 @@ enum HealthDataCatalog {
         ),
     ]
 
+    static let optionalEnhancedQuantityMetrics: [HKQuantityTypeIdentifier: MetricDefinition] = {
+        var metrics: [HKQuantityTypeIdentifier: MetricDefinition] = [
+            .respiratoryRate: .init(
+                metricType: "respiratory_rate_bpm", healthKitUnit: HKUnit.count().unitDivided(by: .minute()),
+                serverUnit: "count/min"
+            ),
+            // The wire field wrist_temperature_delta_c carries absolute Celsius from HealthKit.
+            // The server computes the deviation from the personal baseline.
+            .appleSleepingWristTemperature: .init(
+                metricType: "wrist_temperature_delta_c", healthKitUnit: .degreeCelsius(), serverUnit: "degC"
+            ),
+            .oxygenSaturation: .init(
+                metricType: "oxygen_saturation_pct", healthKitUnit: .percent(), serverUnit: "%",
+                healthKitToServerMultiplier: 100
+            ),
+            .appleWalkingSteadiness: .init(
+                metricType: "walking_steadiness_pct", healthKitUnit: .percent(), serverUnit: "%",
+                healthKitToServerMultiplier: 100
+            ),
+            .walkingSpeed: .init(
+                metricType: "walking_speed_mps", healthKitUnit: HKUnit.meter().unitDivided(by: .second()),
+                serverUnit: "m/s"
+            ),
+            .dietaryCaffeine: .init(
+                metricType: "dietary_caffeine_mg", healthKitUnit: .gramUnit(with: .milli), serverUnit: "mg"
+            ),
+            .dietaryWater: .init(
+                metricType: "dietary_water_ml", healthKitUnit: .literUnit(with: .milli), serverUnit: "mL"
+            ),
+        ]
+        if #available(iOS 18.0, *) {
+            metrics[.workoutEffortScore] = .init(
+                metricType: "workout_effort_score", healthKitUnit: .appleEffortScore(), serverUnit: "score"
+            )
+        }
+        return metrics
+    }()
+
+    static let mindfulSessionMetric = MetricDefinition(
+        metricType: "mindful_minutes", healthKitUnit: .minute(), serverUnit: "min"
+    )
+
+    static let optionalEnhancedReadTypes: Set<HKSampleType> = {
+        var types = quantityTypes(for: Array(optionalEnhancedQuantityMetrics.keys))
+        if let mindfulSession = HKObjectType.categoryType(forIdentifier: .mindfulSession) {
+            types.insert(mindfulSession)
+        }
+        return types
+    }()
+
     static func readTypes(for group: HealthDataGroup) -> Set<HKSampleType> {
         switch group {
         case .activity:
@@ -74,11 +127,21 @@ enum HealthDataCatalog {
             ])
         case .sleep:
             return [HKObjectType.categoryType(forIdentifier: .sleepAnalysis)!]
+        case .optionalEnhanced:
+            return optionalEnhancedReadTypes
         }
     }
 
     static func quantityMetric(forRawIdentifier identifier: String) -> MetricDefinition? {
         quantityMetrics.first { $0.key.rawValue == identifier }?.value
+            ?? optionalEnhancedQuantityMetrics.first { $0.key.rawValue == identifier }?.value
+    }
+
+    static func metric(forRawIdentifier identifier: String) -> MetricDefinition? {
+        if identifier == HKCategoryTypeIdentifier.mindfulSession.rawValue {
+            return mindfulSessionMetric
+        }
+        return quantityMetric(forRawIdentifier: identifier)
     }
 
     private static func quantityTypes(

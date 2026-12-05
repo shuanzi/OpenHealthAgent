@@ -244,6 +244,24 @@ final class HealthStoreAdapter: HealthStorePageReading, @unchecked Sendable {
             )
         }
 
+        if let categorySample = sample as? HKCategorySample,
+           categorySample.categoryType.identifier == HKCategoryTypeIdentifier.mindfulSession.rawValue {
+            let duration = HKQuantity(unit: .second(), doubleValue: sample.endDate.timeIntervalSince(sample.startDate))
+            let metric = HealthDataCatalog.mindfulSessionMetric
+            return .quantity(
+                QuantityRecord(
+                    uuid: sample.uuid,
+                    originalType: categorySample.categoryType.identifier,
+                    value: duration.doubleValue(for: metric.healthKitUnit),
+                    unit: metric.serverUnit,
+                    start: try timestampFormatter.timestamp(for: sample.startDate),
+                    end: try timestampFormatter.timestamp(for: sample.endDate),
+                    sourceName: sample.sourceRevision.source.name,
+                    sourceDevice: sample.device?.name
+                )
+            )
+        }
+
         throw HealthStoreAdapterError.unsupportedSampleType(sample.sampleType.identifier)
     }
 

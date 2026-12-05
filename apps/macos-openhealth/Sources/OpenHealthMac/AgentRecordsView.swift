@@ -4,25 +4,43 @@ import OpenHealthMacCore
 struct AgentRecordsView: View {
     @Environment(\.palette) private var style
     let model: WorkspaceModel
+    let compact: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            PageHeader(title: "简报与记录", subtitle: "Personal Agent 写入的本地归档")
+            PageHeader(title: "Agent 协作", subtitle: "Personal Agent 简报、记录与本机记忆")
             if !model.supportsFamily {
                 Card { Text("当前本机服务尚未提供 Personal Agent 归档。") }
             } else {
-                Picker("记录类型", selection: Binding(get: { model.recordType }, set: model.setRecordType)) {
-                    Text("全部").tag(nil as AgentRecordType?)
-                    ForEach(AgentRecordType.allCases) { type in
-                        Text(type.label).tag(Optional(type))
+                Picker("Agent 协作", selection: Binding(get: { model.showsPersonalMemory }, set: model.showPersonalMemory)) {
+                    Text("简报与记录").tag(false)
+                    Text(memoryTabTitle).tag(true)
+                }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 380)
+                if model.showsPersonalMemory {
+                    PersonalMemoryMarkdownView(model: model, compact: compact)
+                } else {
+                    Picker("记录类型", selection: Binding(get: { model.recordFilter }, set: model.setRecordFilter)) {
+                        Text("全部").tag(nil as AgentRecordFilter?)
+                        ForEach(AgentRecordFilter.allCases) { filter in
+                            Text(filter.rawValue).tag(Optional(filter))
+                        }
+                    }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 420)
+                    HStack(alignment: .top, spacing: 16) {
+                        recordList.frame(minWidth: 220, idealWidth: 250, maxWidth: 300)
+                        recordDetail
                     }
-                }.pickerStyle(.segmented).frame(maxWidth: 360)
-                HStack(alignment: .top, spacing: 16) {
-                    recordList.frame(minWidth: 220, idealWidth: 250, maxWidth: 300)
-                    recordDetail
                 }
             }
         }
+    }
+
+    private var memoryTabTitle: String {
+        let count = model.pendingMemoryProposalCount
+        return count > 0 ? "个人记忆 (Markdown) · \(count)" : "个人记忆 (Markdown)"
+    }
+
+    private func category(_ record: AgentRecord) -> String {
+        AgentRecordFilter.allCases.first { $0.matches(record) }?.rawValue ?? record.recordType.label
     }
 
     private var recordList: some View {
@@ -57,7 +75,7 @@ struct AgentRecordsView: View {
         } label: {
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: record.title).font(.callout.weight(.medium)).lineLimit(2)
-                Text("\(record.localDate) · \(record.recordType.label)").font(.caption)
+                Text("\(record.localDate) · \(category(record))").font(.caption)
                     .foregroundStyle(selected ? .white.opacity(0.75) : style.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -73,7 +91,7 @@ struct AgentRecordsView: View {
             if let record = model.selectedRecord {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 8) {
-                        StatusBadge(text: record.recordType.label)
+                        StatusBadge(text: category(record))
                         Text(verbatim: record.localDate).font(.caption).foregroundStyle(.secondary)
                     }
                     Text(verbatim: record.title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)

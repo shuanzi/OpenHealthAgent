@@ -31,7 +31,7 @@ import XCTest
         XCTAssertNotNil(model.workouts)
         XCTAssertNotNil(model.pipeline)
         let paths = await transport.requests.compactMap { $0.url?.path }
-        XCTAssertEqual(Set(paths.filter { $0 != "/local/v2/members" }).count, 10)
+        XCTAssertEqual(Set(paths.filter { $0 != "/local/v2/members" && $0 != "/local/v2/longevity" }).count, 10)
     }
 
     func testDataEndpoint503PausedKeyStillShowsGlobalRecoveryCard() async throws {
@@ -136,7 +136,7 @@ final class SleepAccessibilityTests: XCTestCase {
     private func response(state: MetricState = .positive, total: Double?, stages: StageMinutes, segments: [SleepSegmentRow]) -> SleepResponse {
         SleepResponse(attributedLocalDate: "2026-11-29", availableDates: ["2026-11-29"], attributionRuleNote: "合成测试",
                       summary: SleepSummary(state: state, asleepTotalMinutes: total, inBedMinutes: stages.inBed,
-                                            awakeMinutes: stages.awake, stageMinutes: stages), segments: segments)
+                                            awakeMinutes: stages.awake, stageMinutes: stages), segments: segments, sleepDimensions: nil)
     }
 
     func testAsleepOnlyDoesNotAnnounceUnrecordedDeepAndREMAsZero() {

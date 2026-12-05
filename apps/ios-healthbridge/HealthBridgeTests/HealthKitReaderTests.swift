@@ -3,6 +3,40 @@ import XCTest
 @testable import HealthBridge
 
 final class HealthKitReaderTests: XCTestCase {
+    func testOptionalAuthorizationFailureStillSyncsCoreAndOtherEnhancedSamples() async throws {
+        for relay in [false, true] {
+            let source = ReaderHealthStoreFake()
+            let deniedType = HKQuantityTypeIdentifier.oxygenSaturation.rawValue
+            let optionalType = HKQuantityTypeIdentifier.dietaryWater.rawValue
+            source.deniedIdentifier = deniedType
+            source.changes[HKCategoryTypeIdentifier.sleepAnalysis.rawValue] = .init(
+                records: [makeSleepRecord()], deletedUUIDs: [], newAnchor: HKQueryAnchor(fromValue: 1)
+            )
+            let timestamp = try RFC3339Timestamp("2026-07-12T00:00:00Z")
+            source.changes[optionalType] = .init(records: [
+                .quantity(.init(uuid: UUID(), originalType: optionalType, value: 150, unit: "mL",
+                                start: timestamp, end: timestamp, sourceName: nil, sourceDevice: nil)),
+            ], deletedUUIDs: [], newAnchor: HKQueryAnchor(fromValue: 2))
+            let outbox = ReaderOutboxFake()
+            let state = ReaderStateStoreFake()
+            let oldAnchor = HKQueryAnchor(fromValue: 3)
+            await state.seed(anchor: oldAnchor, for: deniedType)
+            let reader = HealthKitReader(healthStore: source, outboxStore: outbox, stateStore: state,
+                groups: [.sleep, .optionalEnhanced], relayBatchPreflight: relay ? { _ in } : nil)
+
+            let result = try await reader.collectIncremental(deviceID: "device-1", now: instant)
+
+            XCTAssertEqual(result, .queriedSelectedTypes(hasNewData: true))
+            let batches = await outbox.enqueuedBatches
+            XCTAssertEqual(batches.count, 2)
+            XCTAssertEqual(batches.first?.sleepSegments.count, 1)
+            XCTAssertTrue(batches.first?.samples.isEmpty == true)
+            XCTAssertEqual(batches.last?.samples.map(\.metricType), ["dietary_water_ml"])
+            let retainedAnchor = try await state.anchor(for: deniedType)
+            XCTAssertEqual(retainedAnchor, oldAnchor)
+        }
+    }
+
     func testRelayLateTaskCancellationFinishesCheckpointThenThrowsWithoutSuccessResult() async throws {
         let source = RelaySizedPagesFake(oversizeSourceLength: 0)
         let outbox = ReaderOutboxFake()
@@ -624,13 +658,13 @@ final class HealthKitReaderTests: XCTestCase {
             healthStore: healthStore,
             outbox: outbox,
             state: state,
-            groups: Set(HealthDataGroup.allCases)
+            groups: HealthDataGroup.coreGroups
         )
 
         try await reader.collectIncremental(deviceID: "device-1", now: instant)
 
         let expected = Set(
-            HealthDataGroup.allCases
+            HealthDataGroup.coreGroups
                 .flatMap { HealthDataCatalog.readTypes(for: $0) }
                 .map(\.identifier)
         )
@@ -1039,7 +1073,7 @@ final class HealthKitReaderTests: XCTestCase {
             return XCTFail("Expected quantity record")
         }
 
-        let payload = try HealthPayloadMapper().mapQuantity(record)
+        let payload = try XCTUnwrap(HealthPayloadMapper().mapQuantity(record))
         XCTAssertEqual(record.value, 18)
         XCTAssertEqual(record.unit, "%")
         XCTAssertEqual(payload.metricType, "body_fat_percentage")
@@ -1185,10 +1219,11 @@ final class HealthKitReaderTests: XCTestCase {
     }
 }
 
-private final class ReaderHealthStoreFake: HealthStoreReading {
+private final class ReaderHealthStoreFake: HealthStorePageReading {
     var isHealthDataAvailable = true
     var changes: [String: AnchoredChanges] = [:]
     var pages: [String: [AnchoredChanges]] = [:]
+    var deniedIdentifier: String?
     private(set) var queriedIdentifiers: [String] = []
     private var queriedAnchors: [String: [HKQueryAnchor?]] = [:]
 
@@ -1202,6 +1237,9 @@ private final class ReaderHealthStoreFake: HealthStoreReading {
     ) async throws -> AnchoredChanges {
         queriedIdentifiers.append(type.identifier)
         queriedAnchors[type.identifier, default: []].append(anchor)
+        if type.identifier == deniedIdentifier {
+            throw NSError(domain: HKErrorDomain, code: HKError.Code.errorAuthorizationDenied.rawValue)
+        }
         if var configuredPages = pages[type.identifier], !configuredPages.isEmpty {
             let page = configuredPages.removeFirst()
             pages[type.identifier] = configuredPages
@@ -1212,6 +1250,10 @@ private final class ReaderHealthStoreFake: HealthStoreReading {
             deletedUUIDs: [],
             newAnchor: HKQueryAnchor(fromValue: 1)
         )
+    }
+
+    func anchoredChanges(for type: HKSampleType, anchor: HKQueryAnchor?, limit: Int) async throws -> AnchoredChanges {
+        try await anchoredChanges(for: type, anchor: anchor)
     }
 
     func anchor(for identifier: String) -> HKQueryAnchor? {

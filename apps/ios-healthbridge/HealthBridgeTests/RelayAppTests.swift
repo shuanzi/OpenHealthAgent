@@ -23,7 +23,7 @@ final class RelayAppTests: XCTestCase {
                                                   selectionStore: selection, defaults: defaults)
         let started = await initial.startRelaySetup(mode: .personal, familyOnboarding: true)
         XCTAssertTrue(started)
-        XCTAssertEqual(initial.selectedGroups, Set(HealthDataGroup.allCases))
+        XCTAssertEqual(initial.selectedGroups, HealthDataGroup.coreGroups)
         XCTAssertTrue(initial.updateSelection([.sleep]))
         await initial.requestAuthorization()
 
@@ -150,6 +150,98 @@ final class RelayAppTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertEqual(model.familyMailboxState, state)
+    }
+
+    func testLegacyPersonalResultsPairingKeepsAuthorizationAndUploadsCoreOnly() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-25T00:00:00Z"))
+        let f = try PersonalRelayFixture(now: now, withResults: true)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        let domain = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let selection = HealthSelectionStore(userDefaults: defaults)
+        try selection.saveSelectedGroups([.activity, .optionalEnhanced])
+        let source = PersonalHealthFake()
+        let model = try AppModel.buildProduction(root: f.root, personalRelay: f.controller,
+            healthStore: source, selectionStore: selection, defaults: defaults)
+
+        XCTAssertTrue(model.syncState.isPaired)
+        XCTAssertTrue(model.canViewResults)
+        XCTAssertFalse(model.supportsOptionalEnhancedRead)
+        let enabled = await model.setOptionalEnhancedEnabled(true)
+        XCTAssertFalse(enabled)
+        XCTAssertEqual(source.authorizationCalls, 0)
+        await model.requestAuthorization()
+        XCTAssertEqual(source.requestedReadTypes, Set<HKObjectType>(HealthDataCatalog.readTypes(for: .activity)))
+        let wristAnchor = try await f.controller.healthState.anchor(for: HKQuantityTypeIdentifier.appleSleepingWristTemperature.rawValue)
+        XCTAssertNil(wristAnchor)
+        let pairing = try XCTUnwrap(f.controller.draft)
+        let envelopes = await f.relay.uploadedEnvelopes
+        let samples = try envelopes.flatMap { envelope in
+            let opened = try RelayEnvelope.open(envelope, pairing: pairing.cryptoPairing(), key: f.recipient)
+            return try JSONDecoder().decode(IngestBatch.self, from: CanonicalJSON.encode(XCTUnwrap(opened["batch"]))).samples
+        }
+        XCTAssertEqual(samples.map(\.metricType), ["steps"])
+    }
+
+    func testOnlyActiveFamilyPairingCanAuthorizeAndUploadEnhancedSamples() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-25T00:00:00Z"))
+        let f = try PersonalRelayFixture(now: now)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let domain = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let selection = HealthSelectionStore(userDefaults: defaults)
+        let source = PersonalHealthFake()
+        source.wristTemperatures = [0.2, 36.25, -1.5, 50.0]
+        let model = try AppModel.buildProduction(root: f.root, personalRelay: f.controller,
+            healthStore: source, selectionStore: selection, defaults: defaults)
+        let started = await model.startRelaySetup(mode: .personal, familyOnboarding: true)
+        XCTAssertTrue(started)
+        XCTAssertTrue(model.updateSelection([.sleep]))
+        await model.requestAuthorization()
+        await model.prepareFamilyPairing(invitation: try f.familyInvitation(expiresAt: now + 600))
+        XCTAssertTrue(model.isFamilyRelay)
+        XCTAssertFalse(model.supportsOptionalEnhancedRead)
+        let enabledWhilePending = await model.setOptionalEnhancedEnabled(true)
+        XCTAssertFalse(enabledWhilePending)
+        XCTAssertEqual(source.authorizationCalls, 1)
+
+        let paired = await model.activateFamilyPairing()
+        XCTAssertTrue(paired)
+        XCTAssertTrue(model.supportsOptionalEnhancedRead)
+        let coreUploads = await f.relay.uploadedEnvelopes.count
+        XCTAssertGreaterThan(coreUploads, 0)
+        source.denyAuthorization = true
+        let failed = await model.setOptionalEnhancedEnabled(true)
+        XCTAssertFalse(failed)
+        XCTAssertTrue(model.hasRequestedAllSelectedGroups)
+        XCTAssertEqual(model.selectedGroups, [.sleep])
+
+        source.denyAuthorization = false
+        let enabled = await model.setOptionalEnhancedEnabled(true)
+        XCTAssertTrue(enabled)
+        XCTAssertEqual(source.requestedReadTypes, Set<HKObjectType>(HealthDataCatalog.optionalEnhancedReadTypes))
+        XCTAssertEqual(selection.selectedGroups(), [.sleep, .optionalEnhanced])
+        XCTAssertEqual(model.syncState.authorizationStates[.sleep], .requested)
+        XCTAssertEqual(model.syncState.authorizationStates[.optionalEnhanced], .requested)
+        await model.syncNow()
+
+        let pairing = try XCTUnwrap(f.controller.draft)
+        let envelopes = await f.relay.uploadedEnvelopes.dropFirst(coreUploads)
+        let opened = try RelayEnvelope.open(XCTUnwrap(envelopes.first), pairing: pairing.cryptoPairing(), key: f.recipient)
+        let batch = try JSONDecoder().decode(IngestBatch.self, from: CanonicalJSON.encode(XCTUnwrap(opened["batch"])))
+        XCTAssertEqual(batch.samples.count, 1)
+        let wrist = try XCTUnwrap(batch.samples.first)
+        XCTAssertEqual(wrist.metricType, "wrist_temperature_delta_c")
+        XCTAssertEqual(wrist.unit, "degC")
+        XCTAssertEqual(wrist.value, 36.25)
+
+        let disabled = await model.setOptionalEnhancedEnabled(false)
+        XCTAssertTrue(disabled)
+        XCTAssertEqual(selection.selectedGroups(), [.sleep])
+        XCTAssertEqual(source.authorizationCalls, 3)
     }
 
     func testFamilyPendingPairingResumesAndShortcutUsesTheSameSyncGate() async throws {
@@ -2052,6 +2144,7 @@ private final class PersonalHealthFake: HealthStorePageReading, @unchecked Senda
     var queries = 0
     var queryError: Error?
     var failingTypes: Set<String> = []
+    var wristTemperatures = [36.25]
     var beforeQuery: (() async -> Void)?
     var requestedReadTypes: Set<HKObjectType> = []
     let stepUUID = UUID()
@@ -2081,6 +2174,11 @@ private final class PersonalHealthFake: HealthStorePageReading, @unchecked Senda
             records = [.quantity(.init(uuid: steps ? stepUUID : UUID(), originalType: type.identifier,
                 value: steps ? 0 : 72, unit: steps ? "count" : "count/min", start: start, end: end,
                 sourceName: "PERSONAL_TEST_SOURCE", sourceDevice: "SIMULATED_WATCH"))]
+        case HKQuantityTypeIdentifier.appleSleepingWristTemperature.rawValue:
+            records = wristTemperatures.map { value in
+                .quantity(.init(uuid: UUID(), originalType: type.identifier, value: value,
+                    unit: "degC", start: start, end: end, sourceName: "PERSONAL_TEST_SOURCE", sourceDevice: "SIMULATED_WATCH"))
+            }
         case HKCategoryTypeIdentifier.sleepAnalysis.rawValue:
             records = [.sleep(.init(uuid: UUID(), value: HKCategoryValueSleepAnalysis.asleepCore.rawValue,
                                    start: start, end: end, sourceName: "PERSONAL_TEST_SOURCE"))]
