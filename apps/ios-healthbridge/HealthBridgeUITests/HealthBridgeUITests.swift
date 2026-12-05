@@ -172,6 +172,86 @@ final class HealthBridgeUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["relay-results-sleep-2026-11-09"].label, "睡眠时长：0 小时")
     }
 
+    func testHistoricalBackfillSettingsOffersThreeConfirmedWindowsAndHonorsPause() {
+        let app = launch(state: "relay-personal-ready")
+        app.buttons["tab-settings"].tap()
+        for days in [30, 90, 120] {
+            let button = app.buttons["backfill-\(days)d"]
+            reveal(button, in: app)
+            XCTAssertTrue(button.isEnabled)
+            button.tap()
+            let alert = app.alerts["补同步历史数据？"]
+            XCTAssertTrue(alert.waitForExistence(timeout: 3))
+            XCTAssertTrue(alert.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "近 \(days) 天")).firstMatch.exists)
+            XCTAssertTrue(alert.buttons["confirm-historical-backfill"].exists)
+            alert.buttons["取消"].tap()
+        }
+        let pause = app.switches["pause-sync-toggle"]
+        reveal(pause, in: app)
+        pause.tap()
+        let button = app.buttons["backfill-30d"]
+        reveal(button, in: app)
+        XCTAssertFalse(button.isEnabled)
+        XCTAssertFalse(app.buttons["backfill-90d"].isEnabled)
+        XCTAssertFalse(app.buttons["backfill-120d"].isEnabled)
+    }
+
+    func testHistoricalBackfillIsHiddenInSyntheticAndDirectModes() {
+        for state in ["relay-queued", "status"] {
+            let app = launch(state: state)
+            app.buttons["tab-settings"].tap()
+            app.swipeUp()
+            XCTAssertFalse(app.buttons["backfill-30d"].exists)
+            XCTAssertFalse(app.buttons["backfill-90d"].exists)
+            XCTAssertFalse(app.buttons["backfill-120d"].exists)
+            app.terminate()
+        }
+    }
+
+    func testPendingHistoricalBackfillShowsResumeActionAndKeepsCurrentWindowOnShorterChoice() {
+        let app = launch(state: "relay-backfill-pending")
+        XCTAssertEqual(app.staticTexts["sync-result-title"].label, "历史回补待继续")
+        let pending = app.staticTexts["historical-backfill-pending"]
+        reveal(pending, in: app)
+        XCTAssertTrue(pending.label.contains("立即同步"))
+        XCTAssertTrue(pending.label.contains("已同步记录会自动跳过或按身份去重"))
+        XCTAssertTrue(app.staticTexts["historical-backfill-batch-status"].exists)
+        app.buttons["tab-settings"].tap()
+        let shorter = app.buttons["backfill-30d"]
+        reveal(shorter, in: app)
+        XCTAssertTrue(shorter.label.contains("继续当前回补"))
+        shorter.tap()
+        let alert = app.alerts["补同步历史数据？"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 3))
+        XCTAssertTrue(alert.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "不会重置读取进度")).firstMatch.exists)
+        alert.buttons["取消"].tap()
+        let pause = app.switches["pause-sync-toggle"]
+        reveal(pause, in: app)
+        pause.tap()
+        let status = app.staticTexts["historical-backfill-status"]
+        reveal(status, in: app)
+        XCTAssertTrue(status.label.contains("恢复同步"))
+        XCTAssertFalse(status.label.contains("正在分批"))
+        app.buttons["tab-sync"].tap()
+        XCTAssertTrue(app.buttons["resume-sync-button"].exists)
+        reveal(pending, in: app)
+        XCTAssertTrue(pending.label.contains("恢复同步"))
+    }
+
+    func testPendingHistoricalBackfillErrorAndWatermarkUseMatchingActions() {
+        for (state, action) in [("relay-backfill-error", "重试失败项"), ("relay-backfill-watermark", "等待 Mac 确认"),
+                                ("relay-backfill-error-watermark", "重试失败项")] {
+            let app = launch(state: state)
+            let pending = app.staticTexts["historical-backfill-pending"]
+            reveal(pending, in: app)
+            XCTAssertTrue(pending.label.contains(action), pending.label)
+            XCTAssertFalse(pending.label.contains("正在分批"))
+            if state.contains("error") { XCTAssertEqual(app.buttons["retry-failed-button"].label, action) }
+            if state.contains("watermark") { XCTAssertTrue(pending.label.contains("等待 Mac 确认")) }
+            app.terminate()
+        }
+    }
+
     override func setUp() {
         super.setUp()
         continueAfterFailure = false

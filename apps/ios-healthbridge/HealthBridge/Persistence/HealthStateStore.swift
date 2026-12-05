@@ -94,6 +94,15 @@ actor HealthStateStore {
         state = PersistedState()
     }
 
+    func clearAnchors() throws {
+        var next = state
+        next.anchors = [:]
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        try protectedFileStore.write(try encoder.encode(next), to: file)
+        state = next
+    }
+
     func commit(
         typeIdentifier: String,
         anchor: HKQueryAnchor?,

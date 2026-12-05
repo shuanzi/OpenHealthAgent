@@ -48,6 +48,11 @@ enum HealthCollectionResult: Equatable, Sendable {
     case noQuery
 }
 
+struct RelayCollectionOutcome: Equatable, Sendable {
+    let result: HealthCollectionResult
+    let hasMorePages: Bool
+}
+
 actor HealthKitReader {
     private let healthStore: any HealthStoreReading
     private let outboxStore: any HealthBatchEnqueuing
@@ -88,22 +93,28 @@ actor HealthKitReader {
 
     @discardableResult
     func collectIncremental(deviceID: String, now: Date = Date()) async throws -> HealthCollectionResult {
+        try await collectRelayIncremental(deviceID: deviceID, now: now).result
+    }
+
+    func collectRelayIncremental(deviceID: String, now: Date = Date()) async throws -> RelayCollectionOutcome {
         guard !isCollecting else {
-            return .noQuery
+            return RelayCollectionOutcome(result: .noQuery, hasMorePages: false)
         }
         isCollecting = true
         defer { isCollecting = false }
         try Task.checkCancellation()
         if try await recoverExistingCheckpoints() {
             try Task.checkCancellation()
-            return .recoveredCheckpoints
+            return RelayCollectionOutcome(result: .recoveredCheckpoints, hasMorePages: false)
         }
 
         let coreTypes = Set(groups.intersection(HealthDataGroup.coreGroups).flatMap(HealthDataCatalog.readTypes(for:)))
             .sorted { $0.identifier < $1.identifier }
         let enhancedTypes = groups.contains(.optionalEnhanced)
             ? HealthDataCatalog.optionalEnhancedReadTypes.sorted { $0.identifier < $1.identifier } : []
-        guard !coreTypes.isEmpty || !enhancedTypes.isEmpty else { return .noQuery }
+        guard !coreTypes.isEmpty || !enhancedTypes.isEmpty else {
+            return RelayCollectionOutcome(result: .noQuery, hasMorePages: false)
+        }
 
         if let preflight = relayBatchPreflight {
             return try await collectRelayPages(
@@ -114,7 +125,7 @@ actor HealthKitReader {
         // Keep batches for the frozen ingest contract independent from enhanced batches.
         let hasCoreData = try await collectBatch(types: coreTypes, deviceID: deviceID, now: now)
         let hasEnhancedData = try await collectBatch(types: enhancedTypes, deviceID: deviceID, now: now)
-        return .queriedSelectedTypes(hasNewData: hasCoreData || hasEnhancedData)
+        return RelayCollectionOutcome(result: .queriedSelectedTypes(hasNewData: hasCoreData || hasEnhancedData), hasMorePages: false)
     }
 
     private func collectBatch(types: [HKSampleType], deviceID: String, now: Date) async throws -> Bool {
@@ -201,10 +212,11 @@ actor HealthKitReader {
     // Each relay page owns its checkpoint. A failed page never advances that type's anchor.
     // Requery from the old anchor with a smaller limit; never truncate a page and keep its anchor.
     private func collectRelayPages(types: [HKSampleType], deviceID: String, now: Date,
-                                   preflight: (IngestBatch) throws -> Void) async throws -> HealthCollectionResult {
+                                   preflight: (IngestBatch) throws -> Void) async throws -> RelayCollectionOutcome {
         guard let paged = healthStore as? any HealthStorePageReading else { throw CancellationError() }
         var firstFailure: Error?
         var hasNewData = false
+        var hasMorePages = false
         for type in types {
             try Task.checkCancellation()
             do {
@@ -225,6 +237,9 @@ actor HealthKitReader {
                     var snapshots: [HealthObjectSnapshot] = []
                     var removed: Set<UUID> = []
                     for record in changes.records {
+                        // HealthKit objects are immutable. Keep the first durable payload's date semantics.
+                        if let existing = try await stateStore.snapshot(for: record.uuid),
+                           existing.typeIdentifier == type.identifier { continue }
                         guard let payload = try map(record) else { continue }
                         append(payload, samples: &samples, workouts: &workouts, sleepSegments: &sleep)
                         snapshots.append(HealthObjectSnapshot(uuid: record.uuid, typeIdentifier: type.identifier, payload: payload))
@@ -264,6 +279,7 @@ actor HealthKitReader {
                     }
                     committedPages += 1
                     guard changes.records.count == limit || !changes.deletedUUIDs.isEmpty else { break }
+                    if committedPages == maxRelayPagesPerType { hasMorePages = true }
                     oldAnchor = visible ? changes.pageAnchor : oldAnchor
                     limit = HealthStoreAdapter.pageLimit
                 }
@@ -274,7 +290,7 @@ actor HealthKitReader {
         }
         if let firstFailure { throw firstFailure }
         try Task.checkCancellation()
-        return .queriedSelectedTypes(hasNewData: hasNewData)
+        return RelayCollectionOutcome(result: .queriedSelectedTypes(hasNewData: hasNewData), hasMorePages: hasMorePages)
     }
 
     private func queryChanges(

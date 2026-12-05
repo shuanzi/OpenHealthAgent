@@ -5,6 +5,7 @@ struct SettingsView: View {
     @ObservedObject var model: AppModel
     @State private var pairingPresented = false
     @State private var shortcutsPresented = false
+    @State private var backfillWindow: HistoricalBackfillWindow?
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
@@ -56,10 +57,25 @@ struct SettingsView: View {
                         .accessibilityIdentifier("shortcuts-guide-settings")
                     }
                 }
+                if model.isRelayMode && model.syncState.relayDataMode == .personal && model.syncState.isPaired {
+                    historicalBackfillSection
+                }
                 BridgePrivacyControls(model: model)
             }.padding(20)
         }
         .sheet(isPresented: $pairingPresented) { NavigationStack { PairingView(model: model) } }
+        .alert("补同步历史数据？", isPresented: Binding(
+            get: { backfillWindow != nil }, set: { if !$0 { backfillWindow = nil } }
+        ), presenting: backfillWindow) { window in
+            Button(backfillConfirmationTitle(window)) {
+                backfillWindow = nil
+                Task { await model.startHistoricalBackfill(window) }
+            }
+            .accessibilityIdentifier("confirm-historical-backfill")
+            Button("取消", role: .cancel) { backfillWindow = nil }
+        } message: { window in
+            Text(backfillConfirmationMessage(window))
+        }
         .sheet(isPresented: $shortcutsPresented) {
             NavigationStack {
                 ScrollView {
@@ -70,6 +86,77 @@ struct SettingsView: View {
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { shortcutsPresented = false } } }
             }
         }
+    }
+
+    private var historicalBackfillSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("补同步历史数据").font(.headline).accessibilityAddTraits(.isHeader)
+            if let cutoff = model.historicalSyncCutoff {
+                Text("当前最早回溯起点：\(formattedCutoff(cutoff))")
+                    .font(.subheadline).accessibilityIdentifier("historical-sync-cutoff")
+            }
+            Text("无需解绑或清除本机数据，可断点续传。已同步记录会自动跳过或按身份去重。")
+                .font(.subheadline).foregroundStyle(BridgeStyle.secondary)
+            ForEach(HistoricalBackfillWindow.allCases) { window in
+                Button { backfillWindow = window } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(window.title).font(.subheadline.weight(.semibold))
+                        Text(backfillWindowSubtitle(window)).font(.caption).foregroundStyle(BridgeStyle.secondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(model.isBusy || model.syncState.isPaused || model.requiresRemovalRetry
+                          || !model.hasRequestedAllSelectedGroups)
+                .accessibilityIdentifier("backfill-\(window.rawValue)d")
+            }
+            if let status = model.historicalBackfillStatusText {
+                Text(status)
+                    .font(.subheadline).foregroundStyle(BridgeStyle.secondary)
+                    .accessibilityIdentifier("historical-backfill-status")
+            }
+            if let message = model.historicalBackfillMessage {
+                Text(message).font(.subheadline).foregroundStyle(BridgeStyle.secondary)
+                    .accessibilityIdentifier("historical-backfill-message")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("historical-backfill-section")
+    }
+
+    private func backfillWindowSubtitle(_ window: HistoricalBackfillWindow) -> String {
+        switch model.historicalBackfillDisposition(for: window) {
+        case .started: window.subtitle
+        case .resumedExisting: "继续当前回补，保留已有读取进度"
+        case .alreadyCovered: "已覆盖此范围，无需重新读取"
+        }
+    }
+
+    private func backfillConfirmationTitle(_ window: HistoricalBackfillWindow) -> String {
+        switch model.historicalBackfillDisposition(for: window) {
+        case .started: "开始补同步"
+        case .resumedExisting: "继续当前回补"
+        case .alreadyCovered: "确定"
+        }
+    }
+
+    private func backfillConfirmationMessage(_ window: HistoricalBackfillWindow) -> String {
+        switch model.historicalBackfillDisposition(for: window) {
+        case .started:
+            "将补同步\(window.title)的可读取数据。无需解绑或清除本机数据。已同步记录会自动跳过或按身份去重；中断后可继续。"
+        case .resumedExisting(let cutoff):
+            "\(window.title)已包含在当前回补范围，将从已有位置继续，回溯起点为 \(formattedCutoff(cutoff))，不会重置读取进度。已同步记录会自动跳过或按身份去重。"
+        case .alreadyCovered(let cutoff):
+            "\(window.title)已覆盖，当前回溯起点为 \(formattedCutoff(cutoff))，无需重新读取。已同步记录会自动跳过或按身份去重。"
+        }
+    }
+
+    private func formattedCutoff(_ cutoff: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: cutoff)
     }
 }
 

@@ -3,6 +3,49 @@ import XCTest
 @testable import HealthBridge
 
 final class HealthStateStoreTests: XCTestCase {
+    func testClearAnchorsPreservesEverySnapshotAcrossReload() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try HealthStateStore(root: root)
+        let snapshots = [makeSnapshot(uuid: UUID(), typeIdentifier: HKQuantityTypeIdentifier.stepCount.rawValue),
+                         makeSnapshot(uuid: UUID(), typeIdentifier: HKQuantityTypeIdentifier.bodyMass.rawValue)]
+        for snapshot in snapshots {
+            try await store.commit(typeIdentifier: snapshot.typeIdentifier, anchor: HKQueryAnchor(fromValue: 42),
+                                   snapshots: [snapshot])
+        }
+
+        try await store.clearAnchors()
+
+        let reloaded = try HealthStateStore(root: root)
+        for candidate in [store, reloaded] {
+            for snapshot in snapshots {
+                let anchor = try await candidate.anchor(for: snapshot.typeIdentifier)
+                let saved = try await candidate.snapshot(for: snapshot.uuid)
+                XCTAssertNil(anchor)
+                XCTAssertEqual(saved, snapshot)
+            }
+        }
+    }
+
+    func testClearAnchorsWriteFailureRetainsPreviousAnchorsAndSnapshots() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let security = SwitchableFileSecurityApplier()
+        let store = try HealthStateStore(root: root, protectedFileStore: ProtectedFileStore(securityApplier: security))
+        let snapshot = makeSnapshot(uuid: UUID())
+        try await store.commit(typeIdentifier: snapshot.typeIdentifier, anchor: HKQueryAnchor(fromValue: 42), snapshots: [snapshot])
+        security.shouldFail = true
+        do { try await store.clearAnchors(); XCTFail("protected write must fail") }
+        catch { XCTAssertEqual(error as? StateSecurityTestError, .failed) }
+        let reloaded = try HealthStateStore(root: root)
+        for candidate in [store, reloaded] {
+            let anchor = try await candidate.anchor(for: snapshot.typeIdentifier)
+            let saved = try await candidate.snapshot(for: snapshot.uuid)
+            XCTAssertEqual(anchor, HKQueryAnchor(fromValue: 42))
+            XCTAssertEqual(saved, snapshot)
+        }
+    }
+
     func testBatchCommitPersistsAllTypeMutationsWithOneProtectedWrite() async throws {
         let root = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

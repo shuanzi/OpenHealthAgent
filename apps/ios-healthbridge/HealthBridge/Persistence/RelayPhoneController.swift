@@ -10,6 +10,34 @@ enum RelayDataMode: String, Codable, Equatable, Sendable {
     case synthetic, personal
 }
 
+enum HistoricalBackfillWindow: Int, CaseIterable, Identifiable, Sendable {
+    case days30 = 30
+    case days90 = 90
+    case days120 = 120
+
+    var id: Int { rawValue }
+    var title: String { "近 \(rawValue) 天" + (self == .days120 ? "（推荐）" : "") }
+    var subtitle: String {
+        switch self {
+        case .days30: "补齐近期健康记录"
+        case .days90: "扩展到近三个月"
+        case .days120: "完整覆盖长寿双窗"
+        }
+    }
+}
+
+enum HistoricalBackfillStartResult: Equatable, Sendable {
+    case started(cutoff: Date)
+    case resumedExisting(cutoff: Date)
+    case alreadyCovered(cutoff: Date)
+
+    var cutoff: Date {
+        switch self {
+        case .started(let cutoff), .resumedExisting(let cutoff), .alreadyCovered(let cutoff): cutoff
+        }
+    }
+}
+
 enum RelayModeError: LocalizedError {
     case otherModeHasData
 
@@ -119,8 +147,14 @@ final class RelayPhoneController {
     private let warehouseModesURL: URL
     private let personalLookbackDays: Int
     private let now: () -> Date
-    private struct PersonalSyncMetadata: Codable { let initialSyncCutoff: Date }
+    private struct PersonalSyncMetadata: Codable {
+        let initialSyncCutoff: Date
+        let backfillRemaining: Bool?
+        let anchorResetPending: Bool?
+    }
     private(set) var initialSyncCutoff: Date?
+    private(set) var backfillRemaining = false
+    private var anchorResetPending = false
     private(set) var draft: PhonePairing?
     private(set) var isActive: Bool
     private var persistedOwner: PhonePairing?
@@ -128,9 +162,11 @@ final class RelayPhoneController {
     var hasIdentity: Bool { draft != nil }
     var hasRetainedPersonalOwner: Bool { mode == .personal && persistedOwner != nil && !isActive }
     var hasPendingFamilyDraft: Bool { !isActive && draft?.family != nil && draft != persistedOwner }
+    var hasPendingHistoricalAnchorReset: Bool { anchorResetPending }
 
     init(root: URL, mode: RelayDataMode = .synthetic, keys: any PhoneKeyAccess = PhoneKeychain(),
-         outbox: PhoneOutbox? = nil, personalLookbackDays: Int = defaultPersonalLookbackDays,
+         outbox: PhoneOutbox? = nil, healthState: HealthStateStore? = nil,
+         personalLookbackDays: Int = defaultPersonalLookbackDays,
          now: @escaping () -> Date = Date.init, mailboxClient: (any RelayFamilyMailboxClient)? = nil) throws {
         self.mode = mode
         modeOperationID = root.standardizedFileURL.resolvingSymlinksInPath().path
@@ -148,13 +184,15 @@ final class RelayPhoneController {
         familyResponseURL = modeRoot.appendingPathComponent("family-response.json")
         familyMailboxClient = mailboxClient ?? PhoneFamilyMailboxClient(draftDirectory: modeRoot, resourceTimeout: 3)
         metadataURL = modeRoot.appendingPathComponent("personal-sync-metadata.json")
-        healthState = try HealthStateStore(root: modeRoot.appendingPathComponent("relay-checkpoints"))
+        self.healthState = try healthState ?? HealthStateStore(root: modeRoot.appendingPathComponent("relay-checkpoints"))
         self.outbox = outbox ?? PhoneOutbox(root: modeRoot.appendingPathComponent("relay-outbox"), keys: keys)
         isActive = self.outbox.initialIsActive
         persistedOwner = self.outbox.initialOwner
         if mode == .personal, FileManager.default.fileExists(atPath: metadataURL.path) {
-            initialSyncCutoff = try JSONDecoder().decode(PersonalSyncMetadata.self,
-                                                        from: Data(contentsOf: metadataURL)).initialSyncCutoff
+            let metadata = try JSONDecoder().decode(PersonalSyncMetadata.self, from: Data(contentsOf: metadataURL))
+            initialSyncCutoff = metadata.initialSyncCutoff
+            backfillRemaining = metadata.backfillRemaining ?? false
+            anchorResetPending = metadata.anchorResetPending ?? false
         }
         if FileManager.default.fileExists(atPath: draftURL.path) {
             draft = try JSONDecoder().decode(PhonePairing.self, from: Data(contentsOf: draftURL))
@@ -227,9 +265,52 @@ final class RelayPhoneController {
         guard mode == .personal else { return nil }
         if let initialSyncCutoff { return initialSyncCutoff }
         let cutoff = now.addingTimeInterval(-Double(personalLookbackDays) * 24 * 60 * 60)
-        try files.write(JSONEncoder().encode(PersonalSyncMetadata(initialSyncCutoff: cutoff)), to: metadataURL)
-        initialSyncCutoff = cutoff
+        try persistPersonalMetadata(cutoff: cutoff, backfillRemaining: false)
         return cutoff
+    }
+
+    private func persistPersonalMetadata(cutoff: Date, backfillRemaining: Bool, anchorResetPending: Bool = false) throws {
+        let metadata = PersonalSyncMetadata(initialSyncCutoff: cutoff, backfillRemaining: backfillRemaining,
+                                            anchorResetPending: anchorResetPending)
+        try files.write(JSONEncoder().encode(metadata), to: metadataURL)
+        initialSyncCutoff = cutoff
+        self.backfillRemaining = backfillRemaining
+        self.anchorResetPending = anchorResetPending
+    }
+
+    private func finishHistoricalAnchorReset() async throws {
+        guard anchorResetPending, let initialSyncCutoff else { return }
+        // Journaled before clearing, so a crash between the two files cannot skip the earlier window.
+        try await healthState.clearAnchors()
+        try persistPersonalMetadata(cutoff: initialSyncCutoff, backfillRemaining: true)
+    }
+
+    func startHistoricalBackfill(days: Int, now: Date? = nil) async throws -> HistoricalBackfillStartResult {
+        try beginModeOperation()
+        defer { endModeOperation() }
+        guard mode == .personal else { throw PhoneOutboxError.invalidPairing }
+        try await requireModeIsolation()
+        guard let pairing = try await outbox.activePairing() else { throw PhoneOutboxError.pairingRequired }
+        _ = try keys.load(warehouseID: pairing.warehouseID, purpose: .deviceSignature, keyID: pairing.deviceSigningKeyID)
+        _ = try keys.load(warehouseID: pairing.warehouseID, purpose: .upload, keyID: pairing.uploadKeyID)
+
+        let requestedCutoff = (now ?? self.now()).addingTimeInterval(-Double(max(1, days)) * 24 * 60 * 60)
+        if let initialSyncCutoff, initialSyncCutoff <= requestedCutoff {
+            return backfillRemaining ? .resumedExisting(cutoff: initialSyncCutoff) : .alreadyCovered(cutoff: initialSyncCutoff)
+        }
+
+        // Old outbox checkpoints must never restore a pre-reset anchor on the next collection.
+        let healthOutbox = RelayHealthOutbox(outbox)
+        for id in try await healthOutbox.checkpointedItemIDs() {
+            if let checkpoint = try await healthOutbox.checkpoint(for: id) {
+                try await healthState.commit(checkpoint: checkpoint)
+                try await healthOutbox.markCheckpointCommitted(id)
+            }
+        }
+        let effectiveCutoff = initialSyncCutoff.map { min($0, requestedCutoff) } ?? requestedCutoff
+        try persistPersonalMetadata(cutoff: effectiveCutoff, backfillRemaining: true, anchorResetPending: true)
+        try await finishHistoricalAnchorReset()
+        return .started(cutoff: effectiveCutoff)
     }
 
     func prepare(offer: RelayMacOffer) async throws -> String {
@@ -541,6 +622,8 @@ final class RelayPhoneController {
         }
         // The warehouse-to-mode ledger intentionally survives all local health-data cleanup.
         initialSyncCutoff = nil
+        backfillRemaining = false
+        anchorResetPending = false
         draft = nil
         persistedOwner = nil
         isActive = false
@@ -548,6 +631,10 @@ final class RelayPhoneController {
 
     @discardableResult
     func collect(groups: Set<HealthDataGroup>, healthStore: any HealthStoreReading, now: Date) async throws -> HealthCollectionResult {
+        try await collectWithProgress(groups: groups, healthStore: healthStore, now: now).result
+    }
+
+    func collectWithProgress(groups: Set<HealthDataGroup>, healthStore: any HealthStoreReading, now: Date) async throws -> RelayCollectionOutcome {
         try beginModeOperation()
         defer { endModeOperation() }
         try await requireModeIsolation()
@@ -555,6 +642,7 @@ final class RelayPhoneController {
         // Check protected identity before reading HealthKit; never collect with an unavailable key.
         _ = try keys.load(warehouseID: pairing.warehouseID, purpose: .deviceSignature, keyID: pairing.deviceSigningKeyID)
         _ = try keys.load(warehouseID: pairing.warehouseID, purpose: .upload, keyID: pairing.uploadKeyID)
+        try await finishHistoricalAnchorReset()
         let readGroups = mode == .personal && pairing.family != nil
             ? groups : groups.intersection(HealthDataGroup.coreGroups)
         let reader = HealthKitReader(healthStore: healthStore, outboxStore: RelayHealthOutbox(outbox),
@@ -564,7 +652,12 @@ final class RelayPhoneController {
                     "pairing_epoch": pairing.epoch, "batch_id": batch.batchID, "batch": object]
                 guard try CanonicalJSON.encode(plaintext).count <= 512 * 1024 else { throw PhoneOutboxError.batchTooLarge }
             }, sampleStartDate: try ensurePersonalCutoff(now: now), maxRelayPagesPerType: mode == .personal ? 10 : 1)
-        return try await reader.collectIncremental(deviceID: pairing.deviceID, now: now)
+        let outcome = try await reader.collectRelayIncremental(deviceID: pairing.deviceID, now: now)
+        if mode == .personal, backfillRemaining, case .queriedSelectedTypes = outcome.result,
+           !outcome.hasMorePages, let initialSyncCutoff {
+            try persistPersonalMetadata(cutoff: initialSyncCutoff, backfillRemaining: false)
+        }
+        return outcome
     }
 }
 
