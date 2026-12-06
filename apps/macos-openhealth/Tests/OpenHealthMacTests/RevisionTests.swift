@@ -136,7 +136,8 @@ final class SleepAccessibilityTests: XCTestCase {
     private func response(state: MetricState = .positive, total: Double?, stages: StageMinutes, segments: [SleepSegmentRow]) -> SleepResponse {
         SleepResponse(attributedLocalDate: "2026-11-29", availableDates: ["2026-11-29"], attributionRuleNote: "合成测试",
                       summary: SleepSummary(state: state, asleepTotalMinutes: total, inBedMinutes: stages.inBed,
-                                            awakeMinutes: stages.awake, stageMinutes: stages), segments: segments, sleepDimensions: nil)
+                                            awakeMinutes: stages.awake, stageMinutes: stages), segments: segments, sleepDimensions: nil,
+                      hideScoresMode: nil)
     }
 
     func testAsleepOnlyDoesNotAnnounceUnrecordedDeepAndREMAsZero() {

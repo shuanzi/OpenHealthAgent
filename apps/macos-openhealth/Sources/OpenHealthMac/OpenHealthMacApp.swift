@@ -79,6 +79,10 @@ struct RootShellView: View {
         .task(id: model.loadKey) {
             if !welcomeProgress.isRunning { await model.refresh() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in model.refreshPresentationDate() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { model.refreshPresentationDate() }
+        }
         .onChange(of: model.phase) { previous, current in
             if previous == .unconfiguredFirstRun && current == .runtimeOffline,
                case .idle = welcomeProgress {
@@ -93,7 +97,7 @@ struct RootShellView: View {
                 do { try await Task.sleep(for: .seconds(2)) }
                 catch { return }
                 if !model.isLoading && shouldWatchExternalSetup {
-                    await Task { await model.refresh() }.value
+                    await Task { await model.refreshFully() }.value
                 }
             }
         }
@@ -260,13 +264,13 @@ private struct WorkspaceMenu: View {
                     NSApp.activate(ignoringOtherApps: true)
                 }
                 Button("立即刷新") {
-                    Task { await model.refresh() }
+                    Task { await model.refreshFully() }
                 }.disabled(model.isLoading || model.isSubmittingFamilyChange)
             }
         }
         .font(.callout).padding(16).frame(minWidth: 270, idealWidth: 300, maxWidth: 340)
         .task {
-            if !model.isLoading && !model.isSubmittingFamilyChange { await model.refresh() }
+            if !model.isSubmittingFamilyChange { await model.refresh() }
         }
     }
 }

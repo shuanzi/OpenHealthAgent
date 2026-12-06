@@ -12,7 +12,7 @@ final class InsightsBackendFixture {
     private(set) var owner: String!
     private(set) var other: String!
 
-    init() throws {
+    init(ingestedOwner: Bool = false) throws {
         let environment = ProcessInfo.processInfo.environment
         let configuredPython = environment["OPENHEALTH_PYTHON"].flatMap { $0.isEmpty ? nil : $0 }
         let pathPython = environment["PATH"]?.split(separator: ":")
@@ -34,7 +34,7 @@ final class InsightsBackendFixture {
             "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONPATH": server.path + ":" + server.appendingPathComponent("tests").path
         ]) { _, fixtureValue in fixtureValue }
-        process.arguments = ["-c", Self.pythonFixture, directory.path]
+        process.arguments = ["-c", Self.pythonFixture, directory.path, ingestedOwner ? "1" : "0"]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = stderr
         do { try process.run() }
@@ -100,7 +100,7 @@ final class InsightsBackendFixture {
     import uvicorn
     from health_server.ingest import IngestRepository
     from health_server.memory_store import MarkdownMemoryStore
-    from test_fm1_family_warehouse import attach, fact_batch, family, uid
+    from test_fm1_family_warehouse import attach, fact_batch, family, seal_batch, uid
     from test_p0_p1_desktop_routes import TODAY, NOW, day, ingest_insights, sample, response
 
     root = Path(sys.argv[1])
@@ -152,6 +152,12 @@ final class InsightsBackendFixture {
                 "INSERT INTO member_behavior_logs(log_id,member_id,local_date,tag_key,occurred,source,created_at,updated_at)"
                 " VALUES (?,?,?,?,?,'agent_chat',?,?)",
                 [(uid(), owner, day(offset), tag, offset < -5, NOW, NOW) for offset in offsets])
+
+    if sys.argv[2] == '1':
+        # The UI's warehouse readiness is based on committed relay batches, not direct fact inserts.
+        with warehouse.transaction() as db:
+            paired_owner, owner_device = attach(db, warehouse.config, warehouse.keys, owner)
+        warehouse.accept(seal_batch(fact_batch(paired_owner.device_id, 10), paired_owner, owner_device))
 
     store = MarkdownMemoryStore(root / 'memory')
     memory = store.get_member_memory('parent', today=TODAY, member_id=other)
