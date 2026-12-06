@@ -117,6 +117,7 @@ class MacConfig:
     agent_tls_certfile: str | None = None
     agent_tls_keyfile: str | None = None
     agent_public_origin: str | None = None
+    memory_root: str | None = None
 
     def __post_init__(self):
         tls = self.agent_tls_certfile is not None or self.agent_tls_keyfile is not None
@@ -164,6 +165,13 @@ class MacConfig:
     def family(self):
         return 'admin' in self.key_ids
 
+    def resolve_memory_root(self) -> Path:
+        if self.memory_root is None:
+            from .memory_store import DEFAULT_MEMORY_ROOT
+
+            return DEFAULT_MEMORY_ROOT.expanduser()
+        return Path(self.memory_root).expanduser().resolve()
+
     @property
     def results_enabled(self):
         return 'result_signing' in self.key_ids
@@ -181,8 +189,15 @@ class MacConfig:
             family_defaults = dict(timezone=local_timezone(), agent_listen_host='127.0.0.1', agent_port=None,
                                    agent_allowed_hosts=('127.0.0.1', 'localhost', '::1'), agent_allowed_origin=None,
                                    webhook_allowed_origins=(), agent_tls_certfile=None, agent_tls_keyfile=None,
-                                   agent_public_origin=None)
+                                   agent_public_origin=None, memory_root=None)
             optional={'signing_profile_paths','key_provider','keychain_broker'} | family_defaults.keys()
+            memory_root = None
+            if family:
+                memory_root = value.get('memory_root')
+                if memory_root is not None and (
+                    not isinstance(memory_root, str) or not memory_root.strip() or '\x00' in memory_root
+                ):
+                    raise ValueError()
             if not family and any(value.get(key, default) != default for key, default in family_defaults.items()):
                 # Existing callers can copy vars(config) into a new legacy profile.
                 raise ValueError()
@@ -244,7 +259,8 @@ class MacConfig:
             return cls(root,value['warehouse_id'],dict(ids),value['consumer_principal_id'],origin,helper,
                        value['port'],pairings,value['synthetic_only'],dict(profiles),provider,directory,broker,
                        zone,listen,agent_port,hosts,allowed_origin,webhook_origins,
-                       value.get('agent_tls_certfile'),value.get('agent_tls_keyfile'),value.get('agent_public_origin'))
+                       value.get('agent_tls_certfile'),value.get('agent_tls_keyfile'),value.get('agent_public_origin'),
+                       memory_root=memory_root)
         except MacConfigError:
             raise
         except (ValueError,TypeError,KeyError,AttributeError,ZoneInfoNotFoundError):

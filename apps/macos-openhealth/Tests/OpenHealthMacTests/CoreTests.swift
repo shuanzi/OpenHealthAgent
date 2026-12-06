@@ -31,7 +31,7 @@ final class WireTests: XCTestCase {
     }
     func testAllThirteenCatalogEntriesAndStandHoursUnit() throws {
         let value = try WireJSON.decode(MetricCatalogResponse.self, from: Fixtures.data(Fixtures.catalog))
-        XCTAssertEqual(Set(value.items.map(\.metricType)), Set(HealthMetricType.allCases))
+        XCTAssertEqual(Set(value.items.map(\.metricType)), Set(HealthMetricType.allCases.filter { !$0.isOptional }))
         let stand = try XCTUnwrap(value.items.first { $0.metricType == .standHours })
         XCTAssertEqual(stand.rawUnit, "min")
         XCTAssertEqual(stand.normalizedUnit, "h")

@@ -46,15 +46,18 @@ open /tmp/openhealth-mac-app/OpenHealthMac.app
 
 ## 功能概览
 
-- **八大工作区视图（`⌘1`–`⌘8`、`⌘R` 刷新）与菜单栏状态入口**：`概览`、`每日汇总`、`全部指标`、`睡眠分期`、`体能训练`、`同步与审计`、`简报与记录`、`家庭与管控`。
+- **九项工作台导航**依次对应 `⌘1`–`⌘9`。概览、长寿与实验、每日趋势、指标探索、睡眠分期、体能训练、Agent 协作、同步与审计、家庭与管控。`⌘R` 刷新当前页。
 - **单成员隔离切换**：顶栏成员选择器自动排除待删除成员，切换成员时重置本地快照、分页游标与筛选条件，所有 `/local/v2/*` 请求严格绑定所选 `member_id`。
-- **简报与记录（`AgentRecordsView`）**：以 `daily_brief` / `monitoring_record` 过滤并分页浏览外部 Personal Agent 写回的本地归档；Markdown 正文按不受信任内容以纯文本只读呈现，不执行脚本或加载远程资源。
+- **Agent 协作**支持晨间、晚间、周复盘和监测筛选。简报与个人 Markdown 记忆以纯文本呈现。获得本机管理授权后，可采纳或归档记忆提议、整理过期条目。
 - **家庭与管控（`FamilyControlView`）**：新增/重命名/确认删除非主成员；生成在线或离线邀请二维码、核对 6 位配对短码并提交 Relay 登记、撤销/重试及沿用原 `device_id` 重配；签发/撤销成员专属 Agent Token 并复制 MCP / CLI 配置；管理本地防抖出站 Webhook。
 
-## 单元测试
+## 构建与测试
 
 ```bash
-swift test --package-path apps/macos-openhealth --scratch-path /tmp/openhealth-mac-tests
+swift build --package-path apps/macos-openhealth
+OPENHEALTH_PYTHON=/path/to/health-server-venv/bin/python swift test --package-path apps/macos-openhealth
 ```
 
-相关契约：[本机桌面只读协议](../../contracts/local_desktop_read_v2.md)、[家庭仓库与 Personal Agent 契约](../../contracts/family_warehouse_and_agent_v1.md)。
+真实后端测试使用 `OPENHEALTH_PYTHON` 指定的解释器，或从 `PATH` 查找 `python3.12`。该环境需安装 health-server 测试依赖。测试在临时目录中创建合成 SQLCipher 仓库，并通过回环接口请求真实路由。找不到解释器时会跳过这组后端用例。
+
+相关契约：[本机桌面只读协议](../../contracts/local_desktop_read_v2.md)、[家庭仓库与 Personal Agent 契约](../../contracts/family_warehouse_and_agent_v1.md)、[洞察、长寿与 Markdown 记忆契约](../../contracts/insights_longevity_and_memory_v1.md)。

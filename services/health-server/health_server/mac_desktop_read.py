@@ -2,6 +2,7 @@
 
 No model, summary rebuild, file export, or write transaction belongs here.
 """
+from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 import hmac
 import json
@@ -14,9 +15,20 @@ import subprocess
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from .family_schema import P1_METRIC_UNITS, WRIST_TEMPERATURE_RANGE_C
 from .ingest import _parse_timezone_label
+from .insights_engine import (
+    BASELINE_RULES, VELOCITY_LABELS, VELOCITY_THRESHOLDS, VITAL_METRICS,
+    apply_hide_scores_projection, compute_acwr_7d_28d, compute_experiment_impacts, compute_longevity_summary,
+    compute_robust_baseline, compute_sleep_dimensions, compute_workout_hr_zones,
+)
+from .mac_family_admin import (
+    EXPERIMENT_COLUMNS, EXPERIMENT_STATUSES, member_details,
+    member_memory_slug, member_today, members, preferences_view, resolve_member,
+)
+from .memory_store import MarkdownMemoryStore
 from .relay_crypto import b64, unb64
-from .summary import TRUE_SLEEP_STAGES, _merged_interval_seconds, _sleep_summary_date
+from .summary import SummaryRepository, TRUE_SLEEP_STAGES, _merged_interval_seconds, _sleep_summary_date
 
 
 VERSION = 'desktop_read_v2'
@@ -41,6 +53,25 @@ METRICS = (
     ('body_fat_percentage', 'body', '体脂率', '%', '%', 'AVG'),
 )
 METRIC_MAP = {item[0]: item for item in METRICS}
+OPTIONAL_METRICS = tuple(
+    (metric, domain, label, P1_METRIC_UNITS[metric], P1_METRIC_UNITS[metric], aggregation)
+    for metric, domain, label, aggregation in (
+        ('respiratory_rate_bpm', 'heart', '呼吸频率', 'AVG'),
+        ('wrist_temperature_delta_c', 'body', '腕温偏差', 'AVG'),
+        ('oxygen_saturation_pct', 'heart', '血氧饱和度', 'AVG'),
+        ('walking_steadiness_pct', 'activity', '步行稳定性', 'AVG'),
+        ('walking_speed_mps', 'activity', '步行速度', 'AVG'),
+        ('workout_effort_score', 'activity', '训练主观强度', 'AVG'),
+        ('mindful_minutes', 'activity', '正念时长', 'SUM'),
+        ('dietary_caffeine_mg', 'body', '咖啡因摄入', 'SUM'),
+        ('dietary_water_ml', 'body', '饮水量', 'SUM'),
+    )
+)
+SAMPLE_METRIC_MAP = METRIC_MAP | {item[0]: item for item in OPTIONAL_METRICS}
+NIGHT_HRV = ('night_hrv_ms', 'heart', '夜间心率变异性', 'ms', 'ms', 'MEDIAN')
+LONGEVITY_METRICS = (
+    'steps', 'stand_hours', 'vo2_max_ml_kg_min', 'exercise_minutes', 'body_mass_kg', 'body_fat_percentage',
+)
 AUDIT_ACTIONS = {
     'relay.batch.commit': ('本机入库', '健康批次已可靠入库'),
     'relay.device.revoke': ('本机凭据', '设备配对已撤销'),
@@ -56,6 +87,12 @@ AUDIT_ACTIONS = {
     'family.members.write': ('家庭管理', '家庭成员资料已保存'),
     'family.members.delete': ('家庭管理', '家庭成员删除已受理'),
     'family.members.delete_complete': ('家庭管理', '家庭成员删除已完成'),
+    'family.members.preferences': ('家庭管理', '成员偏好已保存'),
+    'family.memory.proposals.resolve': ('本机记忆', '记忆提议已处理'),
+    'family.memory.compact': ('本机记忆', '记忆整理已完成'),
+    'family.experiments.create': ('家庭管理', '实验已创建'),
+    'family.experiments.update': ('家庭管理', '实验状态已更新'),
+    'family.experiments.correct_log': ('家庭管理', '已有行为日志已修正'),
     'family.pairings.write': ('家庭管理', '设备配对资料已提交'),
     'family.pairings.revoke': ('家庭管理', '设备撤销已受理'),
     'family.pairings.retry': ('家庭管理', '设备对账重试已受理'),
@@ -73,9 +110,6 @@ AUDIT_ACTIONS = {
     'agent.webhook.failed': ('Agent 通知', 'Webhook 投递失败'),
     'agent.webhook.rejected': ('Agent 通知', 'Webhook 目标校验未通过'),
 }
-
-
-from .mac_family_admin import member_details, members, resolve_member
 
 
 class DesktopRequestError(ValueError):
@@ -122,11 +156,19 @@ def limit_value(params, default, maximum):
     return int(text)
 
 
-def include_deleted(params):
-    value = params.get('include_deleted', 'false')
+def query_flag(params, name):
+    value = params.get(name, 'false')
     if value not in ('true', 'false'):
         raise DesktopRequestError()
     return value == 'true'
+
+
+def include_deleted(params):
+    return query_flag(params, 'include_deleted')
+
+
+def days_before(stamp, days):
+    return date.fromordinal(max(1, date.fromisoformat(stamp).toordinal() - days)).isoformat()
 
 
 def metadata(value):
@@ -157,6 +199,9 @@ def local_time(stamp, offset):
 def normalized_expr(metric):
     if metric == 'stand_hours':
         return "CASE unit WHEN 'min' THEN value / 60.0 WHEN 'h' THEN value ELSE NULL END"
+    if metric == 'wrist_temperature_delta_c':
+        minimum, maximum = WRIST_TEMPERATURE_RANGE_C
+        return f"CASE WHEN unit='degC' AND value BETWEEN {minimum} AND {maximum} THEN value END"
     return 'value'
 
 
@@ -170,6 +215,11 @@ class MacDesktopRead:
     @property
     def now(self):
         return iso(self.warehouse.clock())
+
+    def summary_repository(self, db):
+        member = db.execute('SELECT desktop_member()').fetchone()[0]
+        return SummaryRepository(self.warehouse.db_path, self.warehouse.config.root,
+                                 member_id=member, connection=db)
 
     def reference(self, kind, value):
         return b64(hmac.digest(self._cursor_key, (kind + ':' + str(value)).encode(), 'sha256')[:18])
@@ -249,7 +299,7 @@ class MacDesktopRead:
                 'UNION SELECT desktop_sleep_date(local_date,metadata_json) FROM health_sleep_segments WHERE member_id=desktop_member() AND is_deleted=0')
 
     def _aggregates(self, db, metric, start, end):
-        spec = METRIC_MAP[metric]
+        spec = SAMPLE_METRIC_MAP[metric]
         value = normalized_expr(metric)
         rows = db.execute(f'SELECT local_date,{spec[5]}({value}),MIN({value}),MAX({value}),COUNT({value}) '
                           'FROM health_samples WHERE member_id=desktop_member() AND metric_type=? AND is_deleted=0 AND local_date BETWEEN ? AND ? '
@@ -338,9 +388,10 @@ class MacDesktopRead:
                     has_ingested_data=count > 0, last_ingested_at=iso(stamp), signing_profiles=[],
                     cloud_model_enabled=False, checked_at=self.now)
 
-    def catalog(self, db):
+    def catalog(self, db, params):
         items = []
-        for metric, domain, name, unit, raw, aggregation in METRICS:
+        optional = query_flag(params, 'include_optional')
+        for metric, domain, name, unit, raw, aggregation in METRICS + (OPTIONAL_METRICS if optional else ()):
             latest = db.execute('SELECT MAX(local_date) FROM health_samples WHERE member_id=desktop_member() AND metric_type=? AND is_deleted=0 AND value IS NOT NULL', (metric,)).fetchone()[0]
             aggregate = self._aggregates(db, metric, latest, latest).get(latest) if latest else None
             value = aggregate['value'] if aggregate else None
@@ -348,29 +399,91 @@ class MacDesktopRead:
                               raw_unit_note=STAND_NOTE if metric == 'stand_hours' else '明细与趋势均使用 ' + unit + '。',
                               aggregation_label='每日累计' if aggregation == 'SUM' else '每日平均', latest_state=state(value),
                               latest_value=value, latest_local_date=latest, has_any_samples=latest is not None))
+        if optional:
+            metric, domain, name, unit, raw, _ = NIGHT_HRV
+            point = next(iter(self.night_hrv_points(db, {}, 1).values()), None)
+            items.append(dict(metric_type=metric, domain=domain, display_name=name, normalized_unit=unit,
+                              raw_unit=raw, raw_unit_note='主睡眠窗口内有效 HRV 样本的中位数。',
+                              aggregation_label='夜间中位数', latest_state=point['state'] if point else 'missing',
+                              latest_value=point['value'] if point else None,
+                              latest_local_date=point['local_date'] if point else None, has_any_samples=point is not None))
         return dict(items=items)
+
+    def night_hrv_points(self, db, params, limit, dates=None):
+        repo = self.summary_repository(db)
+
+        def collect(start, end):
+            _, observations = repo.get_insight_observations(max(start, '0001-01-02'), end)
+            return {
+                stamp: dict(local_date=stamp, value=hrv['value'], state=hrv['state'],
+                            sample_count=hrv['sample_count'], min_value=None, max_value=None,
+                            confidence=hrv['confidence'])
+                for stamp, metrics in observations.items()
+                if (hrv := metrics.get('night_hrv_ms')) and hrv['value'] is not None
+            }
+
+        if dates is not None:
+            return collect(dates[0], dates[-1])
+        # Walk attributed sleep days, so sparse HRV can still surface years
+        # after the last recorded HRV sample without emitting missing days.
+        clause, args = self.date_filter(params, 'd')
+        if not db.execute("SELECT 1 FROM health_samples WHERE member_id=desktop_member() "
+                          "AND metric_type='hrv_ms' AND is_deleted=0 AND value IS NOT NULL LIMIT 1").fetchone():
+            return {}
+        cursor = db.execute(
+            "SELECT DISTINCT d FROM (SELECT desktop_sleep_date(local_date,metadata_json) d "
+            "FROM health_sleep_segments WHERE member_id=desktop_member() AND is_deleted=0 "
+            "AND stage IN ('asleep','core','deep','rem')) WHERE 1=1"+clause+" ORDER BY d DESC", args,
+        )
+        points = {}
+        while len(points) < limit and (batch := cursor.fetchmany(90)):
+            values = collect(batch[-1][0], batch[0][0])
+            points.update((stamp, values[stamp]) for (stamp,) in batch if stamp in values)
+        return dict(list(points.items())[:limit])
 
     def trend(self, db, metric, params):
         clause, args = self.date_filter(params, 'd')
+        baseline_requested = query_flag(params, 'include_baseline')
         limit = limit_value(params, 30, 365)
+        is_derived = metric == NIGHT_HRV[0]
+        values = None
         if 'from' in params and 'to' in params:
             end = params['to']
             start = max(params['from'], date.fromordinal(max(1, date.fromisoformat(end).toordinal() - limit + 1)).isoformat())
             dates = [(date.fromisoformat(start) + timedelta(days=offset)).isoformat()
                      for offset in range((date.fromisoformat(end) - date.fromisoformat(start)).days + 1)]
+        elif is_derived:
+            values = self.night_hrv_points(db, params, limit)
+            dates = sorted(values)
         else:
             # An infrequently measured metric must remain visible even if other
             # metrics have hundreds of newer dates in the warehouse.
             dates = [row[0] for row in db.execute('SELECT d FROM (SELECT DISTINCT local_date d FROM health_samples '
                      'WHERE member_id=desktop_member() AND metric_type=? AND is_deleted=0) WHERE 1=1' + clause +
                      ' ORDER BY d DESC LIMIT ?', [metric] + args + [limit])][::-1]
-        values = self._aggregates(db, metric, dates[0], dates[-1]) if dates else {}
-        points = [values.get(stamp, dict(local_date=stamp, state='missing', value=None, min_value=None, max_value=None, sample_count=0)) for stamp in dates]
-        return {**self.trend_metadata(metric), 'points': points}
+        if dates and values is None:
+            values = self.night_hrv_points(db, params, limit, dates) if is_derived else self._aggregates(db, metric, dates[0], dates[-1])
+        missing = dict(state='missing', value=None, min_value=None, max_value=None, sample_count=0)
+        if is_derived:
+            missing['confidence'] = 'none'
+        points = [(values or {}).get(stamp, dict(missing, local_date=stamp)) for stamp in dates]
+        result = {**self.trend_metadata(metric), 'points': points}
+        if baseline_requested:
+            anchor = dates[-1] if dates else params.get('to') or member_today(self.warehouse).isoformat()
+            band = None
+            if metric in BASELINE_RULES and date.fromisoformat(anchor).toordinal() > 28:
+                repo = self.summary_repository(db)
+                _, observations = repo.get_insight_observations(days_before(anchor, 28), days_before(anchor, 1))
+                band = compute_robust_baseline(metric, anchor, {stamp: values.get(metric) for stamp, values in observations.items()})
+            result['baseline_band'] = band
+        return result
 
     @staticmethod
     def trend_metadata(metric):
-        spec = METRIC_MAP[metric]
+        if metric == NIGHT_HRV[0]:
+            return dict(metric_type=metric, display_name=NIGHT_HRV[2], normalized_unit='ms',
+                        raw_unit_note='主睡眠窗口内有效 HRV 样本的中位数。', aggregation_label='夜间中位数', chart_kind='line')
+        spec = SAMPLE_METRIC_MAP[metric]
         return dict(metric_type=metric, display_name=spec[2], normalized_unit=spec[3],
                     raw_unit_note=STAND_NOTE if metric == 'stand_hours' else '明细与趋势均使用 ' + spec[3] + '。',
                     aggregation_label='每日累计' if spec[5] == 'SUM' else '每日平均',
@@ -386,9 +499,9 @@ class MacDesktopRead:
         args = [metric] + values
         rows, paging = self.page(db, sql, args, route, params, 50, 200)
         items = [dict(row_cursor_id=self.reference('sample', row['_sort_id']), local_start_time=local_time(row['_sort_time'], row['timezone']),
-                      local_date=row['local_date'], timezone_offset=optional_offset(row['timezone']), value=number(row['normalized_value']), normalized_unit=METRIC_MAP[metric][3],
+                      local_date=row['local_date'], timezone_offset=optional_offset(row['timezone']), value=number(row['normalized_value']), normalized_unit=SAMPLE_METRIC_MAP[metric][3],
                       source_name=row['source_name'], is_deleted=bool(row['is_deleted'])) for row in rows]
-        return dict(metric_type=metric, raw_unit_note=STAND_NOTE if metric == 'stand_hours' else '明细与趋势均使用 ' + METRIC_MAP[metric][3] + '。',
+        return dict(metric_type=metric, raw_unit_note=STAND_NOTE if metric == 'stand_hours' else '明细与趋势均使用 ' + SAMPLE_METRIC_MAP[metric][3] + '。',
                     total_visible_hint=db.execute('SELECT COUNT(*) FROM (' + sql + ')', args).fetchone()[0], items=items, **paging)
 
     def sleep(self, db, params):
@@ -408,17 +521,24 @@ class MacDesktopRead:
         rows = self._sleep_rows(db, start, end, deleted)
         items = self.sleep_segments(rows)
         note = ATTRIBUTION_NOTE + (' 可选日期仅列最近 365 个；更早日期可用 date 显式查询。' if truncated else '')
+        anchor = attributed or max((item['attributed_local_date'] for item in items), default=end) or member_today(self.warehouse).isoformat()
+        repo = self.summary_repository(db)
+        nights = repo._sleep_nights(db, days_before(anchor, 28), anchor) if date.fromisoformat(anchor).toordinal() > 28 else {}
+        dimensions = (compute_sleep_dimensions(anchor, nights, sleep_target_min=repo.get_member_preferences().get('sleep_target_min'))
+                      if date.fromisoformat(anchor).toordinal() > 28 else None)
         return dict(attributed_local_date=attributed, available_dates=dates, attribution_rule_note=note,
-                    summary=self._sleep_summary(rows), segments=items)
+                    summary=self._sleep_summary(rows), segments=items, sleep_dimensions=dimensions)
 
     def sleep_segments(self, rows):
         items = []
         for row in rows:
-            offset = optional_offset(metadata(row[5]).get('_mvp_timezone')) or optional_offset(metadata(row[5]).get('_timezone'))
+            times = metadata(row[5])
+            offset = optional_offset(times.get('_mvp_timezone')) or optional_offset(times.get('_timezone'))
+            end_offset = optional_offset(times.get('_mvp_end_timezone')) or offset
             begin = datetime.fromisoformat(row[2].replace('Z', '+00:00'))
             finish = datetime.fromisoformat(row[3].replace('Z', '+00:00'))
             items.append(dict(row_cursor_id=self.reference('sleep', row[0]), stage=row[1], start_time_local=local_time(row[2], offset),
-                              end_time_local=local_time(row[3], offset), start_time_utc=iso(row[2]), end_time_utc=iso(row[3]),
+                              end_time_local=local_time(row[3], end_offset), start_time_utc=iso(row[2]), end_time_utc=iso(row[3]),
                               duration_minutes=max(0, (finish - begin).total_seconds() / 60), attributed_local_date=sleep_date(row[4], row[5]),
                               source_name=row[6], is_deleted=bool(row[7])))
         return items
@@ -440,6 +560,7 @@ class MacDesktopRead:
         rows, paging = self.page(db, sql, args, route, params, default, maximum, token_id=token_id)
         labels = {'running': '跑步', 'walking': '步行', 'cycling': '骑行', 'swimming': '游泳'}
         items = []
+        preferences = self.summary_repository(db).get_member_preferences() if token_id is None else {}
         for row in rows:
             offset = optional_offset(metadata(row['metadata_json']).get('_mvp_timezone')) or optional_offset(metadata(row['metadata_json']).get('_timezone'))
             items.append(dict(row_cursor_id=self.reference('workout', row['_sort_id']), workout_type=row['workout_type'],
@@ -448,7 +569,138 @@ class MacDesktopRead:
                               timezone_offset=offset, duration_sec=number(row['duration_sec']), total_energy_kcal=number(row['total_energy_kcal']),
                               distance_m=number(row['distance_m']), avg_heart_rate_bpm=number(row['avg_heart_rate']),
                               max_heart_rate_bpm=number(row['max_heart_rate']), source_name=row['source_name'], is_deleted=bool(row['is_deleted'])))
-        return dict(available_types=types, items=items, **paging)
+            if token_id is None:
+                zones = self.workout_insights(db, row['_sort_time'], row['end_time_utc'], preferences,
+                                              include_effort=True) if not row['is_deleted'] else {}
+                items[-1].update(hr_zones_minutes=zones.get('hr_zones_minutes'),
+                                 training_load=zones.get('training_load'),
+                                 estimated_hr_max=zones.get('estimated_hr_max', False),
+                                 workout_effort_score=zones.get('workout_effort_score'),
+                                 training_coverage=zones.get('coverage'),
+                                 training_status=zones.get('status', 'insufficient_data'),
+                                 training_load_method=zones.get('load_method'))
+        result = dict(available_types=types, items=items, **paging)
+        if token_id is None:
+            anchor = params.get('to') or member_today(self.warehouse).isoformat()
+            _, loads, _ = self.training_history(db, days_before(anchor, 27), anchor, preferences)
+            result['acwr_7d_28d'] = self.acwr(anchor, loads)
+        return result
+
+    def workout_insights(self, db, start, end, preferences, *, include_effort=False):
+        max_hr, age = preferences.get('max_hr_override'), preferences.get('age_years')
+        samples, effort = [], None
+        metrics = (['heart_rate_bpm'] if max_hr is not None or age is not None else [])
+        if include_effort:
+            metrics.append('workout_effort_score')
+        if metrics:
+            start, end = (datetime.fromisoformat(iso(stamp)) for stamp in (start, end))
+            # SQL prefixes include both stored UTC spellings and fractional seconds.
+            lower = start.replace(microsecond=0, tzinfo=None).isoformat()
+            upper = end.replace(microsecond=0, tzinfo=None).isoformat() + '~'
+            rows = db.execute('SELECT metric_type,start_time_utc,value FROM health_samples '
+                              'WHERE member_id=desktop_member() AND is_deleted=0 AND value IS NOT NULL '
+                              'AND metric_type IN ('+','.join('?' for _ in metrics)+') '
+                              'AND start_time_utc>=? AND start_time_utc<=? ORDER BY start_time_utc DESC,id DESC',
+                              (*metrics, lower, upper))
+            for metric, stamp, value in rows:
+                observed = datetime.fromisoformat(iso(stamp))
+                if not start <= observed <= end:
+                    continue
+                if metric == 'heart_rate_bpm':
+                    samples.append(dict(start_time_utc=observed, value=value))
+                elif effort is None:
+                    effort = number(value)
+        return compute_workout_hr_zones(start, end, samples, max_hr_override=max_hr, age_years=age,
+                                        workout_effort_score=effort)
+
+    def training_history(self, db, start, end, preferences):
+        workouts, loads, aerobic = defaultdict(list), defaultdict(float), defaultdict(float)
+        rows = db.execute('SELECT local_date,workout_type,duration_sec,start_time_utc,end_time_utc FROM health_workouts '
+                          'WHERE member_id=desktop_member() AND is_deleted=0 AND local_date BETWEEN ? AND ?',
+                          (start, end))
+        for stamp, kind, duration, begin, finish in rows:
+            workouts[stamp].append(dict(workout_type=kind, duration_sec=duration))
+            zones = self.workout_insights(db, begin, finish, preferences)
+            if zones['training_load'] is not None:
+                loads[stamp] += zones['training_load']
+                aerobic[stamp] += sum(zones['hr_zones_minutes'][f'zone_{i}'] for i in range(2, 6))
+        return workouts, loads, aerobic
+
+    @staticmethod
+    def acwr(stamp, loads):
+        anchor = max(stamp, '0001-01-28')
+        return dict(compute_acwr_7d_28d(anchor, loads), local_date=stamp)
+
+    def insight_metrics(self, db, start, end, metric_types):
+        repo = self.summary_repository(db)
+        derived = {'night_hrv_ms', 'sleep_duration_h', 'sleep_efficiency_pct'}
+        if derived.intersection(metric_types):
+            nights, observations = repo.get_insight_observations(max(start, '0001-01-02'), end)
+        else:
+            nights, observations = {}, {}
+        for metric in metric_types:
+            if metric in SAMPLE_METRIC_MAP:
+                for stamp, record in self._aggregates(db, metric, start, end).items():
+                    observations.setdefault(stamp, {})[metric] = record['value']
+        return nights, observations
+
+    def longevity_at(self, db, stamp, preferences, workouts, aerobic):
+        metrics = LONGEVITY_METRICS + ('night_hrv_ms',)
+        if preferences['elder_mobility_enabled']:
+            metrics += ('walking_steadiness_pct', 'walking_speed_mps')
+        nights, observations = self.insight_metrics(db, days_before(stamp, 119), stamp, metrics)
+        for stamp_key, minutes in aerobic.items():
+            observations.setdefault(stamp_key, {})['aerobic_zone_minutes'] = minutes
+        args = {key: preferences[key] for key in ('elder_mobility_enabled','health_age_opt_in','age_years','sleep_target_min','step_target')}
+        return compute_longevity_summary(stamp, observations, sleep_by_date=nights, workouts_by_date=workouts, **args)
+
+    def longevity(self, db, params):
+        stamp = day(params['date']) if 'date' in params else member_today(self.warehouse).isoformat()
+        if date.fromisoformat(stamp).toordinal() <= 119:
+            raise DesktopRequestError()
+        preferences = preferences_view(self.summary_repository(db).get_member_preferences())
+        workouts, _, aerobic = self.training_history(db, days_before(stamp, 119), stamp, preferences)
+        return self.longevity_at(db, stamp, preferences, workouts, aerobic)
+
+    def memory_selection(self, db, params):
+        if not self.warehouse.config.family:
+            return None
+        if set(params) - {'member_id', 'include_expired'}:
+            raise DesktopRequestError()
+        member = resolve_member(db, params.get('member_id'))
+        return member_memory_slug(db, member), query_flag(params, 'include_expired'), member
+
+    def memory(self, slug, expired, member):
+        store = MarkdownMemoryStore(self.warehouse.config.resolve_memory_root())
+        return store.get_member_memory(slug, include_expired=expired, today=member_today(self.warehouse), member_id=member)
+
+    def experiments(self, db, params):
+        status = params.get('status')
+        if status is not None and status not in EXPERIMENT_STATUSES:
+            raise DesktopRequestError()
+        predicate = ' AND status=?' if status is not None else ''
+        items = [dict(zip(EXPERIMENT_COLUMNS, row)) for row in db.execute(
+            'SELECT '+','.join(EXPERIMENT_COLUMNS)+' FROM member_experiments '
+            'WHERE member_id=desktop_member()'+predicate+' ORDER BY started_date DESC,experiment_id DESC',
+            (status,) if status is not None else (),
+        )]
+        today = member_today(self.warehouse).isoformat()
+        start = days_before(today, 90)
+        recent_logs = self.summary_repository(db).get_behavior_logs(start, today)
+        logs_by_tag = defaultdict(list)
+        for log in recent_logs:
+            logs_by_tag[log['tag_key']].append(log)
+        _, observations = self.insight_metrics(
+            db, days_before(today, 89), today, {item['target_metric'] for item in items},
+        )
+        for item in items:
+            impact = compute_experiment_impacts(today, logs_by_tag[item['tag_key']], observations,
+                                                target_metric=item['target_metric'], tag_key=item['tag_key'])
+            item['sample_progress'] = dict(yes_count=impact['yes_count'], no_count=impact['no_count'],
+                                           minimum_per_group=5, window=impact['window'])
+            item['impact'] = impact
+        active = db.execute("SELECT COUNT(*) FROM member_experiments WHERE member_id=desktop_member() AND status='active'").fetchone()[0]
+        return dict(items=items, recent_logs=recent_logs, active_experiment_count=active)
 
     def daily(self, db, stamp):
         metrics = {metric: self._aggregates(db, metric, stamp, stamp).get(stamp, {}).get('value')
@@ -520,11 +772,65 @@ class MacDesktopRead:
             description = '步数暂无记录' if metrics['steps'] is None else f"已记录 {metrics['steps']:g} 步"
             brief = dict(local_date=stamp, provenance='local_deterministic', headline='本机健康记录', summary_paragraphs=[description + '。数据仅来自本机已入库记录。'],
                          generated_at=self.now, summary_version=VERSION, cloud_audit_ref=None, model_label=None, non_medical_disclaimer=DISCLAIMER)
+        repo = self.summary_repository(db)
+        preferences = preferences_view(repo.get_member_preferences())
+        anchor = stamp or member_today(self.warehouse).isoformat()
+        readiness = baseline = teaser = None
+        loads = {}
+        ordinal = date.fromisoformat(anchor).toordinal()
+        if ordinal > 30:
+            insights = repo.daily_insights(anchor)
+            readiness = insights['readiness']
+            baseline = {factor['factor_key']: factor for factor in readiness['factors']}
+            baseline.update(status=readiness['status'], coverage=readiness['coverage'],
+                            vitals={metric: insights['baseline_summary'][metric] for metric in VITAL_METRICS},
+                            vitals_cluster=insights['vitals_cluster'], derived_insights=insights['derived_insights'])
+        if ordinal > 119:
+            workouts_by_date, loads, aerobic = self.training_history(db, days_before(anchor, 119), anchor, preferences)
+            longevity = self.longevity_at(db, anchor, preferences, workouts_by_date, aerobic)
+            teaser = self.longevity_teaser(longevity)
         return dict(local_date=stamp, brief=brief, kpis=dict(
             steps=dict(state=state(metrics['steps']), value=metrics['steps'], unit='count', seven_day_avg=seven_day_avg),
             sleep_hours=dict(state=state(metrics['sleep_hours']), value=metrics['sleep_hours'], unit='h', stages=stages),
             heart_rate=dict(state=state(heart_value), resting_bpm=rest, min_bpm=heart_min, max_bpm=heart_max, unit='bpm'),
-            workouts=dict(state=state(metrics['workout_count']), count=metrics['workout_count'], total_duration_sec=number(workouts[1]))), recent_sync=recent)
+            workouts=dict(state=state(metrics['workout_count']), count=metrics['workout_count'], total_duration_sec=number(workouts[1]))),
+            recent_sync=recent, readiness=readiness, baseline_summary=baseline, member_preferences=preferences,
+            latest_agent_brief=self.latest_agent_brief(db, stamp), longevity_teaser=teaser,
+            acwr_7d_28d=self.acwr(anchor, loads))
+
+    @staticmethod
+    def longevity_teaser(longevity):
+        dimensions = {item['dimension_key']: item for item in longevity['dimensions']}
+        changes = [item['relative_change'] for item in dimensions.values() if item['relative_change'] is not None]
+        change = sum(changes) / len(changes) if changes else None
+        velocity = (next((tier for tier, lower in VELOCITY_THRESHOLDS.items() if change >= lower), 'declining')
+                    if change is not None else None)
+        keys = ('dimension_key', 'display_name', 'level_label', 'level_tier', 'velocity', 'velocity_label')
+        return dict(status=longevity['status'], coverage=longevity['coverage'], recent_window=longevity['recent_window'],
+                    overall_velocity=velocity, overall_velocity_label=VELOCITY_LABELS.get(velocity),
+                    elder_mobility_included='mobility' in dimensions,
+                    positive_pillars=[{key: dimensions[item][key] for key in keys} for item in longevity['positive_pillars']],
+                    improvement_levers=[{key: dimensions[item][key] for key in keys} for item in longevity['improvement_levers']])
+
+    @staticmethod
+    def latest_agent_brief(db, stamp):
+        if stamp is None:
+            return None
+        rows = db.execute(
+            "SELECT record_id,record_key,title,substr(summary_markdown,1,400),model_label,updated_at "
+            "FROM member_agent_records WHERE member_id=desktop_member() AND record_type='daily_brief' AND local_date=? "
+            "AND record_key IN ('morning_outlook','evening_review') ORDER BY updated_at DESC,record_id DESC", (stamp,),
+        ).fetchall()
+        if not rows:
+            return None
+        result = dict(local_date=stamp, latest=None, morning_outlook=None, evening_review=None)
+        for record_id, key, title, summary, model, updated_at in rows:
+            preview = dict(record_id=record_id, record_key=key, title=title, summary_markdown=summary,
+                           model_label=model, updated_at=updated_at)
+            if result['latest'] is None:
+                result['latest'] = preview
+            result[key] = preview
+        return result
 
     def pipeline(self, db, params, route):
         counts, _ = self.counts(db)
@@ -551,11 +857,17 @@ class MacDesktopRead:
             outcomes = {
                 200: '请求成功', 201: '记录已创建', 202: '通知已接收', 400: '请求格式无效',
                 401: '凭据无效', 403: '请求未获授权', 404: '接口或方法不存在',
-                405: '请求方法不受支持', 503: '处理暂不可用',
+                405: '请求方法不受支持', 409: '写入冲突', 422: '文件格式损坏', 503: '处理暂不可用',
             }
             names = {'mcp', 'unknown'} | {name for tool in TOOLS for name in (tool.name, tool.path)}
             actions.update({f'agent.{name}.{code}': ('Personal Agent', 'Agent ' + summary)
                             for name in names for code, summary in outcomes.items()})
+            for tool in TOOLS:
+                if tool.path.startswith('memory') or tool.path == 'behavior-logs':
+                    category = 'Agent 记忆' if tool.path.startswith('memory') else 'Agent 微日志'
+                    for name in (tool.path, tool.name):
+                        for code, summary in outcomes.items():
+                            actions[f'agent.{name}.{code}'] = (category, category + summary)
         sql = ("SELECT created_at _sort_time,id _sort_id,actor,action FROM audit_log a "
                "WHERE actor IN ('mac-owner','agent-token') AND action IN (" + ','.join('?' for _ in actions) + ")")
         association = "CASE WHEN json_valid(a.scope_json) THEN json_extract(a.scope_json,'$.member_id') END"
@@ -606,22 +918,34 @@ class MacDesktopRead:
         allowed = {
             '/local/v2/status': (), '/local/v2/members': (), '/local/v2/records': ('record_type','from','to','cursor','limit'),
             '/local/v2/overview': ('date',), '/local/v2/days': ('from', 'to', 'cursor', 'limit'),
-            '/local/v2/metrics/catalog': (), '/local/v2/sleep/segments': ('date', 'from', 'to', 'include_deleted'),
+            '/local/v2/metrics/catalog': ('include_optional',), '/local/v2/sleep/segments': ('date', 'from', 'to', 'include_deleted'),
             '/local/v2/workouts': ('from', 'to', 'workout_type', 'cursor', 'limit', 'include_deleted'),
+            '/local/v2/longevity': ('date',), '/local/v2/experiments': ('status',),
             '/local/v2/sync/pipeline': ('cursor', 'limit'), '/local/v2/audit/events': ('cursor', 'limit', 'member_id'),
         }
         parts = route.split('/')
         if len(parts) == 6 and parts[:4] == ['', 'local', 'v2', 'metrics']:
             metric, action = parts[4:]
-            if metric not in METRIC_MAP or action not in ('trend', 'samples'):raise DesktopRequestError()
-            accepted = ('from', 'to', 'limit') if action == 'trend' else ('from', 'to', 'cursor', 'limit', 'include_deleted')
+            if action not in ('trend', 'samples') or (metric not in SAMPLE_METRIC_MAP and (metric, action) != (NIGHT_HRV[0], 'trend')):
+                raise DesktopRequestError()
+            accepted = ('from', 'to', 'limit', 'include_baseline') if action == 'trend' else ('from', 'to', 'cursor', 'limit', 'include_deleted')
             if set(params) - set(accepted):raise DesktopRequestError()
-            return self.trend(db, metric, params) if action == 'trend' else self.samples(db, metric, params, route)
+            result = self.trend(db, metric, params) if action == 'trend' else self.samples(db, metric, params, route)
+            return self.project_insights(db, result)
         if route not in allowed:return None
         if set(params) - set(allowed[route]):raise DesktopRequestError()
         handlers = {'/local/v2/status': lambda: self.status(db),
                     '/local/v2/members': lambda: {'items':members(db)}, '/local/v2/records': lambda: self.records(db,params,route), '/local/v2/overview': lambda: self.overview(db, params),
-                    '/local/v2/days': lambda: self.days(db, params, route), '/local/v2/metrics/catalog': lambda: self.catalog(db),
+                    '/local/v2/days': lambda: self.days(db, params, route), '/local/v2/metrics/catalog': lambda: self.catalog(db, params),
                     '/local/v2/sleep/segments': lambda: self.sleep(db, params), '/local/v2/workouts': lambda: self.workouts(db, params, route),
+                    '/local/v2/longevity': lambda: self.longevity(db, params), '/local/v2/experiments': lambda: self.experiments(db, params),
                     '/local/v2/sync/pipeline': lambda: self.pipeline(db, params, route), '/local/v2/audit/events': lambda: self.audit(db, params, route, member_filtered=member is not None)}
-        return handlers[route]()
+        result = handlers[route]()
+        if route in ('/local/v2/overview', '/local/v2/sleep/segments', '/local/v2/workouts',
+                     '/local/v2/longevity', '/local/v2/experiments', '/local/v2/records', '/local/v2/metrics/catalog'):
+            return self.project_insights(db, result)
+        return result
+
+    def project_insights(self, db, result):
+        hidden = bool(self.summary_repository(db).get_member_preferences().get('hide_scores_mode'))
+        return apply_hide_scores_projection(result, hidden)

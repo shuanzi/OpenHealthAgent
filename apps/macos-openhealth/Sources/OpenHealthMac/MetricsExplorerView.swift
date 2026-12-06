@@ -6,15 +6,22 @@ struct MetricsExplorerView: View {
     let model: WorkspaceModel
     let compact: Bool
     @State private var selectedChartDate: String?
-    private let domains = [("activity", "活动与运动"), ("heart", "心率与体能"), ("body", "身体指标")]
+    private var domains: [(String, String)] {
+        let standard = [("activity", "活动与运动"), ("heart", "心率与体能"), ("body", "身体指标")]
+        return model.catalog.contains { $0.metricType.isOptional } ? standard + [("optional", "P1 夜间体征与机能")] : standard
+    }
+    private func catalogItems(for domain: String) -> [MetricCatalogItem] {
+        model.catalog.filter { domain == "optional" ? $0.metricType.isOptional : !$0.metricType.isOptional && $0.domain == domain }
+    }
     var body: some View {
         let trend = model.isLoading ? nil : model.trendForQuery
         let samples = model.isLoading ? nil : model.samplesForQuery
-        PageHeader(title: "全部指标明细", subtitle: "13 项指标 · 本机已入库的只读记录")
+        PageHeader(title: "指标探索", subtitle: model.catalog.isEmpty ? "本机已入库的只读记录"
+                   : "\(model.catalog.count) 项指标 · 本机已入库的只读记录")
         if compact {
             Picker("指标", selection: Binding(get: { model.selectedMetric }, set: model.selectMetric)) {
                 ForEach(domains, id: \.0) { domain in
-                    Section(domain.1) { ForEach(model.catalog.filter { $0.domain == domain.0 }) { item in Text(item.displayName).tag(item.metricType) } }
+                    Section(domain.1) { ForEach(catalogItems(for: domain.0)) { item in Text(item.displayName).tag(item.metricType) } }
                 }
             }.controlSize(.large)
         }
@@ -49,34 +56,51 @@ struct MetricsExplorerView: View {
                             TriStateChart(points: ChartSeries.points(from: trend.points),
                                           kind: trend.chartKind, unit: displayUnit(trend.normalizedUnit, metric: trend.metricType),
                                           selectedDate: $selectedChartDate)
+                            if let band = trend.baselineBand {
+                                if let low = band.p25, let high = band.p75 {
+                                    Text("过去 28 天个人基线四分位区间 \(formatNumber(low))–\(formatNumber(high)) \(displayUnit(trend.normalizedUnit, metric: trend.metricType))")
+                                        .font(.caption).foregroundStyle(style.secondary).monospacedDigit()
+                                } else if let days = band.observedDays {
+                                    Text("基线校准中 · 已观测 \(days) 天").font(.caption).foregroundStyle(style.secondary).monospacedDigit()
+                                }
+                            }
                             if model.range == .all {
-                                Text("趋势图最多展示最近 365 个已入库日，明细表可分页查看全部记录").font(.caption).foregroundStyle(style.secondary)
+                                Text(trend.metricType == .nightHrvMs ? "趋势图最多展示最近 365 个有效夜间观测日。"
+                                     : "趋势图最多展示最近 365 个已入库日，明细表可分页查看全部记录。")
+                                    .font(.caption).foregroundStyle(style.secondary)
                             }
                         }
                     }
                 }
-                Card {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            Text("样本明细").font(.headline)
-                            if let samples {
-                                Text("可见记录约 \(samples.totalVisibleHint) 条").font(.caption).foregroundStyle(style.secondary)
+                if model.selectedMetric == .nightHrvMs {
+                    Card(secondary: true) {
+                        Text("夜间 HRV 由主睡眠窗口内的 HRV 样本汇总，可在心率变异性中浏览原始样本。")
+                            .font(.callout).foregroundStyle(style.secondary)
+                    }
+                } else {
+                    Card {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack {
+                                Text("样本明细").font(.headline)
+                                if let samples {
+                                    Text("可见记录约 \(samples.totalVisibleHint) 条").font(.caption).foregroundStyle(style.secondary)
+                                }
+                                Spacer()
+                                Toggle("显示已删除记录", isOn: Binding(get: { model.deletedSamples }, set: { model.showDeleted($0, for: .samples) })).toggleStyle(.checkbox)
                             }
-                            Spacer()
-                            Toggle("显示已删除记录", isOn: Binding(get: { model.deletedSamples }, set: { model.showDeleted($0, for: .samples) })).toggleStyle(.checkbox)
-                        }
-                        if samples == nil {
-                            ProgressView("正在加载样本明细…").frame(maxWidth: .infinity, minHeight: 100)
-                        } else {
-                            let rows = model.visibleSamples
-                            if rows.isEmpty {
-                                Text("所选范围暂无样本").font(.caption).foregroundStyle(style.tertiary)
+                            if samples == nil {
+                                ProgressView("正在加载样本明细…").frame(maxWidth: .infinity, minHeight: 100)
                             } else {
-                                sampleTable(rows)
+                                let rows = model.visibleSamples
+                                if rows.isEmpty {
+                                    Text("所选范围暂无样本").font(.caption).foregroundStyle(style.tertiary)
+                                } else {
+                                    sampleTable(rows)
+                                }
                             }
+                            PageControls(model: model, kind: .samples)
+                            Text(scopeNote).font(.caption).foregroundStyle(style.secondary)
                         }
-                        PageControls(model: model, kind: .samples)
-                        Text(scopeNote).font(.caption).foregroundStyle(style.secondary)
                     }
                 }
             }.frame(maxWidth: .infinity)
@@ -108,7 +132,7 @@ struct MetricsExplorerView: View {
             ForEach(domains, id: \.0) { domain in
                 VStack(alignment: .leading, spacing: 6) {
                     Text(domain.1).font(.caption.weight(.semibold)).foregroundStyle(style.secondary).padding(.horizontal, 8)
-                    ForEach(model.catalog.filter { $0.domain == domain.0 }) { item in
+                    ForEach(catalogItems(for: domain.0)) { item in
                         Button { model.selectMetric(item.metricType) } label: {
                             HStack {
                                 Circle().fill(item.hasAnySamples ? style.ink : style.tertiary.opacity(0.3)).frame(width: 5, height: 5)

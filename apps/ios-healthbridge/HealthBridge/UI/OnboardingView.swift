@@ -188,7 +188,7 @@ struct HealthSelectionView: View {
         self.model = model
         self.onNext = onNext
         self.familyOnboarding = familyOnboarding
-        _groups = State(initialValue: model.selectedGroups)
+        _groups = State(initialValue: model.selectedGroups.intersection(HealthDataGroup.coreGroups))
     }
 
     var body: some View {
@@ -265,6 +265,7 @@ extension HealthDataGroup {
         case .sleep: "睡眠"
         case .heart: "心率与体能"
         case .body: "身体指标"
+        case .optionalEnhanced: "可选增强指标（P1）"
         }
     }
     var shortName: String {
@@ -273,6 +274,7 @@ extension HealthDataGroup {
         case .sleep: "睡眠"
         case .heart: "心率"
         case .body: "身体"
+        case .optionalEnhanced: "可选增强"
         }
     }
     var systemImage: String {
@@ -281,6 +283,7 @@ extension HealthDataGroup {
         case .sleep: "moon"
         case .heart: "heart"
         case .body: "scalemass"
+        case .optionalEnhanced: "waveform.path"
         }
     }
 }

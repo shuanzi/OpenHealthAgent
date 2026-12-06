@@ -34,6 +34,8 @@ enum HealthStoreAdapterError: Error, Equatable {
 protocol HealthStoreReading {
     var isHealthDataAvailable: Bool { get }
 
+    func earliestAuthorizedSampleDates(for types: Set<HKObjectType>) async -> [HKObjectType: Date]
+
     func requestReadAuthorization(
         readTypes: Set<HKObjectType>
     ) async throws
@@ -42,6 +44,10 @@ protocol HealthStoreReading {
         for type: HKSampleType,
         anchor: HKQueryAnchor?
     ) async throws -> AnchoredChanges
+}
+
+extension HealthStoreReading {
+    func earliestAuthorizedSampleDates(for types: Set<HKObjectType>) async -> [HKObjectType: Date] { [:] }
 }
 
 protocol HealthStorePageReading: HealthStoreReading {
@@ -110,20 +116,46 @@ final class HealthStoreAdapter: HealthStorePageReading, @unchecked Sendable {
     private let healthStore: HKHealthStore
     private let anchoredQueryExecutor: any HealthAnchoredQueryExecuting
     private let timestampFormatter: RFC3339TimestampFormatter
+    private let healthDataAvailability: @Sendable () -> Bool
+    private let earliestAuthorizedSampleDatesProvider: (@Sendable (Set<HKObjectType>) async throws -> [HKObjectType: Date])?
 
     var isHealthDataAvailable: Bool {
-        HKHealthStore.isHealthDataAvailable()
+        healthDataAvailability()
     }
 
     init(
         healthStore: HKHealthStore = HKHealthStore(),
         timeZone: TimeZone = .current,
-        anchoredQueryExecutor: (any HealthAnchoredQueryExecuting)? = nil
+        anchoredQueryExecutor: (any HealthAnchoredQueryExecuting)? = nil,
+        healthDataAvailability: @escaping @Sendable () -> Bool = { HKHealthStore.isHealthDataAvailable() },
+        earliestAuthorizedSampleDatesProvider: (@Sendable (Set<HKObjectType>) async throws -> [HKObjectType: Date])? = nil
     ) {
         self.healthStore = healthStore
         self.anchoredQueryExecutor = anchoredQueryExecutor
             ?? HealthKitAnchoredQueryExecutor(healthStore: healthStore)
         timestampFormatter = RFC3339TimestampFormatter(timeZone: timeZone)
+        self.healthDataAvailability = healthDataAvailability
+        self.earliestAuthorizedSampleDatesProvider = earliestAuthorizedSampleDatesProvider
+    }
+
+    func earliestAuthorizedSampleDates(for types: Set<HKObjectType>) async -> [HKObjectType: Date] {
+        guard !Task.isCancelled, isHealthDataAvailable, !types.isEmpty else { return [:] }
+        do {
+            if let earliestAuthorizedSampleDatesProvider {
+                let dates = try await earliestAuthorizedSampleDatesProvider(types)
+                return Task.isCancelled ? [:] : dates
+            }
+            // Xcode 27's SDK ships with Swift 6.4; older SDK builds keep the no-op path.
+            #if compiler(>=6.4)
+            if #available(iOS 27.0, *) {
+                let dates = try await healthStore.earliestAuthorizedSampleDate(for: types)
+                return Task.isCancelled ? [:] : dates
+            }
+            #endif
+        } catch {
+            // Permission metadata is advisory and must never turn a sync into a failure.
+        }
+        return [:]
     }
 
     func requestReadAuthorization(
@@ -226,7 +258,10 @@ final class HealthStoreAdapter: HealthStorePageReading, @unchecked Sendable {
                     totalEnergyKcal: workout.totalEnergyBurned?.doubleValue(for: .kilocalorie()),
                     distanceM: workout.totalDistance?.doubleValue(for: .meter()),
                     averageHeartRate: heartRateStatistics?.averageQuantity()?.doubleValue(for: heartRateUnit),
-                    maxHeartRate: heartRateStatistics?.maximumQuantity()?.doubleValue(for: heartRateUnit)
+                    maxHeartRate: heartRateStatistics?.maximumQuantity()?.doubleValue(for: heartRateUnit),
+                    sourceName: workout.sourceRevision.source.name,
+                    sourceDevice: workout.device?.name,
+                    sourceBundleID: workout.sourceRevision.source.bundleIdentifier
                 )
             )
         }
@@ -240,6 +275,24 @@ final class HealthStoreAdapter: HealthStorePageReading, @unchecked Sendable {
                     start: try timestampFormatter.timestamp(for: categorySample.startDate),
                     end: try timestampFormatter.timestamp(for: categorySample.endDate),
                     sourceName: categorySample.sourceRevision.source.name
+                )
+            )
+        }
+
+        if let categorySample = sample as? HKCategorySample,
+           categorySample.categoryType.identifier == HKCategoryTypeIdentifier.mindfulSession.rawValue {
+            let duration = HKQuantity(unit: .second(), doubleValue: sample.endDate.timeIntervalSince(sample.startDate))
+            let metric = HealthDataCatalog.mindfulSessionMetric
+            return .quantity(
+                QuantityRecord(
+                    uuid: sample.uuid,
+                    originalType: categorySample.categoryType.identifier,
+                    value: duration.doubleValue(for: metric.healthKitUnit),
+                    unit: metric.serverUnit,
+                    start: try timestampFormatter.timestamp(for: sample.startDate),
+                    end: try timestampFormatter.timestamp(for: sample.endDate),
+                    sourceName: sample.sourceRevision.source.name,
+                    sourceDevice: sample.device?.name
                 )
             )
         }

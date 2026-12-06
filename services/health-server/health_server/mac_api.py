@@ -13,8 +13,12 @@ from .mac_agent_api import MacAgentAPI, PREFIX as AGENT_PREFIX
 from .mac_jobs import MacJobs
 from .mac_desktop_read import MacDesktopRead,DesktopRequestError,DesktopTooLarge
 from .mac_keys import KeyUnavailable
-from .mac_family_admin import ADMIN_PATH, MAILBOX_PATH, AdminError, MacFamilyAdmin
+from .mac_family_admin import ADMIN_PATH, INSIGHTS_WRITE_ONLY_PATH, MAILBOX_PATH, AdminError, MacFamilyAdmin
 from .mac_store import MacConflict,MacUnauthorized
+from .memory_store import (
+    MemoryBudgetExceededError, MemoryConflictError, MemoryFormatError,
+    MemoryNotFoundError, MemoryPathError, MemoryValidationError,
+)
 from .relay_crypto import decode_canonical,decode_object,unb64,valid_uuid,ProtocolError
 
 
@@ -40,10 +44,15 @@ class MacAPI:
         try:
             token=self.bearer(scope)
             path=scope['raw_path'].decode('ascii')
+            memory_selection=None
             try:
                 with self.warehouse.read_snapshot() as db:
                     self.warehouse.authorize_desktop(db,token)
-                    result=self.desktop.query(db,path,params)
+                    if path=='/local/v2/memory':
+                        memory_selection=self.desktop.memory_selection(db,params)
+                        result=None
+                    else:
+                        result=self.desktop.query(db,path,params)
             except KeyUnavailable:
                 self.warehouse.authorize_desktop_cached(token)
                 if path!='/local/v2/status':return JSONResponse({'error':'paused_key'},503)
@@ -52,10 +61,12 @@ class MacAPI:
                 result=self.desktop.status()
             # Provisioning metadata I/O must not prolong a DB snapshot.
             if path=='/local/v2/status':result['signing_profiles']=self.desktop.signing_profiles()
+            if memory_selection is not None:result=self.desktop.memory(*memory_selection)
             return JSONResponse(result) if result is not None else JSONResponse({'error':'not_found'},404)
         except MacUnauthorized:return JSONResponse({'error':'unauthorized'},401)
         except AdminError as error:return JSONResponse({'error':'not_found' if error.status==404 else 'invalid_request'},error.status)
         except (DesktopRequestError,ProtocolError,UnicodeError):return JSONResponse({'error':'invalid_request'},400)
+        except MemoryPathError:return JSONResponse({'error':'invalid_memory_path'},400)
         except DesktopTooLarge:return JSONResponse({'error':'response_too_large'},503)
         except Exception:return JSONResponse({'error':'local_storage_unavailable'},503)
 
@@ -87,6 +98,8 @@ class MacAPI:
                 return JSONResponse({'error':'invalid_request'},400),None
             return None,{} if mailbox_read else None
         if scope['method']!='GET':return JSONResponse({'error':'method_not_allowed'},405),None
+        if INSIGHTS_WRITE_ONLY_PATH.fullmatch(path):
+            return JSONResponse({'error':'method_not_allowed'},405),None
         try:
             raw=scope.get('query_string',b'')
             if len(raw)>4096 or re.search(rb'%(?![0-9A-Fa-f]{2})',raw):raise ValueError()
@@ -104,6 +117,18 @@ class MacAPI:
             return Response(status_code=204) if result is None else JSONResponse(result,status)
         except MacUnauthorized:
             return JSONResponse({'error':'unauthorized'},401)
+        except MemoryConflictError as error:
+            return JSONResponse({'error':'memory_etag_conflict','current_etag':error.current_etag},409)
+        except MemoryBudgetExceededError:
+            return JSONResponse({'error':'memory_budget_exceeded'},400)
+        except MemoryValidationError as error:
+            return JSONResponse({'error':error.code},400)
+        except MemoryNotFoundError:
+            return JSONResponse({'error':'not_found'},404)
+        except MemoryFormatError:
+            return JSONResponse({'error':'memory_format_corrupted'},422)
+        except MemoryPathError:
+            return JSONResponse({'error':'invalid_memory_path'},400)
         except AdminError as error:
             return JSONResponse({'error':{400:'invalid_request',404:'not_found',409:'state_rejected',503:'relay_unavailable'}[error.status]},error.status)
         except (ProtocolError,UnicodeError):
@@ -153,7 +178,13 @@ class MacAPI:
                         dispatch,args=self.desktop_dispatch,params
                     job=asyncio.create_task(run_in_threadpool(dispatch,scope,args))
                     self.pending.add(job);job.add_done_callback(self.desktop_finished)
-                    response=await asyncio.shield(job)
+                    if dispatch==self.desktop_dispatch:
+                        try:
+                            response=await asyncio.wait_for(asyncio.shield(job),5)
+                        except TimeoutError:
+                            response=JSONResponse({'error':'local_storage_unavailable'},503)
+                    else:
+                        response=await asyncio.shield(job)
                 except (TimeoutError,ProtocolError):
                     response=JSONResponse({'error':'invalid_request'},400)
                 finally:
