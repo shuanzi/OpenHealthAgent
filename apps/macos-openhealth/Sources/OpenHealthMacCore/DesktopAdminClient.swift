@@ -111,7 +111,9 @@ public enum DesktopAdminAction: Sendable {
                           logCorrection: BehaviorLogCorrection? = nil)
     case revokeAgentToken(tokenId: String)
     case saveWebhook(memberId: String, webhookId: String? = nil, label: String, targetURL: String,
-                     events: [FamilyWebhookEvent], debounceSeconds: Int, enabled: Bool, sign: Bool)
+                     events: [FamilyWebhookEvent], debounceSeconds: Int, enabled: Bool, sign: Bool, rotateSecret: Bool? = nil)
+    case saveAgentSchedule(memberId: String, config: AgentScheduleConfig)
+    case runAgentSchedule(memberId: String, slot: AgentScheduleSlot)
     case deleteWebhook(webhookId: String)
 
     fileprivate func requestParts() throws -> (path: String, body: [String: JSONValue], success: Set<Int>) {
@@ -218,7 +220,13 @@ public enum DesktopAdminAction: Sendable {
         case .revokeAgentToken(let token):
             try requireID(token)
             return ("agent-tokens/\(token)/revoke", [:], [204])
-        case let .saveWebhook(member, hook, label, target, events, debounce, enabled, sign):
+        case let .saveAgentSchedule(member, config):
+            try requireID(member)
+            return ("members/\(member)/agent-schedule", config.writableFields, [200])
+        case let .runAgentSchedule(member, slot):
+            try requireID(member)
+            return ("members/\(member)/agent-schedule/run", ["slot": .string(slot.rawValue)], [202])
+        case let .saveWebhook(member, hook, label, target, events, debounce, enabled, sign, rotate):
             try requireID(member)
             var body: [String: JSONValue] = [
                 "member_id": .string(member), "label": .string(label), "target_url": .string(target),
@@ -229,6 +237,7 @@ public enum DesktopAdminAction: Sendable {
                 try requireID(hook)
                 body["webhook_id"] = .string(hook)
             }
+            if let rotate { body["rotate_secret"] = .bool(rotate) }
             return ("webhooks", body, hook == nil ? [201] : [200])
         case .deleteWebhook(let hook):
             try requireID(hook)
@@ -269,12 +278,20 @@ public struct FamilyAgentTokenIssue: Decodable, Sendable, CustomDebugStringConve
     public var customMirror: Mirror { Mirror(self, children: ["token": "已隐藏"]) }
 }
 
-public struct FamilyWebhookSave: Decodable, Sendable, CustomDebugStringConvertible, CustomReflectable {
+public struct FamilyWebhookSave: Decodable, Sendable, Identifiable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var id: String { webhookId }
     public let webhookId: String, enabled: Bool, secretHmacB64: String?
+    public let signingSecret: String?, standardWebhookSecret: String?
 
+    public var description: String { debugDescription }
     public var debugDescription: String { "FamilyWebhookSave(签名密钥已隐藏)" }
     public var customMirror: Mirror { Mirror(self, children: ["secret": "已隐藏"]) }
+
+    /// Deliberately contains placeholders, never a secret or a URL with embedded credentials.
+    public static let hermesSubscribeTemplate = "hermes webhook subscribe openhealth-daily --signature generic --secret '<STANDARD_WEBHOOK_SECRET>' --skills openhealth-personal-agent --events morning_outlook_due,evening_review_due,weekly_review_due,morning_sync_reminder_due,evening_sync_reminder_due,batch --prompt '按 openhealth-personal-agent Skill 处理元数据，回查、分别归档并只触达一次：{__raw__}' --deliver '<已授权平台>' --deliver-chat-id '<个人目标ID>'"
 }
+
+public typealias WebhookCreateResult = FamilyWebhookSave
 
 public struct DesktopAdminClient: Sendable {
     private let config: DesktopAdminConfig
@@ -289,6 +306,14 @@ public struct DesktopAdminClient: Sendable {
     public func request(for action: DesktopAdminAction) throws -> URLRequest {
         let parts = try action.requestParts()
         return try makeRequest(path: parts.path, body: parts.body)
+    }
+
+    public func saveAgentSchedule(memberID: String, config: AgentScheduleConfig) async throws -> AgentScheduleSaveResponse {
+        try await send(AgentScheduleSaveResponse.self, .saveAgentSchedule(memberId: memberID, config: config))
+    }
+
+    public func runAgentSchedule(memberID: String, slot: AgentScheduleSlot) async throws -> AgentScheduleRunResponse {
+        try await send(AgentScheduleRunResponse.self, .runAgentSchedule(memberId: memberID, slot: slot))
     }
 
     public func createPairingInvitation(memberId: String, deviceDisplayName: String, deviceId: String? = nil)
@@ -382,6 +407,12 @@ public struct DesktopAdminClient: Sendable {
         catch is CancellationError { throw CancellationError() }
         catch { throw DesktopAdminError.runtimeOffline }
 
+        if request.url?.path.contains("/agent-schedule") == true, !success.contains(response.statusCode) {
+            if response.statusCode == 409, let conflict = try? WireJSON.decode(AgentScheduleRunConflict.self, from: data) {
+                throw conflict
+            }
+            if let failure = try? WireJSON.decode(AgentScheduleSaveError.self, from: data) { throw failure }
+        }
         if response.statusCode == 409 || response.statusCode == 422,
            let body = try? WireJSON.decode(ManagementErrorResponse.self, from: data) {
             if response.statusCode == 409, body.error == "memory_etag_conflict" {

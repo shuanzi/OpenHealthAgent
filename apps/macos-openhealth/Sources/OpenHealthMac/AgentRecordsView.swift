@@ -19,6 +19,7 @@ struct AgentRecordsView: View {
                 if model.showsPersonalMemory {
                     PersonalMemoryMarkdownView(model: model, compact: compact)
                 } else {
+                    AgentDailyScheduleCard(model: model).id(model.selectedMemberId)
                     Picker("记录类型", selection: Binding(get: { model.recordFilter }, set: model.setRecordFilter)) {
                         Text("全部").tag(nil as AgentRecordFilter?)
                         ForEach(AgentRecordFilter.allCases) { filter in
@@ -52,11 +53,15 @@ struct AgentRecordsView: View {
                     if page.items.isEmpty {
                         Text("暂无符合条件的记录").foregroundStyle(.secondary).padding(.vertical, 12)
                     } else {
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 4) {
-                                ForEach(page.items) { record in
-                                    recordButton(record)
+                        ScrollViewReader { scroll in
+                            ScrollView {
+                                LazyVStack(alignment: .leading, spacing: 4) {
+                                    ForEach(page.items) { record in
+                                        recordButton(record).id(record.id)
+                                    }
                                 }
+                            }.onChange(of: model.selectedRecordId) { _, id in
+                                if let id { scroll.scrollTo(id, anchor: .center) }
                             }
                         }.frame(maxHeight: 460)
                     }

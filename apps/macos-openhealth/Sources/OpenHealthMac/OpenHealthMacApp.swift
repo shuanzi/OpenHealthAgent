@@ -13,7 +13,7 @@ import OpenHealthMacCore
                     ForEach(DesktopSection.allCases) { section in
                         Button(section.rawValue) { model.section = section }
                             .keyboardShortcut(KeyEquivalent(Character(section.shortcut)), modifiers: .command)
-                            .disabled(model.isSubmittingFamilyChange)
+                            .disabled(!model.canNavigateWorkspace)
                     }
                     Divider()
                     Button("刷新只读数据") { model.requestRefresh() }.keyboardShortcut("r", modifiers: .command)
@@ -171,7 +171,7 @@ struct RootShellView: View {
                             .overlay(alignment: .leading) {
                                 if selected && style.dark { RoundedRectangle(cornerRadius: 1).fill(style.volt).frame(width: 2, height: 20).padding(.leading, 2) }
                             }
-                    }.buttonStyle(.plain).disabled(model.isSubmittingFamilyChange).accessibilityAddTraits(selected ? .isSelected : [])
+                    }.buttonStyle(.plain).disabled(!model.canNavigateWorkspace).accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
             Spacer()
@@ -215,7 +215,7 @@ struct SystemStatusBannerBar: View {
                 }
                 .labelsHidden().frame(maxWidth: 150)
                 .accessibilityLabel("当前查看成员")
-                .disabled(model.isSubmittingFamilyChange)
+                .disabled(!model.canNavigateWorkspace)
             }
             Spacer(minLength: 0)
             if model.canUpgradeLegacyWarehouse {

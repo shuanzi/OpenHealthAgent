@@ -26,7 +26,7 @@ public enum TimeRange: String, CaseIterable, Identifiable, Sendable {
 }
 public enum PageKind: Hashable, Sendable { case days, samples, workouts, pipeline, audit, records }
 public enum RefreshScope: Equatable, Sendable {
-    case full, section, page(PageKind), metricSelection
+    case full, section, page(PageKind), metricSelection, agentSchedule
 }
 public struct PaginationState: Equatable, Sendable {
     public private(set) var cursor: String?
@@ -66,7 +66,12 @@ private struct MetricsQueryKey: Equatable {
 @MainActor @Observable
 public final class WorkspaceModel {
     public var section: DesktopSection = .overview {
-        didSet { if section != oldValue { requestRefresh(scope: .section) } }
+        didSet {
+            if section != oldValue {
+                if oldValue == .agentRecords { cancelAgentScheduleOperations() }
+                requestRefresh(scope: .section)
+            }
+        }
     }
     public var selectedDay: String?
     public var dailyMetric: DailyChartMetric = .steps {
@@ -151,6 +156,21 @@ public final class WorkspaceModel {
     private var preparedSleep: [SleepSegmentRow] = []
     public private(set) var experimentError: DesktopAdminError?
     public private(set) var memberPreferences: MemberPreferences?
+    public private(set) var agentSchedule: AgentScheduleSnapshot?
+    public var agentScheduleDraft: AgentScheduleConfig?
+    public private(set) var agentSchedulePreview: AgentSchedulePreview?
+    public private(set) var agentScheduleRunResponse: AgentScheduleRunResponse?
+    public private(set) var agentScheduleSaveError: AgentScheduleSaveError?
+    public private(set) var agentScheduleRunConflict: AgentScheduleRunConflict?
+    public private(set) var agentScheduleError: String?
+    public private(set) var agentScheduleUnavailable = false
+    public private(set) var agentScheduleBusy = false
+    public private(set) var agentScheduleLoading = false
+    public private(set) var agentScheduleRecordNotice: String?
+    @ObservationIgnored private var agentScheduleTask: Task<Void, Never>?
+    @ObservationIgnored private var agentScheduleOperationID = 0
+    @ObservationIgnored private var agentScheduleReadID = 0
+    private var agentScheduleOwnsFamilyChange = false
 
     public var hideScoresMode: Bool { memberPreferences?.hideScoresMode == true }
     public var pendingMemoryProposalCount: Int { memoryPresentation.pendingCount }
@@ -222,6 +242,7 @@ public final class WorkspaceModel {
     }
     deinit {
         refreshTask?.cancel()
+        agentScheduleTask?.cancel()
         cachedClient?.invalidate()
     }
     public var today: String { LocalDay.string(now()) }
@@ -396,6 +417,7 @@ public final class WorkspaceModel {
     public var canManageFamily: Bool {
         adminClient != nil && selectedMember != nil && !hasPendingUpgrade
     }
+    public var canNavigateWorkspace: Bool { !isSubmittingFamilyChange || agentScheduleOwnsFamilyChange }
     public func managementClient() throws -> DesktopAdminClient {
         updatePendingUpgrade()
         guard !hasPendingUpgrade else { throw DesktopAdminError.configurationMissing }
@@ -553,7 +575,8 @@ public final class WorkspaceModel {
         revision += 1
     }
     public func selectMember(_ memberId: String) {
-        guard !isSubmittingFamilyChange, selectedMemberId != memberId, members.contains(where: { $0.id == memberId }) else { return }
+        guard !isSubmittingFamilyChange || agentScheduleOwnsFamilyChange else { return }
+        guard selectedMemberId != memberId, members.contains(where: { $0.id == memberId }) else { return }
         loadGeneration += 1
         clearMemberSnapshots()
         selectedMemberId = memberId
@@ -581,6 +604,7 @@ public final class WorkspaceModel {
 
     public func showPersonalMemory(_ value: Bool) {
         guard showsPersonalMemory != value else { return }
+        cancelAgentScheduleOperations()
         showsPersonalMemory = value
         requestRefresh(scope: .section)
     }
@@ -660,13 +684,279 @@ public final class WorkspaceModel {
         }
     }
 
+    public var agentScheduleHasUnsavedChanges: Bool {
+        guard let draft = agentScheduleDraft, let saved = agentSchedule?.schedule else { return false }
+        return draft.writableFields != saved.writableFields
+    }
+
+    private var isAgentSchedulePage: Bool { section == .agentRecords && !showsPersonalMemory }
+
+    /// One owner for preview/save/run/navigation; cancellation also releases its management lock.
+    public func cancelAgentScheduleOperations() {
+        agentScheduleTask?.cancel()
+        agentScheduleTask = nil
+        agentScheduleOperationID &+= 1
+        agentScheduleBusy = false
+        agentScheduleLoading = false
+        if agentScheduleOwnsFamilyChange {
+            agentScheduleOwnsFamilyChange = false
+            endFamilyChange()
+        }
+    }
+
+    private func scheduleOperationIsCurrent(epoch: Int, memberId: String, operation: Int) -> Bool {
+        epoch == configurationEpoch && selectedMemberId == memberId && operation == agentScheduleOperationID
+            && isAgentSchedulePage && !Task.isCancelled
+    }
+
+    private func performAgentScheduleOperation(management: Bool,
+        _ body: @escaping @MainActor (String, Int, Int) async throws -> Void) async {
+        guard isAgentSchedulePage, !agentScheduleBusy, let memberId = selectedMemberId else { return }
+        if management {
+            guard beginFamilyChange() else { return }
+            agentScheduleOwnsFamilyChange = true
+        }
+        let epoch = configurationEpoch
+        agentScheduleOperationID &+= 1
+        let operation = agentScheduleOperationID
+        agentScheduleBusy = true
+        agentScheduleError = nil
+        agentScheduleSaveError = nil
+        agentScheduleRunConflict = nil
+        agentScheduleRecordNotice = nil
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if epoch == self.configurationEpoch, self.selectedMemberId == memberId,
+                   operation == self.agentScheduleOperationID {
+                    self.agentScheduleTask = nil
+                    self.agentScheduleBusy = false
+                    if self.agentScheduleOwnsFamilyChange {
+                        self.agentScheduleOwnsFamilyChange = false
+                        self.endFamilyChange()
+                    }
+                }
+            }
+            do { try await body(memberId, epoch, operation) }
+            catch is CancellationError { return }
+            catch {
+                guard self.scheduleOperationIsCurrent(epoch: epoch, memberId: memberId, operation: operation) else { return }
+                if let failure = error as? AgentScheduleSaveError {
+                    self.agentScheduleSaveError = failure
+                    self.agentScheduleError = failure.localizedDescription
+                    if failure.error == "not_found" { self.clearMemberSnapshots(); self.requestRefresh() }
+                } else if let conflict = error as? AgentScheduleRunConflict {
+                    self.agentScheduleRunConflict = conflict
+                    self.agentScheduleError = conflict.localizedDescription
+                    if conflict.error == "schedule_slot_already_used",
+                       let client = try? self.readClient(setupDirectory: nil).client {
+                        // Reload runs inside this schedule operation; never cancel or replace the user's record refresh.
+                        await self.loadAgentSchedule(client: client, generation: nil, key: nil)
+                    }
+                } else if let error = error as? DesktopError {
+                    if error == .notFound {
+                        do {
+                            let client = try self.readClient(setupDirectory: nil).client
+                            await self.handleMissingAgentSchedule(client: client, memberId: memberId) {
+                                self.scheduleOperationIsCurrent(epoch: epoch, memberId: memberId, operation: operation)
+                            }
+                        } catch {
+                            guard self.scheduleOperationIsCurrent(epoch: epoch, memberId: memberId, operation: operation) else { return }
+                            self.agentScheduleError = (error as? DesktopError ?? .invalidResponse).localizedDescription
+                        }
+                    } else { self.agentScheduleError = error.localizedDescription }
+                } else {
+                    self.agentScheduleError = (error as? DesktopAdminError ?? .invalidResponse).localizedDescription
+                }
+            }
+        }
+        agentScheduleTask = task
+        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
+    public func previewAgentSchedule(slot: AgentScheduleSlot) async {
+        guard !agentScheduleHasUnsavedChanges, agentSchedule != nil, !agentScheduleBusy else { return }
+        agentSchedulePreview = nil
+        await performAgentScheduleOperation(management: false) { [self] memberId, epoch, operation in
+            let client = try readClient(setupDirectory: nil).client
+            let preview = try await client.previewAgentSchedule(memberID: memberId, slot: slot)
+            guard epoch == configurationEpoch, selectedMemberId == memberId,
+                  scheduleOperationIsCurrent(epoch: epoch, memberId: memberId, operation: operation) else { return }
+            agentSchedulePreview = preview
+        }
+    }
+
+    public func saveAgentSchedule() async {
+        guard let draft = agentScheduleDraft else { return }
+        await performAgentScheduleOperation(management: true) { [self] memberId, epoch, operation in
+            let saved = try await managementClient().saveAgentSchedule(memberID: memberId, config: draft)
+            guard epoch == configurationEpoch, selectedMemberId == memberId,
+                  scheduleOperationIsCurrent(epoch: epoch, memberId: memberId, operation: operation) else { return }
+            // Member identity is a privacy boundary, not a new schedule validation rule.
+            guard saved.memberId == memberId else { throw DesktopAdminError.invalidResponse }
+            if let snapshot = agentSchedule {
+                agentSchedule = AgentScheduleSnapshot(memberId: memberId, timezone: saved.timezone, schedule: saved.schedule,
+                    availableWebhooks: snapshot.availableWebhooks, recentRuns: snapshot.recentRuns)
+            }
+            if agentScheduleDraft?.writableFields == draft.writableFields { agentScheduleDraft = saved.schedule }
+            agentSchedulePreview = nil
+            agentScheduleRunResponse = nil
+            requestRefresh(scope: .section)
+        }
+    }
+
+    /// Called only after the view's explicit real-delivery confirmation.
+    public func runAgentSchedule(slot: AgentScheduleSlot) async {
+        guard !agentScheduleHasUnsavedChanges, agentSchedule != nil, !agentScheduleBusy else { return }
+        agentScheduleRunResponse = nil
+        await performAgentScheduleOperation(management: true) { [self] memberId, epoch, operation in
+            let result = try await managementClient().runAgentSchedule(memberID: memberId, slot: slot)
+            guard epoch == configurationEpoch, selectedMemberId == memberId,
+                  scheduleOperationIsCurrent(epoch: epoch, memberId: memberId, operation: operation) else { return }
+            guard result.memberId == memberId else { throw DesktopAdminError.invalidResponse }
+            agentScheduleRunResponse = result
+            agentSchedulePreview = nil
+            if var snapshot = agentSchedule {
+                let ids = Set(result.runs.map(\.id))
+                snapshot.recentRuns = Array((result.runs + snapshot.recentRuns.filter { !ids.contains($0.id) }).prefix(14))
+                agentSchedule = snapshot
+            }
+            requestRefresh(scope: .section)
+        }
+    }
+
+    public func viewAgentScheduleArchive(recordID: String, slot: AgentScheduleSlot, localDate: String) async {
+        guard isAgentSchedulePage, !agentScheduleBusy, selectedMemberId != nil else { return }
+        // The user's archive navigation supersedes ordinary pagination, including late callbacks.
+        supersedeRecordRefresh()
+        let generation = loadGeneration
+        if records?.items.contains(where: { $0.id == recordID }) == true {
+            selectedRecordId = recordID
+            agentScheduleRecordNotice = nil
+            return
+        }
+        await performAgentScheduleOperation(management: false) { [self] memberId, epoch, operation in
+            let client = try readClient(setupDirectory: nil).client
+            let type: AgentRecordType = slot == .weeklyReview ? .monitoringRecord : .dailyBrief
+            var query = DesktopQuery(from: localDate, to: localDate, limit: 100, memberId: memberId, recordType: type.rawValue)
+            var visited = Set<String>()
+            while true {
+                let page = try await client.records(query: query)
+                guard generation == loadGeneration, epoch == configurationEpoch, selectedMemberId == memberId,
+                      scheduleOperationIsCurrent(epoch: epoch, memberId: memberId, operation: operation) else { return }
+                if page.items.contains(where: { $0.id == recordID }) {
+                    recordFilter = nil
+                    recordType = type
+                    records = KeysetPage(items: page.items.filter { $0.id == recordID }, nextCursor: nil,
+                        prevCursor: nil, limit: 1, hasMore: false)
+                    selectedRecordId = recordID
+                    var pagination = PaginationState()
+                    pagination.finish(next: nil, hasMore: false, itemCount: 1)
+                    pages[.records] = pagination
+                    agentScheduleRecordNotice = "已定位 \(localDate) 的归档记录；刷新可返回常规记录列表。"
+                    return
+                }
+                guard page.hasMore, let next = page.nextCursor, visited.insert(next).inserted else {
+                    agentScheduleRecordNotice = "未找到该归档记录，可能已删除或当前服务暂不可读。"
+                    return
+                }
+                query.cursor = next
+            }
+        }
+    }
+
+    private func supersedeRecordRefresh() {
+        refreshTask?.cancel()
+        loadGeneration += 1
+        isLoading = false
+        agentScheduleLoading = false
+        for kind in Array(pages.keys) { pages[kind]?.fail() }
+    }
+
+    private func loadAgentSchedule(client: DesktopClient, generation: Int? = nil, key: String? = nil) async {
+        guard isAgentSchedulePage, let memberId = selectedMemberId else { return }
+        let epoch = configurationEpoch
+        agentScheduleReadID &+= 1
+        let readID = agentScheduleReadID
+        agentScheduleLoading = true
+        defer {
+            if epoch == configurationEpoch, selectedMemberId == memberId, readID == agentScheduleReadID,
+               generation == nil || generation == loadGeneration, key == nil || key == loadKey {
+                agentScheduleLoading = false
+            }
+        }
+        do {
+            let snapshot = try await client.agentSchedules(memberID: memberId)
+            try Task.checkCancellation()
+            guard epoch == configurationEpoch, selectedMemberId == memberId,
+                  generation == nil || generation == loadGeneration, key == nil || key == loadKey,
+                  readID == agentScheduleReadID, isAgentSchedulePage else { return }
+            guard snapshot.memberId == memberId else { throw DesktopError.invalidResponse }
+            let dirty = agentScheduleHasUnsavedChanges
+            agentSchedule = snapshot
+            if !dirty { agentScheduleDraft = snapshot.schedule }
+            agentScheduleUnavailable = false
+        } catch is CancellationError { return }
+        catch {
+            guard epoch == configurationEpoch, selectedMemberId == memberId,
+                  generation == nil || generation == loadGeneration, key == nil || key == loadKey,
+                  readID == agentScheduleReadID, isAgentSchedulePage, !Task.isCancelled else { return }
+            if error as? DesktopError == .notFound {
+                cancelAgentScheduleOperations()
+                await handleMissingAgentSchedule(client: client, memberId: memberId) {
+                    epoch == self.configurationEpoch && self.selectedMemberId == memberId
+                        && (generation == nil || generation == self.loadGeneration) && (key == nil || key == self.loadKey)
+                        && self.isAgentSchedulePage && !Task.isCancelled
+                }
+            } else { agentScheduleError = (error as? DesktopError ?? .invalidResponse).localizedDescription }
+        }
+    }
+
+    private func handleMissingAgentSchedule(client: DesktopClient, memberId: String,
+                                           isCurrent: () -> Bool) async {
+        guard isCurrent() else { return }
+        agentScheduleReadID &+= 1
+        let readID = agentScheduleReadID
+        // A 404 invalidates all schedule controls before the member-directory probe completes.
+        clearAgentScheduleState()
+        do {
+            let directory = try await Self.optionalEndpoint { try await client.fetch(FamilyMembersResponse.self, .members) }
+            guard isCurrent(), readID == agentScheduleReadID else { return }
+            if let directory, !directory.items.contains(where: { $0.id == memberId && !$0.deleting }) {
+                try applyFamilyDirectory(directory, client: client, setupDirectory: nil)
+                requestRefresh()
+            } else {
+                agentScheduleUnavailable = true
+                agentScheduleError = "当前后台服务暂未支持每日协作任务"
+            }
+        } catch {
+            guard isCurrent(), readID == agentScheduleReadID else { return }
+            agentScheduleError = (error as? DesktopError ?? .invalidResponse).localizedDescription
+        }
+    }
+
     private func resetRecords() {
         records = nil
         selectedRecordId = nil
         pages[.records] = nil
     }
 
+    private func clearAgentScheduleState() {
+        agentSchedule = nil
+        agentScheduleDraft = nil
+        agentSchedulePreview = nil
+        agentScheduleRunResponse = nil
+        agentScheduleSaveError = nil
+        agentScheduleRunConflict = nil
+        agentScheduleError = nil
+        agentScheduleUnavailable = false
+        agentScheduleLoading = false
+        agentScheduleRecordNotice = nil
+    }
+
     private func clearMemberSnapshots() {
+        cancelAgentScheduleOperations()
+        clearAgentScheduleState()
         overview = nil
         memberPreferences = nil
         longevity = nil
@@ -937,6 +1227,7 @@ public final class WorkspaceModel {
             let result = try await Self.optionalEndpoint { try await fetchRecords(client: client) }
             try Task.checkCancellation(); guard generation == loadGeneration, key == loadKey else { return }
             records = result
+            agentScheduleRecordNotice = nil
             if !(result?.items.contains { $0.id == selectedRecordId } ?? false) { selectedRecordId = result?.items.first?.id }
             if let result { finishPage(kind, next: result.nextCursor, hasMore: result.hasMore, count: result.items.count) }
             if result != nil { try await prefetchMemoryIfNeeded(client: client, generation: generation, key: key) }
@@ -979,7 +1270,10 @@ public final class WorkspaceModel {
         let directory = try await Self.optionalEndpoint { try await client.fetch(FamilyMembersResponse.self, .members) }
         try Task.checkCancellation()
         guard generation == loadGeneration, key == loadKey else { throw CancellationError() }
+        try applyFamilyDirectory(directory, client: client, setupDirectory: setupDirectory)
+    }
 
+    private func applyFamilyDirectory(_ directory: FamilyMembersResponse?, client: DesktopClient, setupDirectory: URL?) throws {
         let items = directory?.items ?? []
         if directory != nil {
             guard items.allSatisfy({ FamilyIdentifier.isUUID($0.id) }),
@@ -1099,14 +1393,16 @@ public final class WorkspaceModel {
         var scope = requested
         // Mirror movePage/setRange: a day rollover makes a date-ranged page request stale for the whole section.
         if updateAutomaticRangeEnd(), case .page(let kind) = scope, [.days, .samples, .workouts].contains(kind) { scope = .section }
-        loadGeneration += 1
+        // A schedule-only refresh must neither fetch records nor invalidate an archive lookup.
+        if scope != .agentSchedule { loadGeneration += 1 }
         let generation = loadGeneration
         let key = loadKey
         let target = section
         isLoading = true; error = nil
         var full = scope == .full || status == nil || phase != .ready(hasIngestedData: true)
         let kinds: [PageKind]
-        if case .page(let kind) = scope { kinds = [kind] }
+        if scope == .agentSchedule { kinds = [] }
+        else if case .page(let kind) = scope { kinds = [kind] }
         else {
             switch target {
             case .daily: kinds = [.days]
@@ -1258,6 +1554,10 @@ public final class WorkspaceModel {
                     memoryError = nil
                     return
                 }
+                await loadAgentSchedule(client: client, generation: generation, key: key)
+                try Task.checkCancellation()
+                guard generation == loadGeneration, key == loadKey else { return }
+                if scope == .agentSchedule { return }
                 try await loadPage(.records, client: client, generation: generation, key: key)
             case .familyControl:
                 guard let memberId = selectedMemberId else { return }
