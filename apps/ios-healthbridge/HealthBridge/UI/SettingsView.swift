@@ -5,7 +5,17 @@ struct SettingsView: View {
     @ObservedObject var model: AppModel
     @State private var pairingPresented = false
     @State private var shortcutsPresented = false
-    @State private var backfillWindow: HistoricalBackfillWindow?
+    @State private var historicalConfirmation: HistoricalConfirmation?
+
+    private enum HistoricalConfirmation {
+        case backfill(HistoricalBackfillWindow), rescan
+        var title: String {
+            switch self {
+            case .backfill: "补同步历史数据？"
+            case .rescan: "重新扫描当前窗口？"
+            }
+        }
+    }
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
@@ -64,17 +74,31 @@ struct SettingsView: View {
             }.padding(20)
         }
         .sheet(isPresented: $pairingPresented) { NavigationStack { PairingView(model: model) } }
-        .alert("补同步历史数据？", isPresented: Binding(
-            get: { backfillWindow != nil }, set: { if !$0 { backfillWindow = nil } }
-        ), presenting: backfillWindow) { window in
-            Button(backfillConfirmationTitle(window)) {
-                backfillWindow = nil
-                Task { await model.startHistoricalBackfill(window) }
+        .task { model.scheduleHistoricalAccessRestrictionRefresh() }
+        .alert(historicalConfirmation?.title ?? "补同步历史数据？", isPresented: Binding(
+            get: { historicalConfirmation != nil }, set: { if !$0 { historicalConfirmation = nil } }
+        ), presenting: historicalConfirmation) { confirmation in
+            switch confirmation {
+            case .backfill(let window):
+                Button(backfillConfirmationTitle(window)) {
+                    historicalConfirmation = nil
+                    Task { await model.startHistoricalBackfill(window) }
+                }
+                .accessibilityIdentifier("confirm-historical-backfill")
+            case .rescan:
+                Button("重新扫描") {
+                    historicalConfirmation = nil
+                    Task { await model.rescanHistoricalWindow() }
+                }
+                .accessibilityIdentifier("confirm-rescan-historical-window")
             }
-            .accessibilityIdentifier("confirm-historical-backfill")
-            Button("取消", role: .cancel) { backfillWindow = nil }
-        } message: { window in
-            Text(backfillConfirmationMessage(window))
+            Button("取消", role: .cancel) { historicalConfirmation = nil }
+        } message: { confirmation in
+            switch confirmation {
+            case .backfill(let window): Text(backfillConfirmationMessage(window))
+            case .rescan:
+                Text("适用于在系统「健康」改为「所有已记录的数据」后，补读当前窗口（\(model.historicalSyncCutoff.map { RelaySyncDateFormat.cutoff($0) } ?? "当前起点") 起）的更早记录。不解绑、不删本机队列，已同步记录自动跳过不重复上传；中断后可继续。")
+            }
         }
         .sheet(isPresented: $shortcutsPresented) {
             NavigationStack {
@@ -92,13 +116,20 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("补同步历史数据").font(.headline).accessibilityAddTraits(.isHeader)
             if let cutoff = model.historicalSyncCutoff {
-                Text("当前最早回溯起点：\(formattedCutoff(cutoff))")
+                Text("当前最早回溯起点：\(RelaySyncDateFormat.cutoff(cutoff))")
                     .font(.subheadline).accessibilityIdentifier("historical-sync-cutoff")
             }
             Text("无需解绑或清除本机数据，可断点续传。已同步记录会自动跳过或按身份去重。")
                 .font(.subheadline).foregroundStyle(BridgeStyle.secondary)
+            if let restriction = model.limitedHistoricalAccess {
+                Text(model.isCurrentHistoricalWindowRestricted
+                     ? "当前窗口（\(model.historicalSyncCutoff.map { RelaySyncDateFormat.cutoff($0) } ?? "当前起点") 起）受系统权限限制。\(model.historicalAccessRecoveryText ?? "")"
+                     : "系统当前限制 \(restriction.restrictedTypeCount) 项健康数据的历史读取（起点：\(restriction.formattedDates)）。补同步更早历史前，请先在系统「健康 → 头像 → App → HealthBridge」改为「所有已记录的数据」。")
+                    .font(.subheadline).foregroundStyle(BridgeStyle.secondary)
+                    .accessibilityIdentifier("historical-access-restriction-notice")
+            }
             ForEach(HistoricalBackfillWindow.allCases) { window in
-                Button { backfillWindow = window } label: {
+                Button { historicalConfirmation = .backfill(window) } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(window.title).font(.subheadline.weight(.semibold))
                         Text(backfillWindowSubtitle(window)).font(.caption).foregroundStyle(BridgeStyle.secondary)
@@ -110,6 +141,14 @@ struct SettingsView: View {
                 .disabled(model.isBusy || model.syncState.isPaused || model.requiresRemovalRetry
                           || !model.hasRequestedAllSelectedGroups)
                 .accessibilityIdentifier("backfill-\(window.rawValue)d")
+            }
+            if model.historicalSyncCutoff != nil {
+                Button("重新扫描当前窗口") { historicalConfirmation = .rescan }
+                    .buttonStyle(.plain)
+                    .frame(minHeight: 44)
+                    .disabled(model.isBusy || model.syncState.isPaused || model.requiresRemovalRetry
+                              || !model.hasRequestedAllSelectedGroups)
+                    .accessibilityIdentifier("rescan-historical-window")
             }
             if let status = model.historicalBackfillStatusText {
                 Text(status)
@@ -129,7 +168,10 @@ struct SettingsView: View {
         switch model.historicalBackfillDisposition(for: window) {
         case .started: window.subtitle
         case .resumedExisting: "继续当前回补，保留已有读取进度"
-        case .alreadyCovered: "已覆盖此范围，无需重新读取"
+        case .alreadyCovered:
+            if model.isWindowRestrictedBySystem(window), let restriction = model.limitedHistoricalAccess {
+                "系统读取起点：\(restriction.formattedDates)。请先在「健康」改为「所有已记录的数据」，再重新扫描当前窗口。"
+            } else { "已覆盖此范围，无需重新读取" }
         }
     }
 
@@ -146,17 +188,11 @@ struct SettingsView: View {
         case .started:
             "将补同步\(window.title)的可读取数据。无需解绑或清除本机数据。已同步记录会自动跳过或按身份去重；中断后可继续。"
         case .resumedExisting(let cutoff):
-            "\(window.title)已包含在当前回补范围，将从已有位置继续，回溯起点为 \(formattedCutoff(cutoff))，不会重置读取进度。已同步记录会自动跳过或按身份去重。"
+            "\(window.title)已包含在当前回补范围，将从已有位置继续，回溯起点为 \(RelaySyncDateFormat.cutoff(cutoff))，不会重置读取进度。已同步记录会自动跳过或按身份去重。"
         case .alreadyCovered(let cutoff):
-            "\(window.title)已覆盖，当前回溯起点为 \(formattedCutoff(cutoff))，无需重新读取。已同步记录会自动跳过或按身份去重。"
+            model.isWindowRestrictedBySystem(window) ? (model.historicalAccessRecoveryText ?? "")
+                : "\(window.title)已覆盖，当前回溯起点为 \(RelaySyncDateFormat.cutoff(cutoff))，无需重新读取。已同步记录会自动跳过或按身份去重。"
         }
-    }
-
-    private func formattedCutoff(_ cutoff: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: cutoff)
     }
 }
 
