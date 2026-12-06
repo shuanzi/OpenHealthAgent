@@ -1,8 +1,210 @@
 import HealthKit
+import RelayPhone
+import RelaySecurity
 import XCTest
 @testable import HealthBridge
 
 final class HealthKitReaderTests: XCTestCase {
+    func testRelayProgressReportsActualTypesAndEveryEnqueuedPageInOrder() async throws {
+        let source = RelayOrderedPagesFake()
+        let outbox = ReaderOutboxFake()
+        let recorder = CollectionProgressRecorder()
+        let groups: Set<HealthDataGroup> = [.sleep, .heart]
+        let types = Set(groups.flatMap(HealthDataCatalog.readTypes(for:))).sorted { $0.identifier < $1.identifier }
+        let reader = HealthKitReader(healthStore: source, outboxStore: outbox,
+            stateStore: ReaderStateStoreFake(), groups: groups, relayBatchPreflight: { _ in }, maxRelayPagesPerType: 10)
+        _ = try await reader.collectRelayIncremental(deviceID: "device-1", now: instant,
+                                                    onProgress: { recorder.append($0) })
+        let events = recorder.events
+        let batches = await outbox.enqueuedBatches
+        XCTAssertTrue(events.allSatisfy { $0.totalTypes == types.count })
+        var expected: [RelayCollectionProgress] = []
+        var enqueued = 0
+        for (index, type) in types.enumerated() {
+            expected.append(.init(completedTypes: index, totalTypes: types.count,
+                                  currentTypeIdentifier: type.identifier, enqueuedBatches: enqueued))
+            if type.identifier == HKCategoryTypeIdentifier.sleepAnalysis.rawValue {
+                for _ in 0..<2 {
+                    enqueued += 1
+                    expected.append(.init(completedTypes: index, totalTypes: types.count,
+                                          currentTypeIdentifier: type.identifier, enqueuedBatches: enqueued))
+                }
+            }
+            expected.append(.init(completedTypes: index + 1, totalTypes: types.count,
+                                  currentTypeIdentifier: nil, enqueuedBatches: enqueued))
+        }
+        for index in expected.indices {
+            expected[index].enqueuedBatchIDs = Set(batches.prefix(expected[index].enqueuedBatches).map(\.batchID))
+        }
+        XCTAssertEqual(events, expected)
+        XCTAssertEqual(enqueued, batches.count)
+    }
+
+    func testRelayProgressCountsEnqueueEvenWhenCheckpointCommitFails() async throws {
+        let store = ReaderStateStoreFake()
+        await store.failNextCheckpointCommit(with: ReaderTestError.stateCommitFailed)
+        let recorder = CollectionProgressRecorder()
+        let reader = HealthKitReader(healthStore: RelayOrderedPagesFake(), outboxStore: ReaderOutboxFake(),
+            stateStore: store, groups: [.sleep], relayBatchPreflight: { _ in })
+        do {
+            _ = try await reader.collectRelayIncremental(deviceID: "device-1", now: instant,
+                                                         onProgress: { recorder.append($0) })
+            XCTFail("checkpoint failure must remain fail closed")
+        } catch { XCTAssertTrue(error is RelayTypeCollectionFailure) }
+        XCTAssertEqual(recorder.events.map(\.enqueuedBatches), [0, 1, 1])
+        XCTAssertEqual(recorder.events.map(\.completedTypes), [0, 0, 1])
+    }
+
+    func testWorkoutDeletionRetainsPersistedSourcesAndOriginalOffsetAcrossTimeZones() async throws {
+        for relay in [false, true] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let state = try HealthStateStore(root: root)
+            let source = ReaderHealthStoreFake()
+            let outbox = ReaderOutboxFake()
+            let identifier = HKObjectType.workoutType().identifier
+            let uuid = UUID()
+            let original = WorkoutRecord(
+                uuid: uuid, workoutType: "running",
+                start: try RFC3339Timestamp("2026-11-06T00:30:00+08:00"),
+                end: try RFC3339Timestamp("2026-11-06T01:00:00+08:00"),
+                durationSec: 1_800, totalEnergyKcal: 220.5, distanceM: 5_000,
+                averageHeartRate: 140, maxHeartRate: 165,
+                sourceName: "Strava", sourceDevice: "Apple Watch", sourceBundleID: "com.strava.stravaride"
+            )
+            source.changes[identifier] = .init(records: [.workout(original)], deletedUUIDs: [], newAnchor: HKQueryAnchor(fromValue: 1))
+            let first = HealthKitReader(healthStore: source, outboxStore: outbox, stateStore: state, groups: [.activity],
+                timeZone: TimeZone(secondsFromGMT: 8 * 3600)!, relayBatchPreflight: relay ? { _ in } : nil)
+            _ = try await first.collectIncremental(deviceID: "device-1", now: instant)
+            let reloaded = try HealthStateStore(root: root)
+            let snapshot = try await reloaded.snapshot(for: uuid)
+            XCTAssertEqual(snapshot?.payload, .workout(HealthPayloadMapper().mapWorkout(original)))
+            source.changes[identifier] = .init(records: [], deletedUUIDs: [uuid], newAnchor: HKQueryAnchor(fromValue: 2))
+            let second = HealthKitReader(healthStore: source, outboxStore: outbox, stateStore: reloaded, groups: [.activity],
+                timeZone: TimeZone(secondsFromGMT: -8 * 3600)!, relayBatchPreflight: relay ? { _ in } : nil)
+            _ = try await second.collectIncremental(deviceID: "device-1", now: instant + 60)
+
+            let batches = await outbox.enqueuedBatches
+            XCTAssertEqual(batches.count, 2)
+            let deletion = try XCTUnwrap(batches.last?.workouts.first)
+            XCTAssertEqual(deletion.externalUUID, uuid.uuidString)
+            XCTAssertEqual(deletion.operation, .delete)
+            XCTAssertEqual(deletion.sourceName, "Strava")
+            XCTAssertEqual(deletion.sourceDevice, "Apple Watch")
+            XCTAssertEqual(deletion.sourceBundleID, "com.strava.stravaride")
+            XCTAssertEqual(deletion.startTime, original.start)
+            XCTAssertEqual(deletion.endTime, original.end)
+            XCTAssertNil(deletion.durationSec)
+            XCTAssertNil(deletion.totalEnergyKcal)
+            XCTAssertNil(deletion.distanceM)
+            XCTAssertNil(deletion.averageHeartRate)
+            XCTAssertNil(deletion.maxHeartRate)
+            let removed = try await reloaded.snapshot(for: uuid)
+            XCTAssertNil(removed)
+        }
+    }
+
+    func testRelayDeterministicPreflightFailuresDoNotShrinkAndStillCollectOtherTypes() async throws {
+        for cause: Error in [PhoneOutboxError.invalidBatch, RelayError.invalidProtocol] {
+            let pages = RelaySizedPagesFake(oversizeSourceLength: 0)
+            let state = ReaderStateStoreFake()
+            let outbox = ReaderOutboxFake()
+            let reader = HealthKitReader(healthStore: pages, outboxStore: outbox, stateStore: state,
+                groups: [.sleep, .body], relayBatchPreflight: { batch in
+                    if !batch.sleepSegments.isEmpty { throw cause }
+                }, maxRelayPagesPerType: 10)
+            do { _ = try await reader.collectRelayIncremental(deviceID: "device-1", now: instant); XCTFail("must report failed type") }
+            catch {
+                let failure = try XCTUnwrap(error as? RelayTypeCollectionFailure)
+                XCTAssertEqual(failure.typeIdentifier, HKCategoryTypeIdentifier.sleepAnalysis.rawValue)
+                XCTAssertFalse(failure.hasMorePages)
+            }
+            XCTAssertEqual(pages.sleepLimits, [100])
+            let sleepAnchor = try await state.anchor(for: HKCategoryTypeIdentifier.sleepAnalysis.rawValue)
+            let bodyAnchor = try await state.anchor(for: HKQuantityTypeIdentifier.bodyMass.rawValue)
+            let batches = await outbox.enqueuedBatches
+            XCTAssertNil(sleepAnchor)
+            XCTAssertEqual(bodyAnchor, HKQueryAnchor(fromValue: 1))
+            XCTAssertEqual(batches.flatMap(\.samples).map(\.metricType), ["body_mass_kg"])
+        }
+    }
+
+    func testRelayBackfillAcrossTimeZonesSkipsKnownImmutableObjectAndPreservesDeletionPayload() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let state = try HealthStateStore(root: root)
+        let outbox = ReaderOutboxFake()
+        let source = ReaderHealthStoreFake()
+        let type = try XCTUnwrap(HKObjectType.quantityType(forIdentifier: .stepCount))
+        let sample = HKQuantitySample(type: type, quantity: HKQuantity(unit: .count(), doubleValue: 42),
+            start: date("2026-11-05T16:30:00Z"), end: date("2026-11-05T16:35:00Z"))
+        let east = TimeZone(secondsFromGMT: 8 * 3600)!
+        let west = TimeZone(secondsFromGMT: -8 * 3600)!
+        source.changes[type.identifier] = AnchoredChanges(records: [try HealthStoreAdapter(timeZone: east).record(for: sample)],
+            deletedUUIDs: [], newAnchor: HKQueryAnchor(fromValue: 1))
+        let first = HealthKitReader(healthStore: source, outboxStore: outbox, stateStore: state, groups: [.activity],
+            timeZone: east, relayBatchPreflight: { _ in })
+        _ = try await first.collectRelayIncremental(deviceID: "device-1", now: instant)
+        let original = try await state.snapshot(for: sample.uuid)
+        try await state.clearAnchors()
+        source.changes[type.identifier] = AnchoredChanges(records: [try HealthStoreAdapter(timeZone: west).record(for: sample)],
+            deletedUUIDs: [], newAnchor: HKQueryAnchor(fromValue: 2))
+        let backfill = HealthKitReader(healthStore: source, outboxStore: outbox, stateStore: state, groups: [.activity],
+            timeZone: west, relayBatchPreflight: { _ in })
+        let outcome = try await backfill.collectRelayIncremental(deviceID: "device-1", now: instant + 60)
+        let afterReplay = await outbox.enqueuedBatches
+        let retained = try await state.snapshot(for: sample.uuid)
+        let anchor = try await state.anchor(for: type.identifier)
+        XCTAssertEqual(outcome.result, .queriedSelectedTypes(hasNewData: false))
+        XCTAssertEqual(afterReplay.count, 1)
+        XCTAssertEqual(retained, original)
+        XCTAssertEqual(anchor, HKQueryAnchor(fromValue: 2))
+        source.changes[type.identifier] = AnchoredChanges(records: [], deletedUUIDs: [sample.uuid], newAnchor: HKQueryAnchor(fromValue: 3))
+        _ = try await backfill.collectRelayIncremental(deviceID: "device-1", now: instant + 120)
+        let batches = await outbox.enqueuedBatches
+        let tombstone = try XCTUnwrap(batches.last?.samples.first)
+        XCTAssertEqual(batches.count, 2)
+        XCTAssertEqual(tombstone.operation, .delete)
+        XCTAssertEqual(tombstone.startTime.rawValue, "2026-11-06T00:30:00+08:00")
+        XCTAssertEqual(tombstone.startTime, batches[0].samples[0].startTime)
+        let removed = try await state.snapshot(for: sample.uuid)
+        XCTAssertNil(removed)
+    }
+
+    func testOptionalAuthorizationFailureStillSyncsCoreAndOtherEnhancedSamples() async throws {
+        for relay in [false, true] {
+            let source = ReaderHealthStoreFake()
+            let deniedType = HKQuantityTypeIdentifier.oxygenSaturation.rawValue
+            let optionalType = HKQuantityTypeIdentifier.dietaryWater.rawValue
+            source.deniedIdentifier = deniedType
+            source.changes[HKCategoryTypeIdentifier.sleepAnalysis.rawValue] = .init(
+                records: [makeSleepRecord()], deletedUUIDs: [], newAnchor: HKQueryAnchor(fromValue: 1)
+            )
+            let timestamp = try RFC3339Timestamp("2026-07-12T00:00:00Z")
+            source.changes[optionalType] = .init(records: [
+                .quantity(.init(uuid: UUID(), originalType: optionalType, value: 150, unit: "mL",
+                                start: timestamp, end: timestamp, sourceName: nil, sourceDevice: nil)),
+            ], deletedUUIDs: [], newAnchor: HKQueryAnchor(fromValue: 2))
+            let outbox = ReaderOutboxFake()
+            let state = ReaderStateStoreFake()
+            let oldAnchor = HKQueryAnchor(fromValue: 3)
+            await state.seed(anchor: oldAnchor, for: deniedType)
+            let reader = HealthKitReader(healthStore: source, outboxStore: outbox, stateStore: state,
+                groups: [.sleep, .optionalEnhanced], relayBatchPreflight: relay ? { _ in } : nil)
+
+            let result = try await reader.collectIncremental(deviceID: "device-1", now: instant)
+
+            XCTAssertEqual(result, .queriedSelectedTypes(hasNewData: true))
+            let batches = await outbox.enqueuedBatches
+            XCTAssertEqual(batches.count, 2)
+            XCTAssertEqual(batches.first?.sleepSegments.count, 1)
+            XCTAssertTrue(batches.first?.samples.isEmpty == true)
+            XCTAssertEqual(batches.last?.samples.map(\.metricType), ["dietary_water_ml"])
+            let retainedAnchor = try await state.anchor(for: deniedType)
+            XCTAssertEqual(retainedAnchor, oldAnchor)
+        }
+    }
+
     func testRelayLateTaskCancellationFinishesCheckpointThenThrowsWithoutSuccessResult() async throws {
         let source = RelaySizedPagesFake(oversizeSourceLength: 0)
         let outbox = ReaderOutboxFake()
@@ -54,7 +256,11 @@ final class HealthKitReaderTests: XCTestCase {
         do {
             _ = try await reader.collectIncremental(deviceID: "device-1", now: instant)
             XCTFail("a partial query failure must not report success")
-        } catch { XCTAssertEqual(error as? ReaderTestError, .queryFailed) }
+        } catch {
+            let failure = try XCTUnwrap(error as? RelayTypeCollectionFailure)
+            XCTAssertEqual(failure.typeIdentifier, identifier)
+            XCTAssertEqual(failure.underlying as? ReaderTestError, .queryFailed)
+        }
         let sleep = try await state.anchor(for: identifier)
         let body = try await state.anchor(for: HKQuantityTypeIdentifier.bodyMass.rawValue)
         let batches = await outbox.enqueuedBatches
@@ -73,7 +279,7 @@ final class HealthKitReaderTests: XCTestCase {
         let reader = HealthKitReader(healthStore: source, outboxStore: outbox, stateStore: state,
             groups: [.sleep], relayBatchPreflight: { _ in })
         do { _ = try await reader.collectIncremental(deviceID: "device-1", now: instant); XCTFail("commit must fail") }
-        catch { XCTAssertEqual(error as? ReaderTestError, .stateCommitFailed) }
+        catch { XCTAssertEqual((error as? RelayTypeCollectionFailure)?.underlying as? ReaderTestError, .stateCommitFailed) }
         let recovered = try await reader.collectIncremental(deviceID: "device-1", now: instant)
         XCTAssertEqual(recovered, .recoveredCheckpoints)
         XCTAssertEqual(source.sleepLimits, [100])
@@ -148,6 +354,35 @@ final class HealthKitReaderTests: XCTestCase {
         }
     }
 
+    func testRelayOutcomeDistinguishesPageBoundFromExhaustedTypes() async throws {
+        for (sizes, bound, expectedMore) in [([100, 100, 1], 2, true), ([100, 1], 2, false), ([0], 1, false)] {
+            let pages = RelaySequenceFake(record: makeSleepRecord(), sizes: sizes)
+            let reader = HealthKitReader(healthStore: pages, outboxStore: ReaderOutboxFake(),
+                stateStore: ReaderStateStoreFake(), groups: [.sleep], relayBatchPreflight: { _ in }, maxRelayPagesPerType: bound)
+            let outcome = try await reader.collectRelayIncremental(deviceID: "device-1", now: instant)
+            XCTAssertEqual(outcome.result, .queriedSelectedTypes(hasNewData: sizes.contains { $0 > 0 }))
+            XCTAssertEqual(outcome.hasMorePages, expectedMore)
+        }
+        let pages = RelaySequenceFake(record: makeSleepRecord(), sizes: [0], deletionOnFirstPage: true)
+        let reader = HealthKitReader(healthStore: pages, outboxStore: ReaderOutboxFake(),
+            stateStore: ReaderStateStoreFake(), groups: [.sleep], relayBatchPreflight: { _ in }, maxRelayPagesPerType: 1)
+        let outcome = try await reader.collectRelayIncremental(deviceID: "device-1", now: instant)
+        XCTAssertEqual(outcome.result, .queriedSelectedTypes(hasNewData: false))
+        XCTAssertTrue(outcome.hasMorePages)
+    }
+
+    func testRelayRecoveryOutcomeLeavesFurtherCollectionToNextPass() async throws {
+        let outbox = ReaderOutboxFake()
+        let state = ReaderStateStoreFake()
+        await state.failNextCheckpointCommit(with: ReaderTestError.stateCommitFailed)
+        let reader = HealthKitReader(healthStore: RelaySizedPagesFake(oversizeSourceLength: 0), outboxStore: outbox,
+            stateStore: state, groups: [.sleep], relayBatchPreflight: { _ in })
+        do { _ = try await reader.collectRelayIncremental(deviceID: "device-1", now: instant); XCTFail("commit must fail") }
+        catch { XCTAssertEqual((error as? RelayTypeCollectionFailure)?.underlying as? ReaderTestError, .stateCommitFailed) }
+        let recovered = try await reader.collectRelayIncremental(deviceID: "device-1", now: instant)
+        XCTAssertEqual(recovered, RelayCollectionOutcome(result: .recoveredCheckpoints, hasMorePages: false))
+    }
+
     func testRelayDeletionOnlyPageContinuesEvenWhenNoSnapshotIsVisible() async throws {
         let pages = RelaySequenceFake(record: makeSleepRecord(), sizes: [0, 1], deletionOnFirstPage: true)
         let state = ReaderStateStoreFake()
@@ -171,7 +406,7 @@ final class HealthKitReaderTests: XCTestCase {
             let reader = HealthKitReader(healthStore: pages, outboxStore: outbox, stateStore: state, groups: [.sleep],
                 relayBatchPreflight: { _ in
                     preflightCount += 1
-                    if failure == 1 && preflightCount > 1 { throw RelayPageFailure.tooLarge }
+                    if failure == 1 && preflightCount > 1 { throw PhoneOutboxError.batchTooLarge }
                 }, maxRelayPagesPerType: 10)
             let task = Task { try await reader.collectIncremental(deviceID: "device-1", now: instant) }
             do { _ = try await task.value; XCTFail("must stop failed page") } catch {}
@@ -190,7 +425,7 @@ final class HealthKitReaderTests: XCTestCase {
         let outbox = ReaderOutboxFake()
         let reader = HealthKitReader(healthStore: pages, outboxStore: outbox, stateStore: state, groups: [.sleep],
             relayBatchPreflight: { batch in
-                if try JSONEncoder().encode(batch).count > 512 * 1024 { throw RelayPageFailure.tooLarge }
+                if try JSONEncoder().encode(batch).count > 512 * 1024 { throw PhoneOutboxError.batchTooLarge }
             }, maxRelayPagesPerType: 10)
         try await reader.collectIncremental(deviceID: "device-1", now: instant)
         XCTAssertEqual(pages.sleepLimits, [100, 100, 50, 25, 100])
@@ -208,10 +443,14 @@ final class HealthKitReaderTests: XCTestCase {
         let outbox = ReaderOutboxFake()
         let reader = HealthKitReader(healthStore: pages, outboxStore: outbox, stateStore: state, groups: [.sleep, .body],
             relayBatchPreflight: { batch in
-                if try JSONEncoder().encode(batch).count > 512 * 1024 { throw RelayPageFailure.tooLarge }
+                if try JSONEncoder().encode(batch).count > 512 * 1024 { throw PhoneOutboxError.batchTooLarge }
             }, maxRelayPagesPerType: 10)
         do { try await reader.collectIncremental(deviceID: "device-1", now: instant); XCTFail("oversize record must fail") }
-        catch { XCTAssertEqual(error as? RelayPageFailure, .tooLarge) }
+        catch {
+            let failure = try XCTUnwrap(error as? RelayTypeCollectionFailure)
+            XCTAssertEqual(failure.typeIdentifier, HKCategoryTypeIdentifier.sleepAnalysis.rawValue)
+            XCTAssertEqual(failure.underlying as? PhoneOutboxError, .batchTooLarge)
+        }
         XCTAssertEqual(pages.sleepLimits, [100, 100, 50, 25, 12, 6, 3, 1])
         XCTAssertTrue(pages.sleepAnchors.dropFirst().allSatisfy { $0 == HKQueryAnchor(fromValue: 1) })
         let sleepAnchor = try await state.anchor(for: HKCategoryTypeIdentifier.sleepAnalysis.rawValue)
@@ -624,13 +863,13 @@ final class HealthKitReaderTests: XCTestCase {
             healthStore: healthStore,
             outbox: outbox,
             state: state,
-            groups: Set(HealthDataGroup.allCases)
+            groups: HealthDataGroup.coreGroups
         )
 
         try await reader.collectIncremental(deviceID: "device-1", now: instant)
 
         let expected = Set(
-            HealthDataGroup.allCases
+            HealthDataGroup.coreGroups
                 .flatMap { HealthDataCatalog.readTypes(for: $0) }
                 .map(\.identifier)
         )
@@ -1039,7 +1278,7 @@ final class HealthKitReaderTests: XCTestCase {
             return XCTFail("Expected quantity record")
         }
 
-        let payload = try HealthPayloadMapper().mapQuantity(record)
+        let payload = try XCTUnwrap(HealthPayloadMapper().mapQuantity(record))
         XCTAssertEqual(record.value, 18)
         XCTAssertEqual(record.unit, "%")
         XCTAssertEqual(payload.metricType, "body_fat_percentage")
@@ -1056,6 +1295,8 @@ final class HealthKitReaderTests: XCTestCase {
             duration: 1_800,
             totalEnergyBurned: HKQuantity(unit: .kilocalorie(), doubleValue: 120),
             totalDistance: HKQuantity(unit: .meter(), doubleValue: 5_000),
+            device: HKDevice(name: "Apple Watch", manufacturer: nil, model: nil, hardwareVersion: nil,
+                             firmwareVersion: nil, softwareVersion: nil, localIdentifier: nil, udiDeviceIdentifier: nil),
             metadata: nil
         )
         let sleepType = try XCTUnwrap(HKObjectType.categoryType(forIdentifier: .sleepAnalysis))
@@ -1080,6 +1321,12 @@ final class HealthKitReaderTests: XCTestCase {
         XCTAssertEqual(mappedWorkout.totalEnergyKcal, 120)
         XCTAssertEqual(mappedWorkout.distanceM, 5_000)
         XCTAssertEqual(mappedWorkout.startTime.rawValue, "2026-07-12T08:00:00+08:00")
+        XCTAssertEqual(workoutRecord.sourceName, workout.sourceRevision.source.name)
+        XCTAssertEqual(workoutRecord.sourceDevice, "Apple Watch")
+        XCTAssertEqual(workoutRecord.sourceBundleID, workout.sourceRevision.source.bundleIdentifier)
+        XCTAssertEqual(mappedWorkout.sourceName, workout.sourceRevision.source.name)
+        XCTAssertEqual(mappedWorkout.sourceDevice, "Apple Watch")
+        XCTAssertEqual(mappedWorkout.sourceBundleID, workout.sourceRevision.source.bundleIdentifier)
         XCTAssertEqual(mappedSleep.stage, .rem)
         XCTAssertEqual(mappedSleep.startTime.rawValue, "2026-07-12T08:00:00+08:00")
     }
@@ -1093,7 +1340,7 @@ final class HealthKitReaderTests: XCTestCase {
         await state.seed(anchor: old, for: identifier)
         let reader = HealthKitReader(healthStore: page, outboxStore: outbox, stateStore: state, groups: [.sleep],
             batchIDGenerator: { self.batchUUID }, relayBatchPreflight: { batch in
-                if batch.sleepSegments.count > 25 { throw RelayPageFailure.tooLarge }
+                if batch.sleepSegments.count > 25 { throw PhoneOutboxError.batchTooLarge }
             })
         try await reader.collectIncremental(deviceID: UUID().uuidString.lowercased(), now: instant)
         XCTAssertEqual(page.limits, [100, 50, 25])
@@ -1117,10 +1364,14 @@ final class HealthKitReaderTests: XCTestCase {
             if capacityFailure { await outbox.setFailure(RelayPageFailure.capacity) }
             let reader = HealthKitReader(healthStore: page, outboxStore: outbox, stateStore: state,
                 groups: [.sleep], relayBatchPreflight: { _ in
-                    if !capacityFailure { throw RelayPageFailure.tooLarge }
+                    if !capacityFailure { throw PhoneOutboxError.batchTooLarge }
                 })
             do { try await reader.collectIncremental(deviceID: UUID().uuidString.lowercased(), now: instant); XCTFail("must pause") }
-            catch { XCTAssertEqual(error as? RelayPageFailure, capacityFailure ? .capacity : .tooLarge) }
+            catch {
+                let failure = try XCTUnwrap(error as? RelayTypeCollectionFailure)
+                if capacityFailure { XCTAssertEqual(failure.underlying as? RelayPageFailure, .capacity) }
+                else { XCTAssertEqual(failure.underlying as? PhoneOutboxError, .batchTooLarge) }
+            }
             let committed = try await state.anchor(for: identifier)
             let batches = await outbox.enqueuedBatches
             XCTAssertEqual(committed, old)
@@ -1185,10 +1436,11 @@ final class HealthKitReaderTests: XCTestCase {
     }
 }
 
-private final class ReaderHealthStoreFake: HealthStoreReading {
+private final class ReaderHealthStoreFake: HealthStorePageReading {
     var isHealthDataAvailable = true
     var changes: [String: AnchoredChanges] = [:]
     var pages: [String: [AnchoredChanges]] = [:]
+    var deniedIdentifier: String?
     private(set) var queriedIdentifiers: [String] = []
     private var queriedAnchors: [String: [HKQueryAnchor?]] = [:]
 
@@ -1202,6 +1454,9 @@ private final class ReaderHealthStoreFake: HealthStoreReading {
     ) async throws -> AnchoredChanges {
         queriedIdentifiers.append(type.identifier)
         queriedAnchors[type.identifier, default: []].append(anchor)
+        if type.identifier == deniedIdentifier {
+            throw NSError(domain: HKErrorDomain, code: HKError.Code.errorAuthorizationDenied.rawValue)
+        }
         if var configuredPages = pages[type.identifier], !configuredPages.isEmpty {
             let page = configuredPages.removeFirst()
             pages[type.identifier] = configuredPages
@@ -1212,6 +1467,10 @@ private final class ReaderHealthStoreFake: HealthStoreReading {
             deletedUUIDs: [],
             newAnchor: HKQueryAnchor(fromValue: 1)
         )
+    }
+
+    func anchoredChanges(for type: HKSampleType, anchor: HKQueryAnchor?, limit: Int) async throws -> AnchoredChanges {
+        try await anchoredChanges(for: type, anchor: anchor)
     }
 
     func anchor(for identifier: String) -> HKQueryAnchor? {
@@ -1509,6 +1768,13 @@ private actor ReaderWarningsFake: HealthReaderWarningReporting {
     }
 }
 
+private final class CollectionProgressRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [RelayCollectionProgress] = []
+    var events: [RelayCollectionProgress] { lock.withLock { storage } }
+    func append(_ progress: RelayCollectionProgress) { lock.withLock { storage.append(progress) } }
+}
+
 private final class ReaderEventRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var storage: [String] = []
@@ -1588,7 +1854,16 @@ private final class RelaySequenceFake: HealthStorePageReading {
         anchors.append(anchor); startDates.append(sampleStartDate)
         let page = anchors.count
         if page == cancelOnPage { withUnsafeCurrentTask { $0?.cancel() } }
-        return AnchoredChanges(records: Array(repeating: record, count: min(limit, sizes[min(page - 1, sizes.count - 1)])),
+        // Distinct pages represent distinct immutable objects; replay is tested separately.
+        let records: [HealthStoreRecord] = (0..<min(limit, sizes[min(page - 1, sizes.count - 1)])).map { index in
+            if page == 1 && index == 0 { return record }
+            if case .sleep(let sleep) = record {
+                return .sleep(SleepRecord(uuid: UUID(), value: sleep.value, start: sleep.start, end: sleep.end,
+                                          sourceName: sleep.sourceName))
+            }
+            return record
+        }
+        return AnchoredChanges(records: records,
             deletedUUIDs: deletionOnFirstPage && page == 1 ? [deletedUUID] : [], newAnchor: HKQueryAnchor(fromValue: page))
     }
 }
@@ -1630,7 +1905,7 @@ private final class RelaySizedPagesFake: HealthStorePageReading {
     }
 }
 
-private enum RelayPageFailure: Error, Equatable { case tooLarge, capacity }
+private enum RelayPageFailure: Error, Equatable { case capacity }
 private final class RelayPageFake: HealthStorePageReading {
     var isHealthDataAvailable = true
     let record: HealthStoreRecord

@@ -15,7 +15,9 @@ from .database import INTEGRITY_ERRORS
 from .database import connect, utc_now_iso
 
 
-from .family_schema import primary_member
+from .family_schema import (
+    ALLOWED_SAMPLE_METRIC_TYPES, P0_CORE_METRIC_TYPES, P1_METRIC_UNITS, WRIST_TEMPERATURE_RANGE_C, primary_member,
+)
 
 
 class IngestError(ValueError):
@@ -130,26 +132,16 @@ SAMPLE_UNIT_CONVERSIONS: Dict[str, Dict[str, UnitConversion]] = {
         "%": UnitConversion("%", 1.0),
         "percent": UnitConversion("%", 1.0),
     },
+    **{metric: {unit.casefold(): UnitConversion(unit, 1.0)}
+       for metric, unit in P1_METRIC_UNITS.items()},
 }
-
-
-ALLOWED_SAMPLE_METRIC_TYPES = frozenset(
-    {
-        "steps",
-        "walking_running_distance_m",
-        "active_energy_kcal",
-        "exercise_minutes",
-        "stand_hours",
-        "heart_rate_bpm",
-        "resting_heart_rate_bpm",
-        "hrv_ms",
-        "vo2_max_ml_kg_min",
-        "walking_heart_rate_avg_bpm",
-        "body_mass_kg",
-        "bmi",
-        "body_fat_percentage",
-    }
-)
+# An explicit percent is already in percentage points, including values below 1.
+# Fraction-valued producers must name their input as a ratio.
+for _metric in ("oxygen_saturation_pct", "walking_steadiness_pct"):
+    SAMPLE_UNIT_CONVERSIONS[_metric].update({
+        "percent": UnitConversion("%", 1.0),
+        "ratio": UnitConversion("%", 100.0),
+    })
 
 ALLOWED_SLEEP_STAGES = frozenset(
     {
@@ -370,6 +362,17 @@ class IngestRepository:
                         affected_dates_set.update(dates)
                         dates_by_metric.setdefault(metric, set()).update(dates)
 
+            if self.member_id is not None:
+                from .summary import HEALTHKIT_BEHAVIOR_METRICS, SummaryRepository
+
+                observed = dates_by_metric.keys() & HEALTHKIT_BEHAVIOR_METRICS.values()
+                days = {day for metric in observed for day in dates_by_metric[metric]}
+                if days:
+                    SummaryRepository(self.db_path, self.db_path.parent, member_id=self.member_id,
+                                      connection=connection).sync_healthkit_behavior_logs(
+                        min(days), max(days), server_time, changed_dates=dates_by_metric,
+                    )
+
             affected_dates = sorted(affected_dates_set)
             connection.execute(
                 """
@@ -518,7 +521,8 @@ class IngestRepository:
     ) -> Optional[str]:
         external_uuid = _required_text(item, "external_uuid")
         metric_type = _required_text(item, "metric_type")
-        if metric_type not in ALLOWED_SAMPLE_METRIC_TYPES:
+        allowed = ALLOWED_SAMPLE_METRIC_TYPES if self.member_id is not None else P0_CORE_METRIC_TYPES
+        if metric_type not in allowed:
             raise IngestValidationError("metric_type is outside MVP wellness scope")
         original_type = _required_text(item, "original_type")
         operation = _operation(item)
@@ -549,6 +553,10 @@ class IngestRepository:
             _optional_text(item, "unit"),
             metric_type,
         )
+        if metric_type == "wrist_temperature_delta_c" and quantity.value is not None:
+            minimum, maximum = WRIST_TEMPERATURE_RANGE_C
+            if quantity.unit != "degC" or not minimum <= quantity.value <= maximum:
+                raise IngestValidationError("wrist temperature must be absolute and between 25 and 45 degC")
         values = (
             external_uuid,
             metric_type,
@@ -774,7 +782,7 @@ class IngestRepository:
             device_id,
             operation,
             1 if operation == "delete" else 0,
-            _metadata_json(item, item_affected_dates),
+            _metadata_json(item, item_affected_dates, preserve_end_offset=True),
             batch_id,
             now,
         )
@@ -1202,12 +1210,14 @@ def _parse_timezone_label(value: Optional[str]) -> timezone:
     return timezone(delta)
 
 
-def _metadata_json(item: Dict[str, Any], affected_dates: Sequence[str]) -> str:
+def _metadata_json(item: Dict[str, Any], affected_dates: Sequence[str], *, preserve_end_offset=False) -> str:
     metadata = _optional_metadata(item)
     metadata["_mvp_affected_dates"] = list(affected_dates)
     # Sleep/workout tables have no timezone column. Preserve the observed
-    # offset for desktop projection without changing payload hashing.
-    metadata["_mvp_timezone"] = normalize_time_range(item["start_time"], item["end_time"]).timezone
+    # local offset for desktop projection without changing payload hashing.
+    metadata["_mvp_timezone"] = _timezone_label(_parse_datetime(item["start_time"]))
+    if preserve_end_offset:
+        metadata["_mvp_end_timezone"] = _timezone_label(_parse_datetime(item["end_time"]))
     return json.dumps(metadata, sort_keys=True)
 
 

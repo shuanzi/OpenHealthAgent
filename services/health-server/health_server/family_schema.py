@@ -1,4 +1,4 @@
-"""Atomic schema v3 migration shared by SQLite and the SQLCipher owner."""
+"""Atomic family warehouse migrations shared by SQLite and the SQLCipher owner."""
 
 from datetime import datetime, timezone
 import hashlib
@@ -9,6 +9,33 @@ import uuid
 from .config import ConfigError
 
 SCHEMA_V3 = 'schema_contract_v3'
+SCHEMA_V4 = 'schema_contract_v4'
+P0_CORE_METRIC_TYPES = frozenset({
+    'steps', 'walking_running_distance_m', 'active_energy_kcal', 'exercise_minutes',
+    'stand_hours', 'heart_rate_bpm', 'resting_heart_rate_bpm', 'hrv_ms',
+    'vo2_max_ml_kg_min', 'walking_heart_rate_avg_bpm', 'body_mass_kg', 'bmi',
+    'body_fat_percentage',
+})
+P1_METRIC_UNITS = {
+    'respiratory_rate_bpm': 'count/min',
+    'wrist_temperature_delta_c': 'degC',
+    'oxygen_saturation_pct': '%',
+    'walking_steadiness_pct': '%',
+    'walking_speed_mps': 'm/s',
+    'workout_effort_score': 'score',
+    'mindful_minutes': 'min',
+    'dietary_caffeine_mg': 'mg',
+    'dietary_water_ml': 'mL',
+}
+P1_EXTENDED_METRIC_TYPES = frozenset(P1_METRIC_UNITS)
+ALLOWED_SAMPLE_METRIC_TYPES = P0_CORE_METRIC_TYPES | P1_EXTENDED_METRIC_TYPES
+WRIST_TEMPERATURE_RANGE_C = (25.0, 45.0)
+
+
+def is_allowed_sample_metric(metric_type: str) -> bool:
+    return metric_type in ALLOWED_SAMPLE_METRIC_TYPES
+
+
 OWNED = {
     'registered_devices': 'device_id',
     'ingest_batches': 'device_id,id',
@@ -101,6 +128,40 @@ CREATE TABLE IF NOT EXISTS member_webhook_deliveries (
 CREATE INDEX IF NOT EXISTS member_webhook_deliveries_due ON member_webhook_deliveries(due_at,event_id);
 CREATE INDEX IF NOT EXISTS member_webhook_deliveries_hook ON member_webhook_deliveries(webhook_id,member_id);
 """
+INSIGHTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS member_preferences (
+    member_id TEXT PRIMARY KEY NOT NULL REFERENCES family_members(member_id) ON DELETE CASCADE,
+    sleep_target_min INTEGER, max_hr_override INTEGER, age_years INTEGER, step_target INTEGER,
+    elder_mobility_enabled INTEGER NOT NULL DEFAULT 0,
+    hide_scores_mode INTEGER NOT NULL DEFAULT 0,
+    health_age_opt_in INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS member_experiments (
+    experiment_id TEXT PRIMARY KEY NOT NULL,
+    member_id TEXT NOT NULL REFERENCES family_members(member_id) ON DELETE CASCADE,
+    tag_key TEXT NOT NULL, title TEXT NOT NULL, target_metric TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('active','paused','completed','archived')),
+    started_date TEXT NOT NULL, ended_date TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    UNIQUE(member_id,tag_key,started_date)
+);
+CREATE INDEX IF NOT EXISTS member_experiments_status ON member_experiments(member_id,status,started_date);
+CREATE TABLE IF NOT EXISTS member_behavior_logs (
+    log_id TEXT PRIMARY KEY NOT NULL,
+    member_id TEXT NOT NULL REFERENCES family_members(member_id) ON DELETE CASCADE,
+    local_date TEXT NOT NULL, tag_key TEXT NOT NULL,
+    occurred INTEGER NOT NULL CHECK(occurred IN (0,1)),
+    value_text TEXT, logged_time_local TEXT,
+    source TEXT NOT NULL CHECK(source IN ('agent_chat','healthkit_auto','mac_correction')),
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    UNIQUE(member_id,local_date,tag_key)
+);
+CREATE INDEX IF NOT EXISTS member_behavior_logs_tag ON member_behavior_logs(member_id,tag_key,local_date);
+CREATE INDEX IF NOT EXISTS health_sleep_segments_member_end
+    ON health_sleep_segments(member_id,end_time_utc) WHERE is_deleted=0;
+CREATE INDEX IF NOT EXISTS health_samples_member_metric_start
+    ON health_samples(member_id,metric_type,start_time_utc) WHERE is_deleted=0;
+"""
 INDEXES = {
     'health_samples': ('metric_type,local_date', 'start_time_utc,id'),
     'health_sleep_segments': ('local_date', 'start_time_utc,id'),
@@ -121,6 +182,20 @@ def ensure_webhook_delivery_schema(db):
     for table in ('member_webhook_outbox', 'member_webhook_deliveries'):
         if not any(column[1] == 'event_dates_json' for column in db.execute(f'PRAGMA table_info({table})')):
             db.execute(f'ALTER TABLE {table} ADD COLUMN event_dates_json TEXT')
+
+
+def ensure_family_schema(db, *, mac=False):
+    """Ensure v3 ownership and the additive v4 schema in the caller's migration transaction."""
+    migrate_v3(db, mac=mac)
+
+
+def _ensure_insights_schema(db):
+    if db.execute('SELECT 1 FROM schema_version WHERE version=?', (SCHEMA_V4,)).fetchone():
+        if not any(column[1] == 'step_target' for column in db.execute('PRAGMA table_info(member_preferences)')):
+            db.execute('ALTER TABLE member_preferences ADD COLUMN step_target INTEGER')
+        return
+    execute_ddl(db, INSIGHTS_SCHEMA)
+    db.execute('INSERT INTO schema_version VALUES (?,?)', (SCHEMA_V4, datetime.now(timezone.utc).isoformat()))
 
 
 def ensure_legacy_revoked_ops(db, *, member=None, device=None):
@@ -296,6 +371,7 @@ def migrate_v3(db, *, mac=False):
         if mac:
             ensure_webhook_delivery_schema(db)
             ensure_legacy_revoked_ops(db)
+        _ensure_insights_schema(db)
         if db.execute('PRAGMA foreign_key_check').fetchone():
             raise ConfigError('schema v3 foreign-key validation failed')
         return
@@ -318,3 +394,4 @@ def migrate_v3(db, *, mac=False):
     if primary_member(db)!=owner or db.execute('PRAGMA foreign_key_check').fetchone():
         raise ConfigError('schema v3 foreign-key validation failed')
     db.execute('INSERT INTO schema_version VALUES (?,?)',(SCHEMA_V3,now))
+    _ensure_insights_schema(db)

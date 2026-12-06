@@ -20,7 +20,13 @@ PREFIX = '/agent/v1/'
 VERSIONS = ('2025-11-25', '2025-03-26', '2024-11-05')
 DISCLAIMER = '仅供个人健康记录与自我管理，不构成医疗诊断、用药建议或紧急判断。'
 HTTP_ERRORS = {400: 'invalid_request', 401: 'unauthorized', 403: 'forbidden', 404: 'not_found',
-               409: 'conflict', 429: 'rate_limited', 503: 'local_storage_unavailable'}
+               409: 'conflict', 422: 'invalid_request', 429: 'rate_limited', 503: 'local_storage_unavailable'}
+DETAIL_ERRORS = {
+    400: {'invalid_memory_input', 'invalid_entry_length', 'memory_budget_exceeded'},
+    409: {'memory_etag_conflict'},
+    422: {'memory_format_corrupted'},
+    503: {'response_too_large'},
+}
 
 # Keep tools/list identical to the server transport. The CLI runs with the
 # standard library alone, including on hosts that do not install health-server.
@@ -30,6 +36,9 @@ METRIC = {'type': 'string', 'enum': [
     'steps', 'walking_running_distance_m', 'active_energy_kcal', 'exercise_minutes', 'stand_hours',
     'heart_rate_bpm', 'resting_heart_rate_bpm', 'hrv_ms', 'vo2_max_ml_kg_min', 'walking_heart_rate_avg_bpm',
     'body_mass_kg', 'bmi', 'body_fat_percentage',
+    'respiratory_rate_bpm', 'wrist_temperature_delta_c', 'oxygen_saturation_pct',
+    'walking_steadiness_pct', 'walking_speed_mps', 'workout_effort_score', 'mindful_minutes',
+    'dietary_caffeine_mg', 'dietary_water_ml',
 ]}
 KINDS = {'type': 'string', 'enum': ['daily_brief', 'monitoring_record']}
 DATES = {'from': DATE, 'to': DATE}
@@ -40,6 +49,14 @@ def bounded_limit(default, maximum):
 
 
 PAGE = {'cursor': {'type': 'string', 'minLength': 1, 'maxLength': 2048}, 'limit': bounded_limit(30, 100)}
+STRING = {'type': 'string'}
+ENTRY_ID = {'type': 'string', 'pattern': r'^mem_[0-9]{8}_[0-9]{2,}$'}
+ETAG = {'type': 'string', 'pattern': r'^[0-9a-f]{64}$'}
+TAG_KEY = {'type': 'string', 'pattern': r'^[a-z][a-z0-9_-]{0,63}$'}
+EXPERIMENT_STATUS = {'type': 'string', 'enum': ['active', 'paused', 'completed', 'archived']}
+DOC_TYPE = {'type': 'string', 'enum': ['profile', 'active_context']}
+MEMORY_STATUS = {'type': 'string', 'enum': ['confirmed', 'proposed']}
+RESOLUTION = {'type': 'string', 'enum': ['accept', 'dismiss']}
 
 
 @dataclass(frozen=True)
@@ -82,8 +99,41 @@ TOOLS = (
          ('record_type', 'local_date', 'title', 'summary_markdown'), 'POST'),
     Tool('list_member_records', 'records', '分页列举该成员的 Agent 归档',
          {'record_type': KINDS, **DATES, **PAGE}),
+    Tool('get_longevity_summary', 'longevity', '查看长寿轨迹、速度和改进杠杆', {'date': DATE}),
+    Tool('get_member_memory', 'memory', '读取个人画像、活跃上下文与复合 etag',
+         {'include_expired': {'type': 'boolean', 'default': False}}),
+    Tool('upsert_memory_entry', 'memory/entries', '按 etag 增量写入一条记忆',
+         {'doc_type': DOC_TYPE, 'section': STRING, 'entry_id': ENTRY_ID,
+          'fact': {'type': 'string', 'minLength': 1, 'maxLength': 160}, 'valid_from': DATE,
+          'expires_at': {'type': 'string', 'description': 'YYYY-MM-DD，长期画像可用「长期」'},
+          'status': MEMORY_STATUS, 'expected_etag': ETAG}, ('doc_type', 'section', 'fact', 'expected_etag'), 'POST'),
+    Tool('archive_memory_entry', 'memory/entries/{entry_id}/archive', '按 etag 归档一条记忆',
+         {'entry_id': ENTRY_ID, 'reason': STRING, 'expected_etag': ETAG}, ('entry_id', 'expected_etag'), 'POST'),
+    Tool('compact_member_memory', 'memory/compact', '整理过期的活跃记忆',
+         {'expected_etag': ETAG}, method='POST'),
+    Tool('resolve_memory_proposal', 'memory/proposals/{entry_id}/resolve', '按机主明确指令采纳或忽略提议',
+         {'entry_id': ENTRY_ID, 'action': RESOLUTION, 'target_section': STRING, 'expected_etag': ETAG},
+         ('entry_id', 'action', 'expected_etag'), 'POST'),
+    Tool('list_experiments', 'experiments', '查看实验定义及分组样本进度', {'status': EXPERIMENT_STATUS}),
+    Tool('log_behavior', 'behavior-logs', '幂等记录对话明确的是或否行为',
+         {'local_date': DATE, 'tag_key': TAG_KEY, 'occurred': {'type': 'boolean'}, 'value_text': STRING,
+          'logged_time_local': STRING, 'source': {'type': 'string', 'enum': ['agent_chat']}},
+         ('local_date', 'tag_key', 'occurred'), 'POST'),
+    Tool('get_experiment_impacts', 'experiments/impacts', '查看实验影响或达到 5/5 所需的分组进度',
+         {'experiment_id': STRING, 'date': DATE}),
 )
 BY_NAME = {tool.name: tool for tool in TOOLS}
+BUSINESS_COMMANDS = {
+    'longevity': 'get_longevity_summary',
+    'get': 'get_member_memory',
+    'upsert': 'upsert_memory_entry',
+    'archive': 'archive_memory_entry',
+    'compact': 'compact_member_memory',
+    'resolve-proposal': 'resolve_memory_proposal',
+    'experiments': 'list_experiments',
+    'log-behavior': 'log_behavior',
+    'experiment-impacts': 'get_experiment_impacts',
+}
 
 
 class InputError(ValueError):
@@ -101,6 +151,25 @@ class Parser(argparse.ArgumentParser):
 class NoRedirects(HTTPRedirectHandler):
     def redirect_request(self, _request, _file, _code, _message, _headers, _url):
         return None
+
+
+def boolean_flag(value):
+    if value not in ('true', 'false'):
+        raise argparse.ArgumentTypeError('expected true or false')
+    return value == 'true'
+
+
+def tool_flags(parser, tool):
+    for field, schema in tool.properties.items():
+        if field == 'entry_id' and '{entry_id}' in tool.path:
+            parser.add_argument(field)
+            continue
+        options = {'required': field in tool.required, 'choices': schema.get('enum')}
+        if field == 'include_expired':
+            options.update(action=argparse.BooleanOptionalAction, default=None)
+        elif schema['type'] == 'boolean':
+            options['type'] = boolean_flag
+        parser.add_argument('--' + field.replace('_', '-'), **options)
 
 
 def parser():
@@ -136,6 +205,13 @@ def parser():
     samples.add_argument('--end', required=True)
     samples.add_argument('--limit', type=int)
     add('write-record').add_argument('--file', help='JSON record file, or stdin if omitted')
+    for command in ('longevity', 'experiments', 'log-behavior', 'experiment-impacts'):
+        tool_flags(add(command), BY_NAME[BUSINESS_COMMANDS[command]])
+    memory = add('memory').add_subparsers(dest='memory_command', required=True)
+    for command in ('get', 'upsert', 'archive', 'compact', 'resolve-proposal'):
+        child = memory.add_parser(command, help=BY_NAME[BUSINESS_COMMANDS[command]].description)
+        child.add_argument('--token-file', default=argparse.SUPPRESS, help='override token source with a mode-0600 file')
+        tool_flags(child, BY_NAME[BUSINESS_COMMANDS[command]])
     add('mcp').add_argument('--stdio', action='store_true', required=True)
     return root
 
@@ -214,8 +290,44 @@ def tool_result(projection, error=False):
     return result
 
 
+def request_parts(tool, args):
+    values = dict(args)
+    path = tool.path
+    if '{entry_id}' in path:
+        entry_id = values.pop('entry_id')
+        if not re.fullmatch(ENTRY_ID['pattern'], entry_id):
+            raise InputError()
+        path = path.format(entry_id=quote(entry_id, safe=''))
+    if tool.method == 'POST':
+        body = json.dumps(values, ensure_ascii=True, separators=(',', ':'), allow_nan=False).encode('ascii')
+        return path, body
+    if 'metric_type' in values:
+        path += '/' + quote(values.pop('metric_type'), safe='')
+    if values:
+        pairs = {key: str(value).lower() if type(value) is bool else value for key, value in values.items()}
+        path += '?' + urlencode(pairs)
+    return path, None
+
+
+def error_projection(status, raw):
+    projection = {'error': HTTP_ERRORS.get(status, 'agent_http_error')}
+    if status not in DETAIL_ERRORS:
+        return projection
+    try:
+        payload = json.loads(raw, object_pairs_hook=unique_object)
+    except (ValueError, RecursionError):
+        return projection
+    code = payload.get('error') if isinstance(payload, dict) else None
+    if type(code) is str and code in DETAIL_ERRORS[status]:
+        projection['error'] = code
+        current = payload.get('current_etag')
+        if code == 'memory_etag_conflict' and isinstance(current, str) and re.fullmatch(ETAG['pattern'], current):
+            projection['current_etag'] = current
+    return projection
+
+
 def call_tool(client, tool, args):
-    types = {'integer': int, 'string': str, 'object': dict, 'null': type(None)}
+    types = {'integer': int, 'string': str, 'object': dict, 'null': type(None), 'boolean': bool}
     if not isinstance(args, dict) or not set(tool.required) <= args.keys() <= tool.properties.keys():
         return tool_result({'error': 'invalid_request'}, True)
     for name, value in args.items():
@@ -225,27 +337,17 @@ def call_tool(client, tool, args):
         if type(value) not in {types[kind] for kind in allowed}:
             return tool_result({'error': 'invalid_request'}, True)
 
-    path, body = tool.path, None
     try:
-        if tool.method == 'POST':
-            body = json.dumps(args, ensure_ascii=True, separators=(',', ':'), allow_nan=False).encode('ascii')
-        else:
-            query = dict(args)
-            if 'metric_type' in query:
-                path += '/' + quote(query.pop('metric_type'), safe='')
-            if query:
-                path += '?' + urlencode(query)
+        path, body = request_parts(tool, args)
         status, raw = client.request(path, body=body)
         if not 200 <= status < 300:
-            code = HTTP_ERRORS.get(status, 'agent_http_error')
-            # A storage failure and an oversized business response both use 503.
-            if status == 503 and raw == b'{"error":"response_too_large"}':
-                code = 'response_too_large'
-            return tool_result({'error': code}, True)
+            return tool_result(error_projection(status, raw), True)
         projection = json.loads(raw)
         if not isinstance(projection, dict):
             raise ValueError()
         return tool_result(projection)
+    except InputError:
+        return tool_result({'error': 'invalid_request'}, True)
     except (HTTPException, OSError):
         print('openhealth-cli: Agent endpoint unavailable', file=sys.stderr)
         return tool_result({'error': 'agent_unavailable'}, True)
@@ -341,10 +443,16 @@ def main():
     if command == 'mcp':
         return bridge(client)
 
+    if command == 'memory':
+        command = args.pop('memory_command')
     body = None
     path = command
     try:
-        if command == 'write-record':
+        if command in BUSINESS_COMMANDS:
+            params = {name: value for name, value in args.items() if value is not None}
+            path, body = request_parts(BY_NAME[BUSINESS_COMMANDS[command]], params)
+            args = {}
+        elif command == 'write-record':
             path, body = 'records', read_record(args.pop('file'))
         elif command == 'list-records':
             path = 'records'
@@ -353,13 +461,14 @@ def main():
         params = {name: value for name, value in args.items() if value is not None}
         status, response = client.request(path + ('?' + urlencode(params) if params else ''), body=body)
     except InputError:
-        print('openhealth-cli: invalid record input', file=sys.stderr)
+        print('openhealth-cli: invalid command input', file=sys.stderr)
         return 2
     except (HTTPException, OSError, ValueError):
         print('openhealth-cli: Agent endpoint or local input unavailable', file=sys.stderr)
         return 1
     if not 200 <= status < 300:
-        print(f'openhealth-cli: Agent request failed (HTTP {status})', file=sys.stderr)
+        error = error_projection(status, response)['error']
+        print(f'openhealth-cli: Agent request failed (HTTP {status}, {error})', file=sys.stderr)
         return 1
     sys.stdout.buffer.write(response + b'\n')
     return 0

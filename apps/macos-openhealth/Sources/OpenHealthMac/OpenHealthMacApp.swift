@@ -10,9 +10,9 @@ import OpenHealthMacCore
             .windowResizability(.contentMinSize)
             .commands {
                 CommandMenu("工作台") {
-                    ForEach(Array(DesktopSection.allCases.enumerated()), id: \.element) { index, section in
+                    ForEach(DesktopSection.allCases) { section in
                         Button(section.rawValue) { model.section = section }
-                            .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+                            .keyboardShortcut(KeyEquivalent(Character(section.shortcut)), modifiers: .command)
                             .disabled(model.isSubmittingFamilyChange)
                     }
                     Divider()
@@ -148,14 +148,20 @@ struct RootShellView: View {
                 Text("Mac · 本地工作台").font(.caption).foregroundStyle(style.secondary)
             }.padding(.horizontal, 12).padding(.top, 20)
             VStack(spacing: 6) {
-                ForEach(Array(DesktopSection.allCases.enumerated()), id: \.element) { index, section in
+                ForEach(DesktopSection.allCases) { section in
                     let selected = model.section == section
                     Button { model.section = section } label: {
                         HStack(spacing: 10) {
                             Image(systemName: section.symbol).frame(width: 18).foregroundStyle(selected ? .white : style.secondary)
                             Text(section.rawValue).foregroundStyle(selected ? .white : style.ink)
+                            if section == .agentRecords && model.pendingMemoryProposalCount > 0 {
+                                let count = model.pendingMemoryProposalCount
+                                Text(count.formatted()).font(.caption2).monospacedDigit()
+                                    .foregroundStyle(selected ? .white : style.secondary)
+                                    .accessibilityLabel("待确认记忆提议 \(count) 项")
+                            }
                             Spacer(minLength: 0)
-                            Text("⌘\(index + 1)").font(.caption2).foregroundStyle(selected ? .white.opacity(0.65) : style.tertiary)
+                            Text("⌘\(section.shortcut)").font(.caption2).foregroundStyle(selected ? .white.opacity(0.65) : style.tertiary)
                         }.padding(.horizontal, 12).frame(height: 40)
                             .background(selected ? style.selected : .clear, in: RoundedRectangle(cornerRadius: 10))
                             .overlay(alignment: .leading) {
@@ -179,12 +185,13 @@ struct RootShellView: View {
     @ViewBuilder private func sectionView(compact: Bool, scroll: ScrollViewProxy) -> some View {
         switch model.section {
         case .overview: OverviewDashboardView(model: model, compact: compact)
+        case .longevity: LongevityAndExperimentsView(model: model, compact: compact).id(model.selectedMemberId)
         case .daily: DailyTrendsView(model: model, compact: compact)
         case .metrics: MetricsExplorerView(model: model, compact: compact)
         case .sleep: SleepStagesView(model: model, compact: compact)
         case .workouts: WorkoutsView(model: model, compact: compact)
         case .syncAudit: SyncAuditCenterView(model: model, compact: compact)
-        case .agentRecords: AgentRecordsView(model: model).id(model.selectedMemberId)
+        case .agentRecords: AgentRecordsView(model: model, compact: compact).id(model.selectedMemberId)
         case .familyControl: FamilyControlView(model: model, scroll: scroll)
         }
     }
