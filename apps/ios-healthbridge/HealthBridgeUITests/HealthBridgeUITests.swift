@@ -2,6 +2,47 @@ import XCTest
 import CryptoKit
 
 final class HealthBridgeUITests: XCTestCase {
+    func testRestrictedHistoryNoticeAndRescanConfirmationRemainSeparateFromWindowAlert() {
+        let app = launch(state: "relay-personal-restricted")
+        let notice = app.staticTexts["historical-access-restriction-notice"]
+        reveal(notice, in: app)
+        XCTAssertTrue(notice.label.contains("所有已记录的数据"))
+        XCTAssertTrue(notice.label.contains("重新扫描当前窗口"))
+        app.buttons["tab-settings"].tap()
+        reveal(notice, in: app)
+        XCTAssertTrue(notice.label.contains("受系统权限限制"))
+        let window = app.buttons["backfill-120d"]
+        reveal(window, in: app)
+        XCTAssertFalse(window.label.contains("无需重新读取"))
+        window.tap()
+        let backfillAlert = app.alerts["补同步历史数据？"]
+        XCTAssertTrue(backfillAlert.waitForExistence(timeout: 3))
+        XCTAssertTrue(backfillAlert.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "所有已记录的数据")).firstMatch.exists)
+        XCTAssertFalse(backfillAlert.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "无需重新读取")).firstMatch.exists)
+        backfillAlert.buttons["取消"].tap()
+        let rescan = app.buttons["rescan-historical-window"]
+        reveal(rescan, in: app)
+        XCTAssertTrue(rescan.isEnabled)
+        rescan.tap()
+        let rescanAlert = app.alerts["重新扫描当前窗口？"]
+        XCTAssertTrue(rescanAlert.waitForExistence(timeout: 3))
+        XCTAssertTrue(rescanAlert.buttons["confirm-rescan-historical-window"].exists)
+        XCTAssertFalse(rescanAlert.buttons["confirm-historical-backfill"].exists)
+        for text in ["不解绑", "不删本机队列", "不重复上传", "中断后可继续"] {
+            XCTAssertTrue(rescanAlert.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", text)).firstMatch.exists)
+        }
+        rescanAlert.buttons["取消"].tap()
+        reveal(window, in: app)
+        window.tap()
+        XCTAssertTrue(backfillAlert.waitForExistence(timeout: 3))
+        backfillAlert.buttons["取消"].tap()
+        let pause = app.switches["pause-sync-toggle"]
+        reveal(pause, in: app)
+        pause.tap()
+        reveal(rescan, in: app)
+        XCTAssertFalse(rescan.isEnabled)
+    }
+
     func testFamilyWelcomeUsesGuidedSelectionAndRestoresScannerWithoutAdvancedControls() {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-test-state", "onboarding-restart", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]

@@ -11,6 +11,755 @@ import RelaySecurity
 
 @MainActor
 final class RelayAppTests: XCTestCase {
+    func testLeavingMountedSettingsDoesNotCancelModelsHistoricalAccessRefresh() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        let source = PayloadHealthStoreFake(records: [:])
+        let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis)!
+        source.authorizedDates = [type: Date() - 2 * 86_400]
+        let query = SuspendedHistoricalAccessQuery(entered: expectation(description: "mounted Settings starts metadata"))
+        source.beforeDateQuery = { await query.wait() }
+        let model = relayIssueModel(f, source: source)
+        let disappeared = expectation(description: "Settings leaves the window")
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let settings = UIHostingController(rootView: SettingsView(model: model).onDisappear { disappeared.fulfill() })
+        window.rootViewController = settings
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        await fulfillment(of: [query.entered], timeout: 3)
+        let shared = try XCTUnwrap(model.historicalAccessRefreshTask)
+        window.rootViewController = UIHostingController(rootView: Color.clear)
+        await fulfillment(of: [disappeared], timeout: 3)
+        await Task.yield()
+        XCTAssertNil(settings.viewIfLoaded?.window)
+        await query.open()
+        await shared.value
+        XCTAssertFalse(shared.isCancelled, "leaving Settings must not cancel a model-owned refresh")
+        XCTAssertNotNil(model.limitedHistoricalAccess)
+        XCTAssertNotNil(model.historicalAccessRecoveryText)
+    }
+
+    func testCancellingHistoricalAccessRefreshCallerDoesNotCancelSharedModelTask() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        let source = PayloadHealthStoreFake(records: [:])
+        let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis)!
+        source.authorizedDates = [type: Date() - 2 * 86_400]
+        let query = SuspendedHistoricalAccessQuery(entered: expectation(description: "caller awaits metadata"))
+        source.beforeDateQuery = { await query.wait() }
+        let model = relayIssueModel(f, source: source)
+        let caller = Task { await model.refreshHistoricalAccessRestriction() }
+        await fulfillment(of: [query.entered], timeout: 3)
+        let shared = try XCTUnwrap(model.historicalAccessRefreshTask)
+        caller.cancel()
+        XCTAssertTrue(caller.isCancelled)
+        XCTAssertFalse(shared.isCancelled, "a waiter must not cancel the model's shared task")
+        await query.open()
+        await shared.value
+        await caller.value
+        XCTAssertFalse(shared.isCancelled)
+        XCTAssertNotNil(model.limitedHistoricalAccess)
+        XCTAssertNotNil(model.historicalAccessRecoveryText)
+    }
+
+    func testHistoricalMetadataSuspensionNeverBlocksSyncReceiptsRescanBackfillShortcutOrRemoval() async throws {
+        for action in ["foreground", "receipts", "manual", "rescan", "backfill", "shortcut", "removal"] {
+            let f = try PersonalRelayFixture()
+            defer { try? FileManager.default.removeItem(at: f.root) }
+            _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
+            try await f.controller.activateFamily()
+            try await seedRelayQueue(f, to: 1)
+            if action == "receipts" {
+                _ = try await f.controller.outbox.synchronize()
+                try await f.relay.commit(pairing: XCTUnwrap(f.controller.draft), receiptKey: f.receipt)
+            }
+            let source = PayloadHealthStoreFake(records: [:])
+            let query = SuspendedHistoricalAccessQuery(entered: expectation(description: "metadata suspended: \(action)"))
+            source.beforeDateQuery = { await query.wait() }
+            let model = relayIssueModel(f, source: source)
+            model.scheduleHistoricalAccessRestrictionRefresh()
+            let oldTask = model.historicalAccessRefreshTask
+            await fulfillment(of: [query.entered], timeout: 2)
+            XCTAssertFalse(model.isBusy, action)
+            let completed = expectation(description: "operation finishes before metadata returns: \(action)")
+            var didComplete = false
+            let operation = Task {
+                switch action {
+                case "foreground": await model.syncOnForeground()
+                case "receipts": await model.pollRelayReceipts(now: Date() + 61)
+                case "manual": await model.syncNow()
+                case "rescan": await model.rescanHistoricalWindow()
+                case "backfill": await model.startHistoricalBackfill(.days120)
+                case "shortcut": _ = await model.syncFromShortcut()
+                default: await model.removeLocalData(.deleteLocal)
+                }
+                didComplete = true
+                completed.fulfill()
+            }
+            await fulfillment(of: [completed], timeout: 3)
+            XCTAssertTrue(didComplete, action)
+            if didComplete {
+                XCTAssertFalse(model.isBusy, action)
+                if action == "removal" {
+                    XCTAssertFalse(model.isRelayMode)
+                    XCTAssertTrue(model.removalMessage?.contains("本机操作已完成") == true)
+                } else {
+                    let uploaded = await f.relay.uploadedEnvelopes.count
+                    XCTAssertEqual(uploaded, 1, action)
+                    XCTAssertNil(model.syncState.errorCategory, action)
+                    let queued = try await f.controller.outbox.snapshot()
+                    if action == "receipts" {
+                        XCTAssertEqual(queued.unconfirmedCount, 0)
+                        XCTAssertEqual(queued.committedCount, 1)
+                        XCTAssertTrue(source.limits.isEmpty, "receipt-only polling must not read samples")
+                    }
+                }
+            }
+            if action == "receipts" || action == "manual" || action == "shortcut" {
+                let queries = await query.queries
+                XCTAssertEqual(queries, 1, "sync and receipt paths must not start permission queries")
+            }
+            await query.open()
+            await oldTask?.value
+            await operation.value
+            await model.historicalAccessRefreshTask?.value
+        }
+    }
+
+    func testHistoricalMetadataLockClearsSummaryCancelsTaskAndDiscardsOldReplyAfterUnlock() async throws {
+        for useSignal in [false, true] {
+            let f = try PersonalRelayFixture()
+            defer { try? FileManager.default.removeItem(at: f.root) }
+            try await f.activate()
+            try await seedRelayQueue(f, to: 1)
+            let source = PayloadHealthStoreFake(records: [:])
+            let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis)!
+            let cutoff = try XCTUnwrap(f.controller.initialSyncCutoff)
+            source.authorizedDates = [type: cutoff + 86_400]
+            let model = relayIssueModel(f, source: source)
+            await model.refreshHistoricalAccessRestriction()
+            XCTAssertNotNil(model.limitedHistoricalAccess)
+
+            let query = SuspendedHistoricalAccessQuery(entered: expectation(description: "metadata spans lock/unlock"))
+            source.beforeDateQuery = { await query.wait() }
+            source.authorizedDates = [type: cutoff + 2 * 86_400]
+            model.scheduleHistoricalAccessRestrictionRefresh()
+            let oldTask = try XCTUnwrap(model.historicalAccessRefreshTask)
+            await fulfillment(of: [query.entered], timeout: 2)
+
+            let batchIDs = try await f.controller.outbox.unconfirmedBatchIDs()
+            let batchID = try XCTUnwrap(batchIDs.first)
+            let file = f.root.appendingPathComponent("personal-relay/relay-outbox/\(batchID).plist")
+            let original = try Data(contentsOf: file)
+            try Data().write(to: file) // Any unintended protected outbox read would report .unknown.
+            let signal = SyncPauseState(paused: true)
+            if useSignal { model.useProtectedDataStopSignal(signal) }
+            else { model.setRelayProtectedDataAvailable(false) }
+            XCTAssertNil(model.limitedHistoricalAccess)
+            XCTAssertNil(model.historicalAccessRefreshTask)
+            XCTAssertTrue(oldTask.isCancelled)
+            let requestsBefore = await f.relay.requestCount
+            await model.syncOnForeground()
+            await model.pollRelayReceipts()
+            await model.syncNow()
+            await model.rescanHistoricalWindow()
+            XCTAssertNil(model.syncState.errorCategory)
+            XCTAssertNil(model.syncState.relayLocalIssue)
+            XCTAssertTrue(source.limits.isEmpty)
+            let requestsAfter = await f.relay.requestCount
+            XCTAssertEqual(requestsAfter, requestsBefore)
+            try original.write(to: file)
+
+            if useSignal { signal.setPaused(false) }
+            else { model.setRelayProtectedDataAvailable(true) }
+            await query.open()
+            await oldTask.value
+            XCTAssertNil(model.limitedHistoricalAccess, "unlock alone must not validate a pre-lock response")
+            XCTAssertEqual(source.dateQueryTypes.count, 2, "unlock must not trigger sample or permission reads on its own")
+            await model.refreshHistoricalAccessRestriction()
+            XCTAssertEqual(model.limitedHistoricalAccess?.latestDate, cutoff + 2 * 86_400)
+        }
+    }
+
+    func testHistoricalMetadataTaskIsCancelledOnReplacementAndModelDeinitWithoutRetainingModel() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        let source = PayloadHealthStoreFake(records: [:])
+        let query = SuspendedHistoricalAccessQuery(entered: expectation(description: "metadata outlives model"))
+        source.beforeDateQuery = { await query.wait() }
+        var model: AppModel? = relayIssueModel(f, source: source)
+        let modelWasReleased = { [weak model] in model == nil }
+        model?.scheduleHistoricalAccessRestrictionRefresh()
+        let first = try XCTUnwrap(model?.historicalAccessRefreshTask)
+        await fulfillment(of: [query.entered], timeout: 2)
+        model?.scheduleHistoricalAccessRestrictionRefresh()
+        let second = try XCTUnwrap(model?.historicalAccessRefreshTask)
+        XCTAssertTrue(first.isCancelled)
+        XCTAssertFalse(second.isCancelled)
+        model = nil
+        XCTAssertTrue(modelWasReleased())
+        XCTAssertTrue(second.isCancelled)
+        await query.open()
+        await first.value
+        await second.value
+    }
+
+    func testHistoricalAccessAdapterCancellationBeforeAndAfterProviderReturnsIsFailOpen() async throws {
+        let type = HKObjectType.quantityType(forIdentifier: .stepCount)!
+        let start = RelayReadGate()
+        let neverCalled = HealthStoreAdapter(healthDataAvailability: { true },
+            earliestAuthorizedSampleDatesProvider: { _ in XCTFail("cancelled query must not start"); return [type: Date()] })
+        let cancelledBefore = Task {
+            await start.wait()
+            return await neverCalled.earliestAuthorizedSampleDates(for: [type])
+        }
+        cancelledBefore.cancel()
+        await start.open()
+        let beforeDates = await cancelledBefore.value
+        XCTAssertTrue(beforeDates.isEmpty)
+
+        let query = SuspendedHistoricalAccessQuery(entered: expectation(description: "provider ignores cancellation"))
+        let adapter = HealthStoreAdapter(healthDataAvailability: { true }, earliestAuthorizedSampleDatesProvider: { _ in
+            await query.wait()
+            return [type: Date()]
+        })
+        let cancelledDuring = Task { await adapter.earliestAuthorizedSampleDates(for: [type]) }
+        await fulfillment(of: [query.entered], timeout: 2)
+        cancelledDuring.cancel()
+        await query.open()
+        let afterDates = await cancelledDuring.value
+        XCTAssertTrue(afterDates.isEmpty)
+    }
+
+    func testOlderAuthorizationFollowupCannotReleaseNewAuthorizationLock() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        let source = PayloadHealthStoreFake(records: [:])
+        let query = SuspendedHistoricalAccessQuery(entered: expectation(description: "old authorization metadata suspended"))
+        source.beforeDateQuery = { await query.wait() }
+        let authEntered = expectation(description: "second authorization owns lock")
+        let authGate = RelayReadGate()
+        let sequence = RelayAuthorizationSequence(secondEntered: authEntered, gate: authGate)
+        let model = relayIssueModel(f, source: source, authorizationRequest: { await sequence.request($0) })
+        let firstReturned = expectation(description: "authorization does not wait for metadata")
+        let first = Task { await model.requestAuthorization(); firstReturned.fulfill() }
+        await fulfillment(of: [query.entered], timeout: 2)
+        let oldMetadata = model.historicalAccessRefreshTask
+        await fulfillment(of: [firstReturned], timeout: 3)
+        let second = Task { await model.requestAuthorization() }
+        await fulfillment(of: [authEntered], timeout: 2)
+        XCTAssertTrue(model.authorizationOperationActive)
+        await query.open()
+        await oldMetadata?.value
+        await first.value
+        XCTAssertTrue(model.authorizationOperationActive, "older operation/followup must not release a newer owner")
+        await model.syncNow()
+        await model.removeLocalData(.deleteLocal)
+        XCTAssertTrue(model.isRelayMode, "in-flight authorization must retain the busy guard")
+        XCTAssertTrue(model.authorizationOperationActive)
+        await authGate.open()
+        await second.value
+        await model.historicalAccessRefreshTask?.value
+        XCTAssertFalse(model.authorizationOperationActive)
+    }
+
+    func testEnhancedDisableFollowupCannotReleaseConcurrentEnableAuthorizationLock() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
+        try await f.controller.activateFamily()
+        let source = PayloadHealthStoreFake(records: [:])
+        let query = SuspendedHistoricalAccessQuery(entered: expectation(description: "disable metadata suspended"))
+        source.beforeDateQuery = { await query.wait() }
+        let authEntered = expectation(description: "enable owns authorization lock")
+        let authGate = RelayReadGate()
+        let model = relayIssueModel(f, source: source, groups: [.sleep, .optionalEnhanced], authorizationRequest: { groups in
+            authEntered.fulfill()
+            await authGate.wait()
+            return Dictionary(uniqueKeysWithValues: groups.map { ($0, .requested) })
+        })
+        let disabledReturned = expectation(description: "disable does not wait for metadata")
+        let disable = Task {
+            let result = await model.setOptionalEnhancedEnabled(false)
+            XCTAssertTrue(result)
+            disabledReturned.fulfill()
+        }
+        await fulfillment(of: [query.entered, disabledReturned], timeout: 3)
+        let oldMetadata = model.historicalAccessRefreshTask
+        let enable = Task { await model.setOptionalEnhancedEnabled(true) }
+        await fulfillment(of: [authEntered], timeout: 2)
+        XCTAssertTrue(model.authorizationOperationActive)
+        let rejectedDisable = await model.setOptionalEnhancedEnabled(false)
+        XCTAssertFalse(rejectedDisable)
+        await query.open()
+        await oldMetadata?.value
+        await disable.value
+        XCTAssertTrue(model.authorizationOperationActive)
+        await authGate.open()
+        let enabled = await enable.value
+        XCTAssertTrue(enabled)
+        await model.historicalAccessRefreshTask?.value
+        XCTAssertFalse(model.authorizationOperationActive)
+    }
+
+    func testCoveredHistoricalMessageClearsInBothPermissionDirectionsButUnchangedAndErrorMessagesStay() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        let cutoff = try await f.controller.startHistoricalBackfill(days: 120).cutoff
+        let source = PayloadHealthStoreFake(records: [:])
+        _ = try await f.controller.collect(groups: [.sleep], healthStore: source, now: Date())
+        let model = relayIssueModel(f, source: source)
+        let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis)!
+        await model.refreshHistoricalAccessRestriction()
+        await model.startHistoricalBackfill(.days120)
+        await model.historicalAccessRefreshTask?.value
+        let covered = try XCTUnwrap(model.historicalBackfillMessage)
+        XCTAssertTrue(covered.contains("已覆盖"))
+        await model.refreshHistoricalAccessRestriction()
+        XCTAssertEqual(model.historicalBackfillMessage, covered)
+
+        source.authorizedDates = [type: cutoff + 90 * 86_400]
+        await model.refreshHistoricalAccessRestriction()
+        XCTAssertNil(model.historicalBackfillMessage)
+        await model.startHistoricalBackfill(.days120)
+        await model.historicalAccessRefreshTask?.value
+        let restricted = try XCTUnwrap(model.historicalBackfillMessage)
+        XCTAssertTrue(restricted.contains("所有已记录的数据"))
+        await model.refreshHistoricalAccessRestriction()
+        XCTAssertEqual(model.historicalBackfillMessage, restricted)
+        source.authorizedDates = [type: cutoff + 91 * 86_400]
+        await model.refreshHistoricalAccessRestriction()
+        XCTAssertNil(model.historicalBackfillMessage)
+        await model.startHistoricalBackfill(.days120)
+        await model.historicalAccessRefreshTask?.value
+        XCTAssertNotNil(model.historicalBackfillMessage)
+        source.authorizedDates = [:]
+        await model.refreshHistoricalAccessRestriction()
+        XCTAssertNil(model.historicalBackfillMessage)
+
+        f.keys.refuseSignatureLoad = true
+        await model.startHistoricalBackfill(.days120)
+        let failure = try XCTUnwrap(model.historicalBackfillMessage)
+        XCTAssertTrue(failure.contains("解锁手机后重试"))
+        source.authorizedDates = [type: cutoff + 90 * 86_400]
+        await model.refreshHistoricalAccessRestriction()
+        XCTAssertEqual(model.historicalBackfillMessage, failure)
+        source.authorizedDates = [:]
+        await model.refreshHistoricalAccessRestriction()
+        XCTAssertEqual(model.historicalBackfillMessage, failure)
+    }
+
+    func testSavedHistoricalMessageSurvivesPermissionChangesWhileCoverageMessageClearsOnLock() async throws {
+        let security = HistoricalStateSecurityFailure()
+        let f = try PersonalRelayFixture(healthStateSecurity: security)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        let source = PayloadHealthStoreFake(records: [:])
+        let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis)!
+        let model = relayIssueModel(f, source: source)
+        source.authorizedDates = [type: Date() - 2 * 86_400]
+        await model.refreshHistoricalAccessRestriction()
+        await model.startHistoricalBackfill(.days30)
+        await model.historicalAccessRefreshTask?.value
+        // Finish the explicit window, then produce a coverage message that lock must revoke.
+        await model.startHistoricalBackfill(.days30)
+        await model.historicalAccessRefreshTask?.value
+        XCTAssertNotNil(model.historicalBackfillMessage)
+        model.setRelayProtectedDataAvailable(false)
+        XCTAssertNil(model.historicalBackfillMessage)
+        model.setRelayProtectedDataAvailable(true)
+        security.shouldFail = true
+        await model.rescanHistoricalWindow()
+        let saved = try XCTUnwrap(model.historicalBackfillMessage)
+        XCTAssertTrue(saved.contains("请求已保存"))
+        source.authorizedDates = [:]
+        await model.refreshHistoricalAccessRestriction()
+        XCTAssertEqual(model.historicalBackfillMessage, saved)
+        source.authorizedDates = [type: Date() - 86_400]
+        await model.refreshHistoricalAccessRestriction()
+        XCTAssertEqual(model.historicalBackfillMessage, saved)
+        model.setRelayProtectedDataAvailable(false)
+        XCTAssertEqual(model.historicalBackfillMessage, saved)
+    }
+
+    func testHistoricalAccessAdapterProviderAndFailOpenPathsDoNotAffectSync() async throws {
+        let type = try XCTUnwrap(HKObjectType.quantityType(forIdentifier: .stepCount))
+        let date = Date()
+        let adapter = HealthStoreAdapter(healthDataAvailability: { true },
+            earliestAuthorizedSampleDatesProvider: { types in
+                XCTAssertEqual(types, [type])
+                return [type: date]
+            })
+        let dates = await adapter.earliestAuthorizedSampleDates(for: [type])
+        XCTAssertEqual(dates, [type: date])
+        let unavailable = HealthStoreAdapter(healthDataAvailability: { false },
+            earliestAuthorizedSampleDatesProvider: { _ in XCTFail("unavailable must not query"); return [:] })
+        let unavailableDates = await unavailable.earliestAuthorizedSampleDates(for: [type])
+        XCTAssertTrue(unavailableDates.isEmpty)
+        let empty = HealthStoreAdapter(healthDataAvailability: { true },
+            earliestAuthorizedSampleDatesProvider: { _ in XCTFail("empty types must not query"); return [:] })
+        let emptyDates = await empty.earliestAuthorizedSampleDates(for: [])
+        XCTAssertTrue(emptyDates.isEmpty)
+
+        let failing = HealthStoreAdapter(anchoredQueryExecutor: PersonalCutoffExecutor(), healthDataAvailability: { true },
+            earliestAuthorizedSampleDatesProvider: { _ in throw PhoneOutboxError.storageUnavailable })
+        let failedDates = await failing.earliestAuthorizedSampleDates(for: [type])
+        XCTAssertTrue(failedDates.isEmpty)
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        let model = relayIssueModel(f, source: failing)
+        await model.syncNow()
+        XCTAssertNil(model.limitedHistoricalAccess)
+        XCTAssertNil(model.syncState.relayLocalIssue)
+        XCTAssertNil(model.syncState.errorCategory)
+        XCTAssertEqual(model.familyCollectionResult, .queriedSelectedTypes(hasNewData: false))
+    }
+
+    func testHistoricalAccessAggregatesOnlySelectedCoreAndEnhancedTypesAndCoveredMessage() async throws {
+        let now = Date()
+        let f = try PersonalRelayFixture(now: now)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: now + 600))
+        try await f.controller.activateFamily()
+        _ = try await f.controller.startHistoricalBackfill(days: 120)
+        let source = PayloadHealthStoreFake(records: [:])
+        let steps = try XCTUnwrap(HKObjectType.quantityType(forIdentifier: .stepCount))
+        let oxygen = try XCTUnwrap(HKObjectType.quantityType(forIdentifier: .oxygenSaturation))
+        let unrelated = HKObjectType.categoryType(forIdentifier: .sleepAnalysis)!
+        let earliest = now - 37 * 86_400
+        let latest = now - 31 * 86_400
+        source.authorizedDates = [steps: earliest, oxygen: latest, unrelated: now]
+        try await f.controller.collect(groups: [.activity, .optionalEnhanced], healthStore: source, now: now)
+        let model = relayIssueModel(f, source: source, groups: [.activity, .optionalEnhanced])
+        await model.refreshHistoricalAccessRestriction()
+        let restriction = try XCTUnwrap(model.limitedHistoricalAccess)
+        XCTAssertEqual(restriction.earliestDate, earliest)
+        XCTAssertEqual(restriction.latestDate, latest)
+        XCTAssertEqual(restriction.restrictedTypeCount, 2)
+        XCTAssertEqual(restriction.totalSelectedTypeCount, source.dateQueryTypes.last?.count)
+        XCTAssertEqual(restriction.formattedDates, "\(RelaySyncDateFormat.cutoff(earliest)) 至 \(RelaySyncDateFormat.cutoff(latest))")
+        XCTAssertTrue(model.isCurrentHistoricalWindowRestricted)
+        XCTAssertTrue(model.isWindowRestrictedBySystem(.days90, now: now))
+        XCTAssertTrue(model.isWindowRestrictedBySystem(.days120, now: now))
+        XCTAssertFalse(model.isWindowRestrictedBySystem(.days30, now: now))
+        await model.startHistoricalBackfill(.days120)
+        XCTAssertTrue(model.historicalBackfillMessage?.contains("所有已记录的数据") == true)
+        XCTAssertTrue(model.historicalBackfillMessage?.contains("重新扫描当前窗口") == true)
+        XCTAssertFalse(model.historicalBackfillMessage?.contains("无需重新读取") == true)
+    }
+
+    func testHistoricalAccessToleranceAndForegroundClearsRestrictionEvenWhilePaused() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        let cutoff = try XCTUnwrap(f.controller.initialSyncCutoff)
+        let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis)!
+        let source = PayloadHealthStoreFake(records: [:])
+        let model = relayIssueModel(f, source: source)
+        for seconds in [60.0, 3600.0, 3601.0] {
+            source.authorizedDates = [type: cutoff + seconds]
+            await model.refreshHistoricalAccessRestriction()
+            XCTAssertNotNil(model.limitedHistoricalAccess)
+            XCTAssertEqual(model.isCurrentHistoricalWindowRestricted, seconds > 3600)
+            XCTAssertEqual(model.isWindowRestrictedBySystem(.days30, now: cutoff + 30 * 86_400), seconds > 3600)
+        }
+        source.authorizedDates = [type: cutoff + 60]
+        await model.refreshHistoricalAccessRestriction()
+        XCTAssertEqual(model.limitedHistoricalAccess?.formattedDates, RelaySyncDateFormat.cutoff(cutoff + 60))
+        model.setPaused(true)
+        source.authorizedDates = [:]
+        await model.syncOnForeground()
+        await model.historicalAccessRefreshTask?.value
+        XCTAssertNil(model.limitedHistoricalAccess)
+        XCTAssertFalse(model.isCurrentHistoricalWindowRestricted)
+        XCTAssertTrue(source.limits.isEmpty, "paused permission refresh reads no samples")
+        XCTAssertNil(model.syncState.errorCategory)
+        XCTAssertNil(model.syncState.relayLocalIssue)
+    }
+
+    func testHistoricalAccessRefreshGuardsAndNonfamilyScopeExcludeEnhanced() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        for restriction in ["unpaired", "authorization", "removal", "protected", "unavailable", "direct", "synthetic"] {
+            let source = PayloadHealthStoreFake(records: [:])
+            let model = relayIssueModel(f, source: source, paired: restriction != "unpaired",
+                authorizationStates: restriction == "authorization" ? [:] : [.sleep: .requested],
+                pendingRemoval: { restriction == "removal" }, protectedDataAvailable: { restriction != "protected" },
+                isAvailable: restriction != "unavailable", isRelay: restriction != "direct",
+                dataMode: restriction == "synthetic" ? .synthetic : .personal)
+            await model.refreshHistoricalAccessRestriction()
+            XCTAssertTrue(source.dateQueryTypes.isEmpty, restriction)
+            XCTAssertNil(model.limitedHistoricalAccess, restriction)
+        }
+        let source = PayloadHealthStoreFake(records: [:])
+        let model = relayIssueModel(f, source: source, groups: [.activity, .optionalEnhanced], paused: true)
+        await model.refreshHistoricalAccessRestriction()
+        XCTAssertEqual(model.effectivePersonalReadGroups, [.activity])
+        XCTAssertEqual(source.dateQueryTypes, [Set<HKObjectType>(HealthDataCatalog.readTypes(for: .activity))])
+        XCTAssertTrue(source.limits.isEmpty)
+    }
+
+    func testHistoricalAccessGenerationDiscardsOutOfOrderAndSelectionOrDeletionResponses() async throws {
+        for change in ["newer-query", "selection", "delete", "direct", "synthetic"] {
+            let source = PayloadHealthStoreFake(records: [:])
+            let f = try PersonalRelayFixture()
+            defer { try? FileManager.default.removeItem(at: f.root) }
+            // Mode changes need no retained owner; metadata refresh itself only requires paired UI state.
+            if change != "direct" && change != "synthetic" { try await f.activate() }
+            let type = HKObjectType.quantityType(forIdentifier: .stepCount)!
+            let oldDate = Date() - 30 * 86_400
+            let newDate = oldDate + 86_400
+            source.authorizedDates = [type: oldDate]
+            let model = relayIssueModel(f, source: source, groups: [.activity])
+            let entered = expectation(description: "permission metadata suspended")
+            let gate = RelayReadGate()
+            source.beforeDateQuery = {
+                if source.dateQueryTypes.count == 1 { entered.fulfill(); await gate.wait() }
+            }
+            let oldRequest = Task { await model.refreshHistoricalAccessRestriction() }
+            await fulfillment(of: [entered], timeout: 3)
+            switch change {
+            case "newer-query":
+                source.authorizedDates = [type: newDate]
+                await model.refreshHistoricalAccessRestriction()
+            case "selection":
+                XCTAssertTrue(model.updateSelection([.heart]))
+                await model.refreshHistoricalAccessRestriction()
+            case "delete": await model.removeLocalData(.deleteLocal)
+            case "direct": XCTAssertTrue(model.startDirectSetup())
+            default:
+                let switched = await model.startRelaySetup(mode: .synthetic)
+                XCTAssertTrue(switched)
+            }
+            await gate.open()
+            await oldRequest.value
+            if change == "newer-query" { XCTAssertEqual(model.limitedHistoricalAccess?.earliestDate, newDate) }
+            else { XCTAssertNil(model.limitedHistoricalAccess, change) }
+        }
+    }
+
+    func testRescanCommitsOldCheckpointsPreservesCutoffSnapshotsQueueAndPairing() async throws {
+        let now = Date()
+        let writes = RelayBatchWriteFailure()
+        let f = try PersonalRelayFixture(now: now, writeFailure: writes)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        let cutoff = try await f.controller.startHistoricalBackfill(days: 120, now: now).cutoff
+        writes.fail(afterSuccessfulPublishes: 1)
+        do { _ = try await f.controller.collect(groups: [.sleep], healthStore: PersonalHealthFake(), now: now); XCTFail("must retain checkpoint") }
+        catch {}
+        let ids = try await f.controller.outbox.checkpointedIDs()
+        let id = try XCTUnwrap(ids.first)
+        let bytes = try await f.controller.outbox.checkpoint(for: id)
+        let checkpoint = try JSONDecoder().decode(HealthStateCheckpoint.self, from: XCTUnwrap(bytes))
+        let snapshot = try XCTUnwrap(checkpoint.changes.first?.snapshots.first)
+        try await f.controller.healthState.removeAll()
+        let owner = f.controller.draft
+        let queuedBefore = try await f.controller.outbox.snapshot()
+        let batchIDsBefore = try await f.controller.outbox.unconfirmedBatchIDs()
+        let result = try await f.controller.rescanCurrentHistoricalWindow(now: now + 10 * 86_400)
+        let checkpointsAfter = try await f.controller.outbox.checkpointedIDs()
+        let saved = try await f.controller.healthState.snapshot(for: snapshot.uuid)
+        let anchor = try await f.controller.healthState.anchor(for: snapshot.typeIdentifier)
+        let queuedAfter = try await f.controller.outbox.snapshot()
+        XCTAssertEqual(result, .started(cutoff: cutoff))
+        XCTAssertTrue(checkpointsAfter.isEmpty)
+        XCTAssertEqual(saved, snapshot)
+        XCTAssertNil(anchor)
+        XCTAssertEqual(queuedBefore.unconfirmedCount, queuedAfter.unconfirmedCount)
+        let batchIDsAfter = try await f.controller.outbox.unconfirmedBatchIDs()
+        XCTAssertEqual(batchIDsAfter, batchIDsBefore)
+        XCTAssertEqual(f.controller.draft, owner)
+        XCTAssertTrue(f.controller.explicitBackfillPending)
+        XCTAssertTrue(f.controller.backfillRemaining)
+        XCTAssertFalse(f.controller.hasPendingHistoricalAnchorReset)
+        let reopened = try f.reopen(now: now)
+        XCTAssertEqual(reopened.initialSyncCutoff, cutoff)
+        XCTAssertTrue(reopened.explicitBackfillPending)
+    }
+
+    func testRescanWithoutCutoffUsesPersonalLookbackAndRejectsUnavailableIdentity() async throws {
+        for failure in ["none", "synthetic", "unpaired", "signature", "upload"] {
+            let f = try PersonalRelayFixture(mode: failure == "synthetic" ? .synthetic : .personal)
+            defer { try? FileManager.default.removeItem(at: f.root) }
+            if failure != "unpaired" { try await f.activate() }
+            let now = Date()
+            if failure == "none" {
+                try FileManager.default.removeItem(at: f.root.appendingPathComponent("personal-relay/personal-sync-metadata.json"))
+                let reopened = try f.reopen(now: now)
+                XCTAssertNil(reopened.initialSyncCutoff)
+                let result = try await reopened.rescanCurrentHistoricalWindow(now: now)
+                XCTAssertEqual(result, .started(cutoff: now - Double(RelayPhoneController.defaultPersonalLookbackDays) * 86_400))
+            } else {
+                let oldCutoff = f.controller.initialSyncCutoff
+                if failure == "signature" { f.keys.refuseSignatureLoad = true }
+                if failure == "upload", let pairing = f.controller.draft {
+                    try f.keys.delete(warehouseID: pairing.warehouseID, purpose: .upload, keyID: pairing.uploadKeyID)
+                }
+                do { _ = try await f.controller.rescanCurrentHistoricalWindow(); XCTFail("identity must be available") }
+                catch {}
+                XCTAssertEqual(f.controller.initialSyncCutoff, oldCutoff)
+                XCTAssertFalse(f.controller.explicitBackfillPending)
+                XCTAssertFalse(f.controller.hasPendingHistoricalAnchorReset)
+            }
+        }
+    }
+
+    func testRescanSavedResetRecoversAfterRestartAndModelPreservesFailureMessage() async throws {
+        let security = HistoricalStateSecurityFailure()
+        let f = try PersonalRelayFixture(healthStateSecurity: security)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        try await f.controller.collect(groups: [.sleep], healthStore: PersonalHealthFake(), now: Date())
+        let model = relayIssueModel(f, source: PayloadHealthStoreFake(records: [:]))
+        let cutoff = model.historicalSyncCutoff
+        security.shouldFail = true
+        await model.rescanHistoricalWindow()
+        XCTAssertTrue(f.controller.hasPendingHistoricalAnchorReset)
+        XCTAssertTrue(model.historicalBackfillMessage?.contains("请求已保存") == true)
+        XCTAssertFalse(model.isBusy)
+        security.shouldFail = false
+        let reopened = try f.reopen(now: Date())
+        XCTAssertTrue(reopened.hasPendingHistoricalAnchorReset)
+        XCTAssertTrue(reopened.explicitBackfillPending)
+        let source = HistoricalPagesFake(fullPages: 0)
+        _ = try await reopened.collect(groups: [.sleep], healthStore: source, now: Date())
+        XCTAssertNil(try XCTUnwrap(source.anchors.first))
+        XCTAssertFalse(reopened.hasPendingHistoricalAnchorReset)
+        XCTAssertFalse(reopened.explicitBackfillPending)
+        XCTAssertEqual(reopened.initialSyncCutoff, cutoff)
+        f.keys.refuseSignatureLoad = true
+        let recoveredModel = relayIssueModel(f, source: source, controller: reopened)
+        await recoveredModel.rescanHistoricalWindow()
+        XCTAssertTrue(recoveredModel.historicalBackfillMessage?.contains("解锁手机后重试") == true)
+    }
+
+    func testRescanModelUsesEightRoundsAndWatermarkWhileShortcutKeepsOneRoundAndBusyGuard() async throws {
+        for watermark in [false, true] {
+            let f = try PersonalRelayFixture()
+            defer { try? FileManager.default.removeItem(at: f.root) }
+            _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
+            try await f.controller.activateFamily()
+            if watermark { try await seedRelayQueue(f, to: 400) }
+            let source = HistoricalPagesFake(fullPages: 105)
+            let model = relayIssueModel(f, source: source)
+            let cutoff = model.historicalSyncCutoff
+            var checkedBusy = false
+            source.beforeQuery = {
+                if !checkedBusy {
+                    checkedBusy = true
+                    await model.syncNow()
+                    await model.rescanHistoricalWindow()
+                    await model.startHistoricalBackfill(.days120)
+                }
+            }
+            await model.rescanHistoricalWindow()
+            XCTAssertEqual(source.queries, watermark ? 0 : 80)
+            XCTAssertEqual(model.historicalSyncCutoff, cutoff)
+            XCTAssertTrue(model.historicalBackfillPending)
+            XCTAssertFalse(model.isBusy)
+            if !watermark {
+                _ = await model.syncFromShortcut()
+                XCTAssertEqual(source.queries, 90)
+                XCTAssertTrue(model.historicalBackfillPending)
+                await model.syncNow()
+                XCTAssertEqual(source.queries, 106)
+                XCTAssertFalse(model.historicalBackfillPending)
+            }
+        }
+    }
+
+    func testRescanModelGuardsDoNotResetAnchors() async throws {
+        let f = try PersonalRelayFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        let cutoff = f.controller.initialSyncCutoff
+        for restriction in ["unpaired", "authorization", "paused", "removal", "protected", "unavailable", "direct", "synthetic"] {
+            let source = PayloadHealthStoreFake(records: [:])
+            let model = relayIssueModel(f, source: source, paired: restriction != "unpaired", paused: restriction == "paused",
+                authorizationStates: restriction == "authorization" ? [:] : [.sleep: .requested],
+                pendingRemoval: { restriction == "removal" }, protectedDataAvailable: { restriction != "protected" },
+                isAvailable: restriction != "unavailable", isRelay: restriction != "direct",
+                dataMode: restriction == "synthetic" ? .synthetic : .personal)
+            await model.rescanHistoricalWindow()
+            XCTAssertTrue(source.limits.isEmpty, restriction)
+            XCTAssertFalse(f.controller.explicitBackfillPending, restriction)
+            XCTAssertEqual(f.controller.initialSyncCutoff, cutoff, restriction)
+        }
+    }
+
+    func testRescanAfterLimitedReadUnlocksOldWorkoutAndSampleWithoutReuploadOrTimeZoneRewrite() async throws {
+        let now = ISO8601DateFormatter().date(from: "2026-12-06T00:00:00Z")!
+        let f = try PersonalRelayFixture(now: now)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.activate()
+        _ = try await f.controller.startHistoricalBackfill(days: 120, now: now)
+        let source = UnlockedHistoricalHealthStoreFake()
+        let model = relayIssueModel(f, source: source, groups: [.activity])
+        await model.syncNow()
+        await model.refreshHistoricalAccessRestriction()
+        XCTAssertTrue(model.isCurrentHistoricalWindowRestricted)
+        let recentUUIDs = source.recentUUIDs
+        var originalSnapshots: [HealthObjectSnapshot] = []
+        for uuid in recentUUIDs {
+            let snapshot = try await f.controller.healthState.snapshot(for: uuid)
+            originalSnapshots.append(try XCTUnwrap(snapshot))
+        }
+        let firstEnvelopes = await f.relay.uploadedEnvelopes
+        XCTAssertEqual(firstEnvelopes.count, 2)
+        let cutoff = model.historicalSyncCutoff
+
+        source.unlocked = true
+        await model.syncOnForeground()
+        await model.historicalAccessRefreshTask?.value
+        XCTAssertNil(model.limitedHistoricalAccess)
+        let beforeRescan = await f.relay.uploadedEnvelopes.count
+        XCTAssertEqual(beforeRescan, firstEnvelopes.count, "advanced anchors hide the newly unlocked old data")
+        await model.rescanHistoricalWindow()
+        XCTAssertEqual(model.historicalSyncCutoff, cutoff)
+        XCTAssertFalse(model.historicalBackfillPending)
+        let pairing = try XCTUnwrap(f.controller.draft)
+        let envelopes = await f.relay.uploadedEnvelopes
+        let batches = try envelopes.map { envelope in
+            let opened = try RelayEnvelope.open(envelope, pairing: pairing.cryptoPairing(), key: f.recipient)
+            return try JSONDecoder().decode(IngestBatch.self, from: CanonicalJSON.encode(XCTUnwrap(opened["batch"])))
+        }
+        let samples = batches.flatMap(\.samples)
+        let workouts = batches.flatMap(\.workouts)
+        XCTAssertEqual(samples.count, 3)
+        XCTAssertEqual(workouts.count, 3)
+        XCTAssertEqual(Set(samples.map(\.externalUUID)).count, samples.count)
+        XCTAssertEqual(Set(workouts.map(\.externalUUID)).count, workouts.count)
+        let oldWorkout = try XCTUnwrap(workouts.first { UUID(uuidString: $0.externalUUID) == source.oldWorkoutUUID })
+        XCTAssertEqual(oldWorkout.sourceName, "UNLOCKED_SYNTHETIC_SOURCE")
+        XCTAssertTrue(oldWorkout.startTime.rawValue.hasPrefix("2026-10-29"))
+        let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(oldWorkout)) as? [String: Any])
+        XCTAssertEqual(wire["source_name"] as? String, "UNLOCKED_SYNTHETIC_SOURCE")
+        XCTAssertTrue(samples.contains { UUID(uuidString: $0.externalUUID) == source.oldSampleUUID })
+        for original in originalSnapshots {
+            let saved = try await f.controller.healthState.snapshot(for: original.uuid)
+            XCTAssertEqual(saved, original, "rescan must preserve first payload's timezone and date semantics")
+        }
+        let unconfirmed = try await f.controller.outbox.snapshot()
+        XCTAssertEqual(unconfirmed.unconfirmedCount, envelopes.count)
+        try await f.relay.commit(pairing: pairing, receiptKey: f.receipt)
+        let committed = try await f.controller.outbox.synchronize(now: Date() + 61)
+        XCTAssertEqual(committed.unconfirmedCount, 0, "only verified A2 releases the original and rescanned batches")
+    }
+
     func testExpiredDrainDeadlineIsConsumedOnceAndNewDeadlineWakesAgain() async throws {
         let clock = RelayUploadTestClock()
         let f = try PersonalRelayFixture(monotonicNow: { clock.now })
@@ -2524,18 +3273,20 @@ final class RelayAppTests: XCTestCase {
                                  authorizationStates: [HealthDataGroup: AuthorizationGroupState]? = nil,
                                  pendingRemoval: @escaping @Sendable () -> Bool = { false },
                                  protectedDataAvailable: @escaping @MainActor () -> Bool = { true },
-                                 isAvailable: Bool = true, controller: RelayPhoneController? = nil,
+                                 isAvailable: Bool = true, isRelay: Bool = true, dataMode: RelayDataMode = .personal,
+                                 controller: RelayPhoneController? = nil,
                                  pauseState: SyncPauseState = SyncPauseState(),
                                  authorizationRequest: @escaping @Sendable (Set<HealthDataGroup>) async throws -> [HealthDataGroup: AuthorizationGroupState] = { _ in [:] }) -> AppModel {
         let initial = SyncViewState(isPaired: paired, isPaused: paused,
             authorizationStates: authorizationStates ?? Dictionary(uniqueKeysWithValues: groups.map { ($0, .requested) }),
-            isRelay: true, relayDataMode: .personal, relayLocalIssue: issue)
+            isRelay: isRelay, relayDataMode: dataMode, relayLocalIssue: issue)
         let coordinator = SyncCoordinator(initialState: initial, loadPairing: { nil }, loadSecret: { _ in nil },
             collect: { _, _ in throw CancellationError() }, synchronizeRemote: { _, _, _ in throw CancellationError() },
             localPendingCount: { 0 }, pauseState: pauseState)
         return AppModel(coordinator: coordinator, initialState: initial, selectedGroups: groups,
             authorizationRequest: authorizationRequest, selectionSave: { _ in }, pairingValidate: { _, _ in },
-            pairingCommit: { _, _ in }, retryFailedItems: {}, pendingRemoval: pendingRemoval, isAvailable: isAvailable,
+            pairingCommit: { _, _ in }, retryFailedItems: {}, removeBridgeData: { _ in },
+            pendingRemoval: pendingRemoval, isAvailable: isAvailable,
             personalRelayController: controller ?? f.controller,
             relayHealthStore: source, protectedDataAvailable: protectedDataAvailable)
     }
@@ -3813,6 +4564,63 @@ private final class HistoricalStateSecurityFailure: FileSecurityApplying {
     func excludeFromBackup(_ file: URL) throws { try FileManagerSecurityApplier().excludeFromBackup(file) }
 }
 
+/// Simulates limited history with advanced anchors, then the same immutable objects in a new timezone.
+private final class UnlockedHistoricalHealthStoreFake: HealthStorePageReading, @unchecked Sendable {
+    let isHealthDataAvailable = true
+    var unlocked = false
+    let recentSampleUUIDs = [UUID(), UUID()]
+    let recentWorkoutUUIDs = [UUID(), UUID()]
+    let oldSampleUUID = UUID()
+    let oldWorkoutUUID = UUID()
+    var recentUUIDs: [UUID] { recentSampleUUIDs + recentWorkoutUUIDs }
+
+    func requestReadAuthorization(readTypes: Set<HKObjectType>) async throws {}
+    func earliestAuthorizedSampleDates(for types: Set<HKObjectType>) async -> [HKObjectType: Date] {
+        guard !unlocked else { return [:] }
+        let lowerBound = ISO8601DateFormatter().date(from: "2026-11-02T00:00:00Z")!
+        return Dictionary(uniqueKeysWithValues: types.map { ($0, lowerBound) })
+    }
+    func anchoredChanges(for type: HKSampleType, anchor: HKQueryAnchor?) async throws -> AnchoredChanges {
+        try await anchoredChanges(for: type, anchor: anchor, limit: 100)
+    }
+    func anchoredChanges(for type: HKSampleType, anchor: HKQueryAnchor?, limit: Int) async throws -> AnchoredChanges {
+        guard anchor == nil else { return AnchoredChanges(records: [], deletedUUIDs: [], newAnchor: anchor) }
+        let dates = ["2026-11-02", "2026-12-04"]
+        func recentStamp(_ index: Int) throws -> RFC3339Timestamp {
+            let stamp = "\(dates[index])T00:30:00+14:00"
+            guard unlocked else { return try RFC3339Timestamp(stamp) }
+            return try RFC3339TimestampFormatter(timeZone: TimeZone(secondsFromGMT: -10 * 3600)!)
+                .timestamp(for: ISO8601DateFormatter().date(from: stamp)!)
+        }
+        let oldStamp = try RFC3339Timestamp("2026-10-29T08:00:00+08:00")
+        let records: [HealthStoreRecord]
+        if type.identifier == HKQuantityTypeIdentifier.stepCount.rawValue {
+            var samples = try recentSampleUUIDs.enumerated().map { index, uuid in
+                let stamp = try recentStamp(index)
+                return HealthStoreRecord.quantity(QuantityRecord(uuid: uuid, originalType: type.identifier, value: 10,
+                    unit: "count", start: stamp, end: stamp, sourceName: "SYNTHETIC_RECENT", sourceDevice: nil))
+            }
+            if unlocked {
+                samples.append(.quantity(QuantityRecord(uuid: oldSampleUUID, originalType: type.identifier, value: 10,
+                    unit: "count", start: oldStamp, end: oldStamp, sourceName: "UNLOCKED_SYNTHETIC_SOURCE", sourceDevice: nil)))
+            }
+            records = samples
+        } else if type == HKObjectType.workoutType() {
+            func workout(_ uuid: UUID, _ stamp: RFC3339Timestamp, _ source: String) -> HealthStoreRecord {
+                .workout(WorkoutRecord(uuid: uuid, workoutType: "walking", start: stamp, end: stamp,
+                    durationSec: 60, totalEnergyKcal: nil, distanceM: nil, averageHeartRate: nil, maxHeartRate: nil,
+                    sourceName: source, sourceDevice: "SYNTHETIC_WATCH", sourceBundleID: "test.synthetic"))
+            }
+            var workouts = try recentWorkoutUUIDs.enumerated().map { index, uuid in
+                workout(uuid, try recentStamp(index), "SYNTHETIC_RECENT")
+            }
+            if unlocked { workouts.append(workout(oldWorkoutUUID, oldStamp, "UNLOCKED_SYNTHETIC_SOURCE")) }
+            records = workouts
+        } else { records = [] }
+        return AnchoredChanges(records: records, deletedUUIDs: [], newAnchor: HKQueryAnchor(fromValue: unlocked ? 2 : 1))
+    }
+}
+
 private final class PayloadHealthStoreFake: HealthStorePageReading, @unchecked Sendable {
     let isHealthDataAvailable = true
     var records: [String: [HealthStoreRecord]]
@@ -3821,11 +4629,20 @@ private final class PayloadHealthStoreFake: HealthStorePageReading, @unchecked S
     var failure: Error = PhoneOutboxError.invalidBatch
     var beforeQuery: (() -> Void)?
     var deletionOnly = false
+    var authorizedDates: [HKObjectType: Date] = [:]
+    var dateQueryTypes: [Set<HKObjectType>] = []
+    var beforeDateQuery: (() async -> Void)?
     var limits: [String: [Int]] = [:]
     private var pages: [String: Int] = [:]
 
     init(records: [String: [HealthStoreRecord]]) { self.records = records }
     func requestReadAuthorization(readTypes: Set<HKObjectType>) async throws {}
+    func earliestAuthorizedSampleDates(for types: Set<HKObjectType>) async -> [HKObjectType: Date] {
+        dateQueryTypes.append(types)
+        let dates = authorizedDates
+        await beforeDateQuery?()
+        return dates
+    }
     func anchoredChanges(for type: HKSampleType, anchor: HKQueryAnchor?) async throws -> AnchoredChanges {
         try await anchoredChanges(for: type, anchor: anchor, limit: 100)
     }
@@ -4045,6 +4862,41 @@ private struct RelayWakeHostProbe: View {
     @ObservedObject var host: ProtectedAppHost
     var body: some View {
         Color.clear.modifier(RelayForegroundPolling(model: host.model, scenePhase: .active, isFixture: false))
+    }
+}
+
+/// Deliberately ignores cancellation to model a HealthKit callback that has not returned yet.
+private actor SuspendedHistoricalAccessQuery {
+    nonisolated let entered: XCTestExpectation
+    private(set) var queries = 0
+    private var continuations: [CheckedContinuation<Void, Never>] = []
+    private var isOpen = false
+    init(entered: XCTestExpectation) { self.entered = entered }
+    func wait() async {
+        queries += 1
+        if queries == 1 { entered.fulfill() }
+        guard !isOpen else { return }
+        await withCheckedContinuation { continuations.append($0) }
+    }
+    func open() {
+        isOpen = true
+        for continuation in continuations { continuation.resume() }
+        continuations = []
+    }
+}
+
+private actor RelayAuthorizationSequence {
+    private var calls = 0
+    private let secondEntered: XCTestExpectation
+    private let gate: RelayReadGate
+    init(secondEntered: XCTestExpectation, gate: RelayReadGate) {
+        self.secondEntered = secondEntered
+        self.gate = gate
+    }
+    func request(_ groups: Set<HealthDataGroup>) async -> [HealthDataGroup: AuthorizationGroupState] {
+        calls += 1
+        if calls == 2 { secondEntered.fulfill(); await gate.wait() }
+        return Dictionary(uniqueKeysWithValues: groups.map { ($0, .requested) })
     }
 }
 

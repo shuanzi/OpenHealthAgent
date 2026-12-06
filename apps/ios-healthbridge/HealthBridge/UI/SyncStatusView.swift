@@ -96,6 +96,10 @@ struct SyncStatusView: View {
                             .accessibilityLabel(model.syncState.isRelay ? "上次入库确认：\(date.formatted())" : "上次上传成功：\(date.formatted())")
                     }
                     if model.syncState.isRelay { relaySyncProgress }
+                    if model.isCurrentHistoricalWindowRestricted, let notice = model.historicalAccessRecoveryText {
+                        Text(notice).font(.subheadline).foregroundStyle(BridgeStyle.secondary)
+                            .accessibilityIdentifier("historical-access-restriction-notice")
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).padding(24)
                 .background(phase == .paused || model.syncState.errorCategory != nil

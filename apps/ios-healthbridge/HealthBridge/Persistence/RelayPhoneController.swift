@@ -328,6 +328,24 @@ final class RelayPhoneController {
             return explicitBackfillPending ? .resumedExisting(cutoff: initialSyncCutoff) : .alreadyCovered(cutoff: initialSyncCutoff)
         }
 
+        let effectiveCutoff = initialSyncCutoff.map { min($0, requestedCutoff) } ?? requestedCutoff
+        return try await resetHistoricalWindow(cutoff: effectiveCutoff)
+    }
+
+    func rescanCurrentHistoricalWindow(now: Date? = nil) async throws -> HistoricalBackfillStartResult {
+        try beginModeOperation()
+        defer { endModeOperation() }
+        guard mode == .personal else { throw PhoneOutboxError.invalidPairing }
+        try await requireModeIsolation()
+        guard let pairing = try await outbox.activePairing() else { throw PhoneOutboxError.pairingRequired }
+        _ = try keys.load(warehouseID: pairing.warehouseID, purpose: .deviceSignature, keyID: pairing.deviceSigningKeyID)
+        _ = try keys.load(warehouseID: pairing.warehouseID, purpose: .upload, keyID: pairing.uploadKeyID)
+        let effectiveCutoff = initialSyncCutoff
+            ?? (now ?? self.now()).addingTimeInterval(-Double(personalLookbackDays) * 86_400)
+        return try await resetHistoricalWindow(cutoff: effectiveCutoff)
+    }
+
+    private func resetHistoricalWindow(cutoff effectiveCutoff: Date) async throws -> HistoricalBackfillStartResult {
         // Old outbox checkpoints must never restore a pre-reset anchor on the next collection.
         let healthOutbox = RelayHealthOutbox(outbox)
         for id in try await healthOutbox.checkpointedItemIDs() {
@@ -336,7 +354,6 @@ final class RelayPhoneController {
                 try await healthOutbox.markCheckpointCommitted(id)
             }
         }
-        let effectiveCutoff = initialSyncCutoff.map { min($0, requestedCutoff) } ?? requestedCutoff
         try persistPersonalMetadata(cutoff: effectiveCutoff, backfillRemaining: true, anchorResetPending: true,
             explicitBackfillPending: true)
         try await finishHistoricalAnchorReset()
