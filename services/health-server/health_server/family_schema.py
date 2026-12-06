@@ -190,6 +190,10 @@ def ensure_family_schema(db, *, mac=False):
 
 
 def _ensure_insights_schema(db):
+    # Also run for existing v4 warehouses, without changing their schema version.
+    db.execute('CREATE INDEX IF NOT EXISTS health_samples_member_live_local_date '
+               'ON health_samples(member_id,local_date) WHERE is_deleted=0')
+    db.execute('CREATE INDEX IF NOT EXISTS audit_log_created_id_idx ON audit_log(created_at DESC,id DESC)')
     if db.execute('SELECT 1 FROM schema_version WHERE version=?', (SCHEMA_V4,)).fetchone():
         if not any(column[1] == 'step_target' for column in db.execute('PRAGMA table_info(member_preferences)')):
             db.execute('ALTER TABLE member_preferences ADD COLUMN step_target INTEGER')
