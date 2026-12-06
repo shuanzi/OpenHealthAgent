@@ -1,0 +1,52 @@
+{
+  "files": [
+    {
+      "path": "contracts/agent_daily_schedule_v1.md",
+      "sha256": "78e86c54bfbf6a0f3326e0787fe5dba4af1e10d80801a4e634cfa49fc80ca5c4"
+    },
+    {
+      "path": "contracts/family_warehouse_and_agent_v1.md",
+      "sha256": "34fa76a292513de951b40c9bebef817d2593156134b6650073087a55ea7c195f"
+    },
+    {
+      "path": "docs/README.md",
+      "sha256": "76341158285b1c8942437a106bdd9d93e1a2ff2458d00f2bb256197e23975b4d"
+    },
+    {
+      "path": "docs/STATUS.md",
+      "sha256": "c392b3411a5ca71ad490491d189da403008b3f1de1e274dccf4bd128269b6b9f"
+    },
+    {
+      "path": "docs/catalog.yaml",
+      "sha256": "8c9aa70e52b64cbb2e6fd54aaaf4b505ceffc257f214f37dfa599bef40d8e7da"
+    },
+    {
+      "path": "docs/decision_links.md",
+      "sha256": "d5b32839ea83ca61981ee92d78092db4f7083ebb4c6df818a5a3327640912fad"
+    },
+    {
+      "path": "docs/decisions/0011-agent-daily-schedule-wakeup-v1.md",
+      "sha256": "614b36f33ed1d808a252e1e908ab6db267cdb05d3f1cdeab7f928af484048dc1"
+    },
+    {
+      "path": "docs/evidence/pr59_baseline_2026_12_06.md",
+      "sha256": "960c516272e5f8f7acc5cfe6031a4a103ead6df5549b857c1fbc0523dddada13"
+    },
+    {
+      "path": "mvp_task_package/contracts/agent_daily_schedule_v1.md",
+      "sha256": "78e86c54bfbf6a0f3326e0787fe5dba4af1e10d80801a4e634cfa49fc80ca5c4"
+    },
+    {
+      "path": "mvp_task_package/contracts/family_warehouse_and_agent_v1.md",
+      "sha256": "34fa76a292513de951b40c9bebef817d2593156134b6650073087a55ea7c195f"
+    },
+    {
+      "path": "packages/openhealth-agent-skill/README.md",
+      "sha256": "a77217679b4f5419414efb230043309daf74d2fe579fc6671d4ebdbe85c2186c"
+    },
+    {
+      "path": "packages/openhealth-agent-skill/SKILL.md",
+      "sha256": "e2b8496c19c49ccd72aa2ccc77a5c17559439e0d28b2eab763035666fa2fe1ee"
+    }
+  ]
+}

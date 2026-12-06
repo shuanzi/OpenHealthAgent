@@ -10,6 +10,8 @@ P0–P6 以 v0.7 confirmed 为本地 MVP 基线；post-P6 只采用明确范围�
 | 个人自用精简路线 | [0007](decisions/0007-personal-daily-v1-scope.md)；PD-S0–PD-S3 与个人前置减负范围，[RW2 退役及清理记录](evidence/rw2_retirement_2026_11_23.md) |
 | 本机桌面与后续简报 | [0008](decisions/0008-personal-daily-s2-mac-app-and-briefings.md)、[桌面只读协议](../contracts/local_desktop_read_v2.md)；PD-S2A 零模型，原 PD-S2B 已由 [0009](decisions/0009-family-single-db-and-personal-agent-v1.md) 替代 |
 | 家庭单库与 Personal Agent | [0009](decisions/0009-family-single-db-and-personal-agent-v1.md)、[家庭仓库与 Agent 契约](../contracts/family_warehouse_and_agent_v1.md)、[家庭配置与 Agent 运行手册](deployment/family_warehouse_and_agent_runbook.md)、[免费中转备选](deployment/free_relay_options_2026.md) |
+| 洞察、长寿与 Markdown 记忆 | [0010](decisions/0010-insights-longevity-and-markdown-memory-v1.md)、[计算与接口契约](../contracts/insights_longevity_and_memory_v1.md)、[本机记忆规范](markdown_memory_spec_v1.md)；PR #59 基线与证据边界见[12 月 6 日记录](evidence/pr59_baseline_2026_12_06.md) |
+| 晨昏与周一 Agent 定时协作 | [0011](decisions/0011-agent-daily-schedule-wakeup-v1.md)、[定时协作唯一契约](../contracts/agent_daily_schedule_v1.md)；Mac 仅判断就绪与元数据唤醒，外部 Agent 生成、归档、触达，周一单 batch 双归档 |
 | 手机读取处理结果 | [0006](decisions/0006-relay-phone-results.md)、[回程协议](../contracts/post_p6_ciphertext_relay.md#8-手机处理结果回程) |
 | 原 Railway 全云差异 | [范围补充](decisions/0001-railway-post-p6-scope.md)、[双入口决策](decisions/0002-railway-dual-entry-monolith.md)、[目标设计](railway_technical_design.md)、[RW 工作包](../mvp_task_package/post_p6/railway/README.md)；历史运行合同见[合成合同](../contracts/post_p6_railway_synthetic.md)，当前进度以 STATUS 为准 |
 | 文档维护 | [维护规则](maintenance.md)、[分类与镜像](catalog.yaml) |
@@ -17,4 +19,4 @@ P0–P6 以 v0.7 confirmed 为本地 MVP 基线；post-P6 只采用明确范围�
 
 根合同编辑入口：[OpenAPI](../contracts/openapi_mvp.yaml)、[schema v1](../contracts/schema_contract_v1.sql)、[schema v2](../contracts/schema_contract_v2.sql)、[数据映射](../contracts/data_mapping_mvp.md)、[报告](../contracts/insight_contract.md)、[安全护栏](../contracts/security_guardrails.md)、[fixture 说明](../contracts/test_fixtures_spec.md)。任务包同名文件为兼容镜像。
 
-P0–P6 健康边界继续生效：HealthKit 只读、OpenClaw 只读聚合 context、不做医疗诊断、无 Event Bus/多用户/备份恢复。个人日常路线与按需本机加密备份的有限扩充见 [0007](decisions/0007-personal-daily-v1-scope.md)，本轮仍零模型、不创建 Railway 资源；历史日期、工作包标题或代码当前行为不能自行修改约束。
+P0–P6 原始边界按原范围保留；家庭多成员、受控业务写回与记忆操作由 0009/0010 明确扩充，0011 仅补充 Mac 确定性唤醒。HealthKit 只读、无内置模型、不做医疗诊断、无 Event Bus 继续生效。个人日常路线与按需本机加密备份的有限扩充见 [0007](decisions/0007-personal-daily-v1-scope.md)。本轮文档任务不调用模型、不创建 Railway 资源；历史日期、工作包标题或代码当前行为不能自行修改约束。
