@@ -179,7 +179,7 @@ class _Directory:
             raise MemoryPathError("memory path must be inside its directory without symlinks")
         return path
 
-    def read(self, name: str) -> bytes | None:
+    def read(self, name: str, *, tail_entries=False) -> bytes | None:
         self.checked(name)
         try:
             fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.fd)
@@ -193,7 +193,44 @@ class _Directory:
             info = os.fstat(file.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 raise MemoryPathError("memory file must be a private regular file")
-            return file.read()
+            if not tail_entries:
+                return file.read()
+            position = info.st_size
+            fragments, prefix, overlap = [], b'', b''
+            entries = []
+            while position:
+                size = min(position, 8192)
+                position -= size
+                file.seek(position)
+                data = file.read(size) + overlap
+                boundaries = list(re.finditer(rb'\r\n|[\n\r\v\f\x1c-\x1e]|\xc2\x85|\xe2\x80[\xa8\xa9]', data))
+                # At most two unprocessed bytes join the next block. Do not
+                # split a separator already recognized across that cut.
+                cut = min(2, len(data)) if position else 0
+                for boundary in boundaries:
+                    if boundary.start() < cut < boundary.end():
+                        cut = boundary.start()
+                        break
+                overlap, right = data[:cut], len(data)
+                for boundary in reversed(boundaries):
+                    if boundary.start() < cut:
+                        break
+                    part = data[boundary.end():right]
+                    fragments.append(part)
+                    prefix = (part[:2] + prefix)[:2]
+                    if prefix == b'- ':
+                        entries.append(b''.join(reversed(fragments)).decode('utf-8', errors='replace'))
+                    fragments, prefix, right = [], b'', boundary.start()
+                    if len(entries) == 10:
+                        break
+                if len(entries) == 10:
+                    break
+                part = data[cut:right]
+                fragments.append(part)
+                prefix = (part[:2] + prefix)[:2]
+            if len(entries) < 10 and prefix == b'- ':
+                entries.append(b''.join(reversed(fragments)).decode('utf-8', errors='replace'))
+            return '\n'.join(reversed(entries[:10])).encode('utf-8')
 
 
 def _open_child(parent: _Directory, name: str) -> _Directory:
@@ -840,7 +877,7 @@ class MarkdownMemoryStore:
             os.close(deleted_fd)
 
     @contextmanager
-    def _member(self, slug: str, member_id: str | None, transaction: MemoryWriteTransaction | None = None):
+    def _member(self, slug: str, member_id: str | None, transaction: MemoryWriteTransaction | None = None, *, preview=False):
         self._identity(slug, member_id)
         with _open_root(self.memory_root) as root:
             fcntl.flock(root.fd, fcntl.LOCK_EX)
@@ -857,7 +894,7 @@ class MarkdownMemoryStore:
                 data = {doc_type: directory.read(f"{doc_type}.md") for doc_type in SECTIONS}
                 docs = {doc_type: _Document.parse(doc_type, slug, contents, member_id)
                         for doc_type, contents in data.items()}
-                changelog = directory.read(CHANGELOG)
+                changelog = directory.read(CHANGELOG, tail_entries=preview)
                 archive = _open_child(directory, "archive")
                 try:
                     if changelog is None:
@@ -929,7 +966,7 @@ class MarkdownMemoryStore:
     def get_member_memory(self, member_slug, *, include_expired=False, today=None, member_id: str | None = None,
                           fail_closed_on_corrupt: bool = False) -> dict:
         day = _local_date(today, "today", default=date.today())
-        with self._member(member_slug, member_id) as member:
+        with self._member(member_slug, member_id, preview=True) as member:
             if fail_closed_on_corrupt:
                 member.require_frontmatter()
             documents = {name: doc.project(day, include_expired) for name, doc in member.docs.items()}

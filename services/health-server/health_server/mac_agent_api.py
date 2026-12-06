@@ -19,7 +19,7 @@ from .insights_engine import (
 from .mac_config import host_authority
 from .mac_desktop_read import (
     SAMPLE_METRIC_MAP, DesktopRequestError, DesktopTooLarge, MacDesktopRead, day, iso,
-    limit_value, normalized_expr, number, sleep_date, state,
+    limit_value, normalized_expr, number, sleep_date, state, valid_record_key,
 )
 from .mac_family_admin import EXPERIMENT_COLUMNS, member_memory_slug, member_today, stamp, uid
 from .mac_store import audit
@@ -738,7 +738,7 @@ class MacAgentAPI:
         title, summary = body['title'], body['summary_markdown']
         payload, model = body.get('payload_json', {}), body.get('model_label')
         if (kind not in ('daily_brief', 'monitoring_record')
-                or not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', key)
+                or not valid_record_key(key)
                 or not isinstance(title, str) or not 1 <= len(title.strip()) <= 160
                 or not isinstance(summary, str) or len(summary.encode('utf-8')) > 16384
                 or not isinstance(payload, dict)
