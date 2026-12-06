@@ -119,7 +119,7 @@ struct OverviewDashboardView: View {
 struct DailyTrendsView: View {
     @Bindable var model: WorkspaceModel
     let compact: Bool
-    private var rangeLoading: Bool { model.isLoading || model.daysForRange == nil }
+    private var rangeLoading: Bool { model.daysForRange == nil }
 
     var body: some View {
         PageHeader(title: "每日汇总与趋势", subtitle: "按本地日历日期汇总 · \(scopeNote)")
@@ -132,11 +132,12 @@ struct DailyTrendsView: View {
         Card {
             VStack(alignment: .leading, spacing: 12) {
                 Text(model.dailyMetric.rawValue).font(.headline)
+                if model.isLoading && !rangeLoading { ProgressView("正在刷新趋势…").controlSize(.small) }
                 if rangeLoading {
                     ProgressView("正在加载所选范围的趋势…")
                         .frame(maxWidth: .infinity, minHeight: 262)
                 } else {
-                    TriStateChart(points: ChartSeries.points(from: model.days, metric: model.dailyMetric),
+                    TriStateChart(presentation: model.preparedDailyChart,
                                   unit: model.dailyMetric.unit, selectedDate: $model.selectedDay)
                 }
             }

@@ -152,12 +152,32 @@ struct PageControls: View {
     var body: some View {
         let page = model.page(kind)
         HStack(spacing: 10) {
-            Text(model.isLoading ? "正在加载更多记录…" : "第 \(page.pageNumber) 页 · 本页 \(page.itemCount) 条")
-                .font(.caption).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("第 \(page.pageNumber) 页 · 本页 \(page.itemCount) 条")
+                if kind == .workouts, page.itemCount > 0 {
+                    Text("记录 \((page.pageNumber - 1) * 20 + 1)–\((page.pageNumber - 1) * 20 + page.itemCount)")
+                }
+            }.font(.caption).foregroundStyle(.secondary)
+            if page.isLoading { ProgressView().controlSize(.small).accessibilityLabel("正在刷新本页") }
             Spacer()
             Button("上一页") { model.movePage(kind, forward: false) }.disabled(!page.canGoBack || model.isLoading)
             Button("下一页") { model.movePage(kind, forward: true) }.disabled(!page.canGoNext || model.isLoading)
         }.controlSize(.regular).monospacedDigit().frame(minHeight: 28)
+    }
+}
+struct LocalPageControls<Item>: View {
+    let page: LocalPage<Item>
+    let move: (Int) -> Void
+    var alwaysVisible = false
+    var body: some View {
+        if alwaysVisible || page.count > 1 {
+            HStack(spacing: 10) {
+                Text(page.label).font(.caption).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Button("上一页") { move(page.number - 1) }.disabled(page.number <= 1)
+                Button("下一页") { move(page.number + 1) }.disabled(page.number >= page.count)
+            }.monospacedDigit().frame(minHeight: 28)
+        }
     }
 }
 struct LoadingRows: View {

@@ -36,7 +36,7 @@ public enum DesktopDisplay {
     ) -> String {
         guard let value, let date = instant(value) else { return "—" }
         let format = seconds ? "yyyy-MM-dd HH:mm:ss" : "yyyy-MM-dd HH:mm"
-        return LocalDay.gregorianFormatter(timeZone: timeZone, format: format).string(from: date)
+        return DesktopDateFormats.shared.string(date, timeZone: timeZone, format: format)
     }
 
     public static func recordedTime(_ value: String?) -> String {

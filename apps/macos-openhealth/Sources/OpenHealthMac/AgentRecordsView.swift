@@ -114,14 +114,11 @@ struct AgentRecordsView: View {
                         Divider()
                         DisclosureGroup("结构化数据") {
                             VStack(alignment: .leading, spacing: 10) {
-                                ForEach(record.payloadJson.keys.sorted(), id: \.self) { key in
-                                    if let value = record.payloadJson[key] {
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text(verbatim: key).fontWeight(.semibold)
-                                            Text(verbatim: value.formattedJSON())
-                                        }
-                                        .fixedSize(horizontal: false, vertical: true)
-                                    }
+                                ForEach(model.selectedRecordJSON) { field in
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(verbatim: field.key).fontWeight(.semibold)
+                                        Text(verbatim: field.text)
+                                    }.fixedSize(horizontal: false, vertical: true)
                                 }
                             }.font(.system(.caption, design: .monospaced))
                                 .textSelection(.enabled).padding(.top, 10)

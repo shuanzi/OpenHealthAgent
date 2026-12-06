@@ -3,10 +3,11 @@ import OpenHealthMacCore
 
 struct WorkoutsView: View {
     @Environment(\.palette) private var style
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var model: WorkspaceModel
     let compact: Bool
     var body: some View {
-        let queryLoading = model.isLoading || model.workoutsForQuery == nil
+        let queryLoading = !model.hasWorkoutsSnapshot
         PageHeader(title: "体能训练", subtitle: "本机已入库的训练记录 · 只读浏览")
         HStack {
             RangePicker(model: model)
@@ -20,37 +21,53 @@ struct WorkoutsView: View {
             Toggle("显示已删除记录", isOn: Binding(get: { model.deletedWorkouts }, set: { model.showDeleted($0, for: .workouts) })).toggleStyle(.checkbox)
         }
         if let acwr = model.workoutsForQuery?.acwr7D28D {
-            ACWRStatusBand(payload: acwr, hideScores: model.hideScoresMode)
+            ACWRStatusBand(payload: acwr, hideScores: model.acwrHidesScores(acwr))
         }
         let layout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
                              : AnyLayout(HStackLayout(alignment: .top, spacing: 20))
         layout {
             VStack(alignment: .leading, spacing: 12) {
+                PageControls(model: model, kind: .workouts)
                 if queryLoading { LoadingRows() }
                 else {
-                    ForEach(model.visibleWorkouts) { workout in
-                        Button { model.selectedWorkout = workout.id } label: {
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack { Image(systemName: "figure.run"); Text(workout.displayType).font(.headline).strikethrough(workout.isDeleted) }
-                                Text(displayTime(workout.startTimeLocal)).font(.caption).foregroundStyle(style.secondary)
-                                Text("\(workout.durationSec.map { formatNumber($0 / 60) } ?? "—") 分钟 · \(workout.totalEnergyKcal.map(formatNumber) ?? "—") 千卡").font(.caption)
-                                if let distance = workout.distanceLabel {
-                                    Text("距离 \(distance)").font(.caption).foregroundStyle(style.secondary)
+                    ScrollViewReader { scroll in
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 12) {
+                                ForEach(model.displayedWorkouts) { workout in
+                                    Button { model.selectedWorkout = workout.id } label: {
+                                        VStack(alignment: .leading, spacing: 8) {
+                                            HStack { Image(systemName: "figure.run"); Text(workout.displayType).font(.headline).strikethrough(workout.isDeleted) }
+                                            Text(displayTime(workout.startTimeLocal)).font(.caption).foregroundStyle(style.secondary)
+                                            Text("\(workout.durationSec.map { formatNumber($0 / 60) } ?? "—") 分钟 · \(workout.totalEnergyKcal.map(formatNumber) ?? "—") 千卡").font(.caption)
+                                            if let distance = workout.distanceLabel {
+                                                Text("距离 \(distance)").font(.caption).foregroundStyle(style.secondary)
+                                            }
+                                            if workout.isDeleted { StatusBadge(text: "已删除") }
+                                        }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
+                                            .background(workout.id == model.selectedWorkout ? style.surface : style.canvas, in: RoundedRectangle(cornerRadius: 10))
+                                            .overlay(alignment: .leading) { if workout.id == model.selectedWorkout { Rectangle().fill(style.ink).frame(width: 3).padding(.vertical, 12) } }
+                                    }.buttonStyle(.plain).accessibilityAddTraits(workout.id == model.selectedWorkout ? .isSelected : [])
                                 }
-                                if workout.isDeleted { StatusBadge(text: "已删除") }
-                            }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
-                                .background(workout.id == model.selectedWorkout ? style.surface : style.canvas, in: RoundedRectangle(cornerRadius: 10))
-                                .overlay(alignment: .leading) { if workout.id == model.selectedWorkout { Rectangle().fill(style.ink).frame(width: 3).padding(.vertical, 12) } }
-                        }.buttonStyle(.plain).accessibilityAddTraits(workout.id == model.selectedWorkout ? .isSelected : [])
+                                if model.displayedWorkouts.isEmpty {
+                                    Text("所选范围暂无训练记录").foregroundStyle(style.tertiary).padding(20)
+                                }
+                            }
+                        }.frame(height: 500)
+                            .onChange(of: model.workouts?.items.first?.id) { _, first in
+                                if let first {
+                                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
+                                        scroll.scrollTo(first, anchor: .top)
+                                    }
+                                }
+                            }
                     }
-                    if model.visibleWorkouts.isEmpty { Text("所选范围暂无训练记录").foregroundStyle(style.tertiary).padding(20) }
                 }
                 PageControls(model: model, kind: .workouts)
             }.frame(maxWidth: compact ? .infinity : 270)
             Card {
                 if queryLoading {
                     ProgressView("正在加载所选范围的训练…").frame(maxWidth: .infinity, minHeight: 260)
-                } else if let workout = model.selectedWorkoutRow {
+                } else if let workout = model.displayedWorkout {
                     VStack(alignment: .leading, spacing: 20) {
                         Text(workout.displayType).font(.title2.weight(.semibold)).strikethrough(workout.isDeleted)
                         Text("\(displayTime(workout.startTimeLocal)) – \(displayTime(workout.endTimeLocal))\n\(workout.timezoneOffset.map { "UTC\($0)" } ?? "原始时区偏移未记录") · \(sourceName(workout.sourceName))").font(.caption).foregroundStyle(style.secondary).lineSpacing(4)
@@ -64,7 +81,7 @@ struct WorkoutsView: View {
                         }
                         if workout.trainingStatus != nil, !workout.isDeleted {
                             Divider()
-                            WorkoutHRZonesView(workout: workout, hideScores: model.hideScoresMode, preferences: model.memberPreferences)
+                            WorkoutHRZonesView(workout: workout, hideScores: model.workoutHidesScores(workout), preferences: model.memberPreferences)
                         }
                     }
                 } else { Text("选择训练查看详情").foregroundStyle(style.tertiary).frame(maxWidth: .infinity, minHeight: 260) }
@@ -100,7 +117,7 @@ struct SyncAuditCenterView: View {
                     Picker("流水类型", selection: $model.auditTab) { Text("批次与投递流水").tag(false); Text("脱敏审计日志").tag(true) }.pickerStyle(.segmented).frame(maxWidth: 350)
                     if model.auditTab {
                         Text("仅展示低敏操作事件，不含健康原值、密钥或模型提示词。").font(.caption).foregroundStyle(style.secondary)
-                        if model.isLoading { LoadingRows() }
+                        if model.audit == nil && model.isLoading { LoadingRows() }
                         else if let items = model.audit?.items, !items.isEmpty {
                             Table(items) {
                                 TableColumn("时间（本地）") { Text(DesktopDisplay.localTime($0.createdAt)) }.width(min: 145, ideal: 155)
@@ -112,8 +129,7 @@ struct SyncAuditCenterView: View {
                         } else { Text("暂无审计事件").foregroundStyle(style.secondary) }
                         PageControls(model: model, kind: .audit)
                     } else {
-                        if model.isLoading { LoadingRows() }
-                        else if !pipeline.items.isEmpty {
+                        if !pipeline.items.isEmpty {
                             batchTable(pipeline.items)
                         } else { Text("暂无同步批次").foregroundStyle(style.secondary) }
                         PageControls(model: model, kind: .pipeline)

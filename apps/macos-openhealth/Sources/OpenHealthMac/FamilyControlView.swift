@@ -221,6 +221,9 @@ private struct MemberResourceControls: View {
     let model: WorkspaceModel
     let member: FamilyMember
     @State private var busy = false
+    @State private var devicePage = 1
+    @State private var tokenPage = 1
+    @State private var webhookPage = 1
     @State private var visible = false
     @State private var message: String?
     @State private var managementError: DesktopAdminError?
@@ -313,7 +316,8 @@ private struct MemberResourceControls: View {
                         }
                     }
                 }
-                ForEach(details.devices) { device in
+                LocalPageControls(page: LocalPage(details.devices, page: devicePage, size: 10), move: { devicePage = $0 })
+                ForEach(LocalPage(details.devices, page: devicePage, size: 10).items) { device in
                     Divider()
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
@@ -591,7 +595,8 @@ private struct MemberResourceControls: View {
                         }
                     }
                 }
-                ForEach(details.agentTokens) { token in
+                LocalPageControls(page: LocalPage(details.agentTokens, page: tokenPage, size: 10), move: { tokenPage = $0 })
+                ForEach(LocalPage(details.agentTokens, page: tokenPage, size: 10).items) { token in
                     Divider()
                     HStack(alignment: .top) {
                         VStack(alignment: .leading, spacing: 4) {
@@ -679,7 +684,8 @@ private struct MemberResourceControls: View {
                         }
                     }
                 }
-                ForEach(details.webhooks) { hook in webhookRow(hook) }
+                LocalPageControls(page: LocalPage(details.webhooks, page: webhookPage, size: 10), move: { webhookPage = $0 })
+                ForEach(LocalPage(details.webhooks, page: webhookPage, size: 10).items) { hook in webhookRow(hook) }
             }
         }
     }

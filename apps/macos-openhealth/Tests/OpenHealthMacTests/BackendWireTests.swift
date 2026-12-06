@@ -64,6 +64,42 @@ final class BackendWireTests: XCTestCase {
 }
 
 extension BackendWireTests {
+    @MainActor func testLiveExternalPreferenceChangeUsesFreshResourceProjection() async throws {
+        let backend = try InsightsBackendFixture(ingestedOwner: true)
+        try await backend.connect()
+        let reader = try XCTUnwrap(backend.reader)
+        let admin = try XCTUnwrap(backend.admin)
+        func preferences(hidden: Bool) -> MemberPreferences {
+            MemberPreferences(sleepTargetMin: 540, maxHrOverride: 200, ageYears: 50,
+                elderMobilityEnabled: true, hideScoresMode: hidden, healthAgeOptIn: true)
+        }
+        _ = try await admin.send(MemberPreferences.self,
+            .savePreferences(memberId: backend.owner, preferences: preferences(hidden: true)))
+        let model = WorkspaceModel(now: { DesktopDisplay.instant("2026-12-04T12:00:00Z")! },
+            clientProvider: { reader }, adminClientProvider: { admin })
+        await model.refresh()
+        XCTAssertNil(model.error, "phase: \(model.phase)")
+        XCTAssertTrue(model.hideScoresMode)
+        // A separate API caller updates preferences without updating the model's cached preference.
+        _ = try await admin.send(MemberPreferences.self,
+            .savePreferences(memberId: backend.owner, preferences: preferences(hidden: false)))
+        model.section = .sleep; await model.refresh()
+        XCTAssertTrue(model.hideScoresMode)
+        XCTAssertNotNil(model.sleep?.sleepDimensions?.efficiencyPct)
+        XCTAssertFalse(model.sleepHidesScores)
+        model.section = .workouts; await model.refresh()
+        let row = try XCTUnwrap(model.displayedWorkout)
+        XCTAssertNotNil(row.trainingLoad)
+        XCTAssertFalse(model.workoutHidesScores(row))
+        let acwr = try XCTUnwrap(model.workouts?.acwr7D28D)
+        XCTAssertNotNil(acwr.acwr)
+        XCTAssertFalse(model.acwrHidesScores(acwr))
+        model.section = .longevity; await model.refresh()
+        XCTAssertTrue(model.hideScoresMode)
+        XCTAssertNotNil(model.longevity?.dimensions?.first?.relativeChange)
+        XCTAssertFalse(model.longevityHidesScores)
+    }
+
     @MainActor func testLiveInsightsSleepWorkoutsCatalogAndMemberPreferences() async throws {
         let backend = try InsightsBackendFixture()
         try await backend.connect()

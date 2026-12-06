@@ -7,6 +7,8 @@ struct PersonalMemoryMarkdownView: View {
     @State private var showsChangelog = false
     @State private var confirmation: PendingProposal?
     @State private var fileError: String?
+    @State private var profilePage = 1
+    @State private var contextPage = 1
     let model: WorkspaceModel
     let compact: Bool
 
@@ -133,53 +135,58 @@ struct PersonalMemoryMarkdownView: View {
     }
 
     private func memoryCard(filename: String, document: MemoryDocument?, order: [(String, String)]) -> some View {
-        Card {
+        let isProfile = filename == "profile.md"
+        let rows = isProfile ? model.memoryPresentation.profile : model.memoryPresentation.context
+        let page = LocalPage(rows, page: isProfile ? profilePage : contextPage, size: 20)
+        let move: (Int) -> Void = { if isProfile { profilePage = $0 } else { contextPage = $0 } }
+        return Card {
             VStack(alignment: .leading, spacing: 14) {
                 Text(verbatim: filename).font(.system(.headline, design: .monospaced))
-                ForEach(order, id: \.0) { key, title in
-                    let entries = document?.sections?[key] ?? []
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(title).font(.subheadline.weight(.semibold))
-                        if entries.isEmpty { Text("暂无条目").font(.caption).foregroundStyle(style.tertiary) }
-                        ForEach(entries) { entry in entryRow(entry) }
+                LocalPageControls(page: page, move: move)
+                if page.items.isEmpty { Text("暂无条目").font(.caption).foregroundStyle(style.tertiary) }
+                ForEach(Array(page.items.enumerated()), id: \.element.id) { index, item in
+                    if index == 0 || page.items[index - 1].section != item.section {
+                        Text(verbatim: order.first { $0.0 == item.section }?.1 ?? (item.section == "unsectioned" ? "未归类条目" : item.section))
+                            .font(.subheadline.weight(.semibold))
                     }
-                    if key != order.last?.0 { Divider() }
+                    entryRow(item)
                 }
-                if let entries = document?.unsectionedEntries, !entries.isEmpty {
-                    Divider()
-                    Text("未归类条目").font(.subheadline.weight(.semibold))
-                    ForEach(entries) { entry in entryRow(entry) }
-                }
+                LocalPageControls(page: page, move: move)
                 if let raw = document?.rawText, !raw.isEmpty {
                     DisclosureGroup("查看原文") {
-                        Text(verbatim: raw).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                        ScrollView {
+                            Text(verbatim: raw).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                        }.frame(maxHeight: 260)
                     }
                 }
                 if let blocks = document?.rawUserBlocks, !blocks.isEmpty {
                     DisclosureGroup("手写段落 · 整理时保留") {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(Array(blocks.enumerated()), id: \.offset) { _, text in
-                                Text(verbatim: text).font(.callout).textSelection(.enabled)
-                            }
-                        }.padding(.top, 8)
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 8) {
+                                ForEach(Array(blocks.enumerated()), id: \.offset) { _, text in
+                                    Text(verbatim: text).font(.callout).textSelection(.enabled)
+                                }
+                            }.padding(.top, 8)
+                        }.frame(maxHeight: 260)
                     }
                 }
             }.monospacedDigit()
         }
     }
 
-    private func entryRow(_ entry: MemoryEntry) -> some View {
+    private func entryRow(_ item: MemoryEntryPresentation) -> some View {
+        let entry = item.entry
         let expires = entry.expiresAt
-        let soon = LocalDay.adding(3, to: model.today) ?? model.today
-        let expired = expires.map { $0 < model.today } ?? false
-        let isProposal = entry.status == "proposed" && entry.docType == "active_context"
+        let expired = item.expired
+        let isProposal = item.isProposal
         return VStack(alignment: .leading, spacing: 7) {
             Text(verbatim: entry.fact ?? "—").font(.callout).textSelection(.enabled)
             HStack(spacing: 5) {
                 if isProposal { StatusBadge(text: "待确认", tone: .info) }
                 if let expires {
                     StatusBadge(text: expired ? "已过期 · \(expires)" : "有效至 \(expires)",
-                                tone: expired || expires <= soon ? .warning : .neutral)
+                                tone: item.expiresSoon ? .warning : .neutral)
                 }
             }
             if isProposal && !expired && model.canManageFamily {

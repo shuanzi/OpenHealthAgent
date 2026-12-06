@@ -17,7 +17,7 @@ public enum DesktopError: Error, Equatable, LocalizedError, Sendable {
     }
 }
 
-public struct DesktopConfig: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+public struct DesktopConfig: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     public let origin: URL
     private let token: String
     public var description: String { "DesktopConfig(本机只读授权，凭据已隐藏)" }
@@ -91,6 +91,7 @@ struct DesktopConfigWire: Decodable {
 public struct DesktopQuery: Equatable, Sendable {
     public var from: String?, to: String?, date: String?, cursor: String?, workoutType: String?
     public var memberId: String? = nil, recordType: String? = nil
+    public var recordKey: String?, recordKeyPrefix: String?
     public var limit: Int = 50
     public var includeDeleted: Bool = false
     public var includeOptional: Bool, includeBaseline: Bool
@@ -98,9 +99,11 @@ public struct DesktopQuery: Equatable, Sendable {
     public init(from: String? = nil, to: String? = nil, date: String? = nil, cursor: String? = nil,
                 workoutType: String? = nil, limit: Int = 50, includeDeleted: Bool = false,
                 memberId: String? = nil, recordType: String? = nil, includeOptional: Bool = false,
-                includeBaseline: Bool = false, includeExpired: Bool? = nil, experimentStatus: ExperimentStatus? = nil) {
+                includeBaseline: Bool = false, includeExpired: Bool? = nil, experimentStatus: ExperimentStatus? = nil,
+                recordKey: String? = nil, recordKeyPrefix: String? = nil) {
         self.from = from; self.to = to; self.date = date; self.cursor = cursor
         self.memberId = memberId; self.recordType = recordType
+        self.recordKey = recordKey; self.recordKeyPrefix = recordKeyPrefix
         self.includeOptional = includeOptional
         self.includeBaseline = includeBaseline
         self.includeExpired = includeExpired
@@ -138,6 +141,7 @@ public enum DesktopEndpoint: Equatable, Sendable {
         case .experiments: add("status", q.experimentStatus?.rawValue)
         case .records:
             add("record_type", q.recordType); add("from", q.from); add("to", q.to)
+            add("record_key", q.recordKey); add("record_key_prefix", q.recordKeyPrefix)
             add("cursor", q.cursor); add("limit", String(min(max(q.limit, 1), 100)))
         case .overview, .longevity: add("date", q.date)
         case .sleep: add("date", q.date); add("include_deleted", q.includeDeleted.description)
@@ -164,6 +168,10 @@ public enum DesktopEndpoint: Equatable, Sendable {
 
 public protocol DesktopTransport: Sendable {
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse)
+    func invalidate()
+}
+public extension DesktopTransport {
+    func invalidate() {}
 }
 
 /// Reject redirects before a second connection is opened: Bearer never leaves loopback.
@@ -191,6 +199,8 @@ public final class URLSessionDesktopTransport: DesktopTransport, Sendable {
         guard let http = response as? HTTPURLResponse else { throw DesktopError.invalidResponse }
         return (data, http)
     }
+    public func invalidate() { session.finishTasksAndInvalidate() }
+    deinit { session.finishTasksAndInvalidate() }
 }
 
 public struct DesktopClient: Sendable {
@@ -200,6 +210,7 @@ public struct DesktopClient: Sendable {
     public init(config: DesktopConfig, transport: any DesktopTransport = URLSessionDesktopTransport()) {
         self.config = config; self.transport = transport
     }
+    public func invalidate() { transport.invalidate() }
     public func request(for endpoint: DesktopEndpoint, query: DesktopQuery = DesktopQuery()) throws -> URLRequest {
         guard var parts = URLComponents(url: config.origin, resolvingAgainstBaseURL: false) else { throw DesktopError.configurationInvalid }
         if case .member(let id) = endpoint, !FamilyIdentifier.isUUID(id) { throw DesktopError.invalidResponse }
@@ -240,6 +251,10 @@ public struct DesktopClient: Sendable {
         if response.statusCode == 400 {
             var legacyQuery = query
             switch endpoint {
+            case .records where query.recordKey != nil || query.recordKeyPrefix != nil:
+                legacyQuery.recordKey = nil
+                legacyQuery.recordKeyPrefix = nil
+                return try await fetch(type, endpoint, query: legacyQuery)
             case .catalog where query.includeOptional:
                 legacyQuery.includeOptional = false
                 return try await fetch(type, endpoint, query: legacyQuery)
@@ -254,6 +269,14 @@ public struct DesktopClient: Sendable {
         guard (200..<300).contains(response.statusCode) else { throw DesktopError.serviceUnavailable }
         do { return try WireJSON.decode(type, from: data) }
         catch { throw DesktopError.invalidResponse }
+    }
+
+    public func records(query: DesktopQuery = DesktopQuery(), recordKey: String? = nil,
+                        recordKeyPrefix: String? = nil) async throws -> KeysetPage<AgentRecord> {
+        var query = query
+        query.recordKey = recordKey ?? query.recordKey
+        query.recordKeyPrefix = recordKeyPrefix ?? query.recordKeyPrefix
+        return try await fetch(KeysetPage<AgentRecord>.self, .records, query: query)
     }
     static func containsPausedKey(_ data: Data) -> Bool {
         guard let json = try? JSONSerialization.jsonObject(with: data) else { return false }
