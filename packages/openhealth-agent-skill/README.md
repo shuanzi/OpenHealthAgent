@@ -82,4 +82,74 @@ openhealth-cli freshness
 
 归档字段详见[家庭仓库契约](/contracts/family_warehouse_and_agent_v1.md#业务写回)。P0 晨间和晚间均用 `daily_brief`，`record_key` 分别为 `morning_outlook` 和 `evening_review`。弹性周复盘用 `monitoring_record` / `weekly_review_YYYY_Www`（ISO 周年与两位周号）。旧日简报继续可用 `default`，其他监测主题沿用稳定键。同一键以相同规范内容重试会保留原 ID 和时间。正文上限 16384 UTF-8 字节，`payload_json` 对象按 JCS 编码后上限 32768 字节。
 
+定时任务在 `payload_json` 内增加 `trigger_event_id`，不新增顶层字段。周一单 batch 的两条记录使用同一事件 ID、同一本周一日期，周复盘键取上周 ISO 周。服务端分别关联对应 run，不把 Webhook 2xx 当作归档完成。[完整日期、状态与四接口定义](/contracts/agent_daily_schedule_v1.md)
+
 仅用于个人健康记录与自我管理。输出可描述事实、趋势和缺项，医疗诊断、用药建议、治疗方案与紧急判断超出范围。使用最少的已授权数据，未经授权时将健康结果留在本机。
+
+## macmini-m1 上的 Hermes 原生 Webhook 接入
+
+本节是 ADR 0011 的实施指南，**`054e491` 基线尚无新调度接口和 Standard 双签名，须先部署实现该契约的 Wave 2 服务端**。不把订阅命令成功、监听端口存在或开关打开视为接入完成。此处没有执行安装、修改真实配置或发送消息。
+
+### 本机监听与 Skill
+
+在 `macmini-m1` 上 Hermes 实际使用的 profile 配置（通常 `~/.hermes/config.yaml`）中合并以下片段，保留其他平台配置。显式绑定 IPv4 回环，不能依赖默认监听地址：
+
+```yaml
+platforms:
+  webhook:
+    enabled: true
+    extra:
+      host: "127.0.0.1"
+      port: 8644
+```
+
+将本包 [SKILL.md](SKILL.md) 及所需包资源安装到该 profile 的 `skills/openhealth-personal-agent/`，订阅统一传 `--skills openhealth-personal-agent`。Hermes 按 front matter 的 `name: openhealth-personal-agent` 注册 slash key，不能凭目录名假设已加载；部署验收必须核对 `/openhealth-personal-agent` 实际可发现且本次 Webhook 提示确实注入了该 Skill。按前文配置同成员 MCP/CLI 凭据，至少保留所需 L1、L2、records 读写；记忆读写按独立 scope，不为定时任务强开 memory:write 或 L3。由 Hermes 管理的服务重载其配置，或在用户维护的终端运行 `hermes gateway run`；已有 gateway 不再重复启动第二份。
+
+原生监听位置与 `generic` 对 Standard Webhooks 的支持已按 [Hermes adapter 源码](https://github.com/NousResearch/hermes-agent/blob/main/gateway/platforms/webhook.py)核对。行号随版本移动，旧调研的 `webhook.py:174-201` 不是固定 API。部署时先读该安装的 `hermes webhook subscribe --help`，确认具备相同能力。
+
+### 一次性签名秘密与原生订阅
+
+在 OpenHealthMac 的目标成员管理中创建/轮换一个已启用、HMAC 签名开启的 Webhook，记录一次性 `standard_webhook_secret="whsec_" + standard_base64(K)`。它与原 `secret_hmac_b64` / 新别名 `signing_secret` 是同一 32 字节密钥的不同编码，不重新生成 Hermes 自己的随机秘密，不把 base64url 文本直接拼到 whsec_ 后。
+
+以下均为占位符，不包含真实密钥或渠道；在受控本机配置会话中替换。`--deliver` 选择已经授权、已经配置的个人平台，`--deliver-chat-id` 独立指定该平台的个人目标 ID，不能传群聊/第三方。先做仅归档验收可用 `--deliver log` 并省略 chat ID，但不能将它报告为用户触达成功。
+
+```bash
+hermes webhook subscribe openhealth-daily \
+  --signature generic \
+  --secret "whsec_<一次性响应中的标准Base64密钥>" \
+  --skills openhealth-personal-agent \
+  --events morning_outlook_due,evening_review_due,weekly_review_due,morning_sync_reminder_due,evening_sync_reminder_due,batch \
+  --prompt '按 openhealth-personal-agent Skill 验签后任务规范消费此元数据，回查、分别归档并只触达一次：{__raw__}' \
+  --deliver <已授权平台> \
+  --deliver-chat-id <个人目标ID>
+```
+
+不要将真实命令和秘密复制到仓库、报告、模型提示词或日志；一次性管理响应与订阅存储均按凭据管理。订阅命令的事件用逗号分隔，`--deliver` 是平台名，目标 ID 单独传；依据 [Hermes webhook CLI](https://github.com/NousResearch/hermes-agent/blob/main/hermes_cli/webhook.py)。订阅更新会替换路由配置，修改时完整保留 secret、skills、events、prompt 和目标。
+
+Hermes 先按外层 `event_type` 过滤，故必须订阅 `batch`；Skill 再按 `event_types` 展开两项业务。OpenHealthMac 自身的 Webhook 原子事件勾选五项 due（或所启用槽位所需子集），**不勾选 batch**，它不是 OHA 原子事件。若此路由也接收原入库通知，再显式加入原三项事件并遵守 Skill 的每日去重，不让它们另外生成同日简报。
+
+### OpenHealthMac 出站白名单与调度配置
+
+在 **Mac owner 运行时实际 `--config` 指向的配置文件**中合并精确 origin（本机 Hermes 和 owner 同在 macmini-m1；不是在另一台 Mac 上配置 127.0.0.1）：
+
+```json
+{
+  "webhook_allowed_origins": ["http://127.0.0.1:8644"]
+}
+```
+
+这是局部配置片段，不能用它覆盖整个 owner 配置，也不应丢掉已有显式允许项。按既有运行手册受控重载 owner 后，在 OpenHealthMac Webhook 管理中设置目标 `http://127.0.0.1:8644/webhooks/openhealth-daily`；使用其他 Hermes profile 路由时，以订阅返回的真实 URL 为准。origin 只含 scheme/host/port，不含路径、尾斜杠、通配符或用户名密码。`localhost`/`::1` 是不同 origin，不随此项自动放行。`agent_allowed_hosts/agent_allowed_origin` 控制入站 Agent API，不可代替这里的出站允许项。
+
+回环 HTTP 只因精确允许而可用；不关闭 HMAC、不用 `INSECURE_NO_AUTH`、不放宽 TLS/重定向/DNS/元数据地址/自身入口防护。8644 必须不同于 owner 桌面/Agent 端口，Hermes 不需要公网暴露。Mac 不保存 Hermes 渠道密钥，Webhook 正文始终只有七个元数据字段。跨机器 Agent 另走受控 HTTPS 和授权边界，不照抄回环例子。
+
+在成员“Agent 协作”配置选定同成员签名 Webhook，缺事件先打开 Webhook 编辑补齐，再启用调度；不静默扩订阅。先停用相同成员/槽位的 Hermes cron。默认总开关关闭，晨间 `07:00–10:30` 最迟 `11:00`，晚间 `21:30–22:00` 最迟 `22:15`，静默 `22:30–07:00`。周一默认随晨间单 batch；晨间关闭则周一 `09:00–11:00` 独立周复盘。无今日数据默认 silent，可选提醒一次共用槽位名额。
+
+### 验收与恢复
+
+先用只读 preview 核对时区、槽位、静默/名额和布尔 readiness；预览不落库、不触达。明确的“试运行”会真实投递并占今日名额，不能反复换 record_key 绕过 409。核对同 event_id 的原 OHA 与 Standard 签名均有效、Hermes 受理且持久去重、`openhealth-personal-agent` 规范实际注入，再读回对应归档的 `payload_json.trigger_event_id` 与 run.record_id。
+
+周一应只收到一条 batch、形成 morning_outlook 和 weekly_review 两份归档、只发一条合并个人消息；独立周一只写周复盘。恢复只补缺失归档，重复事件不重复触达。Hide Scores 开启时整段内容保持定性；缺项/自然零值遵守三态；memory 422 仅降级记忆，不读取受损原文；定时触发不授权将 proposed 自动确认。具体调用顺序及记忆审批红线见 [Skill](SKILL.md#晨昏简报与周复盘)。
+
+Hermes 对路由过滤返回 `HTTP 200 {"status":"ignored",...}`（例如漏订阅 batch），真正受理通常为 `202 {"status":"accepted",...}`，重复 ID 可为 `200 {"status":"duplicate",...}`。Dispatcher 对 2xx 有界读取最多 4096 字节响应体；完整可解析 JSON 对象的 `status=ignored` 必须记 `failed/http_status=200/reason=receiver_ignored`，不自动重试，也不能显示为已受理。修复 Hermes 订阅后，可在截止前、非静默时经显式试运行按 failed 重开同槽位。其余 2xx 按契约记 delivered，UI 文案为“接收端已受理（HTTP 2xx），等待归档”；run 为 archived 才能记“已归档”，渠道没有回执时不声称已送达。
+
+签名不兼容时先核对部署是否为 Wave 2 双签名版本、whsec_ 编码与机器时钟，不退回无验签。过 cutoff、进入静默或停用后不再重试骚扰；换密钥/目标需同步 Hermes 路由并重新做原生验签验收。

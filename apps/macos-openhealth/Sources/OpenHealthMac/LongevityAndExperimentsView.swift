@@ -14,7 +14,7 @@ struct LongevityAndExperimentsView: View {
         if model.showsExperiments {
             HabitExperimentsSubView(model: model)
         } else {
-            LongevityTrajectorySubView(response: model.longevity, hideScores: model.hideScoresMode,
+            LongevityTrajectorySubView(response: model.longevity, hideScores: model.longevityHidesScores,
                                        loading: model.isLoading, compact: compact)
         }
     }
@@ -38,6 +38,7 @@ private struct LongevityTrajectorySubView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack {
                         Text("长寿轨迹").font(.headline)
+                        if loading { ProgressView().controlSize(.small).accessibilityLabel("正在刷新长寿轨迹") }
                         InfoButton(title: "长期水位与速度", text: "近 30 天与此前 90–180 天慢基线比较。轨道中央表示与个人慢基线持平，方向依据服务端计算的各维相对变化。")
                     }
                     Text("慢基线 \(response.slowWindow?.days.map(String.init) ?? "—") 天 · 有效 \(response.coverage?.slowObservedDays.map(String.init) ?? "—") 天")
@@ -210,10 +211,36 @@ private struct HabitExperimentsSubView: View {
         }
         if let response = model.experiments {
             if let active = response.activeExperimentCount { Text("进行中 \(active) 项").font(.caption).monospacedDigit() }
-            let items = response.items ?? []
+            Picker("实验状态", selection: Binding(get: { model.experimentFilter }, set: model.setExperimentFilter)) {
+                ForEach(ExperimentListFilter.allCases) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented).frame(maxWidth: 320)
+            if model.isLoading { ProgressView("正在刷新实验…").controlSize(.small) }
+            let items = model.experimentPage.items
+            LocalPageControls(page: model.experimentPage, move: model.setExperimentPage)
             if items.isEmpty { Card { Text("当前成员还没有习惯实验。").foregroundStyle(style.secondary) } }
             ForEach(items) { experiment in
-                experimentCard(experiment, logs: (response.recentLogs ?? []).filter { $0.tagKey == experiment.tagKey })
+                experimentCard(experiment, logs: model.logPage(for: experiment))
+            }
+            LocalPageControls(page: model.experimentPage, move: model.setExperimentPage)
+            if !model.otherBehaviorLogs.isEmpty {
+                Card {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("其他行为微日志").font(.headline)
+                        Text("尚未关联习惯实验的行为记录").font(.caption).foregroundStyle(style.secondary)
+                        LocalPageControls(page: model.otherLogPage, move: model.setOtherLogPage, alwaysVisible: true)
+                        ForEach(model.otherLogPage.items) { log in
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack {
+                                    Text(verbatim: log.tagKey ?? "未提供标签").fontWeight(.medium)
+                                    Text(verbatim: log.localDate ?? "日期未提供")
+                                    Text(log.occurred == true ? "已发生" : log.occurred == false ? "未发生" : "未标记")
+                                }
+                                if let value = log.valueText { Text(verbatim: value).textSelection(.enabled) }
+                            }.font(.caption)
+                        }
+                        LocalPageControls(page: model.otherLogPage, move: model.setOtherLogPage, alwaysVisible: true)
+                    }
+                }
             }
         } else {
             Card {
@@ -223,7 +250,7 @@ private struct HabitExperimentsSubView: View {
         }
     }
 
-    private func experimentCard(_ experiment: HabitExperiment, logs: [BehaviorLog]) -> some View {
+    private func experimentCard(_ experiment: HabitExperiment, logs: LocalPage<BehaviorLog>) -> some View {
         Card {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
@@ -255,9 +282,9 @@ private struct HabitExperimentsSubView: View {
                             Spacer()
                             StatusBadge(text: "相关性观察 · 非因果")
                         }
-                        if model.hideScoresMode, let label = impactDirection(impact.associationDirection) {
+                        if model.experimentHidesScores(impact), let label = impactDirection(impact.associationDirection) {
                             Text(label).font(.title3.weight(.semibold))
-                        } else if !model.hideScoresMode, let difference = impact.medianDiff ?? impact.difference {
+                        } else if !model.experimentHidesScores(impact), let difference = impact.medianDiff ?? impact.difference {
                             let signed = difference.formatted(.number.sign(strategy: .always()).precision(.fractionLength(0...2)))
                             Text("组间中位差值 \(signed)").font(.title3.weight(.semibold))
                         }
@@ -270,10 +297,11 @@ private struct HabitExperimentsSubView: View {
                     Label("影响待解锁 · 两组各需至少 5 天配对样本", systemImage: "lock")
                         .font(.callout).foregroundStyle(style.secondary)
                 }
-                if !logs.isEmpty {
+                if logs.total > 0 {
                     DisclosureGroup("查看已有微日志") {
                         VStack(alignment: .leading, spacing: 10) {
-                            ForEach(logs) { log in
+                            LocalPageControls(page: logs, move: { model.setLogPage($0, for: experiment) })
+                            ForEach(logs.items) { log in
                                 HStack {
                                     Text(verbatim: log.localDate ?? "日期未提供")
                                     Text(log.occurred == true ? "已发生" : log.occurred == false ? "未发生" : "未标记").foregroundStyle(style.secondary)
@@ -285,6 +313,7 @@ private struct HabitExperimentsSubView: View {
                                     }
                                 }.font(.caption)
                             }
+                            LocalPageControls(page: logs, move: { model.setLogPage($0, for: experiment) })
                         }.padding(.top, 10)
                     }
                 }

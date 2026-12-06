@@ -10,12 +10,13 @@ struct SleepStagesView: View {
         HStack {
             PageHeader(title: "睡眠分期", subtitle: "归属日期 \(model.displayedSleepDate ?? "待服务端确认") · 跨日区间保留本地时间")
             Spacer()
+            if model.isLoading { ProgressView().controlSize(.small).accessibilityLabel("正在刷新睡眠") }
             InfoButton(title: "睡眠归属规则", text: model.sleepForSelection?.attributionRuleNote ?? "跨日睡眠按服务端既有归属规则汇总。无睡眠区间记为缺项，不记为 0 小时。")
         }
         SleepDateControls(model: model, compact: compact)
         if let sleep = model.sleepForSelection {
             if let dimensions = sleep.sleepDimensions {
-                SleepDimensionsGrid(dimensions: dimensions, hideScores: model.hideScoresMode, compact: compact)
+                SleepDimensionsGrid(dimensions: dimensions, hideScores: model.sleepHidesScores, compact: compact)
                 BedtimeWindowStrip(window: dimensions.suggestedBedtimeWindow,
                                    historicalDate: model.selectedSleepDate == nil || model.selectedSleepDate == model.today
                                        ? nil : sleep.attributedLocalDate)
@@ -48,8 +49,26 @@ struct SleepStagesView: View {
                 }
             }
             Card {
-                SleepGanttChart(intervals: sleep.segments.compactMap(SleepTimelineInterval.init), accessibilitySummary: SleepAccessibilitySummary.text(for: sleep))
-                    .id(sleep.attributedLocalDate)
+                VStack(alignment: .leading, spacing: 12) {
+                    if model.sleepIntervals.count > 240 {
+                        Picker("时间轴范围", selection: Binding(get: { model.sleepShowsAllIntervals }, set: model.showAllSleepIntervals)) {
+                            Text("分窗 · 每窗最多 240 段").tag(false)
+                            Text("全部").tag(true)
+                        }.pickerStyle(.segmented).frame(maxWidth: 360)
+                        if !model.sleepShowsAllIntervals {
+                            LocalPageControls(page: model.sleepWindowPage, move: model.setSleepWindow, alwaysVisible: true)
+                            if let first = model.displayedSleepIntervals.first, let last = model.displayedSleepIntervals.last {
+                                Text("本窗起点范围 \(displayTime(first.row.startTimeLocal)) – \(displayTime(last.row.startTimeLocal))")
+                                    .font(.caption).foregroundStyle(style.secondary)
+                            }
+                        }
+                        Text("整夜汇总与评分包含全部 \(model.sleepIntervals.count) 段；分窗按开始时间排列，可逐窗查看。")
+                            .font(.caption).foregroundStyle(style.secondary)
+                    }
+                    SleepGanttChart(intervals: model.displayedSleepIntervals, hatchedIntervals: model.sleepHatchedIntervals,
+                                    accessibilitySummary: model.sleepAccessibilitySummary)
+                        .id(sleep.attributedLocalDate)
+                }
             }
             Card {
                 VStack(alignment: .leading, spacing: 12) {
@@ -57,19 +76,18 @@ struct SleepStagesView: View {
                         Text("分期明细").font(.headline); Spacer()
                         Toggle("显示已删除记录", isOn: Binding(get: { model.deletedSleep }, set: model.showDeletedSleep)).toggleStyle(.checkbox)
                     }
-                    if model.isLoading { LoadingRows() }
-                    else {
-                        Table(model.visibleSleep) {
-                            TableColumn("本地起止时间") { row in
-                                Text("\(displayTime(row.startTimeLocal)) – \(displayTime(row.endTimeLocal))").strikethrough(row.isDeleted)
-                            }.width(min: 260, ideal: 290)
-                            TableColumn("分期") { row in
-                                HStack { Text(row.stage.label); if row.isDeleted { StatusBadge(text: "已删除") } }
-                            }.width(min: 110, ideal: 130)
-                            TableColumn("时长") { Text("\(formatNumber($0.durationMinutes)) 分钟") }.width(min: 65, ideal: 75)
-                            TableColumn("来源名称") { Text(sourceName($0.sourceName)) }
-                        }.frame(minHeight: 230)
-                    }
+                    LocalPageControls(page: model.sleepDetailPage, move: model.setSleepDetailPage, alwaysVisible: true)
+                    Table(model.sleepDetailPage.items) {
+                        TableColumn("本地起止时间") { row in
+                            Text("\(displayTime(row.startTimeLocal)) – \(displayTime(row.endTimeLocal))").strikethrough(row.isDeleted)
+                        }.width(min: 260, ideal: 290)
+                        TableColumn("分期") { row in
+                            HStack { Text(row.stage.label); if row.isDeleted { StatusBadge(text: "已删除") } }
+                        }.width(min: 110, ideal: 130)
+                        TableColumn("时长") { Text("\(formatNumber($0.durationMinutes)) 分钟") }.width(min: 65, ideal: 75)
+                        TableColumn("来源名称") { Text(sourceName($0.sourceName)) }
+                    }.frame(height: 260)
+                    LocalPageControls(page: model.sleepDetailPage, move: model.setSleepDetailPage, alwaysVisible: true)
                     Text(scopeNote).font(.caption).foregroundStyle(style.secondary)
                 }
             }
@@ -105,9 +123,6 @@ struct SleepDateControls: View {
     @State private var dateInput = ""
     @State private var invalidDate = false
 
-    private var availableDates: [String] {
-        Array(Set((model.sleep?.availableDates ?? []) + [model.selectedSleepDate, model.displayedSleepDate].compactMap { $0 })).sorted().reversed()
-    }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if compact {
@@ -130,7 +145,7 @@ struct SleepDateControls: View {
                 .accessibilityLabel("前一天").disabled(previous == nil || model.isLoading)
             Picker("归属日期", selection: Binding(get: { model.selectedSleepDate }, set: { model.setSleepDate($0) })) {
                 Text("最新已入库").tag(nil as String?)
-                ForEach(availableDates, id: \.self) { Text($0).tag(Optional($0)) }
+                ForEach(model.sleepDateOptions, id: \.self) { Text($0).tag(Optional($0)) }
             }.frame(width: 210).disabled(model.isLoading)
             Button { if let next { model.setSleepDate(next) } } label: { Image(systemName: "chevron.right").frame(width: 28, height: 28) }
                 .accessibilityLabel("后一天").disabled(next == nil || model.isLoading)
@@ -182,13 +197,14 @@ struct SleepStructureBar: View {
 private struct SleepGanttChart: View {
     @Environment(\.palette) private var style
     let intervals: [SleepTimelineInterval]
+    let hatchedIntervals: [SleepTimelineInterval]
     let accessibilitySummary: String
     @State private var hovered: SleepTimelineHit?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("7 分期时间轴").font(.headline)
-            if let first = intervals.min(by: { $0.start < $1.start }) {
+            if let first = intervals.first {
                 timeline(first: first)
                     .overlay(alignment: .topTrailing) {
                         if let hovered {
@@ -232,7 +248,7 @@ private struct SleepGanttChart: View {
             GeometryReader { geometry in
                 if let anchor = proxy.plotFrame {
                     let plot = geometry[anchor]
-                    ForEach(intervals.filter { $0.row.stage == .asleep || $0.row.stage == .unknown }) { interval in
+                    ForEach(hatchedIntervals) { interval in
                         let stage = interval.row.stage
                         if let x1 = proxy.position(forX: interval.start), let x2 = proxy.position(forX: interval.end),
                            let y = proxy.position(forY: stage.label) {
@@ -243,12 +259,13 @@ private struct SleepGanttChart: View {
                     Rectangle().fill(.clear).contentShape(Rectangle()).frame(width: plot.width, height: plot.height)
                         .onContinuousHover { phase in
                             switch phase {
-                            case .ended: hovered = nil
+                            case .ended: if hovered != nil { hovered = nil }
                             case .active(let point):
                                 if let time = proxy.value(atX: point.x, as: Date.self),
                                    let stage = proxy.value(atY: point.y, as: String.self) {
-                                    hovered = SleepTimelineInterval.hit(in: intervals, at: time, stageLabel: stage)
-                                } else {
+                                    let hit = SleepTimelineInterval.hit(in: intervals, at: time, stageLabel: stage)
+                                    if hit != hovered { hovered = hit }
+                                } else if hovered != nil {
                                     hovered = nil
                                 }
                             }

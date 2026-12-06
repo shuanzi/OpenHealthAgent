@@ -3,8 +3,10 @@
 No model, summary rebuild, file export, or write transaction belongs here.
 """
 from collections import defaultdict
+from bisect import bisect_left, bisect_right
 from datetime import date, datetime, timedelta, timezone
 import hmac
+import hashlib
 import json
 import math
 import os
@@ -181,7 +183,7 @@ def metadata(value):
 
 def sleep_date(stored, raw):
     try:
-        return day(_sleep_summary_date(stored, json.dumps(metadata(raw))))
+        return day(_sleep_summary_date(stored, metadata(raw)))
     except (ValueError, TypeError):
         return stored
 
@@ -205,12 +207,17 @@ def normalized_expr(metric):
     return 'value'
 
 
+def valid_record_key(value):
+    return isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', value) is not None
+
+
 class MacDesktopRead:
     def __init__(self, warehouse, puller):
         self.warehouse = warehouse
         self.puller = puller
         self._cursor_key = os.urandom(32)
         self._cursor_cipher = AESGCM(self._cursor_key)
+        self._profile_expirations = {}
 
     @property
     def now(self):
@@ -243,12 +250,16 @@ class MacDesktopRead:
         except Exception:
             raise DesktopRequestError() from None
 
-    def page(self, db, sql, args, route, params, default, maximum, *, token_id=None):
-        limit = limit_value(params, default, maximum)
+    def cursor_context(self, db, route, params, token_id=None):
         context = json.dumps([route, db.execute('SELECT desktop_member()').fetchone()[0], {k: v for k, v in params.items() if k not in ('cursor', 'limit')}],
                              sort_keys=True, separators=(',', ':')).encode()
         if token_id is not None:
             context += b'\x00' + token_id.encode('ascii')
+        return context
+
+    def page(self, db, sql, args, route, params, default, maximum, *, token_id=None):
+        limit = limit_value(params, default, maximum)
+        context = self.cursor_context(db, route, params, token_id)
         direction, key = self._decode_cursor(params['cursor'], context) if 'cursor' in params else ('next', None)
         where = ''
         values = list(args)
@@ -307,7 +318,30 @@ class MacDesktopRead:
         return {row[0]: dict(local_date=row[0], state=state(number(row[1])), value=number(row[1]),
                             min_value=number(row[2]), max_value=number(row[3]), sample_count=row[4]) for row in rows}
 
-    def _sleep_rows(self, db, start, end, deleted=False, *, valid_only=False):
+    def _aggregate_metrics(self, db, metrics, start, end):
+        # Each group keeps SQLite's original per-metric SUM/AVG semantics.
+        metrics = tuple(metrics)
+        if not metrics:
+            return {}
+        queries, args = [], []
+        for metric in metrics:
+            value = normalized_expr(metric)
+            queries.append(f'SELECT ? metric_type,local_date,{SAMPLE_METRIC_MAP[metric][5]}({value}),'
+                f'MIN({value}),MAX({value}),COUNT({value}) FROM health_samples '
+                'WHERE member_id=desktop_member() AND metric_type=? AND is_deleted=0 '
+                'AND local_date BETWEEN ? AND ? GROUP BY local_date')
+            args.extend((metric, metric, start, end))
+        # Equality per branch retains the existing metric/date index seeks,
+        # instead of scanning every metric in a broad date window.
+        rows = db.execute(' UNION ALL '.join(queries) + ' ORDER BY metric_type,local_date', args)
+        result = {metric: {} for metric in metrics}
+        for metric, stamp, aggregate, minimum, maximum, count in rows:
+            value = number(aggregate)
+            result[metric][stamp] = dict(local_date=stamp, state=state(value), value=value,
+                                        min_value=number(minimum), max_value=number(maximum), sample_count=count)
+        return result
+
+    def _sleep_rows(self, db, start, end, deleted=False, *, valid_only=False, with_dates=False):
         # The caller validated explicit client ranges. Internal whole-history
         # pages may span years and remain bounded by the segment row ceiling.
         clauses, values = [], []
@@ -316,7 +350,8 @@ class MacDesktopRead:
         if valid_only:
             clauses.append('agent_utc(s.end_time_utc)>agent_utc(s.start_time_utc)')
         rows = db.execute('SELECT s.id,s.stage,s.start_time_utc,s.end_time_utc,s.local_date,s.metadata_json,'
-                          "COALESCE(NULLIF(h.source_name,''),'未标注来源'),s.is_deleted "
+                          "COALESCE(NULLIF(h.source_name,''),'未标注来源'),s.is_deleted " +
+                          (',desktop_sleep_date(s.local_date,s.metadata_json) ' if with_dates else '') +
                           'FROM health_sleep_segments s LEFT JOIN health_sources h ON h.id=s.source_id AND h.member_id=s.member_id '
                           'WHERE s.member_id=desktop_member() ' + ('AND ' + ' AND '.join(clauses) + ' ' if clauses else '') +
                           ('' if deleted else 'AND s.is_deleted=0 ') +
@@ -360,19 +395,28 @@ class MacDesktopRead:
                 if path.stat().st_size > 2 * 1024 * 1024:
                     raise ValueError()
                 raw = path.read_bytes()
-                try:profile = plistlib.loads(raw)
-                except Exception:
-                    process = subprocess.run(['/usr/bin/security', 'cms', '-D', '-i', str(path)], capture_output=True, timeout=2)
-                    if process.returncode or len(process.stdout) > 2 * 1024 * 1024:raise ValueError()
-                    profile = plistlib.loads(process.stdout)
-                expiry = profile['ExpirationDate']
-                if not isinstance(expiry, datetime):raise ValueError()
-                if expiry.tzinfo is None:expiry = expiry.replace(tzinfo=timezone.utc)
+                digest = hashlib.sha256(raw).digest()
+                cached = self._profile_expirations.get(str(path))
+                if cached is not None and cached[0] == digest:
+                    expiry = cached[1]
+                else:
+                    self._profile_expirations.pop(str(path), None)
+                    try:profile = plistlib.loads(raw)
+                    except Exception:
+                        # Decode exactly the bytes that were checked/hashed,
+                        # even if another process replaces the path meanwhile.
+                        process = subprocess.run(['/usr/bin/security', 'cms', '-D'], input=raw, capture_output=True, timeout=2)
+                        if process.returncode or len(process.stdout) > 2 * 1024 * 1024:raise ValueError()
+                        profile = plistlib.loads(process.stdout)
+                    expiry = profile['ExpirationDate']
+                    if not isinstance(expiry, datetime):raise ValueError()
+                    if expiry.tzinfo is None:expiry = expiry.replace(tzinfo=timezone.utc)
+                    self._profile_expirations[str(path)] = (digest, expiry)
                 remaining = (expiry - datetime.fromisoformat(self.now.replace('Z', '+00:00'))).days
                 result.update(expires_at=iso(expiry), days_remaining=remaining,
                               severity='expired' if remaining < 0 else ('warning' if remaining <= 3 else 'healthy'), observed_at=self.now)
             except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
-                pass
+                self._profile_expirations.pop(str(path), None)
             profiles.append(result)
         return profiles
 
@@ -391,9 +435,20 @@ class MacDesktopRead:
     def catalog(self, db, params):
         items = []
         optional = query_flag(params, 'include_optional')
+        specs = METRICS + (OPTIONAL_METRICS if optional else ())
+        latest_dates = {metric: stamp for metric, stamp in db.execute(' UNION ALL '.join(
+            'SELECT ?,(SELECT MAX(local_date) FROM health_samples WHERE member_id=desktop_member() '
+            'AND metric_type=? AND is_deleted=0 AND value IS NOT NULL)' for _ in specs),
+            [metric for spec in specs for metric in (spec[0], spec[0])]) if stamp is not None}
+        # Only aggregate the latest date for each metric; avoid reading its history again.
+        aggregates = {}
+        for stamp in set(latest_dates.values()):
+            metrics = [metric for metric, latest in latest_dates.items()
+                       if latest == stamp and metric in SAMPLE_METRIC_MAP]
+            aggregates.update(self._aggregate_metrics(db, metrics, stamp, stamp))
         for metric, domain, name, unit, raw, aggregation in METRICS + (OPTIONAL_METRICS if optional else ()):
-            latest = db.execute('SELECT MAX(local_date) FROM health_samples WHERE member_id=desktop_member() AND metric_type=? AND is_deleted=0 AND value IS NOT NULL', (metric,)).fetchone()[0]
-            aggregate = self._aggregates(db, metric, latest, latest).get(latest) if latest else None
+            latest = latest_dates.get(metric)
+            aggregate = aggregates.get(metric, {}).get(latest)
             value = aggregate['value'] if aggregate else None
             items.append(dict(metric_type=metric, domain=domain, display_name=name, normalized_unit=unit, raw_unit=raw,
                               raw_unit_note=STAND_NOTE if metric == 'stand_hours' else '明细与趋势均使用 ' + unit + '。',
@@ -561,6 +616,11 @@ class MacDesktopRead:
         labels = {'running': '跑步', 'walking': '步行', 'cycling': '骑行', 'swimming': '游泳'}
         items = []
         preferences = self.summary_repository(db).get_member_preferences() if token_id is None else {}
+        anchor = params.get('to') or member_today(self.warehouse).isoformat()
+        history = self._training_rows(db, days_before(anchor, 27), anchor) if token_id is None else []
+        windows = [(row['_sort_time'], row['end_time_utc']) for row in rows if not row['is_deleted']]
+        windows.extend((row[3], row[4]) for row in history)
+        samples = self.workout_samples(db, windows, preferences, include_effort=True) if token_id is None else {}
         for row in rows:
             offset = optional_offset(metadata(row['metadata_json']).get('_mvp_timezone')) or optional_offset(metadata(row['metadata_json']).get('_timezone'))
             items.append(dict(row_cursor_id=self.reference('workout', row['_sort_id']), workout_type=row['workout_type'],
@@ -571,7 +631,7 @@ class MacDesktopRead:
                               max_heart_rate_bpm=number(row['max_heart_rate']), source_name=row['source_name'], is_deleted=bool(row['is_deleted'])))
             if token_id is None:
                 zones = self.workout_insights(db, row['_sort_time'], row['end_time_utc'], preferences,
-                                              include_effort=True) if not row['is_deleted'] else {}
+                                              include_effort=True, window_samples=samples) if not row['is_deleted'] else {}
                 items[-1].update(hr_zones_minutes=zones.get('hr_zones_minutes'),
                                  training_load=zones.get('training_load'),
                                  estimated_hr_max=zones.get('estimated_hr_max', False),
@@ -581,46 +641,85 @@ class MacDesktopRead:
                                  training_load_method=zones.get('load_method'))
         result = dict(available_types=types, items=items, **paging)
         if token_id is None:
-            anchor = params.get('to') or member_today(self.warehouse).isoformat()
-            _, loads, _ = self.training_history(db, days_before(anchor, 27), anchor, preferences)
+            _, loads, _ = self.training_history(db, days_before(anchor, 27), anchor, preferences,
+                                               rows=history, window_samples=samples)
             result['acwr_7d_28d'] = self.acwr(anchor, loads)
         return result
 
-    def workout_insights(self, db, start, end, preferences, *, include_effort=False):
-        max_hr, age = preferences.get('max_hr_override'), preferences.get('age_years')
-        samples, effort = [], None
-        metrics = (['heart_rate_bpm'] if max_hr is not None or age is not None else [])
+    def workout_samples(self, db, windows, preferences, *, include_effort=False):
+        metrics = ['heart_rate_bpm'] if preferences.get('max_hr_override') is not None or preferences.get('age_years') is not None else []
         if include_effort:
             metrics.append('workout_effort_score')
-        if metrics:
-            start, end = (datetime.fromisoformat(iso(stamp)) for stamp in (start, end))
-            # SQL prefixes include both stored UTC spellings and fractional seconds.
-            lower = start.replace(microsecond=0, tzinfo=None).isoformat()
-            upper = end.replace(microsecond=0, tzinfo=None).isoformat() + '~'
-            rows = db.execute('SELECT metric_type,start_time_utc,value FROM health_samples '
-                              'WHERE member_id=desktop_member() AND is_deleted=0 AND value IS NOT NULL '
-                              'AND metric_type IN ('+','.join('?' for _ in metrics)+') '
-                              'AND start_time_utc>=? AND start_time_utc<=? ORDER BY start_time_utc DESC,id DESC',
-                              (*metrics, lower, upper))
-            for metric, stamp, value in rows:
-                observed = datetime.fromisoformat(iso(stamp))
-                if not start <= observed <= end:
-                    continue
-                if metric == 'heart_rate_bpm':
-                    samples.append(dict(start_time_utc=observed, value=value))
-                elif effort is None:
-                    effort = number(value)
+        if not metrics or not windows:
+            return {}
+        bounds = {window: tuple(datetime.fromisoformat(iso(stamp)) for stamp in window) for window in windows}
+        clusters = []
+        for begin, finish in sorted(set(bounds.values())):
+            if finish < begin:
+                continue
+            if clusters and begin <= clusters[-1][1]:
+                clusters[-1] = (clusters[-1][0], max(clusters[-1][1], finish))
+            else:
+                clusters.append((begin, finish))
+        # Merge the SQL prefix bounds too, so disjoint subsecond sessions do
+        # not fetch the same row twice. Exact UTC inclusion is applied below.
+        ranges = []
+        for begin, finish in clusters:
+            lower = begin.replace(microsecond=0, tzinfo=None).isoformat()
+            upper = finish.replace(microsecond=0, tzinfo=None).isoformat() + '~'
+            if ranges and lower <= ranges[-1][1]:
+                ranges[-1] = (ranges[-1][0], max(ranges[-1][1], upper))
+            else:
+                ranges.append((lower, upper))
+        samples = []
+        # A bounded VALUES batch avoids both one query per session and the
+        # unbounded HR scan between sparse sessions separated by years.
+        for offset in range(0, len(ranges), 200):
+            batch = ranges[offset:offset+200]
+            rows = db.execute(
+                'WITH windows(lower,upper) AS (VALUES ' + ','.join('(?,?)' for _ in batch) + ') '
+                'SELECT metric_type,start_time_utc,value,id FROM windows CROSS JOIN health_samples '
+                'WHERE member_id=desktop_member() AND is_deleted=0 AND value IS NOT NULL '
+                'AND metric_type IN (' + ','.join('?' for _ in metrics) + ') '
+                'AND start_time_utc>=windows.lower AND start_time_utc<=windows.upper',
+                (*[bound for window in batch for bound in window], *metrics),
+            )
+            samples.extend((datetime.fromisoformat(iso(stamp)), stamp, identifier, metric, value)
+                           for metric, stamp, value, identifier in rows)
+        samples.sort(key=lambda item: item[0])
+        times = [item[0] for item in samples]
+        return {window: sorted(samples[bisect_left(times, begin):bisect_right(times, finish)],
+                               key=lambda item: (item[1], item[2]), reverse=True)
+                for window, (begin, finish) in bounds.items()}
+
+    def workout_insights(self, db, start, end, preferences, *, include_effort=False, window_samples=None):
+        max_hr, age = preferences.get('max_hr_override'), preferences.get('age_years')
+        samples, effort = [], None
+        if window_samples is None:
+            window_samples = self.workout_samples(db, [(start, end)], preferences, include_effort=include_effort)
+        for observed, _, _, metric, value in window_samples.get((start, end), ()):
+            if metric == 'heart_rate_bpm':
+                samples.append(dict(start_time_utc=observed, value=value))
+            elif include_effort and effort is None:
+                effort = number(value)
         return compute_workout_hr_zones(start, end, samples, max_hr_override=max_hr, age_years=age,
                                         workout_effort_score=effort)
 
-    def training_history(self, db, start, end, preferences):
-        workouts, loads, aerobic = defaultdict(list), defaultdict(float), defaultdict(float)
-        rows = db.execute('SELECT local_date,workout_type,duration_sec,start_time_utc,end_time_utc FROM health_workouts '
+    @staticmethod
+    def _training_rows(db, start, end):
+        return db.execute('SELECT local_date,workout_type,duration_sec,start_time_utc,end_time_utc FROM health_workouts '
                           'WHERE member_id=desktop_member() AND is_deleted=0 AND local_date BETWEEN ? AND ?',
-                          (start, end))
+                          (start, end)).fetchall()
+
+    def training_history(self, db, start, end, preferences, *, rows=None, window_samples=None):
+        workouts, loads, aerobic = defaultdict(list), defaultdict(float), defaultdict(float)
+        if rows is None:
+            rows = self._training_rows(db, start, end)
+        if window_samples is None:
+            window_samples = self.workout_samples(db, [(row[3], row[4]) for row in rows], preferences)
         for stamp, kind, duration, begin, finish in rows:
             workouts[stamp].append(dict(workout_type=kind, duration_sec=duration))
-            zones = self.workout_insights(db, begin, finish, preferences)
+            zones = self.workout_insights(db, begin, finish, preferences, window_samples=window_samples)
             if zones['training_load'] is not None:
                 loads[stamp] += zones['training_load']
                 aerobic[stamp] += sum(zones['hr_zones_minutes'][f'zone_{i}'] for i in range(2, 6))
@@ -631,24 +730,29 @@ class MacDesktopRead:
         anchor = max(stamp, '0001-01-28')
         return dict(compute_acwr_7d_28d(anchor, loads), local_date=stamp)
 
-    def insight_metrics(self, db, start, end, metric_types):
+    def insight_metrics(self, db, start, end, metric_types, *, observation_window=None):
         repo = self.summary_repository(db)
         derived = {'night_hrv_ms', 'sleep_duration_h', 'sleep_efficiency_pct'}
         if derived.intersection(metric_types):
-            nights, observations = repo.get_insight_observations(max(start, '0001-01-02'), end)
+            if observation_window is None:
+                nights, observations = repo.get_insight_observations(max(start, '0001-01-02'), end)
+            else:
+                nights, observed = observation_window
+                observations = {stamp: dict(values) for stamp, values in observed.items() if start <= stamp <= end}
         else:
             nights, observations = {}, {}
-        for metric in metric_types:
-            if metric in SAMPLE_METRIC_MAP:
-                for stamp, record in self._aggregates(db, metric, start, end).items():
-                    observations.setdefault(stamp, {})[metric] = record['value']
+        aggregates = self._aggregate_metrics(db, [metric for metric in metric_types if metric in SAMPLE_METRIC_MAP], start, end)
+        for metric, values in aggregates.items():
+            for stamp, record in values.items():
+                observations.setdefault(stamp, {})[metric] = record['value']
         return nights, observations
 
-    def longevity_at(self, db, stamp, preferences, workouts, aerobic):
+    def longevity_at(self, db, stamp, preferences, workouts, aerobic, *, observation_window=None):
         metrics = LONGEVITY_METRICS + ('night_hrv_ms',)
         if preferences['elder_mobility_enabled']:
             metrics += ('walking_steadiness_pct', 'walking_speed_mps')
-        nights, observations = self.insight_metrics(db, days_before(stamp, 119), stamp, metrics)
+        nights, observations = self.insight_metrics(db, days_before(stamp, 119), stamp, metrics,
+                                                    observation_window=observation_window)
         for stamp_key, minutes in aerobic.items():
             observations.setdefault(stamp_key, {})['aerobic_zone_minutes'] = minutes
         args = {key: preferences[key] for key in ('elder_mobility_enabled','health_age_opt_in','age_years','sleep_target_min','step_target')}
@@ -713,39 +817,65 @@ class MacDesktopRead:
 
     def days(self, db, params, route):
         clause, args = self.date_filter(params, 'd')
+        limit = limit_value(params, 30, 90)
+        context = self.cursor_context(db, route, params)
+        direction, key = self._decode_cursor(params['cursor'], context) if 'cursor' in params else ('next', None)
         if 'from' in params and 'to' in params:
             sql = ("WITH RECURSIVE dates(d) AS (SELECT ? UNION ALL SELECT date(d,'+1 day') FROM dates WHERE d<?) "
                    'SELECT d _sort_time,d _sort_id FROM dates')
             args = [params['from'], params['to']]
         else:
             sql = 'SELECT d _sort_time,d _sort_id FROM (' + self.observed_dates_sql() + ') WHERE 1=1' + clause
-        rows, paging = self.page(db, sql, args, route, params, 30, 90)
+        # Materialize only distinct dates once. The former page + two EXISTS
+        # repeated the full UNION and sleep attribution three times.
+        dates = [row[0] for row in db.execute('SELECT _sort_time FROM (' + sql + ') ORDER BY _sort_time', args)]
+        # Compare both tuple fields, just as page() does for an authenticated cursor.
+        keys = [(stamp, stamp) for stamp in dates]
+        if key is None:
+            selected = keys[-limit:]
+        elif direction == 'next':
+            boundary = bisect_left(keys, tuple(key))
+            selected = keys[max(0, boundary-limit):boundary]
+        else:
+            boundary = bisect_right(keys, tuple(key))
+            selected = keys[boundary:boundary+limit]
+        rows = [dict(_sort_time=stamp, _sort_id=identifier) for stamp, identifier in reversed(selected)]
+        next_cursor = prev_cursor = None
+        if selected:
+            if bisect_left(keys, selected[0]):next_cursor = self._cursor(context, 'next', list(selected[0]))
+            if bisect_right(keys, selected[-1]) < len(keys):prev_cursor = self._cursor(context, 'prev', list(selected[-1]))
+        paging = dict(next_cursor=next_cursor, prev_cursor=prev_cursor, limit=limit, has_more=next_cursor is not None)
         items = []
         fields = ('steps', 'sleep_hours', 'resting_heart_rate_bpm', 'active_energy_kcal', 'exercise_minutes', 'workout_count')
         if not rows:return dict(items=items, **paging)
         page_start, page_end = rows[-1]['_sort_time'], rows[0]['_sort_time']
-        aggregates = {metric: self._aggregates(db, metric, page_start, page_end)
-                      for metric in ('steps', 'resting_heart_rate_bpm', 'active_energy_kcal', 'exercise_minutes')}
+        metrics = ('steps', 'resting_heart_rate_bpm', 'active_energy_kcal', 'exercise_minutes')
+        expressions = ','.join(f"{SAMPLE_METRIC_MAP[metric][5]}(CASE WHEN metric_type='{metric}' THEN value END)"
+                               for metric in metrics)
+        samples_by_date, offsets_by_date = {}, {}
+        for stamp, *values in db.execute(
+            'SELECT local_date,' + expressions + ',CASE WHEN MIN(timezone)=MAX(timezone) '
+            'AND COUNT(timezone)=COUNT(*) THEN MIN(timezone) END '
+            'FROM health_samples WHERE member_id=desktop_member() AND is_deleted=0 '
+            'AND local_date BETWEEN ? AND ? GROUP BY local_date', (page_start, page_end),
+        ):
+            samples_by_date[stamp] = dict(zip(metrics, map(number, values[:-1])))
+            offsets_by_date[stamp] = optional_offset(values[-1])
         sleep_by_date = {}
-        for row in self._sleep_rows(db, page_start, page_end):
-            sleep_by_date.setdefault(sleep_date(row[4], row[5]), []).append(row)
+        for row in self._sleep_rows(db, page_start, page_end, with_dates=True):
+            sleep_by_date.setdefault(row[8], []).append(row)
         workouts = dict(db.execute('SELECT local_date,COUNT(*) FROM health_workouts WHERE member_id=desktop_member() AND is_deleted=0 AND local_date BETWEEN ? AND ? '
                                    'GROUP BY local_date', (page_start, page_end)))
-        offsets_by_date = {}
-        for stamp, offset in db.execute('SELECT local_date,timezone FROM health_samples WHERE member_id=desktop_member() AND is_deleted=0 AND local_date BETWEEN ? AND ? '
-                                        'GROUP BY local_date,timezone', (page_start, page_end)):
-            offsets_by_date.setdefault(stamp, []).append(offset)
         for row in rows:
             stamp = row['_sort_time']
-            values = {metric: aggregate.get(stamp, {}).get('value') for metric, aggregate in aggregates.items()}
+            values = dict(samples_by_date.get(stamp, {metric: None for metric in metrics}))
             asleep = self._sleep_summary(sleep_by_date.get(stamp, []))['asleep_total_minutes']
             values['sleep_hours'] = asleep / 60 if asleep is not None else None
             values['workout_count'] = workouts.get(stamp)
             values = {key: values[key] for key in fields}
             missing = [key for key, value in values.items() if value is None]
             quality = 'no_data' if len(missing) == len(values) else ('partial_missing' if missing else ('contains_zero' if 0 in values.values() else 'complete'))
-            offsets = offsets_by_date.get(stamp, [])
-            items.append(dict(local_date=stamp, timezone=optional_offset(offsets[0]) if len(offsets) == 1 else None, **values,
+            items.append(dict(local_date=stamp, timezone=offsets_by_date.get(stamp), **values,
                               quality=quality, quality_notes=['缺少 ' + key for key in missing], source_window_summary='本地归属日 ' + stamp,
                               generated_at=self.now, version=VERSION))
         return dict(items=items, **paging)
@@ -778,8 +908,15 @@ class MacDesktopRead:
         readiness = baseline = teaser = None
         loads = {}
         ordinal = date.fromisoformat(anchor).toordinal()
+        observation_window = None
         if ordinal > 30:
-            insights = repo.daily_insights(anchor)
+            start = max('0001-01-02', days_before(anchor, 119 if ordinal > 119 else 29))
+            observation_window = repo.get_insight_observations(start, anchor)
+            nights, observations = observation_window
+            insight_start = days_before(anchor, 29)
+            insights = repo._daily_insights(anchor,
+                {stamp: night for stamp, night in nights.items() if stamp >= insight_start},
+                {stamp: values for stamp, values in observations.items() if stamp >= insight_start}, preferences)
             readiness = insights['readiness']
             baseline = {factor['factor_key']: factor for factor in readiness['factors']}
             baseline.update(status=readiness['status'], coverage=readiness['coverage'],
@@ -787,7 +924,8 @@ class MacDesktopRead:
                             vitals_cluster=insights['vitals_cluster'], derived_insights=insights['derived_insights'])
         if ordinal > 119:
             workouts_by_date, loads, aerobic = self.training_history(db, days_before(anchor, 119), anchor, preferences)
-            longevity = self.longevity_at(db, anchor, preferences, workouts_by_date, aerobic)
+            longevity = self.longevity_at(db, anchor, preferences, workouts_by_date, aerobic,
+                                          observation_window=observation_window)
             teaser = self.longevity_teaser(longevity)
         return dict(local_date=stamp, brief=brief, kpis=dict(
             steps=dict(state=state(metrics['steps']), value=metrics['steps'], unit='count', seven_day_avg=seven_day_avg),
@@ -891,6 +1029,18 @@ class MacDesktopRead:
                 raise DesktopRequestError()
             clause+=' AND record_type=?'
             args.append(kind)
+        for name in ('record_key', 'record_key_prefix'):
+            if name not in params:
+                continue
+            value = params[name]
+            if not valid_record_key(value):
+                raise DesktopRequestError()
+            if name == 'record_key':
+                clause += ' AND record_key=?'
+                args.append(value)
+            else:
+                clause += ' AND substr(record_key,1,length(?))=?'
+                args.extend((value, value))
         sql=('SELECT local_date _sort_time,record_id _sort_id,record_id,record_type,local_date,record_key,title,'
              'summary_markdown,payload_json,model_label,created_at,updated_at FROM member_agent_records '
              'WHERE member_id=desktop_member()'+clause)
@@ -901,7 +1051,15 @@ class MacDesktopRead:
         return dict(items=rows,**paging)
 
     def query(self, db, route, params):
-        db.create_function('desktop_sleep_date',2,sleep_date,deterministic=True)
+        # This callback and its memo belong to this request/connection, never
+        # to the shared reader object or a later database snapshot.
+        attributed = {}
+        def attributed_date(stored, raw):
+            key = (stored, raw)
+            if key not in attributed:
+                attributed[key] = sleep_date(stored, raw)
+            return attributed[key]
+        db.create_function('desktop_sleep_date',2,attributed_date,deterministic=True)
         if route.startswith('/local/v2/members/') and route.count('/') == 4:
             if params:
                 raise DesktopRequestError()
@@ -915,8 +1073,17 @@ class MacDesktopRead:
             member=None
         selected=resolve_member(db,member)
         db.create_function('desktop_member',0,lambda: selected,deterministic=True)
+        if self.warehouse.config.family and route in ('/local/v2/agent-schedules','/local/v2/agent-schedules/preview'):
+            from .mac_schedules import assess, settings_view
+            if route.endswith('/preview'):
+                if set(params)!={'slot'}:
+                    raise DesktopRequestError()
+                return assess(db,self.warehouse,selected,params['slot'],self.warehouse.clock())
+            if params:
+                raise DesktopRequestError()
+            return settings_view(db,self.warehouse,selected)
         allowed = {
-            '/local/v2/status': (), '/local/v2/members': (), '/local/v2/records': ('record_type','from','to','cursor','limit'),
+            '/local/v2/status': (), '/local/v2/members': (), '/local/v2/records': ('record_type','record_key','record_key_prefix','from','to','cursor','limit'),
             '/local/v2/overview': ('date',), '/local/v2/days': ('from', 'to', 'cursor', 'limit'),
             '/local/v2/metrics/catalog': ('include_optional',), '/local/v2/sleep/segments': ('date', 'from', 'to', 'include_deleted'),
             '/local/v2/workouts': ('from', 'to', 'workout_type', 'cursor', 'limit', 'include_deleted'),

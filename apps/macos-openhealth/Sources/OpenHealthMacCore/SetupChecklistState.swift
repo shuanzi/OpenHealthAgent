@@ -32,5 +32,5 @@ public enum AgentSetupPreset: String, CaseIterable, Identifiable, Sendable {
 }
 
 public enum FamilyControlDestination: String, Sendable {
-    case pairing, agent
+    case pairing, agent, webhooks
 }

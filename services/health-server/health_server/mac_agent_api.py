@@ -19,10 +19,11 @@ from .insights_engine import (
 from .mac_config import host_authority
 from .mac_desktop_read import (
     SAMPLE_METRIC_MAP, DesktopRequestError, DesktopTooLarge, MacDesktopRead, day, iso,
-    limit_value, normalized_expr, number, sleep_date, state,
+    limit_value, normalized_expr, number, sleep_date, state, valid_record_key,
 )
 from .mac_family_admin import EXPERIMENT_COLUMNS, member_memory_slug, member_today, stamp, uid
 from .mac_store import audit
+from .mac_schedules import ScheduleError, business_reason, match_trigger
 from .mcp_server import BY_NAME, BY_ROUTE, CORE_METRICS, ENTRY_ID, EXPERIMENT_STATUS, ROUTES, TAG_KEY, handle_mcp, rpc_error
 from .memory_store import (
     MarkdownMemoryStore, MemoryBudgetExceededError, MemoryConflictError, MemoryFormatError,
@@ -389,6 +390,8 @@ class MacAgentAPI:
                     return self.experiments(db, member, metrics, params, impacts=tool.path.endswith('/impacts'))
                 case 'behavior-logs':
                     return self.log_behavior(db, member, params)
+        except ScheduleError as error:
+            return error.status, error.body
         except (ValueError, OverflowError):
             return 400, {'error': ERRORS[400]}
         except DesktopTooLarge:
@@ -738,7 +741,7 @@ class MacAgentAPI:
         title, summary = body['title'], body['summary_markdown']
         payload, model = body.get('payload_json', {}), body.get('model_label')
         if (kind not in ('daily_brief', 'monitoring_record')
-                or not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', key)
+                or not valid_record_key(key)
                 or not isinstance(title, str) or not 1 <= len(title.strip()) <= 160
                 or not isinstance(summary, str) or len(summary.encode('utf-8')) > 16384
                 or not isinstance(payload, dict)
@@ -747,6 +750,9 @@ class MacAgentAPI:
         encoded = canonical(payload)
         if len(encoded) > 32768:
             raise DesktopRequestError()
+        trigger = None
+        if 'trigger_event_id' in payload:
+            trigger = match_trigger(db, member, payload['trigger_event_id'], kind, key, when)
         values = (title.strip(), summary, encoded.decode('utf-8'), model)
         lookup = (member, kind, when, key)
         columns = ','.join(RECORD_COLUMNS)
@@ -771,4 +777,10 @@ class MacAgentAPI:
                 row = (*row[:4], *values, row[8], now)
         response = dict(zip(RECORD_COLUMNS, row))
         response['payload_json'] = json.loads(response['payload_json'])
+        if trigger is not None and (trigger['delivery_state'] != 'archived' or trigger['record_id'] != row[0]):
+            db.execute("UPDATE member_agent_schedule_runs SET delivery_state='archived',record_id=?,updated_at=?,reason=? "
+                       'WHERE member_id=? AND schedule_slot=? AND local_date=? AND event_id=?',
+                       (row[0], now, business_reason(trigger), member, trigger['schedule_slot'], when, payload['trigger_event_id']))
+            audit(db, 'agent.schedule.archived', self.warehouse.clock(), personal=True, member=member,
+                  resource='agent-schedule')
         return outcome, response

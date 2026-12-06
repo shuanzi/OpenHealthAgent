@@ -24,20 +24,17 @@ struct HatchSlot: View {
 
 struct TriStateChart: View {
     @Environment(\.palette) private var style
-    let points: [DisplayChartPoint]
+    let presentation: ChartPresentation
+    private var points: [DisplayChartPoint] { presentation.points }
     var kind: ChartKind = .bar
     let unit: String
     @Binding var selectedDate: String?
     @State private var hoverDate: String?
-    private var axisDates: [String] {
-        let interval = max(1, Int(ceil(Double(points.count) / 7)))
-        return points.enumerated().filter { $0.offset % interval == 0 || $0.offset == points.count - 1 }.map { $0.element.localDate }
-    }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 TriStateLegend(); Spacer()
-                if let selected = points.first(where: { $0.localDate == (hoverDate ?? selectedDate) }) {
+                if let selected = (hoverDate ?? selectedDate).flatMap({ presentation.byDate[$0] }) {
                     Text("\(selected.localDate) · \(selected.metric.value.map { formatNumber($0) + " " + unit } ?? "暂无数据")\(selected.metric.isZero ? " · 已采集，实测为 0" : "")")
                         .font(.caption).foregroundStyle(style.volt).padding(7).background(.black, in: RoundedRectangle(cornerRadius: 6))
                 }
@@ -48,7 +45,7 @@ struct TriStateChart: View {
                 GeometryReader { geometry in
                     chart(barWidth: ChartSeries.barWidth(plotWidth: max(0, geometry.size.width - 52), pointCount: points.count))
                 }.frame(height: 220)
-                    .accessibilityElement(children: .ignore).accessibilityLabel(ChartSeries.summary(points))
+                    .accessibilityElement(children: .ignore).accessibilityLabel(presentation.summary)
             }
         }.monospacedDigit()
     }
@@ -81,9 +78,9 @@ struct TriStateChart: View {
                 RuleMark(x: .value("缺项日期", point.localDate)).foregroundStyle(.clear)
             }
         }
-        .chartYScale(domain: ChartSeries.yDomain(for: points))
+        .chartYScale(domain: presentation.domain)
         .chartXAxis {
-            AxisMarks(values: axisDates) { axis in
+            AxisMarks(values: presentation.axisDates) { axis in
                 AxisValueLabel { if let date = axis.as(String.self) { Text(String(date.suffix(5))).font(.caption2).monospacedDigit().fixedSize() } }
             }
         }
@@ -101,7 +98,7 @@ struct TriStateChart: View {
             GeometryReader { geometry in
                 if let anchor = proxy.plotFrame {
                     let plot = geometry[anchor]
-                    ForEach(points.filter { $0.metric.isMissing }) { point in
+                    ForEach(presentation.missing) { point in
                         if let x = proxy.position(forX: point.localDate) {
                             HatchSlot().frame(width: min(32, plot.width / CGFloat(max(1, points.count)) * 0.55), height: max(24, plot.height * 0.3))
                                 .position(x: plot.minX + x, y: plot.maxY - max(24, plot.height * 0.3) / 2)
@@ -115,8 +112,10 @@ struct TriStateChart: View {
                     Rectangle().fill(.clear).contentShape(Rectangle()).frame(width: plot.width, height: plot.height)
                         .onContinuousHover { phase in
                             switch phase {
-                            case .active(let location): hoverDate = proxy.value(atX: location.x, as: String.self)
-                            case .ended: hoverDate = nil
+                            case .active(let location):
+                                let hit = proxy.value(atX: location.x, as: String.self)
+                                if hoverDate != hit { hoverDate = hit }
+                            case .ended: if hoverDate != nil { hoverDate = nil }
                             }
                         }
                         .gesture(SpatialTapGesture().onEnded { value in

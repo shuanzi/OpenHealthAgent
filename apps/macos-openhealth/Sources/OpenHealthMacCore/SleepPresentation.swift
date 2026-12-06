@@ -56,9 +56,14 @@ public struct SleepTimelineInterval: Identifiable {
     public static func hit(
         in intervals: [Self], at time: Date, stageLabel: String
     ) -> SleepTimelineHit? {
-        let matches = intervals.filter { $0.row.stage.label == stageLabel && $0.start <= time && time < $0.end }
-        guard let first = matches.first else { return nil }
-        return SleepTimelineHit(first: first.row, count: matches.count)
+        var first: SleepSegmentRow?
+        var count = 0
+        for interval in intervals where interval.row.stage.label == stageLabel && interval.start <= time && time < interval.end {
+            if first == nil { first = interval.row }
+            count += 1
+        }
+        guard let first else { return nil }
+        return SleepTimelineHit(first: first, count: count)
     }
 
     public var timeZone: TimeZone? {

@@ -83,7 +83,7 @@ macOS 家庭配置默认使用本机长连接原生 Keychain Broker，每事务�
 | --- | --- |
 | `/local/v2/members` | `{items:[{member_id,slug,display_name,role,is_primary,device_count,last_ingested_at,agent_token_count,webhook_status,deleting}]}`，主成员优先，其余按 slug 升序。设备与 Token 仅计当前活跃项，未入库为 null，Webhook 状态为 `disabled`、`enabled` 或 `delivery_failed`。`deleting` 缺省视为 false。待远端清理的成员保留在目录中，`deleting=true`，计数归零、入库时间为 null、Webhook 显示停用。业务切换器隐藏该成员，详情和数据查询返回 404。管理台保留该成员，并可用目录中的 slug 重试删除。 |
 | `/local/v2/members/{member_id}` | 返回成员目录单项并附 `devices`、`agent_tokens`、`webhooks`。成员 ID 取路径，不接受 query 参数。 |
-| `/local/v2/records` | 共享记录分页，接收 `member_id,record_type,from,to,cursor,limit`，默认 limit 30、最多 100。 |
+| `/local/v2/records` | 共享记录分页，接收 `member_id,record_type,record_key,record_key_prefix,from,to,cursor,limit`，默认 limit 30、最多 100。可选 `record_key` 精确匹配、`record_key_prefix` 字面前缀匹配；可组合并取 AND，前缀不解释 `_` 等字符为通配符。两者字符范围均与写入同源：1–64 个 ASCII 字母、数字、下划线、点或连字符（`[A-Za-z0-9_.-]{1,64}`）。游标绑定这两个筛选参数及其省略状态；均省略时兼容原分页行为。 |
 | `/local/v2/audit/events` | 增加可选 `member_id`，与游标绑定。指定成员时只返回该成员明确关联的事件。省略时返回主成员及未关联成员的事件。返回既有固定中文摘要，新增家庭管理、Agent 调用和 Webhook 投递动作，`actor` 可为 `mac-owner` 或 `agent-token`。 |
 
 成员详情中的资源按同一成员查询。设备含 `device_id,display_name,pairing_epoch,status,pending_action,created_at,revoked_at`，包含现有撤销设备。设备 `status` 取本地设备及当前配对代次的持久对账状态。
@@ -109,7 +109,7 @@ macOS 家庭配置默认使用本机长连接原生 Keychain Broker，每事务�
 | `/local/v2/pairings/{device_id}/retry` | `{pairing_epoch}` 指定配对代次，重试持久的待处理或失败操作。返回 `{device_id,pairing_epoch,status}`，收敛为 200/active 或 200/revoked，待确认或仍失败为 202/pending 或 202/sync_failed，未知操作为 404。 |
 | `/local/v2/agent-tokens` | `{member_id,label,scopes?,allow_l3_samples?,allowed_metrics?,can_write_records?}`，返回 201 和 `{token_id,token,mcp_config,cli_config}`。完整秘密仅此响应一次。 |
 | `/local/v2/agent-tokens/{token_id}/revoke` | `{}`，实时撤销，返回 204。 |
-| `/local/v2/webhooks` | `{member_id,webhook_id?,label,target_url,event_types,debounce_sec?,enabled?,sign?}` 新增或更新。返回 201 或 200 和 `{webhook_id,enabled,secret_hmac_b64?}`，签名秘密仅生成时返回。 |
+| `/local/v2/webhooks` | `{member_id,webhook_id?,label,target_url,event_types,debounce_sec?,enabled?,sign?,rotate_secret?}` 新增或更新。返回 201 或 200；签名生成/轮换时一次性提供 `{webhook_id,enabled,secret_hmac_b64,signing_secret,standard_webhook_secret}`，普通更新只返回前两项。三个秘密字段的派生与轮换语义见[定时协作契约](/contracts/agent_daily_schedule_v1.md#4-webhook-七字段与双签名)。 |
 | `/local/v2/webhooks/{webhook_id}/delete` | `{}`，停止投递并清理待发送事件，返回 204。 |
 
 删除需要在 Mac App 显示成员、受影响数据与待同步设备并获得明确确认。重复请求不影响其他成员或改变既有成员归属。更新 Webhook 不允许改绑成员。管理响应限工作台使用，含配对二维码和凭据的响应禁止缓存和记录正文。
@@ -232,6 +232,8 @@ JSON 共有规则沿用桌面 v2 的 `snake_case`、UTC 时间、明确可空字
 
 以 `(member_id,record_type,local_date,record_key)` 原子 upsert；相同规范内容重试不改变 ID 或时间。不同内容更新允许写入的字段和 `updated_at`，保留最初创建时间与内部创建 Token 引用。同一事务持久化写回与审计。读列表按 `(local_date DESC, record_id DESC)` 排序，`from/to` 含首尾。`daily_brief` 可用默认 key 存当日一条，监控业务用稳定 key 区分同日多项。Mac 渲染 Markdown 视为不受信任内容，禁止自动执行、加载远程资源或外发。归档不修改事实、配对或 HealthKit，也不触发同步 Webhook。
 
+`payload_json.trigger_event_id` 可选携带有效 UUID，按[定时协作契约](/contracts/agent_daily_schedule_v1.md#7-归档关联与-agent-执行)在同一事务核对成员、槽位、日期和 record_key，并关联对应 run 的 `archived/record_id`。周一合并事件分别关联两行；不带此字段的既有写入保持原样。
+
 ### MCP 和 CLI 同源
 
 两种 MCP 传输实现 JSON-RPC 2.0 的工具能力。Streamable HTTP 在 `POST /agent/v1/mcp` 接受同一 Bearer 并支持 2025-11-25 版本握手、工具发现和调用，单次 JSON 响应模式无需开 SSE GET 流，GET 返回 405。不分配会话 ID，每次 POST 独立鉴权，并按规范处理通知与版本头。`stdio` 在客户端处理握手、初始化通知、ping 和工具发现，支持 2025-11-25、2025-03-26 和 2024-11-05。帧须使用 UTF-8，各层 JSON 对象禁止重复键，违反时返回 `-32700`。每次可发送的工具调用仅请求一次表中对应的同源 JSON HTTP 业务端点，生成一次服务端业务审计。工具参数沿用 HTTP 定义。权限、业务拒绝和服务不可用按 `isError: true` 返回固定错误码。标准输出只承载 JSON-RPC，诊断脱敏后写 stderr。[MCP 传输规范](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
@@ -254,6 +256,8 @@ JSON 共有规则沿用桌面 v2 的 `snake_case`、UTC 时间、明确可空字
 
 默认禁用。机主为单一成员配置随机 `webhook_id`、目标与事件允许列表，`debounce_sec` 默认 60 秒，允许 1–3600。有效事实或墓碑变化命中睡眠、训练时分别产生 `sleep_ingested`、`workout_ingested`，有健康事实变化的可靠入库另产生 `daily_sync_updated`。回滚、重复批次及 Agent 归档不触发。
 
+[ADR 0011](/docs/decisions/0011-agent-daily-schedule-wakeup-v1.md)补充确定性任务唤醒，原子事件允许集新增 `morning_outlook_due`、`evening_review_due`、`weekly_review_due`、`morning_sync_reminder_due`、`evening_sync_reminder_due` 五项。总计八项原子事件；`batch` 仍仅是多类型外层标记。定时唤醒只使用签名目标、固定 120 秒收敛及每日槽位，不与普通入库事件混批、不再叠加下述普通事件防抖。配置、时间窗、双签名和四个桌面接口以[定时协作契约](/contracts/agent_daily_schedule_v1.md)为准。
+
 在入库 SQLCipher 事务内按 `(webhook_id,member_id)` 持久累积允许的事件类型，为每种类型单独保存受影响仓库本地日期。首个变化开启固定防抖窗口，之后按类型并集去重且不得无限延长。到期事务将待合并事件冻结为持久投递项，保存分类型日期、JCS 正文、下次到期时间与重试次数。进程重启继续处理待发项。一次发送只 POST 下面的 JCS JSON 元数据。
 
 ```text
@@ -263,7 +267,9 @@ affected_dates, created_at
 
 `event_id` 为随机 UUID。`event_types` 为排序去重的事件数组，单类型时 `event_type` 为该类型，多类型时为 `batch`。`affected_dates` 为升序去重日期。禁止指标值、数目、样本、姓名、凭据、健康正文或简报内容。启用签名时生成专属 32 字节密钥，`secret_hmac_b64` 为其无填充 base64url。`X-OHA-Webhook-Signature: v1=<base64url>` 包含对原始 JSON body 字节的 HMAC-SHA256。接收方恒时验签，可按 `event_id` 去重；类型、成员及日期都在签名覆盖内。
 
-由本地发送器异步投递，请求超时为 5 秒，2xx 代表成功。网络错误、429 或 5xx 至多按 60、300、900 秒重试。配置未变更时，重试沿用原事件 ID 和正文。更换目标、切换签名、停用或删除时，在同一事务取消待合并及待重试项。缩小事件列表时，两张队列表均按新允许集合过滤类型，并重算剩余类型的日期并集。交集为空或缺少分类型日期的旧待发项取消。已在途请求按实际状态记录。每次更新最近投递时间和 HTTP 状态，网络错误的状态码留 null，审计仅记录脱敏结果。目标默认 HTTPS 并做标准证书校验。受控本地 Agent 的私网或回环目标的 `scheme://host[:port]` 须由机主在 `webhook_allowed_origins` 中显式精确允许，拒绝重定向、凭据式 URL、链路本地/云元数据及守护进程自身入口。每次连接重新核对解析结果并连接已检查的地址。
+所有已签名 Webhook（包括原入库通知）同时附加 Standard Webhooks 三头 `webhook-id`、`webhook-timestamp`、`webhook-signature`，同一 32 字节密钥对 `UTF8(event_id + "." + ts + ".") || raw_body` 做 HMAC-SHA256，签名格式为 `v1,<standard_base64>`。原 OHA 签名头完全保留。每次重试刷新 timestamp 与 Standard 签名但保留 event_id、正文和原 OHA 签名，原生兼容 Hermes generic 验签；一次性管理响应可提供 `whsec_` 加标准 Base64 的同密钥表示。完整字节定义及字段兼容见[双签名契约](/contracts/agent_daily_schedule_v1.md#4-webhook-七字段与双签名)。
+
+由本地发送器异步投递，请求超时为 5 秒，2xx 按[定时协作契约的受理判定](/contracts/agent_daily_schedule_v1.md#4-webhook-七字段与双签名)有界读取响应；`status=ignored` 是接收端过滤、失败且不自动重试，其余 2xx 代表受理。关联的定时 run 对 Hermes 过滤 200 记 `failed/receiver_ignored/http_status=200`。网络错误、429 或 5xx 至多按 60、300、900 秒重试。配置未变更时，重试沿用原事件 ID 和正文。更换目标、切换签名、停用或删除时，在同一事务取消待合并及待重试项。缩小事件列表时，两张队列表均按新允许集合过滤类型，并重算剩余类型的日期并集。交集为空或缺少分类型日期的旧待发项取消。已在途请求按实际状态记录。每次更新最近投递时间和 HTTP 状态，网络错误的状态码留 null，审计仅记录脱敏结果。目标默认 HTTPS 并做标准证书校验。受控本地 Agent 的私网或回环目标的 `scheme://host[:port]` 须由机主在 `webhook_allowed_origins` 中显式精确允许，拒绝重定向、凭据式 URL、链路本地/云元数据及守护进程自身入口。每次连接重新核对解析结果并连接已检查的地址。
 
 ## 分阶段验收
 
