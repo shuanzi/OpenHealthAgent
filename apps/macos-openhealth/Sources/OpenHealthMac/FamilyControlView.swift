@@ -250,7 +250,9 @@ private struct MemberResourceControls: View {
     @State private var webhookEvents: Set<FamilyWebhookEvent> = [.dailySyncUpdated]
     @State private var webhookEnabled = false
     @State private var webhookSign = false
-    @State private var webhookSecret: String?
+    @State private var webhookSecret: FamilyWebhookSave?
+    @State private var webhookEventDrafts: [String: Set<FamilyWebhookEvent>] = [:]
+    @State private var rotatingWebhook: FamilyWebhook?
 
     private var details: FamilyMemberDetails { model.memberDetails ?? .empty }
     private var canEdit: Bool { model.canManageFamily && !model.isSubmittingFamilyChange }
@@ -274,7 +276,7 @@ private struct MemberResourceControls: View {
             }
             pairingCard.id(FamilyControlDestination.pairing)
             tokenCard.id(FamilyControlDestination.agent)
-            webhookCard
+            webhookCard.id(FamilyControlDestination.webhooks)
         }
         .onAppear { visible = true; prefillDeviceName() }
         .onDisappear {
@@ -282,6 +284,18 @@ private struct MemberResourceControls: View {
             clearInvite()
             issuedToken = nil
             webhookSecret = nil
+            rotatingWebhook = nil
+            webhookEventDrafts = [:]
+        }
+        .sheet(item: $webhookSecret) { WebhookSecretSheet(result: $0) }
+        .alert("轮换签名密钥？", isPresented: Binding(get: { rotatingWebhook != nil }, set: { if !$0 { rotatingWebhook = nil } })) {
+            Button("取消", role: .cancel) { rotatingWebhook = nil }
+            Button("轮换密钥", role: .destructive) {
+                if let hook = rotatingWebhook { saveWebhook(hook: hook, rotateSecret: true) }
+                rotatingWebhook = nil
+            }
+        } message: {
+            Text("旧密钥及旧待发任务将失效。请立即将一次性展示的新 Standard Webhooks 密钥同步更新到 Hermes 配置。")
         }
         .task(id: pairing?.invitation.mailboxId) {
             if let mailboxId = pairing?.invitation.mailboxId { await pollMailbox(mailboxId) }
@@ -651,13 +665,15 @@ private struct MemberResourceControls: View {
                         TextField("目标 URL", text: $webhookURL)
                             .textContentType(.URL)
                     }
-                    HStack {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), alignment: .leading)], alignment: .leading) {
                         ForEach(FamilyWebhookEvent.allCases) { event in
                             Toggle(event.label, isOn: Binding(get: { webhookEvents.contains(event) }, set: { enabled in
                                 if enabled { webhookEvents.insert(event) } else { webhookEvents.remove(event) }
                             }))
                         }
                     }
+                    Button("全选定时协作事件") { webhookEvents.formUnion(FamilyWebhookEvent.scheduledEvents) }
+                        .disabled(!canEdit)
                     HStack {
                         Stepper("防抖 \(webhookDelay) 秒", value: $webhookDelay, in: 1...3600)
                         TextField("防抖秒数", value: $webhookDelay, format: .number.grouping(.never))
@@ -671,18 +687,6 @@ private struct MemberResourceControls: View {
                     Button("添加 Webhook") { saveWebhook() }
                         .disabled(!canEdit || !validName(trimmed(webhookLabel)) || trimmed(webhookURL).isEmpty
                                   || !(1...3600).contains(webhookDelay) || webhookEvents.isEmpty || webhookSecret != nil)
-                }
-                if let secret = webhookSecret {
-                    Card(secondary: true) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("HMAC 签名密钥只显示一次。")
-                            Text(verbatim: secret).font(.system(.callout, design: .monospaced))
-                            HStack {
-                                Button("复制签名密钥") { copySensitive(secret) }
-                                Button("关闭密钥") { webhookSecret = nil }
-                            }
-                        }
-                    }
                 }
                 LocalPageControls(page: LocalPage(details.webhooks, page: webhookPage, size: 10), move: { webhookPage = $0 })
                 ForEach(LocalPage(details.webhooks, page: webhookPage, size: 10).items) { hook in webhookRow(hook) }
@@ -706,6 +710,9 @@ private struct MemberResourceControls: View {
                 Spacer()
                 StatusBadge(text: hook.enabled ? "已启用" : "已停用", tone: hook.enabled ? .healthy : .neutral)
                 Button(hook.enabled ? "停用" : "启用") { saveWebhook(hook: hook) }.disabled(!canEdit)
+                if hook.signed {
+                    Button("轮换密钥…") { rotatingWebhook = hook }.disabled(!canEdit || webhookSecret != nil)
+                }
                 Button("删除", role: .destructive) {
                     perform { client in
                         try await client.submit(.deleteWebhook(webhookId: hook.id))
@@ -714,22 +721,54 @@ private struct MemberResourceControls: View {
                     }
                 }.disabled(!canEdit)
             }
+            if model.canManageFamily {
+                DisclosureGroup("编辑订阅事件") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), alignment: .leading)], alignment: .leading) {
+                            ForEach(FamilyWebhookEvent.allCases) { event in
+                                Toggle(event.label, isOn: Binding(get: { events(for: hook).contains(event) }, set: { selected in
+                                    var draft = events(for: hook)
+                                    if selected { draft.insert(event) } else { draft.remove(event) }
+                                    webhookEventDrafts[hook.id] = draft
+                                }))
+                            }
+                        }
+                        HStack {
+                            Button("全选定时协作事件") {
+                                webhookEventDrafts[hook.id] = events(for: hook).union(FamilyWebhookEvent.scheduledEvents)
+                            }
+                            Button("保存订阅事件") { saveWebhook(hook: hook, eventOverride: events(for: hook)) }
+                                .disabled(events(for: hook).isEmpty)
+                        }
+                        Text("选择不会自动保存；OHA 订阅原子事件，Hermes 订阅还须包含 batch。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }.padding(.top, 8)
+                }.disabled(!canEdit)
+            }
         }
     }
 
-    private func saveWebhook(hook: FamilyWebhook? = nil) {
+    private func events(for hook: FamilyWebhook) -> Set<FamilyWebhookEvent> {
+        webhookEventDrafts[hook.id] ?? Set(hook.eventTypes.compactMap(FamilyWebhookEvent.init(rawValue:)))
+    }
+
+    private func saveWebhook(hook: FamilyWebhook? = nil, rotateSecret: Bool = false, eventOverride: Set<FamilyWebhookEvent>? = nil) {
+        let selectedEvents = eventOverride.map { chosen in FamilyWebhookEvent.allCases.filter(chosen.contains) }
+            ?? hook?.eventTypes.compactMap(FamilyWebhookEvent.init(rawValue:))
+            ?? FamilyWebhookEvent.allCases.filter(webhookEvents.contains)
         let action = DesktopAdminAction.saveWebhook(
             memberId: member.id, webhookId: hook?.id, label: hook?.label ?? trimmed(webhookLabel),
             targetURL: hook?.targetUrl ?? trimmed(webhookURL),
-            events: hook?.eventTypes.compactMap(FamilyWebhookEvent.init(rawValue:))
-                ?? FamilyWebhookEvent.allCases.filter(webhookEvents.contains),
-            debounceSeconds: hook?.debounceSec ?? webhookDelay, enabled: hook.map { !$0.enabled } ?? webhookEnabled,
-            sign: hook?.signed ?? webhookSign
+            events: selectedEvents,
+            debounceSeconds: hook?.debounceSec ?? webhookDelay,
+            enabled: hook.map { rotateSecret || eventOverride != nil ? $0.enabled : !$0.enabled } ?? webhookEnabled,
+            sign: hook?.signed ?? webhookSign, rotateSecret: rotateSecret ? true : nil
         )
         perform { client in
             let result = try await client.send(FamilyWebhookSave.self, action)
             if isCurrent {
-                if let secret = result.secretHmacB64 { webhookSecret = secret }
+                if result.secretHmacB64 != nil || result.signingSecret != nil || result.standardWebhookSecret != nil { webhookSecret = result }
+                if let hook { webhookEventDrafts[hook.id] = nil }
                 if hook == nil {
                     webhookLabel = ""
                     webhookURL = ""
@@ -754,6 +793,46 @@ private struct MemberResourceControls: View {
             } catch {
                 if isCurrent { managementError = error as? DesktopAdminError ?? .invalidResponse }
             }
+        }
+    }
+}
+
+private struct WebhookSecretSheet: View {
+    let result: FamilyWebhookSave
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Webhook 一次性签名密钥").font(.title2)
+            Text("关闭后不能再次查看。请保存到受保护的凭据存储；轮换后需同步更新 Hermes。")
+            if let original = result.secretHmacB64 ?? result.signingSecret {
+                secretRow("OHA 原签名密钥（secret_hmac_b64）", value: original)
+            }
+            if let standard = result.standardWebhookSecret {
+                secretRow("Hermes 原生 Standard Webhooks 密钥（whsec_…）", value: standard)
+            } else {
+                Text("当前后台未返回 Standard Webhooks 密钥。请升级后台后轮换密钥。").font(.caption)
+            }
+            Divider()
+            Text("Hermes 订阅参考命令（占位符）").font(.headline)
+            Text(verbatim: FamilyWebhookSave.hermesSubscribeTemplate)
+                .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("将 STANDARD_WEBHOOK_SECRET 替换为上面的 whsec_… 密钥，并填写已授权的个人平台与目标。Hermes 须订阅 batch；OHA 原子事件中不包含 batch。请先核对本机 hermes webhook subscribe --help。")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button("复制 Hermes 订阅命令模板") { copySensitive(FamilyWebhookSave.hermesSubscribeTemplate) }
+                Spacer()
+                Button("关闭密钥") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }.padding(24).frame(width: 680)
+    }
+
+    private func secretRow(_ title: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.headline)
+            Text(verbatim: value).font(.system(.callout, design: .monospaced))
+            Button("复制\(title)") { copySensitive(value) }
         }
     }
 }
