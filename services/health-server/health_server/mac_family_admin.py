@@ -1,5 +1,6 @@
 """Family administration and durable two-sided pairing reconciliation."""
 
+import base64
 import hashlib
 import hmac
 import json
@@ -21,6 +22,7 @@ from .family_schema import ALLOWED_SAMPLE_METRIC_TYPES, ensure_legacy_revoked_op
 from .mac_keys import KeyUnavailable
 from .mac_relay import RelayAdminClient, RelayAdminPairingNotFound, RelayUnavailable
 from .mac_store import audit, driver, MacConflict
+from .mac_schedules import cancel_pending, manual_run, save_schedule
 from .mac_webhooks import parse_target, reconcile_webhook_queue, RejectedTarget
 from .memory_store import MarkdownMemoryStore, MemoryError, MemoryPathError, MemoryWriteTransaction
 from .relay_config import FAMILY_RELAY_PROFILE, pairing_mapping, parse_pairing
@@ -32,9 +34,10 @@ PAIR_PROTOCOL='oha-family-pair-v1'
 DEVICE_DOMAIN=b'OHA-FAMILY-DEVICE-v1\n'
 DEVICE_FIELDS={'protocol','kind','invite_id','invite_sha256','device_id','pairing_epoch',
                'device_signing_key_id','device_signing_public','proof'}
-EVENTS={'daily_sync_updated','sleep_ingested','workout_ingested'}
+EVENTS={'daily_sync_updated','sleep_ingested','workout_ingested','morning_outlook_due','evening_review_due',
+        'weekly_review_due','morning_sync_reminder_due','evening_sync_reminder_due'}
 SCOPES={'read:l1','read:l2','read:l3','records:read','records:write','memory:read','memory:write'}
-INSIGHTS_WRITE_ONLY = r'members/[^/]+/preferences|memory/(?:compact|proposals/[^/]+/resolve)|experiments/[^/]+'
+INSIGHTS_WRITE_ONLY = r'members/[^/]+/(?:preferences|agent-schedule(?:/run)?)|memory/(?:compact|proposals/[^/]+/resolve)|experiments/[^/]+'
 INSIGHTS_WRITE_ONLY_PATH = re.compile(r'/local/v2/(?:'+INSIGHTS_WRITE_ONLY+r')')
 ADMIN_PATH=re.compile(r'/local/v2/(?:members(?:/[^/]+/delete)?|pairings/(?:enroll|invitations|[^/]+/(?:revoke|retry))|relay/verify'
                       r'|agent-tokens(?:/[^/]+/revoke)?|webhooks(?:/[^/]+/delete)?|experiments|'+INSIGHTS_WRITE_ONLY+r')')
@@ -278,6 +281,11 @@ class MacFamilyAdmin:
                     if result[0]==409:
                         return result
                     member=result[1]['member_id']
+                elif parts[0]=='members' and len(parts) in (3,4) and parts[2]=='agent-schedule':
+                    member=resolve_member(db,valid_uuid(parts[1]))
+                    if len(parts)==4:
+                        return 202,manual_run(db,self.warehouse,member,body,now)
+                    return 200,save_schedule(db,self.warehouse,member,body,now)
                 elif parts[0]=='members' and parts[-1]=='preferences':
                     member=resolve_member(db,parts[1])
                     result=self.save_preferences(db,member,body,now)
@@ -338,6 +346,9 @@ class MacFamilyAdmin:
                     row=db.execute('SELECT member_id FROM member_webhooks WHERE webhook_id=?',(hook,)).fetchone()
                     if row:
                         member=row[0]
+                        cancel_pending(db,member,now,'webhook_unavailable',hook=hook)
+                        db.execute('UPDATE member_agent_schedules SET enabled=0,webhook_id=NULL,updated_at=? '
+                                   'WHERE member_id=? AND webhook_id=?',(stamp(now),member,hook))
                         db.execute('DELETE FROM member_webhooks WHERE webhook_id=? AND member_id=?',(hook,member))
                     result=204,None
                 action=parts[-1] if parts[-1] in ('delete','revoke','retry') else 'write'
@@ -947,6 +958,7 @@ class MacFamilyAdmin:
         if found[1] or slug!=found[0]:
             raise AdminError(409)
         db.execute('INSERT OR IGNORE INTO member_deletions VALUES (?,?)',(member,slug))
+        cancel_pending(db,member,now,'member_unavailable')
         db.execute('UPDATE member_agent_tokens SET revoked_at=COALESCE(revoked_at,?) WHERE member_id=?',(stamp(now),member))
         db.execute('UPDATE member_webhooks SET enabled=0 WHERE member_id=?',(member,))
         db.execute('DELETE FROM member_webhook_outbox WHERE member_id=?',(member,))
@@ -980,7 +992,8 @@ class MacFamilyAdmin:
             for table in ('rm3_jobs','rm3_receipts'):
                 db.execute(f'DELETE FROM {table} WHERE commit_id IN (SELECT commit_id FROM rm3_batches WHERE member_id=?)',(member,))
             for table in ('rm3_batches','health_samples','health_sleep_segments','health_workouts','health_sources','ingest_batches',
-                          'registered_devices','health_daily_summary','health_weekly_summary','health_baseline','member_agent_records',
+                          'registered_devices','health_daily_summary','health_weekly_summary','health_baseline',
+                          'member_agent_schedule_runs','member_agent_schedules','member_agent_records',
                           'member_agent_tokens','member_webhooks','rm3_pairing_invites','rm3_pairings','member_devices','family_members'):
                 db.execute(f'DELETE FROM {table} WHERE member_id=?',(member,))
             self._audit(db,'members.delete_complete',member)
@@ -1021,7 +1034,7 @@ class MacFamilyAdmin:
         return row[0] if row else None
 
     def save_webhook(self,db,body,now):
-        fields(body,{'member_id','label','target_url','event_types'},{'webhook_id','debounce_sec','enabled','sign'})
+        fields(body,{'member_id','label','target_url','event_types'},{'webhook_id','debounce_sec','enabled','sign','rotate_secret'})
         member=resolve_member(db,valid_uuid(body['member_id']))
         label=text(body['label'])
         target=webhook_target(body['target_url'],self.warehouse.config)
@@ -1039,7 +1052,10 @@ class MacFamilyAdmin:
         enabled=flags(body,'enabled',bool(existing[2]) if existing else True)
         old_secret=existing[1] if existing else None
         sign=flags(body,'sign',bool(old_secret))
-        secret=(old_secret or b64(os.urandom(32))) if sign else None
+        rotate=flags(body,'rotate_secret',False)
+        if rotate and not sign:
+            raise AdminError(400)
+        secret=(b64(os.urandom(32)) if rotate else old_secret or b64(os.urandom(32))) if sign else None
         db.execute('INSERT INTO member_webhooks(webhook_id,member_id,label,target_url,secret_hmac_b64,event_types_json,'
                    'debounce_sec,enabled,created_at) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(webhook_id) DO UPDATE SET '
                    'label=excluded.label,target_url=excluded.target_url,secret_hmac_b64=excluded.secret_hmac_b64,'
@@ -1047,11 +1063,16 @@ class MacFamilyAdmin:
                    'WHERE member_webhooks.member_id=excluded.member_id',
                    (hook,member,label,target,secret,json.dumps(sorted(events)),delay,enabled,stamp(now)))
         if existing:
-            if not enabled or target!=existing[3] or sign!=bool(old_secret):
+            if not enabled or target!=existing[3] or sign!=bool(old_secret) or rotate:
+                reason='webhook_changed' if target!=existing[3] or rotate else 'webhook_unavailable'
+                cancel_pending(db,member,now,reason,hook=hook)
                 reconcile_webhook_queue(db,member,hook,set())
             elif set(json.loads(existing[4]))-set(events):
+                cancel_pending(db,member,now,'webhook_changed',hook=hook)
                 reconcile_webhook_queue(db,member,hook,set(events))
         result=dict(webhook_id=hook,enabled=enabled)
-        if secret and not old_secret:
+        if secret and (not old_secret or rotate):
             result['secret_hmac_b64']=secret
+            result['signing_secret']=secret
+            result['standard_webhook_secret']='whsec_'+base64.b64encode(unb64(secret,32)).decode('ascii')
         return (200 if existing else 201),result

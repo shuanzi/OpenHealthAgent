@@ -15,6 +15,7 @@ from .mac_desktop_read import MacDesktopRead,DesktopRequestError,DesktopTooLarge
 from .mac_keys import KeyUnavailable
 from .mac_family_admin import ADMIN_PATH, INSIGHTS_WRITE_ONLY_PATH, MAILBOX_PATH, AdminError, MacFamilyAdmin
 from .mac_store import MacConflict,MacUnauthorized
+from .mac_schedules import ScheduleError
 from .memory_store import (
     MemoryBudgetExceededError, MemoryConflictError, MemoryFormatError,
     MemoryNotFoundError, MemoryPathError, MemoryValidationError,
@@ -64,6 +65,7 @@ class MacAPI:
             if memory_selection is not None:result=self.desktop.memory(*memory_selection)
             return JSONResponse(result) if result is not None else JSONResponse({'error':'not_found'},404)
         except MacUnauthorized:return JSONResponse({'error':'unauthorized'},401)
+        except ScheduleError as error:return JSONResponse(error.body,error.status)
         except AdminError as error:return JSONResponse({'error':'not_found' if error.status==404 else 'invalid_request'},error.status)
         except (DesktopRequestError,ProtocolError,UnicodeError):return JSONResponse({'error':'invalid_request'},400)
         except MemoryPathError:return JSONResponse({'error':'invalid_memory_path'},400)
@@ -117,6 +119,14 @@ class MacAPI:
             return Response(status_code=204) if result is None else JSONResponse(result,status)
         except MacUnauthorized:
             return JSONResponse({'error':'unauthorized'},401)
+        except KeyUnavailable:
+            try:
+                self.warehouse.authorize_desktop_admin_cached(token)
+            except MacUnauthorized:
+                return JSONResponse({'error':'unauthorized'},401)
+            return JSONResponse({'error':'paused_key'},503)
+        except ScheduleError as error:
+            return JSONResponse(error.body,error.status)
         except MemoryConflictError as error:
             return JSONResponse({'error':'memory_etag_conflict','current_etag':error.current_etag},409)
         except MemoryBudgetExceededError:

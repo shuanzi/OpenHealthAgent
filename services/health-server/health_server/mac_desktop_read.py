@@ -1073,6 +1073,15 @@ class MacDesktopRead:
             member=None
         selected=resolve_member(db,member)
         db.create_function('desktop_member',0,lambda: selected,deterministic=True)
+        if self.warehouse.config.family and route in ('/local/v2/agent-schedules','/local/v2/agent-schedules/preview'):
+            from .mac_schedules import assess, settings_view
+            if route.endswith('/preview'):
+                if set(params)!={'slot'}:
+                    raise DesktopRequestError()
+                return assess(db,self.warehouse,selected,params['slot'],self.warehouse.clock())
+            if params:
+                raise DesktopRequestError()
+            return settings_view(db,self.warehouse,selected)
         allowed = {
             '/local/v2/status': (), '/local/v2/members': (), '/local/v2/records': ('record_type','record_key','record_key_prefix','from','to','cursor','limit'),
             '/local/v2/overview': ('date',), '/local/v2/days': ('from', 'to', 'cursor', 'limit'),

@@ -2,6 +2,7 @@
 import argparse
 import asyncio
 from contextlib import ExitStack, nullcontext
+import logging
 import os
 from pathlib import Path
 import signal
@@ -18,6 +19,7 @@ from .mac_relay import MacPuller
 from .mac_runtime_binding import BINDING_FILE,publish_binding
 from .mac_store import MacWarehouse
 from .mac_webhooks import WebhookDispatcher
+from .mac_schedules import ScheduleEngine
 from .http_protocol import PublicProtocol
 from .relay_runtime import RelayProtocol,runtime_lock
 
@@ -68,13 +70,26 @@ def agent_listener(config):
     raise MacConfigError('cannot bind Agent listener')
 
 
-async def run_cycles(puller, *, asynchronous=False):
+async def run_cycles(puller, *, asynchronous=False, isolate_errors=False):
+    failed = False
     while True:
         job=asyncio.create_task(puller.cycle() if asynchronous else asyncio.to_thread(puller.cycle))
         try:delay=await asyncio.shield(job)
         except asyncio.CancelledError:
             await job
             raise
+        except Exception as error:
+            if not isolate_errors:
+                raise
+            # Exception messages/tracebacks can carry health values or secrets.
+            # Keep diagnostics to a component and exception class only.
+            logging.getLogger(__name__).error('mac.background_cycle_failed', extra={
+                'component': 'agent_schedule', 'error_type': type(error).__name__, 'retry_seconds': 60})
+            failed, delay = True, 60
+        else:
+            if failed:
+                logging.getLogger(__name__).info('mac.background_cycle_recovered', extra={'component': 'agent_schedule'})
+                failed = False
         await asyncio.sleep(delay)
 
 
@@ -105,6 +120,7 @@ async def serve(config):
                 if app.family_admin is not None:
                     loops.append(asyncio.create_task(run_cycles(app.family_admin)))
                     loops.append(asyncio.create_task(run_cycles(WebhookDispatcher(warehouse),asynchronous=True)))
+                    loops.append(asyncio.create_task(run_cycles(ScheduleEngine(warehouse),isolate_errors=True)))
                 if config.results_enabled:
                     from .mac_results import MacResultPublisher
                     loops.append(asyncio.create_task(run_cycles(MacResultPublisher(warehouse))))
