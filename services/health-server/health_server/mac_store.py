@@ -132,6 +132,7 @@ class MacWarehouse:
         self.has_historical_results=False
         self.db_path=config.root/'warehouse.db';self.lock=threading.RLock();self.open_connections=0
         self._desktop_lock=threading.RLock();self._desktop_digests=()
+        self._desktop_admin_digests=()
         self._binding_lock=threading.Lock();self._owner_bound=False
         # Each operation opens and closes its own keyed connection. No session key
         # or decrypted database handle is cached across protected-data rejection.
@@ -376,7 +377,9 @@ class MacWarehouse:
                 if refresh_desktop and outcome.commit_started:
                     # Never retain potentially revoked credentials after an
                     # uncertain COMMIT or a failed post-commit refresh.
-                    with self._desktop_lock:self._desktop_digests=()
+                    with self._desktop_lock:
+                        self._desktop_digests=()
+                        self._desktop_admin_digests=()
                 if self.config.family and isinstance(error,KeyUnavailable):
                     self._owner_bound=False
                 if not outcome.committed:
@@ -393,6 +396,14 @@ class MacWarehouse:
         with self._desktop_lock:
             self._desktop_digests=tuple(row[0] for row in db.execute(
                 "SELECT digest FROM rm3_credentials WHERE purpose='desktop_read' AND revoked=0"))
+            self._desktop_admin_digests=tuple(row[0] for row in db.execute(
+                "SELECT digest FROM rm3_credentials WHERE purpose='desktop_admin' AND revoked=0"))
+
+    def authorize_desktop_admin_cached(self,token):
+        digest=hashlib.sha256(token).hexdigest()
+        with self._desktop_lock:digests=self._desktop_admin_digests
+        if not any([hmac.compare_digest(digest,item) for item in digests]):
+            raise MacUnauthorized()
 
     def authorize_desktop_cached(self,token):
         digest=hashlib.sha256(token).hexdigest()

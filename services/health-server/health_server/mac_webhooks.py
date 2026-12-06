@@ -1,6 +1,7 @@
 """Durable local webhook debounce and delivery, with DNS-pinned connections."""
 
 import asyncio
+import base64
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hmac
@@ -8,6 +9,8 @@ import ipaddress
 import json
 import socket
 import ssl
+import threading
+import time
 from urllib.parse import urlsplit
 import uuid
 
@@ -203,56 +206,158 @@ def accumulate_webhooks(db, member, result, now):
                        (json.dumps(types), json.dumps(dates), mapping, hook, member))
 
 
-async def post(config, target, body, secret):
-    """POST once, using only resolved addresses already admitted by policy."""
-    async with asyncio.timeout(5):
-        loop = asyncio.get_running_loop()
-        answers = await loop.getaddrinfo(target.host, target.port, type=socket.SOCK_STREAM)
-        addresses = []
-        for _, _, _, _, sockaddr in answers:
-            address = target.validate_address(config, sockaddr[0])
-            if address not in addresses:
-                addresses.append(address)
-        if not addresses:
-            raise OSError()
+def signing_headers(body, secret, now):
+    if secret is None:
+        return []
+    key = unb64(secret, 32)
+    event = json.loads(body)['event_id']
+    ts = str(int(now))
+    signature = b64(hmac.digest(key, body, 'sha256'))
+    standard = base64.b64encode(hmac.digest(key, f'{event}.{ts}.'.encode('ascii') + body, 'sha256')).decode('ascii')
+    return [(b'X-OHA-Webhook-Signature', f'v1={signature}'.encode('ascii')),
+            (b'webhook-id', event.encode('ascii')), (b'webhook-timestamp', ts.encode('ascii')),
+            (b'webhook-signature', ('v1,' + standard).encode('ascii'))]
 
-        context = ssl.create_default_context() if target.tls else None
-        for address in addresses:
-            try:
-                reader, writer = await asyncio.open_connection(
-                    str(address), target.port, family=socket.AF_INET6 if address.version == 6 else socket.AF_INET,
-                    ssl=context, server_hostname=target.host if target.tls else None,
-                )
-            except OSError:
-                continue
-            break
-        else:
-            raise OSError()
 
+def build_request(target, body, secret, now):
+    headers = [(b'Host', target.authority.encode('ascii')), (b'Content-Type', b'application/json'),
+               (b'Content-Length', str(len(body)).encode()), (b'Connection', b'close')]
+    headers.extend(signing_headers(body, secret, now))
+    connection = h11.Connection(h11.CLIENT, max_incomplete_event_size=16 * 1024)
+    raw = b''.join((
+        connection.send(h11.Request(method='POST', target=target.request_target, headers=headers)),
+        connection.send(h11.Data(data=body)),
+        connection.send(h11.EndOfMessage()),
+    ))
+    return connection, raw
+
+
+async def post(config, target, body, secret, *, clock=time.time, before_send=None):
+    """POST once; a 2xx with an unreadable body still means acceptance."""
+    response_status = [None]
+    try:
+        async with asyncio.timeout(5):
+            return await _post(config, target, body, secret, clock, response_status, before_send)
+    except (TimeoutError, OSError, h11.ProtocolError):
+        status = response_status[0]
+        if status is not None and 200 <= status <= 299:
+            return status, False
+        raise
+
+
+async def _post(config, target, body, secret, clock, response_status, before_send):
+    loop = asyncio.get_running_loop()
+    answers = await loop.getaddrinfo(target.host, target.port, type=socket.SOCK_STREAM)
+    addresses = []
+    for _, _, _, _, sockaddr in answers:
+        address = target.validate_address(config, sockaddr[0])
+        if address not in addresses:
+            addresses.append(address)
+    if not addresses:
+        raise OSError()
+
+    context = ssl.create_default_context() if target.tls else None
+    if before_send is not None and not await before_send():
+        return None, None
+    for address in addresses:
         try:
-            headers = [(b'Host', target.authority.encode('ascii')), (b'Content-Type', b'application/json'),
-                       (b'Content-Length', str(len(body)).encode()), (b'Connection', b'close')]
-            if secret is not None:
-                signature = b64(hmac.digest(unb64(secret, 32), body, 'sha256'))
-                headers.append((b'X-OHA-Webhook-Signature', f'v1={signature}'.encode()))
-            connection = h11.Connection(h11.CLIENT, max_incomplete_event_size=16 * 1024)
-            writer.write(connection.send(h11.Request(method='POST', target=target.request_target, headers=headers)))
-            writer.write(connection.send(h11.Data(data=body)))
-            writer.write(connection.send(h11.EndOfMessage()))
-            await writer.drain()
-            while True:
-                event = connection.next_event()
-                if isinstance(event, h11.Response):
-                    return event.status_code
-                if event is h11.NEED_DATA:
-                    data = await reader.read(4096)
-                    if not data:
-                        raise OSError()
-                    connection.receive_data(data)
-                elif not isinstance(event, h11.InformationalResponse):
+            reader, writer = await asyncio.open_connection(
+                str(address), target.port, family=socket.AF_INET6 if address.version == 6 else socket.AF_INET,
+                ssl=context, server_hostname=target.host if target.tls else None,
+            )
+        except OSError:
+            continue
+        break
+    else:
+        raise OSError()
+
+    closed = False
+    try:
+        if before_send is None:
+            connection, raw = build_request(target, body, secret, clock())
+            writer.write(raw)
+        else:
+            def commit_write(now):
+                built, raw = build_request(target, body, secret, now)
+                done, errors, sent = threading.Event(), [], False
+
+                def enqueue():
+                    nonlocal connection, sent
+                    try:
+                        if not closed:
+                            writer.write(raw)
+                            connection, sent = built, True
+                    except BaseException as error:
+                        errors.append(error)
+                    finally:
+                        done.set()
+
+                # Only the in-memory transport enqueue shares the authorization
+                # lock. The SQLCipher transaction has already closed.
+                loop.call_soon_threadsafe(enqueue)
+                done.wait()
+                if errors:
+                    raise errors[0]
+                return sent
+
+            job = asyncio.create_task(before_send(commit_write))
+            try:
+                authorized = await asyncio.shield(job)
+            except asyncio.CancelledError:
+                closed = True
+                writer.close()
+                await job
+                raise
+            if not authorized:
+                return None, None
+        await writer.drain()
+        status, response_body = None, bytearray()
+        while True:
+            event = connection.next_event()
+            if isinstance(event, h11.Response):
+                status = event.status_code
+                response_status[0] = status
+                if not 200 <= status <= 299:
+                    return status, False
+                for name, value in event.headers:
+                    if name == b'content-length':
+                        try:
+                            if int(value) > 4096:
+                                return status, False
+                        except ValueError:
+                            return status, False
+            elif isinstance(event, h11.Data):
+                # Read at most 4096 body bytes; a larger/incomplete body
+                # has no effect on normal 2xx acceptance.
+                if len(response_body) + len(event.data) > 4096:
+                    return status, False
+                response_body.extend(event.data)
+            elif isinstance(event, h11.EndOfMessage):
+                try:
+                    decoded = json.loads(response_body.decode('utf-8'), parse_constant=reject_json_constant)
+                except (ValueError, UnicodeError, RecursionError):
+                    decoded = None
+                return status, isinstance(decoded, dict) and decoded.get('status') == 'ignored'
+            elif event is h11.NEED_DATA:
+                # At the exact limit, still consume framing/EOF or probe one
+                # extra body byte. Only a complete <=4096-byte JSON can ignore.
+                data = await reader.read(min(4096, 4097-len(response_body)))
+                if not data and status is None:
                     raise OSError()
-        finally:
-            writer.close()
+                connection.receive_data(data)
+                if not data and connection.their_state is h11.CLOSED:
+                    return status, False
+            elif not isinstance(event, h11.InformationalResponse):
+                if status is not None:
+                    return status, False
+                raise OSError()
+    finally:
+        closed = True
+        writer.close()
+
+
+def reject_json_constant(_value):
+    raise ValueError('nonstandard JSON constant')
 
 
 class WebhookDispatcher:
@@ -261,6 +366,7 @@ class WebhookDispatcher:
         self._cycle_lock = asyncio.Lock()
 
     def next_delivery(self):
+        from .mac_schedules import guard_delivery
         now = self.warehouse.clock()
         # Idle polling uses a read snapshot and never takes the owner write lock.
         with self.warehouse.read_snapshot() as db:
@@ -270,20 +376,40 @@ class WebhookDispatcher:
             return None, 5 if due is None else min(5, due - now)
         with self.warehouse.transaction() as db:
             freeze_due(db, now)
-            row = db.execute(
+            rows = db.execute(
                 'SELECT d.event_id,d.webhook_id,d.member_id,d.body,d.attempts,h.target_url,h.secret_hmac_b64 '
                 'FROM member_webhook_deliveries d JOIN member_webhooks h USING(webhook_id,member_id) '
-                'WHERE d.due_at<=? AND h.enabled=1 ORDER BY d.due_at,d.event_id LIMIT 1', (now,),
-            ).fetchone()
+                'WHERE d.due_at<=? ORDER BY d.due_at,d.event_id LIMIT 100', (now,),
+            ).fetchall()
+            row = None
+            for item in rows:
+                if guard_delivery(db, self.warehouse, item[0], item[2], item[1], now):
+                    row = item
+                    break
         return row, 0 if row else 5
 
-    def finish(self, event_id, hook, member, attempts, status, rejected):
+    def authorize_send(self, delivery, commit=None):
+        from .mac_schedules import guard_delivery
+        event_id, hook, member = delivery[:3]
+        with self.warehouse.lock:
+            with self.warehouse.transaction() as db:
+                now = self.warehouse.clock()
+                if not guard_delivery(db,self.warehouse,event_id,member,hook,now,snapshot=delivery):
+                    return False
+            return True if commit is None else commit(now)
+
+    def finish(self, event_id, hook, member, attempts, status, rejected, ignored=False):
+        from .mac_schedules import business_reason, guard_delivery, retry_boundary, run_rows
         now = self.warehouse.clock()
-        retryable = not rejected and (status is None or status == 429 or 500 <= status <= 599)
+        retryable = not rejected and not ignored and (status is None or status == 429 or 500 <= status <= 599)
         retrying = retryable and attempts < len(RETRY_DELAYS)
         outcome = 'rejected' if rejected else (
-            'delivered' if status is not None and 200 <= status <= 299 else ('retry' if retrying else 'failed'))
+            'delivered' if status is not None and 200 <= status <= 299 and not ignored else ('retry' if retrying else 'failed'))
         with self.warehouse.transaction() as db:
+            if retrying and (not guard_delivery(db,self.warehouse,event_id,member,hook,now) or
+                             not retry_boundary(db,self.warehouse,event_id,member,now,now+RETRY_DELAYS[attempts])):
+                retrying = False
+                outcome = 'failed'
             if retrying:
                 db.execute('UPDATE member_webhook_deliveries SET attempts=attempts+1,due_at=? '
                            'WHERE event_id=? AND webhook_id=? AND member_id=? AND attempts=?',
@@ -291,6 +417,26 @@ class WebhookDispatcher:
             else:
                 db.execute('DELETE FROM member_webhook_deliveries WHERE event_id=? AND webhook_id=? AND member_id=?',
                            (event_id, hook, member))
+            state = 'delivered' if outcome == 'delivered' else 'failed'
+            if not retrying:
+                # Event ID also protects a newly reopened slot from an old
+                # in-flight callback. Never regress an archived row.
+                accepted_http = status is not None and 200 <= status <= 299
+                for row in run_rows(db,member,event=event_id):
+                    if row['delivery_state'] in ('archived','missed_window'):
+                        continue
+                    if row['delivery_state'] in ('expired','cancelled') and not accepted_http:
+                        db.execute('UPDATE member_agent_schedule_runs SET http_status=? WHERE member_id=? '
+                                   'AND event_id=? AND schedule_slot=?', (status,member,event_id,row['schedule_slot']))
+                        continue
+                    reason = business_reason(row) if state == 'delivered' else ('receiver_ignored' if ignored else 'delivery_failed')
+                    db.execute('UPDATE member_agent_schedule_runs SET delivery_state=?,http_status=?,updated_at=?,reason=? '
+                               'WHERE member_id=? AND event_id=? AND schedule_slot=?',
+                               (state,status,timestamp(now),reason,member,event_id,row['schedule_slot']))
+            else:
+                db.execute('UPDATE member_agent_schedule_runs SET http_status=?,updated_at=? '
+                           "WHERE member_id=? AND event_id=? AND delivery_state='queued'",
+                           (status,timestamp(now),member,event_id))
             db.execute('UPDATE member_webhooks SET last_triggered_at=?,last_status_code=? '
                        'WHERE webhook_id=? AND member_id=?', (timestamp(now), status, hook, member))
             audit(db, f'agent.webhook.{outcome}', now, personal=True, member=member, resource='agent-webhook')
@@ -302,15 +448,20 @@ class WebhookDispatcher:
                 if delivery is None:
                     return delay
                 event_id, hook, member, body, attempts, url, secret = delivery
-                status, rejected = None, False
+                status, rejected, ignored = None, False, False
                 try:
                     target = parse_target(self.warehouse.config, url)
-                    status = await post(self.warehouse.config, target, body, secret)
+                    async def before_send(commit=None):
+                        return await asyncio.to_thread(self.authorize_send,delivery,commit)
+                    status, ignored = await post(self.warehouse.config, target, body, secret,
+                                                 clock=self.warehouse.clock,before_send=before_send)
+                    if status is None and ignored is None:
+                        return 0  # Cancelled before I/O; no HTTP result to record.
                 except RejectedTarget:
                     rejected = True
-                except (OSError, h11.ProtocolError):
+                except (OSError, h11.ProtocolError, TimeoutError):
                     pass
-                await asyncio.to_thread(self.finish, event_id, hook, member, attempts, status, rejected)
+                await asyncio.to_thread(self.finish, event_id, hook, member, attempts, status, rejected, ignored)
                 return 0
             except (KeyUnavailable, MacConflict, OSError, driver().Error):
                 return 5
