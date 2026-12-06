@@ -13,7 +13,7 @@ import OpenHealthMacCore
                     ForEach(DesktopSection.allCases) { section in
                         Button(section.rawValue) { model.section = section }
                             .keyboardShortcut(KeyEquivalent(Character(section.shortcut)), modifiers: .command)
-                            .disabled(model.isSubmittingFamilyChange)
+                            .disabled(!model.canNavigateWorkspace)
                     }
                     Divider()
                     Button("刷新只读数据") { model.requestRefresh() }.keyboardShortcut("r", modifiers: .command)
@@ -79,6 +79,10 @@ struct RootShellView: View {
         .task(id: model.loadKey) {
             if !welcomeProgress.isRunning { await model.refresh() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in model.refreshPresentationDate() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { model.refreshPresentationDate() }
+        }
         .onChange(of: model.phase) { previous, current in
             if previous == .unconfiguredFirstRun && current == .runtimeOffline,
                case .idle = welcomeProgress {
@@ -93,7 +97,7 @@ struct RootShellView: View {
                 do { try await Task.sleep(for: .seconds(2)) }
                 catch { return }
                 if !model.isLoading && shouldWatchExternalSetup {
-                    await Task { await model.refresh() }.value
+                    await Task { await model.refreshFully() }.value
                 }
             }
         }
@@ -167,7 +171,7 @@ struct RootShellView: View {
                             .overlay(alignment: .leading) {
                                 if selected && style.dark { RoundedRectangle(cornerRadius: 1).fill(style.volt).frame(width: 2, height: 20).padding(.leading, 2) }
                             }
-                    }.buttonStyle(.plain).disabled(model.isSubmittingFamilyChange).accessibilityAddTraits(selected ? .isSelected : [])
+                    }.buttonStyle(.plain).disabled(!model.canNavigateWorkspace).accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
             Spacer()
@@ -211,7 +215,7 @@ struct SystemStatusBannerBar: View {
                 }
                 .labelsHidden().frame(maxWidth: 150)
                 .accessibilityLabel("当前查看成员")
-                .disabled(model.isSubmittingFamilyChange)
+                .disabled(!model.canNavigateWorkspace)
             }
             Spacer(minLength: 0)
             if model.canUpgradeLegacyWarehouse {
@@ -260,13 +264,13 @@ private struct WorkspaceMenu: View {
                     NSApp.activate(ignoringOtherApps: true)
                 }
                 Button("立即刷新") {
-                    Task { await model.refresh() }
+                    Task { await model.refreshFully() }
                 }.disabled(model.isLoading || model.isSubmittingFamilyChange)
             }
         }
         .font(.callout).padding(16).frame(minWidth: 270, idealWidth: 300, maxWidth: 340)
         .task {
-            if !model.isLoading && !model.isSubmittingFamilyChange { await model.refresh() }
+            if !model.isSubmittingFamilyChange { await model.refresh() }
         }
     }
 }

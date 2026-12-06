@@ -1,6 +1,12 @@
 # 当前项目状态
 
-更新于 2026-12-05。**当前新增 [家庭单库多成员与 Personal Agent v1](decisions/0009-family-single-db-and-personal-agent-v1.md) 主线。2026-12-04 完成 [PD-S2A、FM1、FM3 现场验收与 mac_bootstrap 真实 launchd 修复](evidence/family_live_acceptance_2026_12_04.md)，`PD-S2A`、`FM1`、`FM3` 收口为 `DONE`/`PASS`；`FM2` 与 `FM-FTUE-V1` 已补齐签名 Keychain、真实用户级 LaunchAgent、线上家庭 Relay 探测及测试 iPhone 重签安装，待实体相机单次扫码首次入库、撤销重配与快捷指令三态实测，维持 `IN_PROGRESS`/`PARTIAL`。** PD-S2A 本机桌面工作台 PR #53 和 #54 已合入，PR #55/#56 已合入 `main@c6380eb`，PD-S2B 内置模型简报由家庭 Personal Agent 方案替代。PR #49 与 PR #50 已合入 `main@a4e8f47`。机主于 2026-11-24 确认个人 Mac SQLCipher 仓库仅本地存储、磁盘故障后从 Apple Health 重建，并授权单一长期个人 Railway Relay 和最小只读真实数据实机验收（零模型调用、零 HealthKit 写入、零人工样本注入）。
+更新于 2026-12-06。**当前合入基线为 PR #59 `55b77f3`（本地提交已核对），已包含 [0010 洞察、长寿与 Markdown 记忆](decisions/0010-insights-longevity-and-markdown-memory-v1.md)、Mac 九项导航、18 个 Agent 工具及本轮 iOS 同步/历史权限修复。** [合入与现场证据边界](evidence/pr59_baseline_2026_12_06.md)分别记录源码、既有自动化报告和本轮协调任务提供的后续现场读回：`mac-host` 12 月 6 日累计 1,同步统计已省略；Mac 崩溃缓解 `532d606` 后连续运行 25h+、0 崩溃报告。统计不是全部历史已读尽证明，稳定性继续观察；不把已入库计数当作完整历史覆盖验收。
+
+`9757090` 统一 Decimal 预检/入队校验；`e799c0e` 补齐新 `WorkoutPayload` 来源；`d0761d3/ca52e8b/efc1f41` 落实 60/min 共享配额、429 退避、精确 A2 进度与前台匀速排空；`e8be01f` 提供 iOS 27 历史权限受限检测与安全重扫。旧训练快照不会自动补来源（H5），新记录来源完整不能替代旧记录边界。
+
+机主同时批准 [0011 定时协作补充决定](decisions/0011-agent-daily-schedule-wakeup-v1.md)：Mac `mac_runtime` 仅判断数据就绪并发纯元数据 Webhook；外部 Hermes 回查、生成、归档与触达。**晨间、晚间、周一合并周复盘同批实施，总开关默认关闭。** Wave 2 的接口/表/事件/双签名/UI 状态以[定时协作契约](../contracts/agent_daily_schedule_v1.md)为唯一事实源；文档定稿不表示调度实现、Hermes 配置或真实触达已验收。
+
+2026-12-04 [PD-S2A、FM1、FM3 现场验收与 mac_bootstrap 修复](evidence/family_live_acceptance_2026_12_04.md)维持各自 `DONE`/`PASS`；`FM2`、`FM-FTUE-V1` 仍为 `IN_PROGRESS`/`PARTIAL`，待首次实体扫码、撤销重配与快捷指令现场证据。PD-S2A PR #53/#54、家庭 PR #55/#56 及 PR #49/#50 均为此前已合入能力；原 PD-S2B 内置模型简报继续由外部 Personal Agent 方案替代。个人仓库仅本地存储、故障后从 Apple Health 重建，HealthKit 严格只读、无人工样本注入的边界不变。
 
 2026-11-29 [PD-S0 只读续查](evidence/pd_s1_personal_live_acceptance_2026_11_29.md#pd-s0-2026-11-29-check)和[PD-S1 实机验收](evidence/pd_s1_personal_live_acceptance_2026_11_29.md)均保持 PARTIAL，分别待最终账单核对和自然零值验证。此前[退役记录](evidence/rw2_retirement_2026_11_23.md)及 0007 限定的个人日常范围不变。
 
@@ -50,6 +56,8 @@
 | FM3 | ACCEPTED | DONE | PASS | [2026-12-04 现场验收与 launchd 修复](evidence/family_live_acceptance_2026_12_04.md)、[Personal Agent 接口](../contracts/family_warehouse_and_agent_v1.md#fm3-personal-agent-接口)的[本地自动化证据](evidence/fm1_fm3_family_agent_automation_2026_12_01.md)。实机常驻宿主已接入外部 Hermes Agent（`stdio` MCP、Streamable HTTP MCP、`openhealth-cli` 与脱敏审计通过），隔离端口完成幂等写回、跨成员隔离、L3 窄窗口、撤销与重启后 HMAC 防抖 Webhook 实测。 |
 | FM-FTUE-V1 | ACCEPTED | IN_PROGRESS | PARTIAL | Mac 初始化与升级向导、首笔数据和 Agent 开箱清单、iPhone 单次扫码配对的[本地联调证据](evidence/ftue_onboarding_v1_2026_12_01.md)与[2026-12-04 现场阶段记录](evidence/family_live_acceptance_2026_12_04.md)。已修复 `mac_bootstrap` 真实 `launchctl` 节流超时与异步卸载竞态并实测签名 Keychain + 用户级 LaunchAgent 首次安装与幂等重跑通过，线上 Relay 探测通过；实体相机单次扫码与真机首次入库待现场操作验证。 |
 | FM-RELAY-FREE | PROPOSED | NOT_STARTED | NOT_RUN | [免费中转备选与实测门禁](deployment/free_relay_options_2026.md)。机主延后中转平台切换决策。 |
+| P0P1-INSIGHTS-MEMORY | ACCEPTED | IN_PROGRESS | PARTIAL | [0010](decisions/0010-insights-longevity-and-markdown-memory-v1.md)、[正式契约](../contracts/insights_longevity_and_memory_v1.md)、[PR #59 合入与现场记录](evidence/pr59_baseline_2026_12_06.md)。实现已合入 `55b77f3`，既有 W9/Suite A/B 与专项自动化已有报告；持续日常使用、Mac 稳定观察和列明的 iOS 现场项未因此补记通过。 |
+| FM-AGENT-SCHEDULE | ACCEPTED | IN_PROGRESS | NOT_RUN | [0011](decisions/0011-agent-daily-schedule-wakeup-v1.md)、[定时协作唯一契约](../contracts/agent_daily_schedule_v1.md)。本轮先锁定晨昏/周复盘、数据库、四接口与双签名；后端、Mac UI、Hermes 原生接入与真实触达待 Wave 2 实现验收，总开关默认关。 |
 
 [PR #55 复验](evidence/pr55_family_upgrade_repair_2026_12_01.md)覆盖旧单人密库和非空 Relay 无损切换、主成员失败配对撤销及 CLI 的解释器继承。
 
@@ -75,10 +83,13 @@
 | --- | --- |
 | PD-S0 RW2 最终删除与账单 | [退役记录](evidence/rw2_retirement_2026_11_23.md)与[2026-11-29 只读续查](evidence/pd_s1_personal_live_acceptance_2026_11_29.md#pd-s0-2026-11-29-check)确认旧 RW2 已过 48 小时软删窗口并移出活动列表；待 2026-11-30 账单周期结束后复核最终账单出账与停止计费 |
 | PD-S1 资源与真实数据前置 | 机主已确认「仅本地存储、磁盘故障后从 Apple Health 重建」，PR #49 与 PR #50 已合入，已完成[实机验收](evidence/pd_s1_personal_live_acceptance_2026_11_29.md)；零模型调用，后续升级 Hobby 按需确认 |
-| PD-S1 五项个人最小验收 | [2026-11-29 实机验收](evidence/pd_s1_personal_live_acceptance_2026_11_29.md)四项通过（真实四类数据闭环、离线杀 App 保批次、Mac 重启追平与幂等、网络恢复/前台自动同步）；方案 B 真实自然零值未自然观测（维持 PARTIAL 缺口），手机同步页提示待观察，提醒签名 profile 续期（Mac 到期 2026-12-01，iOS 到期 2026-12-06） |
+| PD-S1 五项个人最小验收 | [2026-11-29 实机验收](evidence/pd_s1_personal_live_acceptance_2026_11_29.md)四项通过；真实自然零值仍 NOT_OBSERVED、维持 PARTIAL。签名有效期以实际安装的 profile 为准。 |
 | 历史窗口清理结论 | [手机结果窗口只读续报](evidence/phone_results_railway_followup_2026_11_23.md)的旧卷实例删除、物理回收及最终账单仍 NOT_VERIFIED，原超窗与整包 PARTIAL 保留；[旧 RM5 窗口](evidence/rm5_final_remote_window.md)亦未证实物理回收与最终账单。后续核实可观察的停机／删除与停止计费，不再向 PaaS 追证物理擦除 |
 | 已移出个人前置的旧路线 | RW3 远端、RW4 云仓库、RW5 全云执行器／Egress Proxy、RW6 全云路线与 MC0/MC1 按 [0007](decisions/0007-personal-daily-v1-scope.md)归档范围处理；不重启旧部署或 6 小时／$1 临时窗口循环，原未验收项不改成通过 |
 | 已移出个人前置的历史与合规项 | P1–P3 历史证据回填、D3、P6 公开发布、企业 Digest Registry／构建零变量隔离／全镜像层审计、重型混沌与 BFU 静默拉取均按 0007 移出个人前置；历史 PARTIAL／NOT READY 与缺证保留 |
 | 家庭路线与 PD-S3 | 家庭实现按 [0009](decisions/0009-family-single-db-and-personal-agent-v1.md) 与 FM1–FM3 验收推进，本机备份和按需运维继续参考 [0007](decisions/0007-personal-daily-v1-scope.md#四阶段路线图)。 |
+| 首次开箱与 iOS 现场 | FM2/FTUE 首次扫码/短码/首次入库、同 device_id 撤销重配仍待实测；iOS 27 权限“30 天 ↔ 全量”双向提示、锁屏恢复与快捷指令单轮抽检另留现场，不以既有配对覆盖安装/重扫替代。 |
+| PR #59 残余观察 | Mac 长期稳定性待观察。H5 旧训练快照保持不可变，历史覆盖按读取和入库情况分别核对。 |
+| Agent 日常闭环 | 按 [0011](decisions/0011-agent-daily-schedule-wakeup-v1.md) 与[正式契约](../contracts/agent_daily_schedule_v1.md)实现晨晚和周一合并；先关同槽位 Hermes cron，再配置签名 Webhook，读回两份归档与一条合并触达，不能将 UI 开关或 2xx 当完成。 |
 
 状态不是批准记录；适用范围以[范围补充](decisions/0001-railway-post-p6-scope.md)、[双入口决策](decisions/0002-railway-dual-entry-monolith.md)、[密文中转决定](decisions/0005-railway-ciphertext-relay-mac.md)、[个人自用精简路线](decisions/0007-personal-daily-v1-scope.md)、[家庭单库与 Personal Agent](decisions/0009-family-single-db-and-personal-agent-v1.md)和用户最新指令为准。

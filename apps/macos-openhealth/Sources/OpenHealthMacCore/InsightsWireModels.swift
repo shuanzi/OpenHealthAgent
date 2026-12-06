@@ -151,6 +151,12 @@ public struct SleepDimensions: Decodable, Equatable, Sendable {
     public let onsetMadMin: Double?, wakeMadMin: Double?, efficiencyPct: Double?, efficiencyBasis: String?, efficiencyTier: String?
     public let fragmentationAwakeCount: Int?, fragmentationAwakeMin: Double?, restorativePct: Double?
     public let restorativeBaselinePct: Double?, restorativeDeltaPct: Double?, suggestedBedtimeWindow: BedtimeWindow?
+    public let hideScoresMode: Bool?
+    public var hidesScores: Bool {
+        hideScoresMode ?? [sleepDebt7DH, consistency14DMadMin, onsetMadMin, wakeMadMin, efficiencyPct,
+            restorativePct, restorativeBaselinePct, restorativeDeltaPct, durationAdequacy?.fractionOfTarget,
+            suggestedBedtimeWindow?.advanceMin].allSatisfy { $0 == nil }
+    }
 }
 
 public struct TrainingCoverage: Decodable, Equatable, Sendable {
@@ -169,6 +175,8 @@ public struct ACWRPayload: Decodable, Equatable, Sendable {
 
     public let status: String?, coverage: Coverage?, acwr: Double?, band: String?
     public let load7D: Double?, load28D: Double?, localDate: String?
+    public let hideScoresMode: Bool?
+    public var hidesScores: Bool { hideScoresMode ?? (acwr == nil && load7D == nil && load28D == nil) }
 
     public var bandLabel: String {
         switch band {
@@ -229,6 +237,10 @@ public struct LongevityResponse: Decodable, Equatable, Sendable {
     public let slowWindow: InsightWindow?, recentWindow: InsightWindow?, coverage: LongevityCoverage?
     public let velocityThresholds: [String: Double]?, positivePillars: [String]?, improvementLevers: [String]?
     public let healthAge: HealthAgeOffset?
+    public let hideScoresMode: Bool?
+    public var hidesScores: Bool {
+        hideScoresMode ?? (healthAge == nil && !(dimensions ?? []).contains { $0.relativeChange != nil })
+    }
 }
 
 public enum ExperimentStatus: String, Decodable, Sendable {
@@ -265,6 +277,8 @@ public struct ExperimentImpact: Decodable, Equatable, Sendable {
     public let yesCount: Int?, noCount: Int?, coverage: Coverage?
     public let difference: Double?, medianDiff: Double?, pValue: Double?, mannWhitneyU: Double?, associationDirection: String?
     public let disclaimer: String?, method: Method?
+    public let hideScoresMode: Bool?
+    public var hidesScores: Bool { hideScoresMode ?? (medianDiff == nil && difference == nil) }
 }
 
 public struct HabitExperiment: Decodable, Equatable, Identifiable, Sendable {
@@ -289,6 +303,7 @@ public struct BehaviorLog: Decodable, Equatable, Identifiable, Sendable {
 
 public struct ExperimentsResponse: Decodable, Equatable, Sendable {
     public let items: [HabitExperiment]?, recentLogs: [BehaviorLog]?, activeExperimentCount: Int?
+    public let hideScoresMode: Bool?
 }
 
 public struct MemoryFrontmatter: Decodable, Equatable, Sendable {
@@ -345,6 +360,10 @@ public enum AgentRecordFilter: String, CaseIterable, Identifiable, Sendable {
     case morning = "晨间", evening = "晚间", weekly = "周复盘", monitoring = "监测"
 
     public var id: String { rawValue }
+    public var recordKey: String? {
+        switch self { case .morning: "morning_outlook"; case .evening: "evening_review"; default: nil }
+    }
+    public var recordKeyPrefix: String? { self == .weekly ? "weekly_review_" : nil }
     var recordType: AgentRecordType {
         switch self {
         case .morning, .evening: .dailyBrief

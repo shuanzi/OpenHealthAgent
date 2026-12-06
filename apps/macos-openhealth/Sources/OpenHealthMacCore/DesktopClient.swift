@@ -2,6 +2,7 @@ import Foundation
 
 public enum DesktopError: Error, Equatable, LocalizedError, Sendable {
     case configurationMissing, configurationInvalid, runtimeOffline, authInvalid, pausedKey, invalidResponse, serviceUnavailable, invalidCursor, notFound
+    case busy, rateLimited, localStorageUnavailable
     public var errorDescription: String? {
         switch self {
         case .configurationMissing: "尚未找到本机桌面只读配置。请完成桌面只读授权后重试。"
@@ -13,11 +14,14 @@ public enum DesktopError: Error, Equatable, LocalizedError, Sendable {
         case .serviceUnavailable: "本机健康服务暂时无法完成只读请求。请稍后刷新。"
         case .invalidCursor: "分页信息已失效，请从第一页重新读取。"
         case .notFound: "本机服务未找到此资源。"
+        case .busy: "本机服务请求繁忙，请稍后重试。"
+        case .rateLimited: "请求过于频繁，请稍后重试。"
+        case .localStorageUnavailable: "本机存储暂不可用，请稍后重试；配置草稿已保留。"
         }
     }
 }
 
-public struct DesktopConfig: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+public struct DesktopConfig: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     public let origin: URL
     private let token: String
     public var description: String { "DesktopConfig(本机只读授权，凭据已隐藏)" }
@@ -91,6 +95,7 @@ struct DesktopConfigWire: Decodable {
 public struct DesktopQuery: Equatable, Sendable {
     public var from: String?, to: String?, date: String?, cursor: String?, workoutType: String?
     public var memberId: String? = nil, recordType: String? = nil
+    public var recordKey: String?, recordKeyPrefix: String?
     public var limit: Int = 50
     public var includeDeleted: Bool = false
     public var includeOptional: Bool, includeBaseline: Bool
@@ -98,9 +103,11 @@ public struct DesktopQuery: Equatable, Sendable {
     public init(from: String? = nil, to: String? = nil, date: String? = nil, cursor: String? = nil,
                 workoutType: String? = nil, limit: Int = 50, includeDeleted: Bool = false,
                 memberId: String? = nil, recordType: String? = nil, includeOptional: Bool = false,
-                includeBaseline: Bool = false, includeExpired: Bool? = nil, experimentStatus: ExperimentStatus? = nil) {
+                includeBaseline: Bool = false, includeExpired: Bool? = nil, experimentStatus: ExperimentStatus? = nil,
+                recordKey: String? = nil, recordKeyPrefix: String? = nil) {
         self.from = from; self.to = to; self.date = date; self.cursor = cursor
         self.memberId = memberId; self.recordType = recordType
+        self.recordKey = recordKey; self.recordKeyPrefix = recordKeyPrefix
         self.includeOptional = includeOptional
         self.includeBaseline = includeBaseline
         self.includeExpired = includeExpired
@@ -111,13 +118,15 @@ public struct DesktopQuery: Equatable, Sendable {
 
 public enum DesktopEndpoint: Equatable, Sendable {
     case status, overview, days, catalog, trend(HealthMetricType), samples(HealthMetricType), sleep, workouts, pipeline, audit
-    case members, member(String), records, longevity, memory, experiments
+    case members, member(String), records, longevity, memory, experiments, agentSchedules, agentSchedulePreview(AgentScheduleSlot)
     public var path: String {
         switch self {
         case .status: "/local/v2/status"; case .overview: "/local/v2/overview"; case .days: "/local/v2/days"
         case .members: "/local/v2/members"
         case .member(let id): "/local/v2/members/\(id)"
         case .records: "/local/v2/records"
+        case .agentSchedules: "/local/v2/agent-schedules"
+        case .agentSchedulePreview: "/local/v2/agent-schedules/preview"
         case .longevity: "/local/v2/longevity"
         case .memory: "/local/v2/memory"
         case .experiments: "/local/v2/experiments"
@@ -133,11 +142,14 @@ public enum DesktopEndpoint: Equatable, Sendable {
         func add(_ key: String, _ value: String?) { if let value { items.append(URLQueryItem(name: key, value: value)) } }
         switch self {
         case .status, .members, .member: break
+        case .agentSchedules: break
+        case .agentSchedulePreview(let slot): add("slot", slot.rawValue)
         case .catalog: if q.includeOptional { add("include_optional", "true") }
         case .memory: add("include_expired", q.includeExpired?.description)
         case .experiments: add("status", q.experimentStatus?.rawValue)
         case .records:
             add("record_type", q.recordType); add("from", q.from); add("to", q.to)
+            add("record_key", q.recordKey); add("record_key_prefix", q.recordKeyPrefix)
             add("cursor", q.cursor); add("limit", String(min(max(q.limit, 1), 100)))
         case .overview, .longevity: add("date", q.date)
         case .sleep: add("date", q.date); add("include_deleted", q.includeDeleted.description)
@@ -164,6 +176,10 @@ public enum DesktopEndpoint: Equatable, Sendable {
 
 public protocol DesktopTransport: Sendable {
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse)
+    func invalidate()
+}
+public extension DesktopTransport {
+    func invalidate() {}
 }
 
 /// Reject redirects before a second connection is opened: Bearer never leaves loopback.
@@ -191,6 +207,8 @@ public final class URLSessionDesktopTransport: DesktopTransport, Sendable {
         guard let http = response as? HTTPURLResponse else { throw DesktopError.invalidResponse }
         return (data, http)
     }
+    public func invalidate() { session.finishTasksAndInvalidate() }
+    deinit { session.finishTasksAndInvalidate() }
 }
 
 public struct DesktopClient: Sendable {
@@ -200,6 +218,7 @@ public struct DesktopClient: Sendable {
     public init(config: DesktopConfig, transport: any DesktopTransport = URLSessionDesktopTransport()) {
         self.config = config; self.transport = transport
     }
+    public func invalidate() { transport.invalidate() }
     public func request(for endpoint: DesktopEndpoint, query: DesktopQuery = DesktopQuery()) throws -> URLRequest {
         guard var parts = URLComponents(url: config.origin, resolvingAgainstBaseURL: false) else { throw DesktopError.configurationInvalid }
         if case .member(let id) = endpoint, !FamilyIdentifier.isUUID(id) { throw DesktopError.invalidResponse }
@@ -232,7 +251,7 @@ public struct DesktopClient: Sendable {
         if response.statusCode == 401 || response.statusCode == 403 { throw DesktopError.authInvalid }
         if response.statusCode == 404 {
             switch endpoint {
-            case .members, .member, .records, .longevity, .memory, .experiments: throw DesktopError.notFound
+            case .members, .member, .records, .longevity, .memory, .experiments, .agentSchedules, .agentSchedulePreview: throw DesktopError.notFound
             case .status where query.memberId?.isEmpty == false: throw DesktopError.notFound
             default: break
             }
@@ -240,6 +259,10 @@ public struct DesktopClient: Sendable {
         if response.statusCode == 400 {
             var legacyQuery = query
             switch endpoint {
+            case .records where query.recordKey != nil || query.recordKeyPrefix != nil:
+                legacyQuery.recordKey = nil
+                legacyQuery.recordKeyPrefix = nil
+                return try await fetch(type, endpoint, query: legacyQuery)
             case .catalog where query.includeOptional:
                 legacyQuery.includeOptional = false
                 return try await fetch(type, endpoint, query: legacyQuery)
@@ -251,9 +274,38 @@ public struct DesktopClient: Sendable {
         }
         if response.statusCode == 400, query.cursor != nil { throw DesktopError.invalidCursor }
         if response.statusCode == 503, Self.containsPausedKey(data) { throw DesktopError.pausedKey }
+        if response.statusCode == 429 || response.statusCode == 503 {
+            switch endpoint {
+            case .agentSchedules, .agentSchedulePreview:
+                let failure = try? WireJSON.decode(AgentScheduleSaveError.self, from: data)
+                switch (response.statusCode, failure?.error) {
+                case (429, "busy"): throw DesktopError.busy
+                case (429, "rate_limited"): throw DesktopError.rateLimited
+                case (503, "local_storage_unavailable"): throw DesktopError.localStorageUnavailable
+                default: break
+                }
+            default: break
+            }
+        }
         guard (200..<300).contains(response.statusCode) else { throw DesktopError.serviceUnavailable }
         do { return try WireJSON.decode(type, from: data) }
         catch { throw DesktopError.invalidResponse }
+    }
+
+    public func agentSchedules(memberID: String) async throws -> AgentScheduleSnapshot {
+        try await fetch(AgentScheduleSnapshot.self, .agentSchedules, query: DesktopQuery(memberId: memberID))
+    }
+
+    public func previewAgentSchedule(memberID: String, slot: AgentScheduleSlot) async throws -> AgentSchedulePreview {
+        try await fetch(AgentSchedulePreview.self, .agentSchedulePreview(slot), query: DesktopQuery(memberId: memberID))
+    }
+
+    public func records(query: DesktopQuery = DesktopQuery(), recordKey: String? = nil,
+                        recordKeyPrefix: String? = nil) async throws -> KeysetPage<AgentRecord> {
+        var query = query
+        query.recordKey = recordKey ?? query.recordKey
+        query.recordKeyPrefix = recordKeyPrefix ?? query.recordKeyPrefix
+        return try await fetch(KeysetPage<AgentRecord>.self, .records, query: query)
     }
     static func containsPausedKey(_ data: Data) -> Bool {
         guard let json = try? JSONSerialization.jsonObject(with: data) else { return false }

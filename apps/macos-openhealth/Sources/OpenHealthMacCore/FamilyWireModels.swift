@@ -103,10 +103,18 @@ public struct FamilyWebhook: Decodable, Equatable, Identifiable, Sendable {
     public let lastStatusCode: Int?, createdAt: String
 }
 
-public enum FamilyWebhookEvent: String, CaseIterable, Identifiable, Sendable {
+public enum FamilyWebhookEvent: String, Codable, CaseIterable, Identifiable, Sendable {
     case dailySyncUpdated = "daily_sync_updated"
     case sleepIngested = "sleep_ingested"
     case workoutIngested = "workout_ingested"
+    case morningOutlookDue = "morning_outlook_due"
+    case eveningReviewDue = "evening_review_due"
+    case weeklyReviewDue = "weekly_review_due"
+    case morningSyncReminderDue = "morning_sync_reminder_due"
+    case eveningSyncReminderDue = "evening_sync_reminder_due"
+
+    public static let scheduledEvents: [Self] = [.morningOutlookDue, .eveningReviewDue, .weeklyReviewDue,
+                                                .morningSyncReminderDue, .eveningSyncReminderDue]
 
     public var id: String { rawValue }
     public var label: String {
@@ -114,6 +122,11 @@ public enum FamilyWebhookEvent: String, CaseIterable, Identifiable, Sendable {
         case .dailySyncUpdated: "每日同步更新"
         case .sleepIngested: "睡眠入库"
         case .workoutIngested: "训练入库"
+        case .morningOutlookDue: "晨间展望到期"
+        case .eveningReviewDue: "晚间复盘到期"
+        case .weeklyReviewDue: "周复盘到期"
+        case .morningSyncReminderDue: "晨间同步提醒到期"
+        case .eveningSyncReminderDue: "晚间同步提醒到期"
         }
     }
 }

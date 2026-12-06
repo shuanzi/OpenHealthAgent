@@ -173,7 +173,8 @@ import XCTest
         XCTAssertNotNil(model.trendForQuery)
         XCTAssertNotNil(model.samplesForQuery)
         model.showDeleted(true, for: .samples)
-        XCTAssertNil(model.trendForQuery)
+        // Deleted-sample filtering does not change the independently loaded trend.
+        XCTAssertNotNil(model.trendForQuery)
         XCTAssertNil(model.samplesForQuery)
         await model.refresh()
         XCTAssertNotNil(model.samplesForQuery)

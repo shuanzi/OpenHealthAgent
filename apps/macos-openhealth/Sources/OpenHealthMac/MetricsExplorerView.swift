@@ -14,8 +14,8 @@ struct MetricsExplorerView: View {
         model.catalog.filter { domain == "optional" ? $0.metricType.isOptional : !$0.metricType.isOptional && $0.domain == domain }
     }
     var body: some View {
-        let trend = model.isLoading ? nil : model.trendForQuery
-        let samples = model.isLoading ? nil : model.samplesForQuery
+        let trend = model.trendForQuery
+        let samples = model.displayedSamples
         PageHeader(title: "指标探索", subtitle: model.catalog.isEmpty ? "本机已入库的只读记录"
                    : "\(model.catalog.count) 项指标 · 本机已入库的只读记录")
         if compact {
@@ -46,14 +46,15 @@ struct MetricsExplorerView: View {
                     if trend == nil {
                         ProgressView("正在加载所选指标的趋势…")
                             .frame(maxWidth: .infinity, minHeight: 220)
-                    } else if model.currentCatalogItem?.hasAnySamples == false {
+                    } else if model.showsMetricNoSamplesNotice {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("尚未入库该指标样本").font(.headline)
                             Text("请检查 iPhone HealthBridge 的读取范围。未读到样本不代表数据为零，也不代表读取权限被拒绝。").foregroundStyle(style.secondary)
                         }.frame(maxWidth: .infinity, minHeight: 220, alignment: .center)
                     } else if let trend {
                         VStack(alignment: .leading, spacing: 12) {
-                            TriStateChart(points: ChartSeries.points(from: trend.points),
+                            if model.isLoading { ProgressView("正在刷新指标…").controlSize(.small) }
+                            TriStateChart(presentation: model.preparedMetricChart,
                                           kind: trend.chartKind, unit: displayUnit(trend.normalizedUnit, metric: trend.metricType),
                                           selectedDate: $selectedChartDate)
                             if let band = trend.baselineBand {
@@ -91,7 +92,7 @@ struct MetricsExplorerView: View {
                             if samples == nil {
                                 ProgressView("正在加载样本明细…").frame(maxWidth: .infinity, minHeight: 100)
                             } else {
-                                let rows = model.visibleSamples
+                                let rows = (samples?.items ?? []).filter { model.deletedSamples || !$0.isDeleted }
                                 if rows.isEmpty {
                                     Text("所选范围暂无样本").font(.caption).foregroundStyle(style.tertiary)
                                 } else {

@@ -9,6 +9,18 @@ entrypoints:
 - docs/STATUS.md
 - docs/maintenance.md
 documents:
+- path: docs/decisions/0011-agent-daily-schedule-wakeup-v1.md
+  kind: decision
+  scope: agent-daily-schedule-v1
+  source: docs/decisions/0010-insights-longevity-and-markdown-memory-v1.md
+- path: contracts/agent_daily_schedule_v1.md
+  kind: contract
+  scope: agent-daily-schedule-v1
+  source: docs/decisions/0011-agent-daily-schedule-wakeup-v1.md
+- path: docs/evidence/pr59_baseline_2026_12_06.md
+  kind: evidence
+  scope: pr59-baseline
+  source: docs/decisions/0010-insights-longevity-and-markdown-memory-v1.md
 - path: docs/decisions/0010-insights-longevity-and-markdown-memory-v1.md
   kind: decision
   scope: insights-longevity-memory-v1
@@ -604,6 +616,8 @@ mirror_roots:
 - source: fixtures
   target: mvp_task_package/fixtures
 mirrors:
+- source: contracts/agent_daily_schedule_v1.md
+  target: mvp_task_package/contracts/agent_daily_schedule_v1.md
 - source: contracts/insights_longevity_and_memory_v1.md
   target: mvp_task_package/contracts/insights_longevity_and_memory_v1.md
 - source: contracts/family_warehouse_and_agent_v1.md

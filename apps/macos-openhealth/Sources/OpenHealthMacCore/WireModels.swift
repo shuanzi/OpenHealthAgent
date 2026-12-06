@@ -167,7 +167,8 @@ public struct MetricCatalogItem: Decodable, Equatable, Identifiable, Sendable {
     public let metricType: HealthMetricType, domain: String, displayName: String
     public let normalizedUnit: String, rawUnit: String?, rawUnitNote: String?
     public let aggregationLabel: String, latestState: MetricState, latestValue: Double?
-    public let latestLocalDate: String?, hasAnySamples: Bool
+    public let latestLocalDate: String?
+    public internal(set) var hasAnySamples: Bool
     public var metric: TriStateMetricValue<Double> { latestState.classify(latestValue) }
     public var unitExplanation: String? {
         if metricType == .standHours {
@@ -229,6 +230,7 @@ public struct SleepResponse: Decodable, Equatable, Sendable {
     public let attributedLocalDate: String?, availableDates: [String], attributionRuleNote: String
     public let summary: SleepSummary, segments: [SleepSegmentRow]
     public let sleepDimensions: SleepDimensions?
+    public let hideScoresMode: Bool?
 }
 public struct WorkoutRow: Decodable, Equatable, Identifiable, Sendable {
     public var id: String { rowCursorId }
@@ -238,6 +240,8 @@ public struct WorkoutRow: Decodable, Equatable, Identifiable, Sendable {
     public let sourceName: String?, isDeleted: Bool
     public let hrZonesMinutes: [String: Double]?, trainingLoad: Double?, estimatedHrMax: Bool?, workoutEffortScore: Double?
     public let trainingStatus: String?, trainingCoverage: TrainingCoverage?, trainingLoadMethod: TrainingLoadMethod?
+    public let hideScoresMode: Bool?
+    public var hidesScores: Bool { hideScoresMode ?? (trainingLoad == nil && workoutEffortScore == nil) }
 
     public var displayType: String { WorkoutTypeLabel.text(for: workoutType) }
     public var distanceLabel: String? { distanceM.map { "\(DesktopDisplay.number($0 / 1000)) 公里" } }
@@ -245,6 +249,7 @@ public struct WorkoutRow: Decodable, Equatable, Identifiable, Sendable {
 public struct WorkoutsResponse: Decodable, Equatable, Sendable {
     public let availableTypes: [String], items: [WorkoutRow], nextCursor: String?, prevCursor: String?, limit: Int, hasMore: Bool
     public let acwr7D28D: ACWRPayload?
+    public let hideScoresMode: Bool?
 }
 public struct SyncPipelineCounts: Decodable, Equatable, Sendable {
     public let committedBatches: Int, a2ReceiptsPosted: Int, a2ReceiptsPending: Int, jobsDone: Int

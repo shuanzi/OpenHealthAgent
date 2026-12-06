@@ -162,6 +162,49 @@ CREATE INDEX IF NOT EXISTS health_sleep_segments_member_end
 CREATE INDEX IF NOT EXISTS health_samples_member_metric_start
     ON health_samples(member_id,metric_type,start_time_utc) WHERE is_deleted=0;
 """
+SCHEDULE_SCHEMA = """
+CREATE UNIQUE INDEX IF NOT EXISTS member_webhooks_member_id_webhook_id
+    ON member_webhooks(member_id, webhook_id);
+CREATE TABLE IF NOT EXISTS member_agent_schedules (
+    member_id TEXT PRIMARY KEY REFERENCES family_members(member_id),
+    enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)),
+    webhook_id TEXT,
+    morning_enabled INTEGER NOT NULL DEFAULT 1 CHECK(morning_enabled IN (0,1)),
+    morning_start_local TEXT NOT NULL DEFAULT '07:00',
+    morning_end_local TEXT NOT NULL DEFAULT '10:30',
+    morning_late_cutoff_local TEXT NOT NULL DEFAULT '11:00',
+    evening_enabled INTEGER NOT NULL DEFAULT 1 CHECK(evening_enabled IN (0,1)),
+    evening_start_local TEXT NOT NULL DEFAULT '21:30',
+    evening_end_local TEXT NOT NULL DEFAULT '22:00',
+    evening_late_cutoff_local TEXT NOT NULL DEFAULT '22:15',
+    weekly_monday_enabled INTEGER NOT NULL DEFAULT 1 CHECK(weekly_monday_enabled IN (0,1)),
+    quiet_start_local TEXT NOT NULL DEFAULT '22:30',
+    quiet_end_local TEXT NOT NULL DEFAULT '07:00',
+    missing_data_action TEXT NOT NULL DEFAULT 'silent' CHECK(missing_data_action IN ('silent','remind_once')),
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(member_id, webhook_id) REFERENCES member_webhooks(member_id, webhook_id)
+);
+CREATE TABLE IF NOT EXISTS member_agent_schedule_runs (
+    member_id TEXT NOT NULL REFERENCES family_members(member_id),
+    schedule_slot TEXT NOT NULL CHECK(schedule_slot IN ('morning_outlook','evening_review','weekly_review')),
+    local_date TEXT NOT NULL,
+    timezone TEXT NOT NULL,
+    trigger_kind TEXT NOT NULL CHECK(trigger_kind IN ('data_ready','window_cutoff_partial','missing_data_reminder','manual_test')),
+    eligible_at TEXT NOT NULL,
+    valid_until TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    delivery_state TEXT NOT NULL CHECK(delivery_state IN ('queued','delivered','archived','failed','expired','missed_window','cancelled')),
+    http_status INTEGER,
+    record_id TEXT REFERENCES member_agent_records(record_id),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(member_id, schedule_slot, local_date)
+);
+CREATE INDEX IF NOT EXISTS member_agent_schedule_runs_event
+    ON member_agent_schedule_runs(member_id, event_id);
+"""
 INDEXES = {
     'health_samples': ('metric_type,local_date', 'start_time_utc,id'),
     'health_sleep_segments': ('local_date', 'start_time_utc,id'),
@@ -190,6 +233,11 @@ def ensure_family_schema(db, *, mac=False):
 
 
 def _ensure_insights_schema(db):
+    # Also run for existing v4 warehouses, without changing their schema version.
+    execute_ddl(db, SCHEDULE_SCHEMA)
+    db.execute('CREATE INDEX IF NOT EXISTS health_samples_member_live_local_date '
+               'ON health_samples(member_id,local_date) WHERE is_deleted=0')
+    db.execute('CREATE INDEX IF NOT EXISTS audit_log_created_id_idx ON audit_log(created_at DESC,id DESC)')
     if db.execute('SELECT 1 FROM schema_version WHERE version=?', (SCHEMA_V4,)).fetchone():
         if not any(column[1] == 'step_target' for column in db.execute('PRAGMA table_info(member_preferences)')):
             db.execute('ALTER TABLE member_preferences ADD COLUMN step_target INTEGER')
