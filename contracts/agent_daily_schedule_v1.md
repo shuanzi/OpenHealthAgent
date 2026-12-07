@@ -4,11 +4,11 @@
 
 ## 1. 所有权、类型与时间
 
-- `mac_runtime` 唯一拥有确定性就绪判定、槽位名额和纯元数据唤醒；本机 `desktop_admin` 唯一维护配置。外部 Hermes 回查现有 18 工具、遵循记忆、生成、归档与触达。同成员同槽位的外部 cron 必须停用。Agent 无调度管理接口，也无 DB 权限。
+- `mac_runtime` 唯一拥有确定性就绪判定、槽位名额和纯元数据唤醒；本机 `desktop_admin` 唯一维护配置。外部 Hermes 回查已发现且已授权的 OpenHealth 工具、遵循记忆、生成、归档与触达。同成员同槽位的外部 cron 必须停用。Agent 无调度管理接口，也无 DB 权限。
 - 仅适用家庭配置，复用原 SQLCipher 单库、事务、常驻循环与 Webhook deliveries；不新增模型、渠道密钥、健康正文出口或 iOS 同步完成协议。
 - UUID 为规范小写 UUID；日期为有效 `YYYY-MM-DD`；时间戳为 UTC RFC 3339（`Z`）；本地时刻为严格 `HH:MM` 24 小时制。JSON 布尔为 `true/false`，DB 为 `0/1`。未知/重复输入字段拒绝，不将 `1` 当作 JSON 布尔。
 - 所有成员使用运行时配置的同一 IANA 仓库时区 `timezone`。`D` 是评估时该时区的今日，不是最近入库日或 UTC 日。不改已有事实归属日。配置不另存成员时区，run 保存当次时区快照。
-- 晨晚配置必须满足同一自然日严格 `start < end < late_cutoff`，保证迟到/兜底窗非空。普通窗为 `[start,end)`，迟到补触窗为 `[end,late_cutoff)`；preview、调度评估和 dispatcher 共用这一判定口径，到达 cutoff 即不可发送。静默为 `[quiet_start,quiet_end)`，跨午夜取环形区间。周一独立窗固定 `[09:00,11:00)`，没有额外迟到窗。夏令时跳过的本地时刻取当天首个更晚存在时刻，重复时刻的起止均取第一次出现；唯一名额仍按本地日。换时区不重新发已存在同本地日槽位，也不回溯其他日。
+- 晨晚配置必须满足同一自然日严格 `start < end < late_cutoff`，配置须留非空本地时刻窗口；若夏令时跳时导致迟到/兜底窗整体折叠且已到达截止时刻（`now >= cutoff`），按 `missed_window` 安全跳过（普通窗单独折叠但兜底窗仍有效时照常在兜底窗处理）。普通窗为 `[start,end)`，迟到补触窗为 `[end,late_cutoff)`；preview、调度评估和 dispatcher 共用这一判定口径，到达 cutoff 即不可发送。静默为 `[quiet_start,quiet_end)`，跨午夜取环形区间。周一独立窗固定 `[09:00,11:00)`，没有额外迟到窗。夏令时跳过的本地时刻取当天首个更晚存在时刻，重复时刻的起止均取第一次出现；唯一名额仍按本地日。换时区不重新发已存在同本地日槽位，也不回溯其他日。
 
 ## 2. 数据库增量
 
@@ -308,7 +308,9 @@ UI 的请求态 `loading/loaded/saving/running/error` 为本地视图状态，�
 
 合并事件共享 ID，但每次写回只更新与本次 record_type/key/date 匹配的一行，不将另一行误标 archived。已有相同关联的幂等写回返回原记录，不变 ID/时间；同 ID 不同成员、错日期/键、已重开旧 ID、missed 行一律 409 `schedule_trigger_mismatch`，整体回滚。所有允许写入仍受 `records:write` 与 can_write_records 限制。关联不授予新读写权限，不触发新 Webhook。
 
-Hermes：验签/时效/成员一致性 → 持久 event_id 去重 → profile → freshness → brief-context(D) → memory（有 scope）→ 按任务补 sleep/trends/workouts/longevity/experiments/impacts → list-records 确认恢复范围 → write-record（payload 带 trigger_event_id）→ 仅向已授权个人渠道触达一次。18 是可用工具总集，不是每次强制调用 18 次；L3 samples 与记忆/日志写操作只能按既有授权与需求调用。正常周一一次生成两段并写两条记录，缺一条可只补归档；采用接收侧持久执行/触达幂等，不能仅依赖 1 小时内存缓存或 DB upsert 防双发。不承诺跨消息渠道 exactly-once；不确定是否已触达时保留待核对，不盲目再次推送。
+Hermes：验签/时效/成员一致性 → 持久 event_id 去重 → profile → freshness → 按任务主查询 → memory（有 scope 且按需）→ list-records 确认恢复范围 → write-record（payload 带 trigger_event_id）→ 仅向已授权个人渠道触达一次。晨昏主查询为 brief-context(D)，明细按需补充；周一合并、独立与手动周复盘优先一次 `get_weekly_review_context` / `weekly-review-context [--week-id YYYY-Www]`（`GET /agent/v1/weekly-review-context`，`read:l1`），按需再读 `get_member_memory`，禁止用 8–10 次零散串行调用拼周报。合并任务另取当天晨间上下文。工具以已发现且已授权的 OpenHealth 集合为准，不固定总数；L3 samples 与记忆/日志写操作只能按既有授权与需求调用。正常周一一次生成两段并写两条记录，缺一条可只补归档；采用接收侧持久执行/触达幂等，不能仅依赖 1 小时内存缓存或 DB upsert 防双发。不承诺跨消息渠道 exactly-once；不确定是否已触达时保留待核对，不盲目再次推送。
+
+消费定时 `weekly_review_due`（含 batch、`manual_test` 产生的事件）或跨周补投/恢复时，`D` 固定为已验签事件唯一的 `affected_dates` 日期，必须显式传入 `D - 1` 所属 ISO 周的 `week_id`，与 `weekly_review_YYYY_Www` 归档键保持同一锚点：`D=2026-12-07` 传 `week_id=2026-W49`，`D=2027-01-04` 传 `week_id=2026-W53`。延迟到新一周也沿用原事件日和周，不得省略参数改查处理日上周。仅无定时事件锚点的日常手动复盘可省略 `week_id`，默认仓库时区处理日的上个完整周；指定历史周或进行中周仍须显式传参。
 
 Hide Scores、缺项/自然零值、memory 422 降级与长期记忆人工确认见 [Skill](/packages/openhealth-agent-skill/SKILL.md)。调度及 `manual_test` 从不授权自动记住推断、解决 proposed 提议、写 HealthKit、诊断或通知第三方。
 
