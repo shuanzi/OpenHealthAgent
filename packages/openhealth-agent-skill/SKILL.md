@@ -14,6 +14,7 @@ description: 使用已授权的单成员 OpenHealthAgent Token 生成晨昏简�
 | 查看成员与能力 | `profile` | `get_member_profile` |
 | 查询最近可靠入库 | `freshness` | `get_sync_freshness` |
 | 获取日简报上下文 | `brief-context` | `get_daily_brief_context` |
+| 一次获取周复盘上下文 | `weekly-review-context [--week-id YYYY-Www]` | `get_weekly_review_context` |
 | 核对指标日周趋势 | `trends` | `get_metric_trend` |
 | 查看睡眠分期与四维睡眠 | `sleep` | `get_sleep_details` |
 | 查询单次训练及可用的负荷统计 | `workouts` | `list_workouts` |
@@ -30,16 +31,16 @@ description: 使用已授权的单成员 OpenHealthAgent Token 生成晨昏简�
 | 写入 P1 对话微日志 | `log-behavior` | `log_behavior` |
 | 查看 P1 实验影响 | `experiment-impacts` | `get_experiment_impacts` |
 
-日简报优先查询 L1 聚合，按需使用 L2 明细。确需且已获 L3 授权时，使用 UTC 查询至多 24 小时、200 行。`positive` 为非零观测，`natural_zero` 为有效零值，`missing` 对应 `null`。保留缺项与覆盖说明，有效零值参与判断。只使用授权的最少上下文，健康数据留在本机或机主明确授权的 Agent 边界内。
+以部署端工具发现与成员 profile 核对已授权工具集合，不固定工具总数。日简报优先查询 L1 聚合，按需使用 L2 明细。确需且已获 L3 授权时，使用 UTC 查询至多 24 小时、200 行。`positive` 为非零观测，`natural_zero` 为有效零值，`missing` 对应 `null`。保留缺项与覆盖说明，有效零值参与判断。只使用授权的最少上下文，健康数据留在本机或机主明确授权的 Agent 边界内。
 
 ## 晨昏简报与周复盘
 
-Mac 定时唤醒按[每日/周协作契约](/contracts/agent_daily_schedule_v1.md)执行。开启后，同成员同槽位不再配置 Hermes cron。Webhook 是纯元数据唤醒，不能从它推测健康状态、已同步完整或用户已经收到消息。按以下顺序消费现有 18 工具；18 是工具总集，不是强制全量调用清单。
+Mac 定时唤醒按[每日/周协作契约](/contracts/agent_daily_schedule_v1.md)执行。开启后，同成员同槽位不再配置 Hermes cron。Webhook 是纯元数据唤醒，不能从它推测健康状态、已同步完整或用户已经收到消息。按以下顺序按需使用已发现且已授权的 OpenHealth 工具。
 
 1. **验签与持久去重。** 由 Hermes native `generic` 验证 Standard Webhooks 签名与时间窗，核对七字段协议、事件允许集、Token 绑定成员和唯一 affected_date。按 `event_id` 持久记录执行/触达状态，重复事件续做未完成归档，不重复生成或发消息；不能仅依赖短期内存缓存。`batch` 必须展开 `event_types`，不当作第三种业务任务。
-2. **先核对范围。** `get_member_profile` → `get_sync_freshness` → `get_daily_brief_context(date=D)`，核对 profile 的仓库时区与事件日期。freshness 可能由历史回补更新，recent_sleep 可能来自旧日，不能当今日恢复数据。只查询 Token 授权范围。
-3. **读取记忆再解释。** 有 `memory:read` 时调用 `get_member_memory` 读取画像和未过期活跃上下文。无 scope 或 `422 memory_format_corrupted` 时仅说明记忆不可用，用其余已授权数据继续，绝不索要/转发受损原文或整篇修复。记忆写权限不是生成简报的前置条件。
-4. **按任务补证据。** 晨间按需 `get_sleep_details(date=D)`、`get_metric_trend`、`list_workouts`；晚间核对 D 的活动/训练快照。周复盘用上个完整 ISO 周的 `get_metric_trend`，`get_longevity_summary(date=上周日)`，有 P1 能力再查 `list_experiments/get_experiment_impacts`。`get_metric_samples` 只在确需且获 L3 时用，不为简报强拉明细。
+2. **先核对范围。** `get_member_profile` → `get_sync_freshness`，核对 profile 的仓库时区与事件日期。晨昏主查询取 `get_daily_brief_context(date=D)`；周复盘主查询按第4项取一次周上下文，合并任务另取当天晨间上下文。freshness 可能由历史回补更新，recent_sleep 可能来自旧日，不能当今日恢复数据。只查询 Token 授权范围。
+3. **读取记忆再解释。** 主查询后，有 `memory:read` 且需要个人语境时调用 `get_member_memory` 读取画像和未过期活跃上下文。无 scope 或 `422 memory_format_corrupted` 时仅说明记忆不可用，用其余已授权数据继续，绝不索要/转发受损原文或整篇修复。记忆写权限不是生成简报的前置条件。
+4. **按任务补证据。** 晨间按需 `get_sleep_details(date=D)`、`get_metric_trend`、`list_workouts`；晚间核对 D 的活动/训练快照。周一合并、独立及手动周复盘均优先一次调用 `get_weekly_review_context`（`GET /agent/v1/weekly-review-context`，`read:l1`；CLI `weekly-review-context [--week-id YYYY-Www]`），取回三列对比、12 周序列、慢漂移、坚持事实、长寿与活跃实验，按需再用 `get_member_memory`。禁止为拼周报连续发起 8–10 次零散工具调用。周上下文的活动指标为有效日日均，区别于 `get_metric_trend(grain="week")` 的活动周累计。定时事件和恢复必须显式传事件周，规则见下文；仅非定时事件的日常手动复盘可省略 `week_id`，默认仓库时区处理日之前的上个完整 ISO 周，不随最新入库日漂移。手动指定进行中周时标明 `is_partial` 与 `elapsed_days`，未来日不计缺测。`get_metric_samples` 只在确需且获 L3 时用，不为简报强拉明细。
 5. **恢复、归档、一次触达。** 用 `list_member_records` 核对目标键，再 `write_member_record`，在 `payload_json.trigger_event_id` 写本次 UUID。同键重试沿用日期与内容。只有相关归档都成功后，向机主已经授权的个人渠道发一条最终消息；渠道不确定是否已送达时不盲目再推。归档成功/HTTP 2xx 都不是渠道送达证明。
 
 `morning_outlook_due` / `evening_review_due` 对应下表晨晚归档。`morning_sync_reminder_due` / `evening_sync_reminder_due` 只做一次简短同步提醒，仍归档对应晨晚键、注明缺项与提醒意图；不编造简报，数据稍晚到达也不另发一条。若数据部分可用，输出短报并明确覆盖；实测零值有效，不能当缺项。校准中、无长寿结论或实验未达 5/5 都可简短说明，不硬等全部数据。
@@ -49,6 +50,8 @@ Mac 定时唤醒按[每日/周协作契约](/contracts/agent_daily_schedule_v1.m
 | 晨间展望 | `daily_brief` | `morning_outlook` | 昨夜相对个人基线、影响最大的可用因子、今天一项低负担选择。 |
 | 晚间复盘 | `daily_brief` | `evening_review` | 当天关键变化、累计睡眠债、可用时提供今晚建议入睡窗。 |
 | 周一周复盘 | `monitoring_record` | `weekly_review_YYYY_Www` | 复盘上个完整周一至周日，用被复盘周的 ISO 周年和两位周号，例如 `weekly_review_2026_W49`。归纳长寿支柱与可行杠杆，P1 可回顾活跃实验。 |
+
+**定时与恢复的周锚点：** 消费 `weekly_review_due`（含 batch、试运行产生的事件）或跨周补投/恢复时，`D` 固定为已验签事件的唯一 `affected_dates` 日期，不取当前处理日。必须显式把 `D - 1` 对应 ISO 周传给 `get_weekly_review_context(week_id=...)` 或 `weekly-review-context --week-id ...`；例如 `D=2026-12-07` 传 `2026-W49`，`D=2027-01-04` 传 `2026-W53`。延迟到新一周处理也沿用原 `D`、`week_id` 与 `weekly_review_YYYY_Www` 归档键，不能因省略参数而查询处理日上周。仅无定时事件锚点的日常手动复盘可省略参数，取上个完整周；回顾指定历史周或进行中周仍需显式传周。
 
 使用简报对应的成员本地 `local_date`。同一归档重试复用相同日期、键与内容。其他日简报可继续用 `default`，监测条目使用稳定键。正文上限 16384 UTF-8 字节，JCS 编码后的 `payload_json` 对象上限 32768 字节。
 
@@ -60,6 +63,25 @@ Mac 定时唤醒按[每日/周协作契约](/contracts/agent_daily_schedule_v1.m
 - **反催练**。偏离、睡眠债或自述疲惫时提供休整或温和替代，尊重成员已有约束与选择。使用实测状态和生活语境提建议，避免补进度、刷目标或连续催促。
 - **防焦虑**。定性在前，参考值在后。从成员 Profile 或准备度响应读取 `hide_scores_mode`。为 `true` 时，所有解读都用定性档与动作说明，包括睡眠、训练、长寿、实验和引用历史简报。省略量化分值、百分比分数、ACWR 比值与效应差值，也不从观测反算后复述。校准或缺测时说明相应状态。单点或协同偏离只作个人观察，结合体感，避免危机措辞。
 - **非医疗**。输出用于自我健康管理。禁止疾病猜测、诊断、用药建议、治疗方案、紧急判断和自动通知第三方。
+
+### 周复盘完整档与双模输出
+
+同一份周上下文生成 Mac 归档详版与微信/窄屏推送简版，两种输出共用事实与 1–2 条建议。周上下文只包含 Token 获权指标；L1 训练可用聚合次数与时长，`by_type` 和恢复记录的 `resumed_date` 仅在持有 `read:l2` 时可见，不自行补出被裁剪的信息。
+
+**Mac 归档详版**按以下结构组织，完整正文严格不超过 `16384` UTF-8 字节；压缩重复解释，保留实际覆盖、必要口径和建议，不把完整上下文、12 周原始响应或记忆正文塞进 `payload_json` 绕过正文预算。
+
+1. **元数据头**：报告周（ISO 周与周一至周日日期区间）、仓库时区、数据来源（本机已入库的可穿戴设备记录）。进行中周同时写明截至日期与已过天数。
+2. **缺测开场**：仅在部分或全部缺测时说明“数据缺失不意味着运动中断或健康退步”，描述可见覆盖，不责备、不催补。
+3. **一、本周健康小结**：使用 `指标 | 本周 | 上周 | 前4周基线` 三列对比表；每个数据格显式写有效天/夜数，如 `6,712（7天）`、`6小时39分（6夜）`。缺测写 `缺测（0天/夜）`，基线不足写 `数据不足（N天/夜）`；隐藏模式基线写 `已隐藏（N天/夜）`。表下固定脚注：“缺测日不计为零；睡眠重叠区间按并集合并，活动与训练沿用本机入库记录口径；前4周基线（W-4 至 W-1）包含上周，按有效日/夜加权平均。”
+4. **二、近12周长期趋势**：引用 `weekly_series`、`slow_drift` 的中性观察，如静息心率阶段性抬升，并说明睡眠改善空间。引用 `steps_consistency_12w` 时如实标明 `criterion_source` 为用户目标或 6000 步参考值，`unknown_weeks` 单列为未知，绝不当未达标或纳入达标率分母；无授权或观测不足时说明限制。
+5. **三、值得肯定的坚持**：依据 `training_persistence` 具体肯定本周与近 4 周非删除 Health Workout 正式训练的次数、累计时长，以及近 12 周 `active_weeks`。只有 `resumption_observation.observed == true` 时才肯定“训练记录间隔 N 天后重新恢复记录”的能力（N 取 `gap_days`）；这只描述记录，不推断期间没有运动，不虚构每周训练配额或责怪断练。
+6. **四、接下来一周的 1–2 条建议**：严格收敛为 1–2 条低负担、可执行的选择，结合可见长寿支柱、改善杠杆和活跃实验；不因缺测或实验样本不足增加补作业。
+7. **主观记忆 × 客观趋势**：仅在持有 `memory:read`、记忆中存在用户明确自述的持续困扰（如睡够仍疲惫、晨起头昏、打鼾），且与客观趋势叠加时，清楚区分“用户自述”与“客观观测”，可温和建议考虑预约对应专科门诊（如睡眠医学门诊）评估，纳入上述 1–2 条建议。禁止猜测具体疾病名称、下诊断、给治疗或用药建议；Webhook 自动会话严禁联网搜索，严禁附带外部网站图标或链接。
+8. **数据限制与收束**：脚注透明写明本次实际覆盖范围，并注明“可穿戴设备记录的生活方式趋势 ≠ 完整医学评估”。末尾以一句高记忆度的“本周关键词：...”收束，不用评分或排名收尾。
+
+**微信 / 窄屏推送简版**使用精炼短卡片：“核心结论 + 值得肯定的坚持 + 1–2 条低负担建议 + 一句话本周关键词”。不在微信聊天气泡输出宽 Markdown 表格，不另加任务；需要详表与 12 周趋势图时引导回 Mac `⌘7` 查看。周一合并消息仍只有一次触达，晨间与周复盘各自归档。
+
+**`hide_scores_mode` 纪律**：开启时三列对比保留客观本周/上周观测与覆盖，但不输出 4 周基线数值；慢漂移仅用定性 `summary_note`，不输出差值、前后中位数或方法统计；不自行由 `met_weeks/eligible_weeks`、周均或历史事实反算百分比、差值。可保留达标周、未知周、训练次数/时长等事实与定性观察。历史归档在隐藏模式下仍整篇占位，不借详版排版恢复已隐藏内容。
 
 ## `oha-memory-md-v1`
 

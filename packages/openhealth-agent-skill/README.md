@@ -31,6 +31,7 @@ openhealth-cli freshness
 | `profile` | `openhealth-cli profile` |
 | `freshness` | `openhealth-cli freshness` |
 | `brief-context` | `openhealth-cli brief-context --date 2026-11-13` |
+| `weekly-review-context` | `openhealth-cli weekly-review-context [--week-id YYYY-Www]` |
 | `trends` | `openhealth-cli trends steps --from 2026-11-01 --to 2026-11-30 --grain week` |
 | `sleep` | `openhealth-cli sleep --date 2026-11-13` |
 | `workouts` | `openhealth-cli workouts --workout-type walking --limit 10` |
@@ -39,6 +40,8 @@ openhealth-cli freshness
 | `list-records` | `openhealth-cli list-records --record-type daily_brief --limit 10` |
 
 `workouts` 与 `list-records` 支持 `--from`、`--to` 和 `--cursor`。从上一次结果原样复制 `next_cursor` 或 `prev_cursor`，并沿用同一凭据和筛选。命令正常输出为 JSON，错误信息写入 stderr 并返回非零退出码。
+
+`weekly-review-context` 对应 `GET /agent/v1/weekly-review-context` / MCP `get_weekly_review_context`，Scope 为 `read:l1`，可选 `week_id` 为真实 ISO 周（`YYYY-Www`）。默认按仓库时区今日取上个完整周，与最新入库日无关；显式查询进行中周返回 `is_partial`、`elapsed_days` 和截至日期，未来日不计缺测，未来周拒绝。以 MCP 工具发现、CLI `--help` 与 profile 核对已发现且已授权的工具集合，不固定总数。
 
 ### P0/P1 增量命令与 MCP 工具
 
@@ -83,6 +86,25 @@ openhealth-cli freshness
 归档字段详见[家庭仓库契约](/contracts/family_warehouse_and_agent_v1.md#业务写回)。P0 晨间和晚间均用 `daily_brief`，`record_key` 分别为 `morning_outlook` 和 `evening_review`。弹性周复盘用 `monitoring_record` / `weekly_review_YYYY_Www`（ISO 周年与两位周号）。旧日简报继续可用 `default`，其他监测主题沿用稳定键。同一键以相同规范内容重试会保留原 ID 和时间。正文上限 16384 UTF-8 字节，`payload_json` 对象按 JCS 编码后上限 32768 字节。
 
 定时任务在 `payload_json` 内增加 `trigger_event_id`，不新增顶层字段。周一单 batch 的两条记录使用同一事件 ID、同一本周一日期，周复盘键取上周 ISO 周。服务端分别关联对应 run，不把 Webhook 2xx 当作归档完成。[完整日期、状态与四接口定义](/contracts/agent_daily_schedule_v1.md)
+
+消费定时 `weekly_review_due`（含 batch、试运行产生的事件）或跨周补投/恢复时，必须以已验签事件唯一 `affected_dates` 中的事件日 `D` 为锚点，显式传入 `D - 1` 对应 ISO 周的 `week_id`：`D=2026-12-07` 使用 `openhealth-cli weekly-review-context --week-id 2026-W49`，`D=2027-01-04` 使用 `--week-id 2026-W53`；MCP 同样显式传 `week_id`。即使处理已跨周，查询周与 `weekly_review_YYYY_Www` 归档键、原事件日期也必须一致，不可改用处理日上周。仅无定时事件锚点的日常手动复盘可省略 `week_id`，默认仓库时区处理日的上个完整 ISO 周；指定历史周或进行中周仍需显式传参。
+
+### 周复盘完整档与双模输出
+
+周一合并、独立或手动周复盘优先一次调用 `get_weekly_review_context`，按需再用有 `memory:read` 授权的 `get_member_memory`；禁止为拼周报连续发起 8–10 次零散查询。聚合一次返回本周/上周/前4周、12 周序列、慢漂移、坚持事实、长寿与活跃实验。活动指标按有效日日均计算，区别于 `get_metric_trend(grain="week")` 的周累计。缺测不计零，实测零有效；睡眠仅真实睡眠段形成有效夜，前4周基线包含上周并按有效日/夜加权，至少 7 个有效日/夜才就绪。L1 可读训练次数与累计时长；`by_type` 与恢复记录的 `resumed_date` 需 `read:l2`。
+
+Mac 归档详版遵循 [Skill 完整规范](SKILL.md#周复盘完整档与双模输出)，结构如下：
+
+1. 元数据头写报告 ISO 周、日期区间、时区与数据来源；仅在部分/全部缺测时以“数据缺失不意味着运动中断或健康退步”开场，不责备、不催补。
+2. **一、本周健康小结**：`指标 | 本周 | 上周 | 前4周基线` 对比表，每格显式标有效天/夜数，如 `6,712（7天）`、`6小时39分（6夜）`。表下附：“缺测日不计为零；睡眠重叠区间按并集合并，活动与训练沿用本机入库记录口径；前4周基线（W-4 至 W-1）包含上周，按有效日/夜加权平均。”
+3. **二、近12周长期趋势**：中性引用 `slow_drift`、`steps_consistency_12w` 和睡眠改善空间；步数阈值明确来自用户目标或 6000 参考值，未知周不计未达标、不进入达标率分母。
+4. **三、值得肯定的坚持**：用 `training_persistence` 的本周/近4周正式训练次数、累计时长与 12 周活跃周数正向强化。仅当 `resumption_observation.observed == true` 才肯定“训练记录间隔 N 天后重新恢复记录”（N 为 `gap_days`）；不推断无记录期间没运动，不虚构周配额或责怪断练。
+5. **四、接下来一周的 1–2 条建议**：仅给 1–2 条低负担、可执行建议。仅在有 `memory:read`、用户明确自述持续困扰并与客观趋势叠加时，区分主观自述与客观观测，温和建议考虑预约对应专科门诊（如睡眠医学门诊）评估；不猜测疾病、不诊断、不提供治疗/用药建议。Webhook 自动会话严禁联网搜索或附外部网站图标/链接。
+6. **数据限制**脚注写实际覆盖及“可穿戴设备记录的生活方式趋势 ≠ 完整医学评估”，末尾以“本周关键词：...”收束。
+
+完整详版严格控制在 `16384` UTF-8 字节内；不把完整上下文、12 周原始响应或记忆正文塞进 `payload_json` 绕过预算。微信/窄屏推送与详版共用事实和 1–2 条建议，采用“核心结论 + 值得肯定的坚持 + 1–2 条低负担建议 + 一句话本周关键词”短卡片，不在聊天气泡输出宽 Markdown 表格，不另加任务；详表与 12 周趋势图引导回 Mac `⌘7` 查看。
+
+`hide_scores_mode` 开启时保留本周/上周客观观测和覆盖，隐藏前4周基线数值、`adherence_ratio`、慢漂移差值/中位数/方法统计，只作定性观察；不从 `met_weeks/eligible_weeks`、周均或历史事实反算百分比与差值。历史归档标题/正文占位及空载荷规则保持不变。
 
 仅用于个人健康记录与自我管理。输出可描述事实、趋势和缺项，医疗诊断、用药建议、治疗方案与紧急判断超出范围。使用最少的已授权数据，未经授权时将健康结果留在本机。
 

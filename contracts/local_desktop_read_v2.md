@@ -103,13 +103,15 @@ latest 指最近有有效非删除样本的日期，latest_value 为当日聚合
 
 ## 5. GET /local/v2/metrics/{metric_type}/trend
 
-metric_type 必须是上述白名单（非法 400）。可选 from/to/limit，limit 默认 30，上限 365；未指定完整双边界时，返回全库相应方向内最近 limit 个已入库日（不按最近 30 个日历日截断），“全部已入库”客户端可传 limit=365。返回：
+metric_type 必须是上述白名单（非法 400）。可选 from/to/limit/include_baseline，`include_baseline` 为布尔值、默认 `false`；limit 默认 30，上限 365；未指定完整双边界时，返回全库相应方向内最近 limit 个已入库日（不按最近 30 个日历日截断），“全部已入库”客户端可传 limit=365。返回：
 
 ```text
 metric_type: string, display_name: string, normalized_unit: string, raw_unit_note: string, aggregation_label: string, chart_kind: "bar"|"line"|"range", points: [{local_date: string, state, value: number?, min_value: number?, max_value: number?, sample_count: integer}]
 ```
 
 points 按日期升序，显式双边界时取区间内最新 limit 个日历日；其他情况取最近 limit 个已入库日。缺失日 sample_count=0、其余数值 null。
+
+`include_baseline=true` 时另带 `baseline_band`：以最后一个返回点为锚点（无点时用 `to`，再缺省用仓库时区今日），查询锚点前 28 天的鲁棒基线。有对应基线规则且锚点支持完整 28 天窗口时，覆盖不足 7 天仍返回 `status="calibrating"` 的对象及真实 `observed_days`，无覆盖时为 `observed_days=0`，分位数与离差为 `null`；覆盖至少 7 天时为 `ready`。仅无对应基线规则或锚点不支持该窗口时 `baseline_band=null`，隐藏模式沿用共用定性投影。该参数是单锚点日趋势基线，不表示支持 `grain=week`；周复盘使用下述专用端点。
 
 ## 6. GET /local/v2/metrics/{metric_type}/samples
 
@@ -168,8 +170,49 @@ event_ref: string, created_at: string, actor: "mac-owner", action: string, resou
 
 仅允许 relay.batch.commit、relay.device.revoke、relay.credential.revoke、worker.task.claim、worker.task.complete、worker.task.release、relay.result.prepare、relay.result.publish、desktop.token.issue、desktop.token.rotate、desktop.token.revoke 的 mac-owner 事件。resource_type 固定映射为本机入库/凭据/任务/结果类别，summary 固定低敏中文，绝不透传任意正文。
 
+## 11. GET /local/v2/weekly-review-trends
+
+仅使用 `desktop_read`，可选 `member_id`（省略为主成员）和 `week_id`，不接受 Agent Token。真实 ISO 周校验、默认上个完整周、进行中周与未来周规则沿用[周复盘共用口径](/contracts/insights_longevity_and_memory_v1.md#周复盘上下文iso-周与计算口径)：默认由仓库时区今日推导，不取最新入库日；普通非法 `week_id`（如非法格式、不存在的 W53、周一起始日 `toordinal() <= 119`）固定返回 `400 {"error":"invalid_request","message":"invalid week_id"}`；未来周固定返回 `400 {"error":"invalid_request","message":"future week_id is not allowed"}`。两种 `message` 均为固定脱敏文案，绝不回显用户输入。
+
+读取 `warehouse.read_snapshot()`（`query_only=ON`，不持 `warehouse.lock`）；只读 `[W_end-83,anchor_end]` 的 84 天窗口，`W_end` 为报告周周日，完整周 `anchor_end=W_end`，进行中周为今日。仅查 `steps,exercise_minutes,resting_heart_rate_bpm` 三项样本、睡眠与 `hrv_ms`。不查询长寿、实验、训练，不调用写库 `rebuild_*`。必须登记桌面路由 `allowed` 白名单和共用 Hide Scores 投影路径。
+
+响应字段均必需，结构如下；`state` 沿用三态，数值均为有限 JSON number 或 `null`：
+
+```text
+member_id: string
+review_week_id: string
+timezone: string
+as_of_date: string
+hide_scores_mode: boolean
+period: {week_id: string, start_date: string, end_date: string, period_days: 7, elapsed_days: integer, is_partial: boolean}
+weeks: [{week_id: string, start_date: string, end_date: string, period_days: 7, elapsed_days: integer, is_report_week: boolean, is_partial: boolean}]
+metrics: [{
+  metric_type: string, label: string, unit: string,
+  aggregation: "daily_mean"|"nightly_mean", denominator_unit: "days"|"nights",
+  baseline_4w: {status: "ready"|"insufficient_data"|"hidden", value: number?, observed_days: integer, window_start: string, window_end: string, includes_previous_week: true, min_observed_days: 7},
+  points: [{week_id: string, start_date: string, end_date: string, value: number?, state: "positive"|"natural_zero"|"missing", observed_days: integer, elapsed_days: integer, is_report_week: boolean, is_partial: boolean}]
+}]
+data_note: string
+```
+
+`weeks` 与每项 `points` 均固定 12 项，按 W-11 至 W 升序；完整周 `elapsed_days=7`，进行中报告周为 `1..7`，每个点都必须带该字段。报告周由 `is_report_week` 标识，进行中周带 `is_partial=true`，未来日不计为缺测。每指标分别统计 `observed_days`，夜间指标用有效夜计数，不能复用“当天任一指标存在”的全局覆盖。
+
+指标数组固定顺序为 `steps,exercise_minutes,sleep_duration_h,resting_heart_rate_bpm`，当且仅当 12 周内至少有一晚有效 `night_hrv_ms` 观测时，在末尾追加该第5项：
+
+| metric_type | label | unit | aggregation | denominator_unit |
+| --- | --- | --- | --- | --- |
+| `steps` | 步数 | `count/day` | `daily_mean` | `days` |
+| `exercise_minutes` | 锻炼时长 | `min/day` | `daily_mean` | `days` |
+| `sleep_duration_h` | 睡眠时长 | `h/night` | `nightly_mean` | `nights` |
+| `resting_heart_rate_bpm` | 静息心率 | `bpm` | `daily_mean` | `days` |
+| `night_hrv_ms` | 夜间 HRV | `ms` | `nightly_mean` | `nights` |
+
+活动与生理先按自然日聚合，再按有效日/夜求均值；缺测不计零，实测零计为有效观测。睡眠复用 `summarize_sleep_night` 的真实睡眠并集，仅 `awake/in_bed` 时 `duration_h=None`，不算有效睡眠夜；这与既有 `/sleep/segments` 的零睡眠展示口径分开。夜间 HRV 为主睡眠窗口首尾各 15 分钟内样本中位数。
+
+`baseline_4w` 窗口为 W-4 至 W-1（含上周），有效日/夜加权；`observed_days>=7` 为 `ready` 并返回均值，不足为 `insufficient_data,value=null`。`hide_scores_mode=true` 时所有基线改为 `status="hidden",value=null`，保留 `observed_days,window_start,window_end,includes_previous_week=true,min_observed_days=7`；所有客观 `points` 及覆盖完整保留，不全局隐藏通用 `value`。`data_note` 固定为：“缺测日不计为零；睡眠重叠区间按并集合并，活动与训练沿用本机入库记录口径。”
+
 ## 严格禁止字段与错误
 
 任何端点不得返回 `external_uuid`、DB 原始 `id`（status profile.id 例外）、`metadata_json`、`source_device`、`source_bundle_id`、`device_id`、`pairing_epoch`、`receipt`、`hash`、`context`、`ciphertext`、`error_message`、凭据摘要、明文 token、数据库路径或密钥标识。`warehouse_id` 只作为 `GET /local/v2/status` 的顶层字段返回。只通过白名单 SELECT 与显式对象构造投影；不将原始表行直接转为响应对象，不透传审计 scope/metadata。
 
-错误正文固定 `{error: string}`，状态：400 invalid_request、401 unauthorized、403 forbidden、404 not_found、405 method_not_allowed、429 busy/rate_limited、503 paused_key/local_storage_unavailable/response_too_large。错误不包含输入、SQL 或异常原文。
+错误正文固定 `{error: string}`（周复盘普通非法 `week_id` 与未来周分别附上述固定 `message`），状态：400 invalid_request、401 unauthorized、403 forbidden、404 not_found、405 method_not_allowed、429 busy/rate_limited、503 paused_key/local_storage_unavailable/response_too_large。错误不包含输入、SQL 或异常原文。
