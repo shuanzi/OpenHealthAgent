@@ -208,7 +208,7 @@ Agent 只能通过凭据绑定确定成员。JSON、query、MCP 或 CLI 一律�
 
 签发时若省略 `scopes`，使用表中默认开启项，`allow_l3_samples=true` 时加入 `read:l3`，`can_write_records=false` 时移除 `records:write`。显式 `scopes` 仍受两项开关约束。缺省 `allowed_metrics=null` 表示允许[桌面 v2 指标定义](/contracts/local_desktop_read_v2.md)的全部 13 项，`[]` 表示全部禁止，显式列表必须是白名单内无重复子集。机主按成员签发对应权限，收缩已有凭据的权限通过撤销和重发完成。禁用指标从 L1 投影与覆盖计数中移除，L2 训练心率、消耗、距离等有相应指标定义的附带字段按同一白名单置 null。L2 睡眠和训练本身由其 L2 作用域保护。按指标访问未授权指标返回 403，未知指标返回 400。
 
-JSON 共有规则沿用桌面 v2 的 `snake_case`、UTC 时间、明确可空字段、日期格式和 `no-store` 约束。拒绝未知和重复输入；错误固定为 `{error}`，状态 400/401/403/404/405/409/429/503。成员本地时区取守护进程明确配置的 IANA 时区（迁移默认现有仓库本地时区），事实查询尊重已存本地归属日。分页沿用桌面 v2 的不透明 keyset 语义，绑定成员、Token、路由、筛选与方向。租约、原始 HealthKit ID、健康来源设备 ID、凭据及数据库路径不会返回给 Agent。
+JSON 共有规则沿用桌面 v2 的 `snake_case`、UTC 时间、明确可空字段、日期格式和 `no-store` 约束。拒绝未知和重复输入；错误固定为 `{error}`，状态 400/401/403/404/405/409/429/503。周复盘普通非法 `week_id` 固定返回 `400 {"error":"invalid_request","message":"invalid week_id"}`，未来周固定返回 `400 {"error":"invalid_request","message":"future week_id is not allowed"}`；均为脱敏文案，绝不回显用户输入。成员本地时区取守护进程明确配置的 IANA 时区（迁移默认现有仓库本地时区），事实查询尊重已存本地归属日。分页沿用桌面 v2 的不透明 keyset 语义，绑定成员、Token、路由、筛选与方向。租约、原始 HealthKit ID、健康来源设备 ID、凭据及数据库路径不会返回给 Agent。
 
 ### HTTP 业务端点
 
@@ -217,6 +217,7 @@ JSON 共有规则沿用桌面 v2 的 `snake_case`、UTC 时间、明确可空字
 | `GET /agent/v1/profile` | 无 | L1。`{member_id,slug,display_name,timezone,allowed_metrics,capabilities}`；capabilities 含 `scopes,allow_l3_samples,can_write_records`。 |
 | `GET /agent/v1/freshness` | 无 | L1。`{state,last_ingested_at,latest_local_date,as_of}`，state 为 `empty` 或 `has_data`，无提交时 `last_ingested_at` 为 null，无有效事实时 `latest_local_date` 为 null。`last_ingested_at` 为最近可靠提交，`latest_local_date` 为最新有效事实归属日。 |
 | `GET /agent/v1/brief-context` | 可选 `date`，默认仓库时区今日 | L1。`{date,timezone,today,yesterday,baselines,recent_sleep,recent_workouts}`；最近睡眠与训练仅使用 L2 权限。 |
+| `GET /agent/v1/weekly-review-context` | 可选 `week_id`（真实 ISO 周 `YYYY-Www`），默认仓库时区今日之前的上个完整周 | `read:l1`。一次返回三列对比、12 周序列、慢漂移、坚持事实、长寿和活跃实验；活动按有效日日均，与旧周趋势累计不同。按指标白名单裁剪；训练 `by_type` 和恢复记录 `resumed_date` 需 `read:l2`。完整字段、隐藏与日期口径见[洞察契约](/contracts/insights_longevity_and_memory_v1.md#周复盘上下文iso-周与计算口径)。 |
 | `GET /agent/v1/trends/{metric_type}` | 可选 `from,to,limit,grain`（`day` 默认，或 `week`） | L1。日趋势沿用桌面趋势结构；周趋势另带 `grain="week"`，point 日期为 ISO 周一并含 `week_id`，限最新 limit 桶后升序返回。限 365 天的显式查询范围，limit 默认 30、最多 365。 |
 | `GET /agent/v1/sleep` | 可选 `date`，默认最近睡眠归属日 | L2。桌面睡眠契约的 `attributed_local_date,summary,segments`，segment 只返回 `stage,start_time_local,end_time_local,duration_minutes,attributed_local_date`，仅有效区间。 |
 | `GET /agent/v1/workouts` | 可选 `from,to,workout_type,cursor,limit` | L2。沿用桌面训练分页，去除 `row_cursor_id,source_name,is_deleted`；只投影有效训练。默认 30、最多 100。 |
@@ -230,7 +231,9 @@ JSON 共有规则沿用桌面 v2 的 `snake_case`、UTC 时间、明确可空字
 
 写入 JSON 为 `{record_type,local_date,record_key?,title,summary_markdown,payload_json?,model_label?}`。首版 `record_type` 为 `daily_brief` 或 `monitoring_record`，新增类型需由契约明确。`local_date` 为有效日历日期，`record_key` 默认 `default`，由 1–64 个 ASCII 字母、数字、下划线、点或连字符组成。`title` 经去空白为 1–160 字符，`summary_markdown` 最多 16384 UTF-8 字节，`payload_json` 默认 `{}`，必须是 JSON 对象，按 JCS 编码后最多 32768 字节。`model_label` 可为空，非空最多 120 字符，仅为外部声明。拒绝成员、凭据及服务端管理字段。写入响应与列举均为 `{record_id,record_type,local_date,record_key,title,summary_markdown,payload_json,model_label,created_at,updated_at}`。
 
-以 `(member_id,record_type,local_date,record_key)` 原子 upsert；相同规范内容重试不改变 ID 或时间。不同内容更新允许写入的字段和 `updated_at`，保留最初创建时间与内部创建 Token 引用。同一事务持久化写回与审计。读列表按 `(local_date DESC, record_id DESC)` 排序，`from/to` 含首尾。`daily_brief` 可用默认 key 存当日一条，监控业务用稳定 key 区分同日多项。Mac 渲染 Markdown 视为不受信任内容，禁止自动执行、加载远程资源或外发。归档不修改事实、配对或 HealthKit，也不触发同步 Webhook。
+以 `(member_id,record_type,local_date,record_key)` 原子 upsert；相同规范内容重试不改变 ID 或时间。不同内容更新允许写入的字段和 `updated_at`，保留最初创建时间与内部创建 Token 引用。同一事务持久化写回与审计。读列表按 `(local_date DESC, record_id DESC)` 排序，`from/to` 含首尾。`daily_brief` 可用默认 key 存当日一条，监控业务用稳定 key 区分同日多项。Mac 渲染 Markdown 视为不受信任内容，允许原生白名单结构化子集（标题、加粗、列表、`SwiftUI.Grid` 表格）排版；绝不解析可点击外链、绝不加载远程图片、不自动执行或外发，不启用 HTML/WebView。保留完整原文视图及不支持/解析失败时的纯文本降级。Hide Scores 开启时历史归档仍整篇占位、载荷清空，原文视图不得绕过。归档不修改事实、配对或 HealthKit，也不触发同步 Webhook。
+
+周复盘 Mac 归档详版与微信/窄屏简版共用事实和 1–2 条低负担建议，详版正文仍限 16384 UTF-8 字节；不能把完整周上下文或记忆正文塞进 `payload_json`。推送不输出宽表，详表和 12 周趋势图引导回 Mac `⌘7`，结构与非医疗边界见 [Skill](/packages/openhealth-agent-skill/SKILL.md#周复盘完整档与双模输出)。
 
 `payload_json.trigger_event_id` 可选携带有效 UUID，按[定时协作契约](/contracts/agent_daily_schedule_v1.md#7-归档关联与-agent-执行)在同一事务核对成员、槽位、日期和 record_key，并关联对应 run 的 `archived/record_id`。周一合并事件分别关联两行；不带此字段的既有写入保持原样。
 
@@ -243,6 +246,7 @@ JSON 共有规则沿用桌面 v2 的 `snake_case`、UTC 时间、明确可空字
 | `get_member_profile` | `GET /agent/v1/profile` |
 | `get_sync_freshness` | `GET /agent/v1/freshness` |
 | `get_daily_brief_context` | `GET /agent/v1/brief-context` |
+| `get_weekly_review_context` | `GET /agent/v1/weekly-review-context` |
 | `get_metric_trend` | `GET /agent/v1/trends/{metric_type}` |
 | `get_sleep_details` | `GET /agent/v1/sleep` |
 | `list_workouts` | `GET /agent/v1/workouts` |
@@ -250,7 +254,7 @@ JSON 共有规则沿用桌面 v2 的 `snake_case`、UTC 时间、明确可空字
 | `write_member_record` | `POST /agent/v1/records` |
 | `list_member_records` | `GET /agent/v1/records` |
 
-`openhealth-cli` 提供对应的 `profile`、`freshness`、`brief-context`、`trends`、`sleep`、`workouts`、`samples`、`write-record`、`list-records`，以及 `mcp --stdio` 桥接入口。签发响应提供 MCP HTTP/stdio 与 CLI 配置片段，配置使用受保护凭据文件（权限 0600）或受控注入的 `OPENHEALTH_AGENT_TOKEN`；禁止命令行明文 Token。CLI 数据和错误码分别写 stdout 与脱敏 stderr，失败返回非零。`SKILL.md` 说明成员授权、三态数值、最小外发、归档和非医疗输出范围。
+`openhealth-cli` 提供对应的 `profile`、`freshness`、`brief-context`、`weekly-review-context [--week-id YYYY-Www]`、`trends`、`sleep`、`workouts`、`samples`、`write-record`、`list-records`，以及 `mcp --stdio` 桥接入口。P0/P1 增量工具见[洞察契约](/contracts/insights_longevity_and_memory_v1.md#personal-agent-httpmcp-与-cli)；工具集合以发现及实际授权为准，不固定总数。签发响应提供 MCP HTTP/stdio 与 CLI 配置片段，配置使用受保护凭据文件（权限 0600）或受控注入的 `OPENHEALTH_AGENT_TOKEN`；禁止命令行明文 Token。CLI 数据和错误码分别写 stdout 与脱敏 stderr，失败返回非零。`SKILL.md` 说明成员授权、三态数值、最小外发、归档和非医疗输出范围。
 
 ### 本地防抖 Webhook
 

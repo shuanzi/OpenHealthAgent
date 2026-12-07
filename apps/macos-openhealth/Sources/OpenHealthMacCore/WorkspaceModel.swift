@@ -151,6 +151,25 @@ public final class WorkspaceModel {
     public private(set) var preparedMetricChart = ChartPresentation(points: [])
     public private(set) var memoryPresentation: MemoryPresentation
     public private(set) var selectedRecordJSON: [RecordJSONField] = []
+    public private(set) var selectedRecordMarkdownDocument = SafeMarkdownDocument()
+    public private(set) var selectedWeeklyReviewAnchor: WeeklyReviewAnchor?
+    public private(set) var selectedWeeklyTrendState: WeeklyTrendLoadState = .idle
+    private struct MarkdownCacheKey: Equatable {
+        let id: String
+        let updatedAt: String
+        let summaryMarkdown: String
+    }
+    private var selectedMarkdownKey: MarkdownCacheKey?
+    private struct WeeklyTrendCacheKey: Hashable {
+        let configurationEpoch: Int
+        let memberId: String
+        let weekId: String
+    }
+    private var weeklyReviewTrendsCache: [WeeklyTrendCacheKey: WeeklyTrendCardPresentation] = [:]
+    private var weeklyReviewTrendsLRU: [WeeklyTrendCacheKey] = []
+    @ObservationIgnored private var weeklyReviewTrendsTask: Task<Void, Never>?
+    @ObservationIgnored private var weeklyReviewTrendsRequestID = 0
+    private var weeklyReviewTrendsKey: WeeklyTrendCacheKey?
     private var preparedWorkouts: [WorkoutRow] = []
     private var preparedSelectedWorkout: WorkoutRow?
     private var preparedSleep: [SleepSegmentRow] = []
@@ -175,10 +194,10 @@ public final class WorkspaceModel {
     public var hideScoresMode: Bool { memberPreferences?.hideScoresMode == true }
     public var pendingMemoryProposalCount: Int { memoryPresentation.pendingCount }
     public private(set) var records: KeysetPage<AgentRecord>? {
-        didSet { prepareRecordJSON() }
+        didSet { prepareSelectedRecord() }
     }
     public var selectedRecordId: String? {
-        didSet { if selectedRecordId != oldValue { prepareRecordJSON() } }
+        didSet { if selectedRecordId != oldValue { prepareSelectedRecord() } }
     }
     public private(set) var isSubmittingFamilyChange = false
     public private(set) var adminConfigurationError: DesktopAdminError?
@@ -243,6 +262,7 @@ public final class WorkspaceModel {
     deinit {
         refreshTask?.cancel()
         agentScheduleTask?.cancel()
+        weeklyReviewTrendsTask?.cancel()
         cachedClient?.invalidate()
     }
     public var today: String { LocalDay.string(now()) }
@@ -628,9 +648,14 @@ public final class WorkspaceModel {
         let saved = try await managementClient().send(MemberPreferences.self, .savePreferences(memberId: memberId, preferences: preferences))
         guard epoch == configurationEpoch else { return }
         if selectedMemberId == memberId {
+            let scoresChanged = (memberPreferences?.hideScoresMode == true) != (saved.hideScoresMode == true)
             memberPreferences = saved
             pendingScorePreference = saved.hideScoresMode
             staleScoreResources = [.sleep, .workouts, .longevity, .experiments]
+            if scoresChanged {
+                clearWeeklyReviewTrends()
+                loadSelectedWeeklyReviewTrends()
+            }
         }
         requestRefresh(scope: .section)
     }
@@ -871,6 +896,9 @@ public final class WorkspaceModel {
         isLoading = false
         agentScheduleLoading = false
         for kind in Array(pages.keys) { pages[kind]?.fail() }
+        // Archive navigation preserves the visible detail while replacing the list refresh.
+        // Its ID may stay unchanged (or the archive lookup may miss), so didSet cannot revive it.
+        if selectedWeeklyTrendState == .idle { loadSelectedWeeklyReviewTrends() }
     }
 
     private func loadAgentSchedule(client: DesktopClient, generation: Int? = nil, key: String? = nil) async {
@@ -955,6 +983,7 @@ public final class WorkspaceModel {
     }
 
     private func clearMemberSnapshots() {
+        clearWeeklyReviewTrends()
         cancelAgentScheduleOperations()
         clearAgentScheduleState()
         overview = nil
@@ -1191,6 +1220,88 @@ public final class WorkspaceModel {
             .map { RecordJSONField(key: $0.key, text: $0.value.formattedJSON()) }
     }
 
+    private func prepareSelectedRecord() {
+        prepareRecordJSON()
+        let record = selectedRecord
+        let markdownKey = record.map { MarkdownCacheKey(id: $0.id, updatedAt: $0.updatedAt, summaryMarkdown: $0.summaryMarkdown) }
+        if selectedMarkdownKey != markdownKey {
+            selectedMarkdownKey = markdownKey
+            selectedRecordMarkdownDocument = SafeAgentMarkdownParser.parse(record?.summaryMarkdown ?? "")
+        }
+        selectedWeeklyReviewAnchor = record.flatMap(WeeklyReviewAnchor.parse)
+        loadSelectedWeeklyReviewTrends()
+    }
+
+    private func clearWeeklyReviewTrends() {
+        weeklyReviewTrendsTask?.cancel()
+        weeklyReviewTrendsTask = nil
+        weeklyReviewTrendsRequestID &+= 1
+        weeklyReviewTrendsKey = nil
+        weeklyReviewTrendsCache.removeAll()
+        weeklyReviewTrendsLRU.removeAll()
+        selectedWeeklyTrendState = .idle
+    }
+
+    public func retryWeeklyReviewTrends() {
+        if let key = weeklyReviewTrendsKey {
+            weeklyReviewTrendsCache[key] = nil
+            weeklyReviewTrendsLRU.removeAll { $0 == key }
+        }
+        weeklyReviewTrendsKey = nil
+        loadSelectedWeeklyReviewTrends()
+    }
+
+    private func loadSelectedWeeklyReviewTrends() {
+        guard let anchor = selectedWeeklyReviewAnchor, let memberId = selectedMemberId else {
+            weeklyReviewTrendsTask?.cancel()
+            weeklyReviewTrendsTask = nil
+            weeklyReviewTrendsRequestID &+= 1
+            weeklyReviewTrendsKey = nil
+            selectedWeeklyTrendState = .idle
+            return
+        }
+        let key = WeeklyTrendCacheKey(configurationEpoch: configurationEpoch, memberId: memberId, weekId: anchor.weekId)
+        if weeklyReviewTrendsKey == key { return }
+        weeklyReviewTrendsTask?.cancel()
+        weeklyReviewTrendsRequestID &+= 1
+        let requestID = weeklyReviewTrendsRequestID
+        weeklyReviewTrendsKey = key
+        if let cached = weeklyReviewTrendsCache[key] {
+            weeklyReviewTrendsLRU.removeAll { $0 == key }
+            weeklyReviewTrendsLRU.append(key)
+            selectedWeeklyTrendState = .loaded(cached)
+            weeklyReviewTrendsTask = nil
+            return
+        }
+        selectedWeeklyTrendState = .loading(weekId: anchor.weekId)
+        // This task never changes refreshTask/loadGeneration, records, selection or phase.
+        weeklyReviewTrendsTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                guard let client = self.cachedClient else { throw DesktopError.configurationMissing }
+                let response = try await client.weeklyReviewTrends(memberID: memberId, weekID: anchor.weekId)
+                try Task.checkCancellation()
+                guard self.weeklyReviewTrendsRequestID == requestID, self.weeklyReviewTrendsKey == key,
+                      self.configurationEpoch == key.configurationEpoch, self.selectedMemberId == memberId else { return }
+                guard response.memberId == memberId, response.reviewWeekId == anchor.weekId else { throw DesktopError.invalidResponse }
+                let presentation = try WeeklyTrendCardPresentation(response: response)
+                self.weeklyReviewTrendsCache[key] = presentation
+                self.weeklyReviewTrendsLRU.removeAll { $0 == key }
+                self.weeklyReviewTrendsLRU.append(key)
+                if self.weeklyReviewTrendsLRU.count > 6 {
+                    self.weeklyReviewTrendsCache[self.weeklyReviewTrendsLRU.removeFirst()] = nil
+                }
+                self.selectedWeeklyTrendState = .loaded(presentation)
+            } catch {
+                guard !Task.isCancelled, self.weeklyReviewTrendsRequestID == requestID,
+                      self.weeklyReviewTrendsKey == key else { return }
+                let safe = error as? DesktopError ?? .invalidResponse
+                self.selectedWeeklyTrendState = safe == .notFound ? .unavailable : .failed(message: safe.localizedDescription)
+            }
+            if self.weeklyReviewTrendsRequestID == requestID { self.weeklyReviewTrendsTask = nil }
+        }
+    }
+
     private func loadPage(_ kind: PageKind, client: DesktopClient, generation: Int, key: String) async throws {
         switch kind {
         case .days:
@@ -1398,6 +1509,7 @@ public final class WorkspaceModel {
         let generation = loadGeneration
         let key = loadKey
         let target = section
+        if target == .agentRecords, scope != .agentSchedule { clearWeeklyReviewTrends() }
         isLoading = true; error = nil
         var full = scope == .full || status == nil || phase != .ready(hasIngestedData: true)
         let kinds: [PageKind]

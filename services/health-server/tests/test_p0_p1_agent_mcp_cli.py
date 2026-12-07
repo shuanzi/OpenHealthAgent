@@ -26,6 +26,7 @@ NEW_TOOLS = {
     'get_longevity_summary', 'get_member_memory', 'upsert_memory_entry', 'archive_memory_entry',
     'compact_member_memory', 'resolve_memory_proposal', 'list_experiments', 'log_behavior',
     'get_experiment_impacts',
+    'get_weekly_review_context',
 }
 TODAY = date.fromisoformat(DAY)
 FACT = 'synthetic-memory-only'
@@ -367,7 +368,11 @@ def agent_listener(app, writer):
 def test_cli_and_stdio_use_same_routes_tools_and_error_payloads(agent_family):
     _, app, client, _, _, writer, _, _, _, _ = agent_family
     tools = rpc(client, writer, 'tools/list').json()['result']['tools']
-    assert len(tools) == 18 and NEW_TOOLS <= {item['name'] for item in tools}
+    names = [item['name'] for item in tools]
+    assert NEW_TOOLS | {'get_member_profile', 'get_sync_freshness', 'get_daily_brief_context',
+                        'get_metric_trend', 'get_sleep_details', 'list_workouts', 'get_metric_samples',
+                        'write_member_record', 'list_member_records'} <= set(names)
+    assert len(names) == len(set(names))
     with agent_listener(app, writer) as env:
         def cli(*args):
             result = run_cli(args, env=env, text=True, capture_output=True, timeout=10)
@@ -386,8 +391,11 @@ def test_cli_and_stdio_use_same_routes_tools_and_error_payloads(agent_family):
             assert result['isError'] is error
             return json.loads(result['content'][0]['text'])
 
-        assert tools == stdio('tools/list')['tools']
+        stdio_tools = stdio('tools/list')['tools']
+        assert json.dumps(tools, ensure_ascii=False, separators=(',', ':')).encode() == json.dumps(
+            stdio_tools, ensure_ascii=False, separators=(',', ':')).encode()
         for name, command, path in (
+            ('get_weekly_review_context', ('weekly-review-context',), 'weekly-review-context'),
             ('get_longevity_summary', ('longevity',), 'longevity'),
             ('get_member_memory', ('memory', 'get', '--no-include-expired'), 'memory'),
             ('list_experiments', ('experiments',), 'experiments'),

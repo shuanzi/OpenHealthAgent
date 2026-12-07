@@ -114,6 +114,8 @@ CREATE TABLE member_behavior_logs (
 
 `hide_scores_mode: true` 时桌面与 Agent 共用定性投影。派生分值、权重、扣减量、标准化统计和比值均置为 `null`，包括准备度分、`z_score`、用于评分的基线分位数与离差、效率百分比、修复占比、睡眠债小时、训练负荷、强度评分、`training_load_method` 中的映射参数、ACWR 比值、长寿变化量、参考健康年龄、实验差值与 p 值等检验量。历史简报及其他归档记录的响应以占位文字替代标题和正文，并清空结构化载荷。存储原文供恢复显示。
 
+周复盘新增隐藏项为 `adherence_ratio`；`baseline_4w` 保留窗口和覆盖但改为 `status="hidden", value=null`，不能将通用 `value` 加入全局隐藏集。`slow_drift.method=null`，各指标的 `early_median`、`late_median`、`delta`、`scale` 均为 `null`，保留 `status`、`valid_weeks`、`early_window`、`late_window` 和纯定性 `summary_note`。Agent 不得从达标周计数或周均反算百分比与差值。`longevity_summary` 保留 `dimension_key` / `factors` 结构以沿用既有隐藏规则；新旧路由共用投影，包含 `weekly-review-context` 与 `/local/v2/weekly-review-trends`。
+
 客观生理事实与时间轴有意保留，包括睡眠分期与卧床时长、训练时长、训练心率区间分钟数、步数与心率原始读数，以及样本覆盖计数。保留现有数据授权范围内的事实，即使调用方可以用这些事实自行计算比率。定性投影也保留状态、作息时刻和建议入睡窗、睡眠效率与睡眠债档位、长寿水位与速度档、支柱与改进杠杆、ACWR 档位，以及实验的 `association_direction`。
 
 ### 四维睡眠与建议入睡窗
@@ -175,6 +177,7 @@ CREATE TABLE member_behavior_logs (
 | P0 | `GET /local/v2/overview` | `readiness`、`baseline_summary`、`latest_agent_brief`（概览归属日最新晨或昏简报，当日无两键时为 `null`）和 `longevity_teaser`。P1 加入协同偏离和 ACWR 摘要。`longevity_teaser.elder_mobility_included` 仅在长寿结果包含行动机能维度时为 `true`。 |
 | P0 | `GET /local/v2/sleep/segments` | 增 `sleep_dimensions`（含七日睡眠债及今晚建议入睡窗），沿用既有分期与稀疏数据语义。 |
 | P0 | `GET /local/v2/longevity` | 分维水位、30 天速度、覆盖、正向支柱与改进杠杆。参考健康年龄拆解受 D4 条件限制，P1 支持选配第七维。 |
+| 周复盘 | `GET /local/v2/weekly-review-trends` | `desktop_read` 只读投影；可选 `member_id`、`week_id`，84 天窗口、12 周客观序列与前4周基线，4–5 项指标固定顺序。字段和隐藏规则见[桌面 v2 契约](/contracts/local_desktop_read_v2.md#11-get-localv2weekly-review-trends)。不查询长寿、实验或训练，不调用写库重建。 |
 | P0 | `GET /local/v2/memory` | 实时返回成员 `profile`、`active_context`、结构化条目、自由文本块、过期计数及复合 `etag`。活跃文件头损坏时提供只读修复提示。 |
 | P0 | `POST /local/v2/memory/proposals/{entry_id}/resolve` | `action`（`accept` 或 `dismiss`）、`expected_etag`，可选 `target_section`。采用同源记忆语义。 |
 | P0 | `POST /local/v2/memory/compact` | 整理已过期的活跃条目，支持 `expected_etag`，响应沿用记忆整理结构。 |
@@ -183,7 +186,7 @@ CREATE TABLE member_behavior_logs (
 | P1 | `GET /local/v2/experiments` | 活跃和已归档实验、`5/5` 样本进度、满足门控的统计对比及近期日志。 |
 | P1 | `POST /local/v2/experiments/{experiment_id}` | 将同成员实验标记 `paused`、`completed` 或 `archived`，或修正指定的同成员已有日志，来源标 `mac_correction`。 |
 
-Mac 九项导航、子页签、展示优先级见 [ADR 0010](/docs/decisions/0010-insights-longevity-and-markdown-memory-v1.md)。校准态显示覆盖进度或缺测，协同偏离使用非阻塞提示。Markdown 正文视为不可信输入，沿用纯文本呈现、禁止自动执行和加载远程资源的边界。
+Mac 九项导航、子页签、展示优先级见 [ADR 0010](/docs/decisions/0010-insights-longevity-and-markdown-memory-v1.md)。校准态显示覆盖进度或缺测，协同偏离使用非阻塞提示。Markdown 归档正文始终视为不可信输入；允许原生白名单结构化子集（标题、加粗、列表、`SwiftUI.Grid` 表格）安全排版，绝不解析可点击外链、绝不加载远程图片、不自动执行或外发。保留完整原文视图，不支持或解析失败的内容降级为纯文本；不能通过渲染启用 HTML、WebView 或远程资源。此排版不改变 Hide Scores 的历史归档占位契约：隐藏时标题和正文仍整篇占位、载荷清空，原文视图也不得绕过投影。
 
 ## Personal Agent HTTP、MCP 与 CLI
 
@@ -191,6 +194,7 @@ Mac 九项导航、子页签、展示优先级见 [ADR 0010](/docs/decisions/001
 
 | 阶段 | 方法与路径 | MCP 工具 | CLI | Scope | 增量契约 |
 | --- | --- | --- | --- | --- | --- |
+| 周复盘 | `GET /agent/v1/weekly-review-context` | `get_weekly_review_context` | `weekly-review-context [--week-id YYYY-Www]` | `read:l1` | 可选 `week_id`；一次取三列对比、12 周序列、慢漂移、坚持事实、长寿与活跃实验。单成员、指标授权、L1/L2 裁剪及隐藏规则见下文。 |
 | P0 | `GET /agent/v1/brief-context` | `get_daily_brief_context` | `brief-context` | `read:l1` | 增 `night_hrv`、`readiness`（含 `hide_scores_mode`）、`sleep_dimensions`、`derived_insights`、`longevity_teaser`。P1 补 `vitals_cluster_status` 与 `acwr_7d_28d`。`longevity_teaser.elder_mobility_included` 与桌面概览同义，遵从 Token 的指标权限。原 L2 权限继续保护明细。 |
 | P0 | `GET /agent/v1/sleep` | `get_sleep_details` | `sleep` | `read:l2` | 增 `sleep_dimensions`，保留既有日期查询和分期。 |
 | P0 | `GET /agent/v1/longevity` | `get_longevity_summary` | `longevity` | `read:l1` | 返回授权的聚合维度、覆盖、速度、正向支柱及改进杠杆。 |
@@ -204,9 +208,40 @@ Mac 九项导航、子页签、展示优先级见 [ADR 0010](/docs/decisions/001
 | P1 | `POST /agent/v1/behavior-logs` | `log_behavior` | `log-behavior` | `records:write` | `{local_date, tag_key, occurred, value_text?, logged_time_local?, source?}`。日期合法且 `occurred` 为 JSON 布尔值，Agent 来源限定 `agent_chat`。同成员同日期同标签幂等写入，返回日志投影。 |
 | P1 | `GET /agent/v1/experiments/impacts` | `get_experiment_impacts` | `experiment-impacts` | `read:l1` | 返回实验统计状态及分组计数。通过 `5/5` 门控后才有检验和效应字段，并附相关性说明。 |
 
+### 周复盘上下文、ISO 周与计算口径
+
+`GET /agent/v1/weekly-review-context`、MCP `get_weekly_review_context` 和 CLI `openhealth-cli weekly-review-context [--week-id YYYY-Www]` 共用业务实现。工具集合通过发现与授权判断，不固定数量；CLI `TOOLS` 与服务端工具的名称、描述和 schema 保持同构。MCP `inputSchema` 为：
+
+```json
+{"type":"object","properties":{"week_id":{"type":"string","description":"可选 ISO 周（YYYY-Www），默认仓库时区今日之前的上个完整 ISO 周"}},"additionalProperties":false}
+```
+
+**ISO 周与三窗口。** `week_id` 严格匹配 `^\d{4}-W(0[1-9]|[1-4]\d|5[0-3])$`，以 `date.fromisocalendar(year, week, 1)` 验证真实 ISO 周（Swift 使用 ISO8601 Calendar 反查）。普通非法 `week_id`（如非法格式、不存在的 W53、周一起始日 `toordinal() <= 119`）固定返回 `400 {"error":"invalid_request","message":"invalid week_id"}`；未来周 `W_start > today` 固定返回 `400 {"error":"invalid_request","message":"future week_id is not allowed"}`，均不回显用户输入。`today` 始终为仓库时区今日；省略参数取 `today - timedelta(days=today.weekday() + 7)` 所在的上个完整 ISO 周，不随最新入库日漂移。
+
+`W_start` / `W_end` 为该周一/周日。完整历史周 `is_partial=false, period_days=7, elapsed_days=7, anchor_end=W_end`；显式当前进行中周在 `W_start <= today < W_end` 时 `is_partial=true, period_days=7, elapsed_days=(today-W_start).days+1, as_of_date=today, anchor_end=today`，未来日不计缺测。`current_week=[W_start,anchor_end]`，`previous_week=[W_start-7,W_start-1]`，`baseline_4w=[W_start-28,W_start-1]`（W-4 至 W-1，包含上周）。
+
+**聚合与覆盖。** 所有活动、生理周均和基线先按自然日聚合，再对有效日/夜加权求均值；活动 `daily_mean` 区别于既有 `get_metric_trend(grain="week")` 的周累计。`None` 不入分母，实测 `0.0` 有效且 `state="natural_zero"`，全缺为 `value=null,state="missing",observed_days=0`；其他非零观测为 `positive`。`sleep_duration_h` 复用 `summarize_sleep_night`，只有 `asleep/rem/core/deep` 真实睡眠段的归属夜才有效，仅 `awake/in_bed` 时 `duration_h=None`，不算 0 小时睡眠夜。睡眠重叠按并集合并，活动与训练沿用本机入库记录口径，不承诺跨来源时间去重。`night_hrv_ms` 复用主睡眠窗口首尾各 15 分钟内 HRV 样本中位数，授权经 `DERIVED_INPUTS` 继承 `hrv_ms`。
+
+前4周基线含 `status,value,observed_days,window_start,window_end,includes_previous_week=true,min_observed_days=7`；有效日/夜至少 7 时 `ready` 并出均值，否则 `insufficient_data,value=null`，仍返回真实覆盖。`baseline_period.weighting="valid_day_weighted"`；隐藏模式为第三态 `hidden`，见 Hide Scores。
+
+**响应核心结构。** 顶层字段为 `review_week_id,timezone,as_of_date,hide_scores_mode,period,previous_period,baseline_period,comparison,weekly_series,consistency_and_persistence,slow_drift,longevity_summary,active_experiments,freshness,data_limitations`。
+
+- `period`：`week_id,start_date,end_date,period_days,elapsed_days,is_partial`；`previous_period`：`week_id,start_date,end_date,period_days=7,elapsed_days=7`；`baseline_period`：`start_date,end_date,window_days=28,includes_previous_week=true,weighting="valid_day_weighted",min_observed_days=7`。
+- `comparison` 按获权指标索引，每项含 `label,unit,aggregation,denominator_unit,current_week,previous_week,baseline_4w`。当前/上周对象为 `value,state,observed_days,elapsed_days`；基线结构如上。步数为 `count/day,daily_mean,days`，睡眠为 `h/night,nightly_mean,nights`，夜间 HRV 为 `ms,nightly_mean,nights`。
+- `weekly_series` 固定 12 项，W-11 至 W 升序；每项含 `week_id,start_date,end_date,period_days,elapsed_days,is_report_week,is_partial,metrics`；`metrics` 中每个获权指标为 `value,state,observed_days`，缺测周保留，未来日不算缺测。
+- `consistency_and_persistence.steps_consistency_12w` 含 `threshold,criterion_source,window_weeks=12,eligible_weeks,unknown_weeks,met_weeks,adherence_ratio`。阈值来自用户 `step_target`，未设置时使用 6000 步参考值并标 `criterion_source="default_reference"`；按周有效日日均判断。未知周不算未达标，`adherence_ratio=met_weeks/eligible_weeks`（无可评估周时为 `null`），不把 `unknown_weeks` 放入分母；未授权 steps 时整个对象为 `null`。
+- `training_persistence.definition="non_deleted_health_workouts"`，正式训练指该成员未删除的 Health Workout 记录，不虚构周配额。`current_week` 和 `recent_4w` 含 `workout_count,total_duration_min,by_type`，后者另含 `start_date,end_date`，窗口为 W-3 至 W；`by_type` 每项为 `workout_type,count,duration_min`。`weeks_with_workouts_12w` 含 `active_weeks,window_weeks=12,total_workouts,total_duration_min`。`resumption_observation` 含 `observed,gap_days,resumed_date,observation_only=true`；仅本报告周首次训练与前次训练的记录日期间隔 `>=8` 天（中间至少 7 个完整无训练记录日）才 `observed=true`，当周提示一次，后续周不重播。只描述记录间隔，不推断未运动或断练。
+- `slow_drift.method` 为 `name="split_window_median_12w",min_valid_weeks=8,min_block_valid_weeks=3,iqr_multiplier=2.0,min_delta_by_metric`。对比 12 周的前4周和后4周中位数；总有效周至少 8、两块各至少 3。单一变化底线为 `abs(delta) >= max(2.0 * (IQR(all_valid_weeks) / 1.349), min_delta)`，不叠加冗余 floor。`min_delta_by_metric` 为 `resting_heart_rate_bpm:3.0,sleep_duration_h:0.5,night_hrv_ms:6.0,steps:1000.0`。每指标含 `status,valid_weeks,early_window,late_window,early_median,late_median,delta,scale,summary_note`，其中 `scale=IQR(all_valid_weeks)/1.349`；隐藏模式将 `early_median,late_median,delta,scale` 一并置 `null`。`summary_note` 始终纯定性，不拼具体差值，如“后4周水平较前4周阶段性抬升，属个人观察趋势，不代表医学诊断。”
+- `longevity_summary` 沿用长寿摘要及 `dimension_key/factors` 结构。`active_experiments` 含 `experiment_status_as_of,impact_end_date=anchor_end,window_days=90,items`：仅当前 `status='active' AND started_date<=anchor_end`，日志窗口 `[anchor_end-90,anchor_end]`，用同一 120 天事实窗调用 `compute_experiment_impacts(anchor_end,...)`，按目标指标授权过滤。目标指标与 `/agent/v1/experiments/impacts` 同源：`night_hrv_ms` 使用主睡眠窗口内 HRV 样本的夜间中位数，其余样本指标沿用全天日聚合，不以夜间体征中位数替代。保留 `difference,median_diff,p_value,mann_whitney_u` 原生统计键名和既有 5/5 语义。
+- `freshness` 含 `last_ingested_at,report_week_has_any_data,missing_all_report_week`，后两项仅依据 Token 授权可见的数据域，不读取未授权指标判断缺测。`data_limitations` 明示覆盖、前4周加权及非医疗边界；统一口径句为“缺测日不计为零；睡眠重叠区间按并集合并，活动与训练沿用本机入库记录口径。”
+
+**权限、审计与性能。** Scope 为 `read:l1`，请求任何层级的 `member_id/device_id/warehouse_id` 均拒绝；单成员绑定，只产生一条脱敏业务 `audit_log`，`metadata_json='{}'`。`comparison` 与周序列只含当前 Token 授权指标：`steps,exercise_minutes,resting_heart_rate_bpm,active_energy_kcal` 必须在 `allowed_metrics`，`night_hrv_ms` 需获权 `hrv_ms`；睡眠聚合不受样本白名单阻塞。L1 返回训练聚合次数、时长、12 周活跃周数及恢复观察；`by_type` 与 `resumption_observation.resumed_date` 仅有 `read:l2` 时输出，无该 scope 均为 `null`，不泄露单次训练或分期。
+
+批量读取 `[anchor_end-119,anchor_end]` 120 天事实，获权样本合并为一次 `_aggregate_metrics` 的 `UNION ALL` 索引查询；夜间仅取获权 `hrv_ms`，活跃实验的其余获权样本指标复用全天日聚合。仅在 `heart_rate_bpm` 获权、有最大心率/年龄配置且慢窗与近窗均有训练时查询 `workout_samples`。锁持有目标 `<15ms`，不调用会写库的 `rebuild_*` 拼接周报。周一及手动周复盘优先一次主查询，按需另读记忆，禁止用 8–10 次零散串行查询替代。
+
 ### 简报归档与触发
 
-沿用元数据防抖 Webhook。Agent 收到事件后先检查 `freshness`，按成员时区及所涉及归属日按需拉取 `brief-context`、记忆和其他已有授权的聚合。共用 `POST /agent/v1/records`，守护进程维持确定性计算，调度与文本生成由外部 Agent 负责。归档使用本契约定义的晨间、晚间及周复盘 `record_key`，写入边界沿用家庭契约。界面和 Agent 主呈现个体基线、数据质量与可行的轻量选择，遵守 [Personal Agent Skill](/packages/openhealth-agent-skill/SKILL.md)。
+沿用元数据防抖 Webhook。Agent 收到事件后先检查 `freshness`，按成员时区及所涉及归属日选用 `brief-context` 或 `weekly-review-context` 主查询，按需再读已授权记忆。共用 `POST /agent/v1/records`，守护进程维持确定性计算，调度与文本生成由外部 Agent 负责。归档使用本契约定义的晨间、晚间及周复盘 `record_key`，写入边界沿用家庭契约。周复盘详版与推送简版共用事实和 1–2 条建议，不将完整上下文或记忆正文写进 payload；结构及主观自述叠加趋势时的审慎门诊评估提示边界遵守 [Personal Agent Skill](/packages/openhealth-agent-skill/SKILL.md#周复盘完整档与双模输出)。
 
 ### `oha-memory-md-v1` 协议
 

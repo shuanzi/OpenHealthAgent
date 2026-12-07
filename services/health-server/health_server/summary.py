@@ -191,16 +191,18 @@ class SummaryRepository:
     def _sleep_nights(self, connection, start_date, end_date):
         # Query by end time so long records beginning before the range can
         # still be assigned by the existing affected-dates attribution rule.
+        end_day = _parse_date(end_date)
         earliest_end = (_parse_date(start_date) - timedelta(days=1)).isoformat()
+        latest_end = date.fromordinal(min(date.max.toordinal(), end_day.toordinal() + 2)).isoformat() + '~'
         groups = defaultdict(list)
         rows = connection.execute(
             """
             SELECT stage, start_time_utc, end_time_utc, local_date, metadata_json
             FROM health_sleep_segments
-            WHERE member_id=? AND is_deleted=0 AND end_time_utc>=? AND local_date<=?
+            WHERE member_id=? AND is_deleted=0 AND end_time_utc>=? AND end_time_utc<? AND local_date<=?
               AND stage IN ('asleep','core','deep','rem','awake','in_bed')
             """,
-            (self._member(connection), earliest_end, end_date),
+            (self._member(connection), earliest_end, latest_end, end_date),
         )
         for stage, start, end, local_date, raw_metadata in rows:
             metadata = _sleep_metadata(raw_metadata)
