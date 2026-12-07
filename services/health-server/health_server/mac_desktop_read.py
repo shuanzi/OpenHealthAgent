@@ -31,6 +31,9 @@ from .mac_family_admin import (
 from .memory_store import MarkdownMemoryStore
 from .relay_crypto import b64, unb64
 from .summary import SummaryRepository, TRUE_SLEEP_STAGES, _merged_interval_seconds, _sleep_summary_date
+from .weekly_review import (
+    desktop_weekly_trends, read_weekly_observations, resolve_review_period,
+)
 
 
 VERSION = 'desktop_read_v2'
@@ -1088,6 +1091,7 @@ class MacDesktopRead:
             '/local/v2/metrics/catalog': ('include_optional',), '/local/v2/sleep/segments': ('date', 'from', 'to', 'include_deleted'),
             '/local/v2/workouts': ('from', 'to', 'workout_type', 'cursor', 'limit', 'include_deleted'),
             '/local/v2/longevity': ('date',), '/local/v2/experiments': ('status',),
+            '/local/v2/weekly-review-trends': ('week_id',),
             '/local/v2/sync/pipeline': ('cursor', 'limit'), '/local/v2/audit/events': ('cursor', 'limit', 'member_id'),
         }
         parts = route.split('/')
@@ -1106,12 +1110,24 @@ class MacDesktopRead:
                     '/local/v2/days': lambda: self.days(db, params, route), '/local/v2/metrics/catalog': lambda: self.catalog(db, params),
                     '/local/v2/sleep/segments': lambda: self.sleep(db, params), '/local/v2/workouts': lambda: self.workouts(db, params, route),
                     '/local/v2/longevity': lambda: self.longevity(db, params), '/local/v2/experiments': lambda: self.experiments(db, params),
+                    '/local/v2/weekly-review-trends': lambda: self.weekly_review_trends(db, params),
                     '/local/v2/sync/pipeline': lambda: self.pipeline(db, params, route), '/local/v2/audit/events': lambda: self.audit(db, params, route, member_filtered=member is not None)}
         result = handlers[route]()
         if route in ('/local/v2/overview', '/local/v2/sleep/segments', '/local/v2/workouts',
-                     '/local/v2/longevity', '/local/v2/experiments', '/local/v2/records', '/local/v2/metrics/catalog'):
+                     '/local/v2/longevity', '/local/v2/experiments', '/local/v2/records', '/local/v2/metrics/catalog',
+                     '/local/v2/weekly-review-trends'):
             return self.project_insights(db, result)
         return result
+
+    def weekly_review_trends(self, db, params):
+        period = resolve_review_period(member_today(self.warehouse), params.get('week_id'))
+        start = (period.end - timedelta(days=83)).isoformat()
+        _, daily = read_weekly_observations(db, self, start, period.anchor_end.isoformat(),
+                                              ('steps', 'exercise_minutes', 'resting_heart_rate_bpm'), {'hrv_ms'})
+        preferences = self.summary_repository(db).get_member_preferences()
+        member = db.execute('SELECT desktop_member()').fetchone()[0]
+        return desktop_weekly_trends(period, daily, member_id=member, timezone=self.warehouse.config.timezone,
+                                     hide_scores_mode=bool(preferences.get('hide_scores_mode')))
 
     def project_insights(self, db, result):
         hidden = bool(self.summary_repository(db).get_member_preferences().get('hide_scores_mode'))

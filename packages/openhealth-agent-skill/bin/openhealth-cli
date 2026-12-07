@@ -27,6 +27,8 @@ DETAIL_ERRORS = {
     422: {'memory_format_corrupted'},
     503: {'response_too_large'},
 }
+SAFE_REQUEST_MESSAGES = {'future week_id is not allowed', 'invalid week_id'}
+SELECTION_KEYS = {'member_id', 'device_id', 'warehouse_id'}
 
 # Keep tools/list identical to the server transport. The CLI runs with the
 # standard library alone, including on hosts that do not install health-server.
@@ -121,9 +123,12 @@ TOOLS = (
          ('local_date', 'tag_key', 'occurred'), 'POST'),
     Tool('get_experiment_impacts', 'experiments/impacts', '查看实验影响或达到 5/5 所需的分组进度',
          {'experiment_id': STRING, 'date': DATE}),
+    Tool('get_weekly_review_context', 'weekly-review-context', '查询周复盘、个人基线与长期坚持趋势',
+         {'week_id': {'type': 'string', 'description': '可选 ISO 周（YYYY-Www），默认仓库时区今日之前的上个完整 ISO 周'}}),
 )
 BY_NAME = {tool.name: tool for tool in TOOLS}
 BUSINESS_COMMANDS = {
+    'weekly-review-context': 'get_weekly_review_context',
     'longevity': 'get_longevity_summary',
     'get': 'get_member_memory',
     'upsert': 'upsert_memory_entry',
@@ -208,7 +213,7 @@ def parser():
     samples.add_argument('--end', required=True)
     samples.add_argument('--limit', type=int)
     add('write-record').add_argument('--file', help='JSON record file, or stdin if omitted')
-    for command in ('longevity', 'experiments', 'log-behavior', 'experiment-impacts'):
+    for command in ('longevity', 'experiments', 'log-behavior', 'experiment-impacts', 'weekly-review-context'):
         tool_flags(add(command), BY_NAME[BUSINESS_COMMANDS[command]])
     memory = add('memory').add_subparsers(dest='memory_command', required=True)
     for command in ('get', 'upsert', 'archive', 'compact', 'resolve-proposal'):
@@ -302,7 +307,10 @@ def request_parts(tool, args):
             raise InputError()
         path = path.format(entry_id=quote(entry_id, safe=''))
     if tool.method == 'POST':
-        body = json.dumps(values, ensure_ascii=True, separators=(',', ':'), allow_nan=False).encode('ascii')
+        try:
+            body = json.dumps(values, ensure_ascii=True, separators=(',', ':'), allow_nan=False).encode('ascii')
+        except RecursionError:
+            raise InputError() from None
         return path, body
     if 'metric_type' in values:
         path += '/' + quote(values.pop('metric_type'), safe='')
@@ -326,6 +334,10 @@ def error_projection(status, raw):
         current = payload.get('current_etag')
         if code == 'memory_etag_conflict' and isinstance(current, str) and re.fullmatch(ETAG['pattern'], current):
             projection['current_etag'] = current
+    if status == 400 and code == 'invalid_request':
+        detail = payload.get('message')
+        if isinstance(detail, str) and detail in SAFE_REQUEST_MESSAGES:
+            projection['message'] = detail
     return projection
 
 
@@ -358,8 +370,24 @@ def call_tool(client, tool, args):
         return tool_result({'error': 'invalid_response'}, True)
 
 
+def rejects_selection(value):
+    stack = [value]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, dict):
+            if SELECTION_KEYS & current.keys():
+                return True
+            stack.extend(current.values())
+        elif isinstance(current, list):
+            stack.extend(current)
+    return False
+
+
 def handle_rpc(client, request):
-    identifier, method = request.get('id'), request.get('method')
+    identifier = request.get('id')
+    if rejects_selection(request):
+        return message(identifier if type(identifier) in (str, int) else None, -32602, 'invalid_request')
+    method = request.get('method')
     if 'id' not in request and isinstance(method, str):
         return None
     if (request.get('jsonrpc') != '2.0' or not isinstance(method, str)
@@ -419,7 +447,11 @@ def bridge(client):
             emit(message(None, -32700, 'Parse error'))
             continue
 
-        reply = handle_rpc(client, parsed) if isinstance(parsed, dict) else message(None, -32600, 'Invalid Request')
+        try:
+            reply = handle_rpc(client, parsed) if isinstance(parsed, dict) else message(None, -32600, 'Invalid Request')
+        except RecursionError:
+            emit(message(None, -32600, 'Invalid Request'))
+            continue
         if reply is not None:
             emit(reply)
 
