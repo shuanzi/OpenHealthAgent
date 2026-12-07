@@ -95,6 +95,8 @@ TOOLS = (
          ('local_date', 'tag_key', 'occurred'), 'POST'),
     Tool('get_experiment_impacts', 'experiments/impacts', 'read:l1', '查看实验影响或达到 5/5 所需的分组进度',
          {'experiment_id': STRING, 'date': DATE}),
+    Tool('get_weekly_review_context', 'weekly-review-context', 'read:l1', '查询周复盘、个人基线与长期坚持趋势',
+         {'week_id': {'type': 'string', 'description': '可选 ISO 周（YYYY-Www），默认仓库时区今日之前的上个完整 ISO 周'}}),
 )
 BY_NAME = {tool.name: tool for tool in TOOLS}
 BY_ROUTE = {(tool.method, tool.path): tool for tool in TOOLS}
@@ -107,6 +109,14 @@ def rpc_error(identifier, code, message):
 
 def rpc_result(identifier, result):
     return dict(jsonrpc='2.0', id=identifier, result=result)
+
+
+def tool_result(projection, *, is_error=False):
+    compact = json.dumps(projection, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+    result = dict(content=[dict(type='text', text=compact)], isError=is_error)
+    if not is_error:
+        result['structuredContent'] = projection
+    return result
 
 
 def handle_mcp(body, version_headers, call):
@@ -146,10 +156,7 @@ def handle_mcp(body, version_headers, call):
         if tool is None or set(params) - {'name', 'arguments', '_meta'}:
             return 400, tool.name if tool else 'mcp', rpc_error(identifier, -32602, 'Invalid tool parameters')
         outcome, projection = call(tool, params.get('arguments', {}))
-        compact = json.dumps(projection, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
-        result = dict(content=[dict(type='text', text=compact)], isError=outcome >= 400)
-        if outcome < 400:
-            result['structuredContent'] = projection
+        result = tool_result(projection, is_error=outcome >= 400)
         return outcome, tool.name, rpc_result(identifier, result)
     elif method in ('ping', 'tools/list'):
         return 400, 'mcp', rpc_error(identifier, -32602, 'Invalid params')

@@ -26,8 +26,10 @@ struct AgentRecordsView: View {
                             Text(filter.rawValue).tag(Optional(filter))
                         }
                     }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 420)
-                    HStack(alignment: .top, spacing: 16) {
-                        recordList.frame(minWidth: 220, idealWidth: 250, maxWidth: 300)
+                    HStack(alignment: .top, spacing: compact ? 12 : 16) {
+                        recordList.frame(minWidth: compact ? 200 : 220,
+                                         idealWidth: compact ? 212 : 244,
+                                         maxWidth: compact ? 224 : 280)
                         recordDetail
                     }
                 }
@@ -80,7 +82,7 @@ struct AgentRecordsView: View {
         } label: {
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: record.title).font(.callout.weight(.medium)).lineLimit(2)
-                Text("\(record.localDate) · \(category(record))").font(.caption)
+                Text(verbatim: "\(record.localDate) · \(category(record))").font(.caption)
                     .foregroundStyle(selected ? .white.opacity(0.75) : style.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -97,7 +99,8 @@ struct AgentRecordsView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 8) {
                         StatusBadge(text: category(record))
-                        Text(verbatim: record.localDate).font(.caption).foregroundStyle(.secondary)
+                        if let anchor = model.selectedWeeklyReviewAnchor { StatusBadge(text: anchor.weekId) }
+                        Text(verbatim: record.localDate).font(.caption).foregroundStyle(style.secondary)
                     }
                     Text(verbatim: record.title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
                     Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
@@ -110,11 +113,16 @@ struct AgentRecordsView: View {
                             Text(verbatim: record.modelLabel ?? "未声明")
                         }
                     }.font(.caption).textSelection(.enabled)
-                    Divider()
-                    // Agent text is untrusted. A verbatim Text view creates no links or remote image loads.
-                    Text(verbatim: record.summaryMarkdown.isEmpty ? "暂无正文" : record.summaryMarkdown)
-                        .lineSpacing(4).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if let anchor = model.selectedWeeklyReviewAnchor {
+                        Divider().overlay(style.line)
+                        WeeklyReviewTrendCard(anchor: anchor, state: model.selectedWeeklyTrendState,
+                                              compact: compact, onRetry: model.retryWeeklyReviewTrends)
+                            .id(anchor.weekId)
+                    }
+                    Divider().overlay(style.line)
+                    SafeAgentMarkdownView(rawMarkdown: record.summaryMarkdown,
+                                          document: model.selectedRecordMarkdownDocument, compact: compact)
+                        .id(record.id)
                     if !record.payloadJson.isEmpty {
                         Divider()
                         DisclosureGroup("结构化数据") {

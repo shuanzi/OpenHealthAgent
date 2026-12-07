@@ -14,7 +14,8 @@ from starlette.responses import JSONResponse, Response
 
 from .family_schema import ALLOWED_SAMPLE_METRIC_TYPES
 from .insights_engine import (
-    VITAL_METRICS, compute_experiment_impacts, compute_longevity_summary, compute_sleep_dimensions,
+    VITAL_METRICS, apply_hide_scores_projection, compute_experiment_impacts,
+    compute_longevity_summary, compute_sleep_dimensions,
 )
 from .mac_config import host_authority
 from .mac_desktop_read import (
@@ -24,13 +25,20 @@ from .mac_desktop_read import (
 from .mac_family_admin import EXPERIMENT_COLUMNS, member_memory_slug, member_today, stamp, uid
 from .mac_store import audit
 from .mac_schedules import ScheduleError, business_reason, match_trigger
-from .mcp_server import BY_NAME, BY_ROUTE, CORE_METRICS, ENTRY_ID, EXPERIMENT_STATUS, ROUTES, TAG_KEY, handle_mcp, rpc_error
+from .mcp_server import (
+    BY_NAME, BY_ROUTE, CORE_METRICS, ENTRY_ID, EXPERIMENT_STATUS, ROUTES, TAG_KEY,
+    handle_mcp, rpc_error, rpc_result, tool_result,
+)
 from .memory_store import (
     MarkdownMemoryStore, MemoryBudgetExceededError, MemoryConflictError, MemoryFormatError,
     MemoryNotFoundError, MemoryValidationError, MemoryWriteTransaction,
 )
 from .relay_crypto import ProtocolError, canonical, decode_object, unb64
 from .summary import BEHAVIOR_LOG_COLUMNS
+from .weekly_review import (
+    COMPARISON_METRICS, WeeklyReviewRequestError, compute_agent_weekly_context,
+    read_weekly_observations, resolve_review_period,
+)
 
 
 PREFIX = b'/agent/v1/'
@@ -89,10 +97,15 @@ def query_params(raw):
 
 
 def rejects_selection(value):
-    if isinstance(value, dict):
-        return bool(SELECTION_KEYS & value.keys()) or any(rejects_selection(item) for item in value.values())
-    if isinstance(value, list):
-        return any(rejects_selection(item) for item in value)
+    stack = [value]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, dict):
+            if SELECTION_KEYS & current.keys():
+                return True
+            stack.extend(current.values())
+        elif isinstance(current, list):
+            stack.extend(current)
     return False
 
 
@@ -230,6 +243,8 @@ class MacAgentAPI:
                     return bytes(body)
 
     def dispatch(self, scope, action, path_arg, tool, raw, failure):
+        if failure is None and self.is_weekly_read(action, raw):
+            return self.dispatch_weekly_read(scope, action, path_arg, tool, raw)
         member = token_id = None
         try:
             with MemoryWriteTransaction() as memory_transaction, self.warehouse.transaction() as db:
@@ -260,7 +275,70 @@ class MacAgentAPI:
                 self.storage_failures += 1
             return JSONResponse({'error': ERRORS[503]}, 503)
 
-    def process(self, db, scope, action, path_arg, tool, raw, credential, memory_transaction):
+    @staticmethod
+    def is_weekly_read(action, raw):
+        if action == 'weekly-review-context':
+            return True
+        if action == 'mcp':
+            try:
+                body = decode_object(raw, MAX_BODY)
+            except (ValueError, RecursionError):
+                return False
+            params = body.get('params')
+            return (body.get('method') == 'tools/call' and isinstance(params, dict)
+                    and params.get('name') == 'get_weekly_review_context')
+        return False
+
+    def dispatch_weekly_read(self, scope, action, path_arg, tool, raw):
+        """Keep the 120-day read and pure calculations outside the owner lock.
+
+        Recheck the credential when committing the single audit row. A revoke
+        or permission change during the read discards the prepared response.
+        No response escapes if the final authentication/audit transaction fails.
+        """
+        try:
+            identifier = decode_object(raw, MAX_BODY).get('id') if action == 'mcp' else None
+            if type(identifier) not in (str, int):
+                identifier = None
+            with self.warehouse.read_snapshot() as db:
+                credential = self.authenticate(db, scope)
+                if credential is None:
+                    outcome, label, response = 401, action, JSONResponse({'error': ERRORS[401]}, 401)
+                else:
+                    outcome, label, response = self.process(db, scope, action, path_arg, tool, raw, credential, None,
+                                                            defer_weekly_projection=True)
+            with self.warehouse.transaction() as db:
+                current = self.authenticate(db, scope)
+                if credential is not None and current != credential:
+                    outcome = 401 if current is None else 403
+                    error = {'error': ERRORS[outcome]}
+                    response = (JSONResponse(rpc_result(identifier, tool_result(error, is_error=True)))
+                                if action == 'mcp' and current is not None else JSONResponse(error, outcome))
+                token_id, member = credential[:2] if credential is not None else (None, None)
+                if outcome < 400:
+                    # Resolve the preference under the same owner transaction
+                    # as the final authorization and audit. The snapshot payload
+                    # is unprojected so both toggle directions remain lossless.
+                    preference = db.execute('SELECT hide_scores_mode FROM member_preferences WHERE member_id=?',
+                                            (member,)).fetchone()
+                    hidden = bool(preference and preference[0])
+                    payload = response['result']['structuredContent'] if action == 'mcp' else response
+                    payload['hide_scores_mode'] = hidden
+                    payload = apply_hide_scores_projection(payload, hidden)
+                    response = JSONResponse(rpc_result(identifier, tool_result(payload)) if action == 'mcp' else payload)
+                now = self.warehouse.clock()
+                audit(db, f'agent.{label}.{outcome}', now, member=member, token_id=token_id,
+                      actor='agent-token', resource='personal-agent')
+                if outcome < 400:
+                    db.execute('UPDATE member_agent_tokens SET last_used_at=? WHERE token_id=? AND member_id=?',
+                               (stamp(now), token_id, member))
+            return response
+        except Exception:
+            with self._failure_lock:
+                self.storage_failures += 1
+            return JSONResponse({'error': ERRORS[503]}, 503)
+
+    def process(self, db, scope, action, path_arg, tool, raw, credential, memory_transaction, *, defer_weekly_projection=False):
         try:
             params = query_params(scope.get('query_string', b''))
             if scope['method'] == 'POST':
@@ -296,10 +374,13 @@ class MacAgentAPI:
             if action == 'mcp':
                 outcome, label, body = handle_mcp(
                     params, header(scope, b'mcp-protocol-version'),
-                    lambda called, args: self.business(db, called, args, credential, memory_transaction, rpc=True),
+                    lambda called, args: self.business(db, called, args, credential, memory_transaction,
+                                                       rpc=True, project=not defer_weekly_projection),
                 )
                 if body is None:
                     return outcome, label, Response(status_code=202)
+                if defer_weekly_projection and outcome < 400:
+                    return outcome, label, body
                 # Version and invalid envelopes are transport failures. RPC
                 # responses for recognized IDs stay on JSON-RPC's error channel.
                 transport = 400 if outcome == 400 and body.get('error', {}).get('code') == -32600 else 200
@@ -308,15 +389,18 @@ class MacAgentAPI:
             if action in PARAMETERIZED_PATHS:
                 key = 'metric_type' if action in ('trends', 'samples') else 'entry_id'
                 params = {**params, key: path_arg} if key not in params else None
-            outcome, body = self.business(db, tool, params, credential, memory_transaction)
+            outcome, body = self.business(db, tool, params, credential, memory_transaction,
+                                          project=not defer_weekly_projection)
+            if defer_weekly_projection and outcome < 400:
+                return outcome, action, body
             return outcome, action, JSONResponse(body, outcome)
         finally:
             db.set_progress_handler(None, 0)
 
-    def business(self, db, tool, args, credential, memory_transaction, *, rpc=False):
+    def business(self, db, tool, args, credential, memory_transaction, *, rpc=False, project=True):
         status, result = self._business(db, tool, args, credential, memory_transaction, rpc=rpc)
-        if status < 400 and tool.path in ('brief-context', 'trends', 'sleep', 'workouts', 'samples',
-                                         'records', 'longevity', 'experiments', 'experiments/impacts'):
+        if project and status < 400 and tool.path in ('brief-context', 'trends', 'sleep', 'workouts', 'samples',
+                                         'records', 'longevity', 'experiments', 'experiments/impacts', 'weekly-review-context'):
             result = self.desktop.project_insights(db, result)
         return status, result
 
@@ -367,6 +451,8 @@ class MacAgentAPI:
                     return 200, self.freshness(db, member)
                 case 'brief-context':
                     return 200, self.brief_context(db, params, metrics, token_id, 'read:l2' in scopes)
+                case 'weekly-review-context':
+                    return 200, self.weekly_review_context(db, params, metrics, scopes)
                 case 'trends':
                     return 200, self.trend(db, params)
                 case 'sleep':
@@ -392,6 +478,8 @@ class MacAgentAPI:
                     return self.log_behavior(db, member, params)
         except ScheduleError as error:
             return error.status, error.body
+        except WeeklyReviewRequestError as error:
+            return 400, {'error': ERRORS[400], 'message': str(error)}
         except (ValueError, OverflowError):
             return 400, {'error': ERRORS[400]}
         except DesktopTooLarge:
@@ -402,6 +490,69 @@ class MacAgentAPI:
         committed = db.execute('SELECT MAX(committed_at) FROM rm3_batches WHERE member_id=?', (member,)).fetchone()[0]
         return dict(state='empty' if latest is None else 'has_data', latest_local_date=latest,
                     last_ingested_at=iso(committed), as_of=self.desktop.now)
+
+    def weekly_review_context(self, db, params, metrics, scopes):
+        period = resolve_review_period(member_today(self.warehouse), params.get('week_id'))
+        start, end = (period.anchor_end - timedelta(days=119)).isoformat(), period.anchor_end.isoformat()
+        summaries = self.desktop.summary_repository(db)
+        preferences = summaries.get_member_preferences()
+        rows = db.execute('SELECT experiment_id,tag_key,target_metric FROM member_experiments '
+                          "WHERE member_id=desktop_member() AND status='active' AND started_date<=? "
+                          'ORDER BY started_date DESC,experiment_id', (end,))
+        experiments = [dict(experiment_id=identifier, tag_key=tag, target_metric=target)
+                       for identifier, tag, target in rows if is_permitted(target, metrics)]
+        night_metrics = {'hrv_ms'} if is_permitted('night_hrv_ms', metrics) else set()
+        permitted = [metric for metric in SAMPLE_METRIC_MAP if metric in metrics]
+        nights, daily = read_weekly_observations(db, self.desktop, start, end, permitted, night_metrics)
+        training_rows = self.desktop._training_rows(db, start, end)
+        workouts = {}
+        for stamp, kind, duration, _, _ in training_rows:
+            workouts.setdefault(stamp, []).append(dict(workout_type=kind, duration_sec=duration))
+        previous_workout_date = None
+        if (any(stamp >= period.start.isoformat() for stamp in workouts)
+                and not any(stamp < period.start.isoformat() for stamp in workouts)):
+            # A return after a break longer than the bulk window still needs
+            # its predecessor. Read one indexed scalar, not another history.
+            previous_workout_date = db.execute('SELECT MAX(local_date) FROM health_workouts '
+                'WHERE member_id=desktop_member() AND is_deleted=0 AND local_date<?', (start,)).fetchone()[0]
+        recent_start = (period.anchor_end - timedelta(days=29)).isoformat()
+        can_use_zones = ('heart_rate_bpm' in metrics
+                        and (preferences.get('max_hr_override') is not None or preferences.get('age_years') is not None)
+                        and any(stamp < recent_start for stamp in workouts)
+                        and any(stamp >= recent_start for stamp in workouts))
+        aerobic = {}
+        if can_use_zones:
+            samples = self.desktop.workout_samples(db, [(row[3], row[4]) for row in training_rows], preferences)
+            _, _, aerobic = self.desktop.training_history(db, start, end, preferences,
+                                                          rows=training_rows, window_samples=samples)
+        logs = summaries.get_behavior_logs((period.anchor_end - timedelta(days=90)).isoformat(), end) if experiments else []
+        # Freshness is scoped to visible facts as well as the response values;
+        # a later batch containing only unauthorized samples cannot move it.
+        queries, args = [], []
+        for metric in permitted:
+            queries.append('SELECT MAX(updated_at) updated_at FROM health_samples WHERE member_id=desktop_member() '
+                           'AND metric_type=? AND is_deleted=0 AND local_date BETWEEN ? AND ?')
+            args.extend((metric, start, end))
+        queries.extend(('SELECT MAX(updated_at) updated_at FROM health_sleep_segments WHERE member_id=desktop_member() '
+                        'AND is_deleted=0 AND end_time_utc>=? AND end_time_utc<? AND local_date<=? '
+                        'AND desktop_sleep_date(local_date,metadata_json) BETWEEN ? AND ?',
+                        'SELECT MAX(updated_at) FROM health_workouts WHERE member_id=desktop_member() '
+                        'AND is_deleted=0 AND local_date BETWEEN ? AND ?'))
+        sleep_lower = (date.fromisoformat(max(start, '0001-01-02')) - timedelta(days=1)).isoformat()
+        sleep_upper = date.fromordinal(min(date.max.toordinal(), period.anchor_end.toordinal() + 2)).isoformat() + '~'
+        args.extend((sleep_lower, sleep_upper, end, start, end, start, end))
+        latest = db.execute('SELECT MAX(updated_at) FROM (' + ' UNION ALL '.join(queries) + ')', args).fetchone()[0]
+        result = compute_agent_weekly_context(period, daily, metrics=metrics, scopes=scopes, timezone=self.config.timezone,
+            preferences=preferences, nights=nights, workouts=workouts, experiments=experiments, behavior_logs=logs,
+            permitted_metrics=[metric for metric in COMPARISON_METRICS if is_permitted(metric, metrics)],
+            aerobic=aerobic, last_ingested_at=iso(latest), previous_workout_date=previous_workout_date)
+        for dimension in result['longevity_summary']['dimensions']:
+            dimension['factors'] = [factor for factor in dimension['factors'] if is_permitted(factor['metric'], metrics)]
+            dimension['coverage']['partial'] = any(not (factor['slow_observed_days'] and factor['recent_observed_days'])
+                                                   for factor in dimension['factors'])
+            if dimension.get('aerobic_minutes_basis') == 'exercise_minutes_estimate' and 'exercise_minutes' not in metrics:
+                dimension['aerobic_minutes_basis'] = None
+        return result
 
     def request_date(self, params, key='date'):
         if key in params:

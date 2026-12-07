@@ -96,6 +96,7 @@ public struct DesktopQuery: Equatable, Sendable {
     public var from: String?, to: String?, date: String?, cursor: String?, workoutType: String?
     public var memberId: String? = nil, recordType: String? = nil
     public var recordKey: String?, recordKeyPrefix: String?
+    public var weekId: String?
     public var limit: Int = 50
     public var includeDeleted: Bool = false
     public var includeOptional: Bool, includeBaseline: Bool
@@ -104,10 +105,11 @@ public struct DesktopQuery: Equatable, Sendable {
                 workoutType: String? = nil, limit: Int = 50, includeDeleted: Bool = false,
                 memberId: String? = nil, recordType: String? = nil, includeOptional: Bool = false,
                 includeBaseline: Bool = false, includeExpired: Bool? = nil, experimentStatus: ExperimentStatus? = nil,
-                recordKey: String? = nil, recordKeyPrefix: String? = nil) {
+                recordKey: String? = nil, recordKeyPrefix: String? = nil, weekId: String? = nil) {
         self.from = from; self.to = to; self.date = date; self.cursor = cursor
         self.memberId = memberId; self.recordType = recordType
         self.recordKey = recordKey; self.recordKeyPrefix = recordKeyPrefix
+        self.weekId = weekId
         self.includeOptional = includeOptional
         self.includeBaseline = includeBaseline
         self.includeExpired = includeExpired
@@ -118,13 +120,14 @@ public struct DesktopQuery: Equatable, Sendable {
 
 public enum DesktopEndpoint: Equatable, Sendable {
     case status, overview, days, catalog, trend(HealthMetricType), samples(HealthMetricType), sleep, workouts, pipeline, audit
-    case members, member(String), records, longevity, memory, experiments, agentSchedules, agentSchedulePreview(AgentScheduleSlot)
+    case members, member(String), records, longevity, memory, experiments, agentSchedules, agentSchedulePreview(AgentScheduleSlot), weeklyReviewTrends
     public var path: String {
         switch self {
         case .status: "/local/v2/status"; case .overview: "/local/v2/overview"; case .days: "/local/v2/days"
         case .members: "/local/v2/members"
         case .member(let id): "/local/v2/members/\(id)"
         case .records: "/local/v2/records"
+        case .weeklyReviewTrends: "/local/v2/weekly-review-trends"
         case .agentSchedules: "/local/v2/agent-schedules"
         case .agentSchedulePreview: "/local/v2/agent-schedules/preview"
         case .longevity: "/local/v2/longevity"
@@ -144,6 +147,7 @@ public enum DesktopEndpoint: Equatable, Sendable {
         case .status, .members, .member: break
         case .agentSchedules: break
         case .agentSchedulePreview(let slot): add("slot", slot.rawValue)
+        case .weeklyReviewTrends: add("week_id", q.weekId)
         case .catalog: if q.includeOptional { add("include_optional", "true") }
         case .memory: add("include_expired", q.includeExpired?.description)
         case .experiments: add("status", q.experimentStatus?.rawValue)
@@ -251,7 +255,7 @@ public struct DesktopClient: Sendable {
         if response.statusCode == 401 || response.statusCode == 403 { throw DesktopError.authInvalid }
         if response.statusCode == 404 {
             switch endpoint {
-            case .members, .member, .records, .longevity, .memory, .experiments, .agentSchedules, .agentSchedulePreview: throw DesktopError.notFound
+            case .members, .member, .records, .longevity, .memory, .experiments, .agentSchedules, .agentSchedulePreview, .weeklyReviewTrends: throw DesktopError.notFound
             case .status where query.memberId?.isEmpty == false: throw DesktopError.notFound
             default: break
             }
@@ -276,7 +280,7 @@ public struct DesktopClient: Sendable {
         if response.statusCode == 503, Self.containsPausedKey(data) { throw DesktopError.pausedKey }
         if response.statusCode == 429 || response.statusCode == 503 {
             switch endpoint {
-            case .agentSchedules, .agentSchedulePreview:
+            case .agentSchedules, .agentSchedulePreview, .weeklyReviewTrends:
                 let failure = try? WireJSON.decode(AgentScheduleSaveError.self, from: data)
                 switch (response.statusCode, failure?.error) {
                 case (429, "busy"): throw DesktopError.busy
@@ -294,6 +298,11 @@ public struct DesktopClient: Sendable {
 
     public func agentSchedules(memberID: String) async throws -> AgentScheduleSnapshot {
         try await fetch(AgentScheduleSnapshot.self, .agentSchedules, query: DesktopQuery(memberId: memberID))
+    }
+
+    public func weeklyReviewTrends(memberID: String, weekID: String) async throws -> WeeklyReviewTrendsResponse {
+        try await fetch(WeeklyReviewTrendsResponse.self, .weeklyReviewTrends,
+                        query: DesktopQuery(memberId: memberID, weekId: weekID))
     }
 
     public func previewAgentSchedule(memberID: String, slot: AgentScheduleSlot) async throws -> AgentSchedulePreview {
