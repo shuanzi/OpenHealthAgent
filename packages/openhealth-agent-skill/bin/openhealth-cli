@@ -164,11 +164,14 @@ def tool_flags(parser, tool):
         if field == 'entry_id' and '{entry_id}' in tool.path:
             parser.add_argument(field)
             continue
-        options = {'required': field in tool.required, 'choices': schema.get('enum')}
+        options = {'required': field in tool.required}
         if field == 'include_expired':
             options.update(action=argparse.BooleanOptionalAction, default=None)
-        elif schema['type'] == 'boolean':
-            options['type'] = boolean_flag
+        else:
+            if 'enum' in schema:
+                options['choices'] = schema['enum']
+            if schema['type'] == 'boolean':
+                options['type'] = boolean_flag
         parser.add_argument('--' + field.replace('_', '-'), **options)
 
 
