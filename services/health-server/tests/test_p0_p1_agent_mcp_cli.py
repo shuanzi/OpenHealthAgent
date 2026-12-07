@@ -585,3 +585,31 @@ def test_failed_memory_sql_finalization_restores_markdown(agent_family, family, 
         assert db.execute('SELECT COUNT(*) FROM audit_log').fetchone()[0] == audits_before
     assert get(client, writer, 'memory', include_expired='true') == before
     assert {path.relative_to(root): path.read_bytes() for path in root.rglob('*.md')} == files
+
+
+def test_cli_parser_omits_choices_for_boolean_optional_action_py314_compat(monkeypatch):
+    import argparse
+    from importlib.machinery import SourceFileLoader
+    from importlib.util import module_from_spec, spec_from_loader
+    from pathlib import Path
+
+    cli_path = Path(__file__).resolve().parents[3] / 'packages' / 'openhealth-agent-skill' / 'bin' / 'openhealth-cli'
+    loader = SourceFileLoader('openhealth_cli_py314_test', str(cli_path))
+    spec = spec_from_loader(loader.name, loader)
+    assert spec is not None
+    cli_mod = module_from_spec(spec)
+    loader.exec_module(cli_mod)
+
+    original_init = argparse.BooleanOptionalAction.__init__
+
+    def strict_py314_init(self, *args, **kwargs):
+        if 'choices' in kwargs:
+            raise TypeError("BooleanOptionalAction.__init__() got an unexpected keyword argument 'choices'")
+        return original_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(argparse.BooleanOptionalAction, '__init__', strict_py314_init)
+    parsed_mcp = cli_mod.parser().parse_args(['mcp', '--stdio'])
+    assert parsed_mcp.command == 'mcp' and parsed_mcp.stdio is True
+    assert cli_mod.parser().parse_args(['memory', 'get', '--include-expired']).include_expired is True
+    assert cli_mod.parser().parse_args(['memory', 'get', '--no-include-expired']).include_expired is False
+    assert cli_mod.parser().parse_args(['memory', 'get']).include_expired is None
