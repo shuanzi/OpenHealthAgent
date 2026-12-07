@@ -860,6 +860,7 @@ _HIDDEN_INSIGHT_FIELDS = frozenset({
     "recent_slope_per_30d", "slow_slope_per_30d",
     "acwr", "load_7d", "load_28d", "training_load", "training_load_method", "workout_effort_score",
     "difference", "median_diff", "p_value", "mann_whitney_u",
+    "adherence_ratio",
 })
 _EFFORT_VALUE_FIELDS = frozenset({
     "value", "raw_value", "normalized_value", "min_value", "max_value", "latest_value", "mean", "delta",
@@ -893,6 +894,15 @@ def apply_hide_scores_projection(response: dict, hide_scores_mode: bool) -> dict
         for key, child in value.items():
             if key in hidden:
                 result[key] = None
+            elif key == "baseline_4w" and isinstance(child, dict):
+                result[key] = {**project(child, inherited), "status": "hidden", "value": None}
+            elif key == "slow_drift" and isinstance(child, dict):
+                drift = project(child, inherited)
+                drift["method"] = None
+                for item in drift.get("metrics", {}).values():
+                    for field in ("early_median", "late_median", "delta", "scale"):
+                        item[field] = None
+                result[key] = drift
             elif key == "factors" and "dimension_key" in value:
                 # Retaining both comparison values would expose the change.
                 result[key] = project(child, _LONGEVITY_COMPARISON_FIELDS)

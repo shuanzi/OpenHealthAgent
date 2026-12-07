@@ -16,6 +16,7 @@ from .mac_keys import KeyUnavailable
 from .mac_family_admin import ADMIN_PATH, INSIGHTS_WRITE_ONLY_PATH, MAILBOX_PATH, AdminError, MacFamilyAdmin
 from .mac_store import MacConflict,MacUnauthorized
 from .mac_schedules import ScheduleError
+from .weekly_review import WeeklyReviewRequestError
 from .memory_store import (
     MemoryBudgetExceededError, MemoryConflictError, MemoryFormatError,
     MemoryNotFoundError, MemoryPathError, MemoryValidationError,
@@ -66,6 +67,7 @@ class MacAPI:
             return JSONResponse(result) if result is not None else JSONResponse({'error':'not_found'},404)
         except MacUnauthorized:return JSONResponse({'error':'unauthorized'},401)
         except ScheduleError as error:return JSONResponse(error.body,error.status)
+        except WeeklyReviewRequestError as error:return JSONResponse({'error':'invalid_request','message':str(error)},400)
         except AdminError as error:return JSONResponse({'error':'not_found' if error.status==404 else 'invalid_request'},error.status)
         except (DesktopRequestError,ProtocolError,UnicodeError):return JSONResponse({'error':'invalid_request'},400)
         except MemoryPathError:return JSONResponse({'error':'invalid_memory_path'},400)
