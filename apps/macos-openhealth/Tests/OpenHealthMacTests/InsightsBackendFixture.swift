@@ -11,8 +11,10 @@ final class InsightsBackendFixture {
     private(set) var admin: DesktopAdminClient!
     private(set) var owner: String!
     private(set) var other: String!
+    private(set) var weeklyWithHRV: String!
+    private(set) var weeklyWithoutHRV: String!
 
-    init(ingestedOwner: Bool = false) throws {
+    init(ingestedOwner: Bool = false, weeklyReview: Bool = false) throws {
         let environment = ProcessInfo.processInfo.environment
         let configuredPython = environment["OPENHEALTH_PYTHON"].flatMap { $0.isEmpty ? nil : $0 }
         let pathPython = environment["PATH"]?.split(separator: ":")
@@ -34,7 +36,7 @@ final class InsightsBackendFixture {
             "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONPATH": server.path + ":" + server.appendingPathComponent("tests").path
         ]) { _, fixtureValue in fixtureValue }
-        process.arguments = ["-c", Self.pythonFixture, directory.path, ingestedOwner ? "1" : "0"]
+        process.arguments = ["-c", Self.pythonFixture, directory.path, ingestedOwner ? "1" : "0", weeklyReview ? "1" : "0"]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = stderr
         do { try process.run() }
@@ -58,6 +60,8 @@ final class InsightsBackendFixture {
                     let metadata = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: ready))
                     owner = try XCTUnwrap(metadata["owner"])
                     other = try XCTUnwrap(metadata["other"])
+                    weeklyWithHRV = metadata["weekly_with_hrv"]
+                    weeklyWithoutHRV = metadata["weekly_without_hrv"]
                     reader = client
                     admin = DesktopAdminClient(config: adminConfig)
                     return
@@ -91,7 +95,7 @@ final class InsightsBackendFixture {
     // The subprocess serves the real ASGI app. Swift uses its normal URLSession transport.
     private static let pythonFixture = #"""
     from dataclasses import replace
-    from datetime import datetime, timezone
+    from datetime import datetime, timedelta, timezone
     import json
     from pathlib import Path
     import socket
@@ -159,6 +163,31 @@ final class InsightsBackendFixture {
             paired_owner, owner_device = attach(db, warehouse.config, warehouse.keys, owner)
         warehouse.accept(seal_batch(fact_batch(paired_owner.device_id, 10), paired_owner, owner_device))
 
+    weekly_members = {}
+    if sys.argv[3] == '1':
+        from test_weekly_review_context import sample as weekly_sample, sleep as weekly_sleep
+        report_start = TODAY - timedelta(days=TODAY.weekday())
+        for has_hrv, key in [(True, 'weekly_with_hrv'), (False, 'weekly_without_hrv')]:
+            member = response(client.post('/local/v2/members', headers=admin,
+                json={'slug': key.replace('_', '-'), 'display_name': key}), 201)['member_id']
+            weekly_members[key] = member
+            with warehouse.transaction() as db:
+                for week_offset in range(-11, 1):
+                    if week_offset == -6:
+                        continue  # One genuinely missing week across every metric.
+                    start = report_start + timedelta(weeks=week_offset)
+                    for day_offset in range(7):
+                        stamp = start + timedelta(days=day_offset)
+                        if stamp > TODAY:
+                            break  # Current Friday report has five elapsed/observed days.
+                        zero = week_offset == -5
+                        weekly_sample(db, member, stamp, 0 if zero else 7000 + day_offset * 100)
+                        weekly_sample(db, member, stamp, 0 if zero else 30, 'exercise_minutes')
+                        weekly_sample(db, member, stamp, 60 + day_offset % 2, 'resting_heart_rate_bpm')
+                        weekly_sleep(db, member, stamp)
+                        if has_hrv:
+                            weekly_sample(db, member, stamp, 42, 'hrv_ms')
+
     store = MarkdownMemoryStore(root / 'memory')
     memory = store.get_member_memory('parent', today=TODAY, member_id=other)
     proposal = store.upsert_memory_entry('parent', doc_type='active_context', section='proposed', fact='合成记忆提议',
@@ -169,7 +198,7 @@ final class InsightsBackendFixture {
     warehouse.issue_desktop_token(root / 'desktop-read.json', rotate=True)
     warehouse.issue_desktop_token(root / 'desktop-admin.json', rotate=True, purpose='desktop_admin')
     metadata = root / 'ready.tmp'
-    metadata.write_text(json.dumps(dict(owner=owner, other=other)))
+    metadata.write_text(json.dumps(dict(owner=owner, other=other, **weekly_members)))
     metadata.replace(root / 'ready.json')
     uvicorn.Server(uvicorn.Config(app, lifespan='off', access_log=False, log_level='critical')).run(sockets=[listener])
     """#
