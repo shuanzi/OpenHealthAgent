@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 protocol FileSecurityApplying {
     func applyCompleteProtection(to file: URL) throws
@@ -68,7 +69,7 @@ struct AtomicFilePublisher: FilePublishing {
 }
 
 struct ProtectedFileStore {
-    private let securityApplier: any FileSecurityApplying
+    let securityApplier: any FileSecurityApplying
     private let publisher: any FilePublishing
 
     init(
@@ -85,8 +86,27 @@ struct ProtectedFileStore {
             withIntermediateDirectories: true,
             attributes: [.protectionKey: FileProtectionType.complete]
         )
+        guard Darwin.chmod(directory.path, 0o700) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         try FileManagerSecurityApplier().applyCompleteProtection(to: directory)
         try FileManagerSecurityApplier().excludeFromBackup(directory)
+        try verifySecurity(of: directory, permissions: 0o700)
+    }
+
+    static func verifySecurity(of file: URL, permissions: Int) throws {
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        let values = try file.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        guard (attributes[.posixPermissions] as? NSNumber)?.intValue == permissions,
+              values.isExcludedFromBackup == true else { throw POSIXError(.EPERM) }
+        #if os(iOS) && !targetEnvironment(simulator)
+        guard attributes[.protectionKey] as? FileProtectionType == .complete else { throw POSIXError(.EPERM) }
+        #endif
+    }
+
+    static func syncDirectory(_ directory: URL) throws {
+        let descriptor = Darwin.open(directory.path, O_RDONLY)
+        guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { Darwin.close(descriptor) }
+        guard Darwin.fsync(descriptor) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
 
     func write(_ data: Data, to file: URL) throws {

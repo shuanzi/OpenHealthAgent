@@ -17,7 +17,9 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if !model.isAvailable {
+            if model.isPreparingStorage {
+                StoragePreparingView()
+            } else if !model.isAvailable {
                 StorageUnavailableView()
             } else if model.isOnboardingComplete || (coreWasReached && model.syncState.isPaired) {
                 CoreTabsView(model: model)
@@ -35,6 +37,17 @@ struct RootView: View {
         .onChange(of: model.syncState.isPaired) { _, paired in
             if !paired { coreWasReached = false }
         }
+    }
+}
+
+private struct StoragePreparingView: View {
+    var body: some View {
+        VStack(spacing: 16) {
+            ProgressView()
+            Text("正在准备本地健康存储…").font(.headline)
+            Text("首次升级可能需要几秒，请保持屏幕解锁，现有数据会自动保留。")
+                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }.padding(32)
     }
 }
 

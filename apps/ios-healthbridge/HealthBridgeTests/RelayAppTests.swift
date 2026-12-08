@@ -9,11 +9,472 @@ import SwiftUI
 import RelaySecurity
 @testable import HealthBridge
 
+private actor AsyncHostPreparationProbe {
+    private var calls = 0
+    func firstCall() -> Bool { calls += 1; return calls == 1 }
+}
+
+private actor ForegroundInvocationProbe {
+    private(set) var count = 0
+    let entered: XCTestExpectation
+    init(_ entered: XCTestExpectation) { self.entered = entered }
+    func record() { count += 1; entered.fulfill() }
+}
+
+private final class BackgroundPairingSecret: SecretStoring, @unchecked Sendable {
+    private(set) var loads = 0
+    func load(for deviceID: String) throws -> Data? {
+        XCTAssertFalse(Thread.isMainThread)
+        loads += 1
+        return Data("synthetic-pairing-secret".utf8)
+    }
+    func save(_ secret: Data, for deviceID: String) throws {}
+    func delete(for deviceID: String) throws {}
+}
+
+@MainActor
+private final class WeakFixtureModel {
+    weak var value: AppModel?
+    init(_ model: AppModel) { value = model }
+}
+
+@MainActor
+private enum RelayFixtureLifecycle {
+    static var roots: [URL] = []
+    static var controllers: [RelayPhoneController] = []
+    static var models: [WeakFixtureModel] = []
+    static var stores: [HealthStateStore] = []
+}
+
 @MainActor
 final class RelayAppTests: XCTestCase {
+    private func foregroundModel(_ probe: ForegroundInvocationProbe) -> AppModel {
+        let state = SyncViewState(isPaired: true, authorizationStates: [.activity: .requested])
+        let configuration = PairingConfiguration(serverURL: URL(string: "http://127.0.0.1:8000")!, deviceID: "synthetic-device")
+        let coordinator = SyncCoordinator(initialState: state, loadPairing: { configuration }, loadSecret: { _ in Data([1]) },
+            collect: { _, _ in await probe.record() }, synchronizeRemote: { _, _, _ in
+                ServerSyncStatus(deviceID: configuration.deviceID, lastBatchAt: nil, lastSuccessAt: nil,
+                    serverProcessingBacklogCount: 0, serverStatus: "ready")
+            }, localPendingCount: { 0 })
+        return trackedModel(AppModel(coordinator: coordinator, initialState: state, selectedGroups: [.activity],
+            pairingConfiguration: configuration, authorizationRequest: { _ in [:] }, selectionSave: { _ in },
+            pairingValidate: { _, _ in }, pairingCommit: { _, _ in }, retryFailedItems: {}))
+    }
+
+    func testForegroundUnlockWithoutAnotherSceneEventPreparesAndSyncsExactlyOnce() async throws {
+        let root = temporaryRoot()
+        let probe = ForegroundInvocationProbe(expectation(description: "foreground sync after unlock"))
+        let model = foregroundModel(probe)
+        var available = false
+        let host = ProtectedAppHost(prepare: { signal in try await Self.prepareTestStores(root: root, stopSignal: signal) },
+            assemble: { _ in model }, dataAvailable: { available })
+        host.setRelayForegroundActive(true)
+        host.scheduleForegroundSyncIfNeeded()
+        available = true
+        NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        await fulfillment(of: [probe.entered], timeout: 3)
+        host.scheduleForegroundSyncIfNeeded()
+        await Task.yield()
+        let count = await probe.count
+        XCTAssertEqual(count, 1)
+        XCTAssertTrue(host.model.isAvailable)
+        host.setRelayForegroundActive(false)
+    }
+
+    func testForegroundReactivationWhilePreparingConsumesOnlyNewestActivation() async throws {
+        let root = temporaryRoot()
+        let gate = RelayReadGate()
+        let preparing = expectation(description: "background preparation waits")
+        let probe = ForegroundInvocationProbe(expectation(description: "one current foreground sync"))
+        let model = foregroundModel(probe)
+        let host = ProtectedAppHost(prepare: { signal in
+            preparing.fulfill(); await gate.wait()
+            return try await Self.prepareTestStores(root: root, stopSignal: signal)
+        }, assemble: { _ in model }, dataAvailable: { true })
+        host.setRelayForegroundActive(true); host.scheduleForegroundSyncIfNeeded()
+        await fulfillment(of: [preparing], timeout: 3)
+        host.setRelayForegroundActive(false)
+        host.setRelayForegroundActive(true); host.scheduleForegroundSyncIfNeeded()
+        await gate.open()
+        await fulfillment(of: [probe.entered], timeout: 3)
+        let count = await probe.count
+        XCTAssertEqual(count, 1)
+        host.setRelayForegroundActive(false)
+    }
+
+    func testLeavingForegroundWhilePreparingCancelsScheduledSync() async throws {
+        let root = temporaryRoot()
+        let gate = RelayReadGate()
+        let preparing = expectation(description: "background preparation waits")
+        let unexpected = expectation(description: "no foreground sync in background")
+        unexpected.isInverted = true
+        let probe = ForegroundInvocationProbe(unexpected)
+        let model = foregroundModel(probe)
+        let host = ProtectedAppHost(prepare: { signal in
+            preparing.fulfill(); await gate.wait()
+            return try await Self.prepareTestStores(root: root, stopSignal: signal)
+        }, assemble: { _ in model }, dataAvailable: { true })
+        host.setRelayForegroundActive(true); host.scheduleForegroundSyncIfNeeded()
+        await fulfillment(of: [preparing], timeout: 3)
+        host.setRelayForegroundActive(false)
+        await gate.open()
+        _ = await host.prepareProtectedStoresIfNeeded()
+        await fulfillment(of: [unexpected], timeout: 0.1)
+        let count = await probe.count
+        XCTAssertEqual(count, 0)
+    }
+
+    func testBackToBackLockUnlockClosesAllPublishedConnections() async throws {
+        let prepared = try await Self.prepareTestStores(root: temporaryRoot())
+        let stores = [prepared.syntheticState, prepared.personalState, prepared.directState]
+        for store in stores { try await store.clearAnchors() }
+        let host = ProtectedAppHost(prepare: { _ in prepared }, dataAvailable: { true })
+        _ = await host.prepareProtectedStoresIfNeeded()
+        NotificationCenter.default.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+        NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        _ = await host.prepareProtectedStoresIfNeeded() // Drain the ordered event chain first.
+        for store in stores {
+            let open = await store.isOpen
+            XCTAssertFalse(open)
+        }
+        host.model.stopNetworkMonitoring()
+    }
+
+    func testSuspendedUnlockRetryCannotBlockOrCancelProtectionConsumerAndSecondLockClosesAllStores() async throws {
+        let f = try PersonalRelayFixture()
+        try await f.activate()
+        let source = PersonalHealthFake()
+        source.queryError = NSError(domain: "synthetic-read-failure", code: 1)
+        do { try await f.controller.collect(groups: [.sleep], healthStore: source, now: Date() - 61); XCTFail("seed a persisted collection issue") }
+        catch { XCTAssertTrue(error is RelayTypeCollectionFailure) }
+        let domain = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let selection = HealthSelectionStore(userDefaults: defaults)
+        try selection.saveSelectedGroups([.sleep])
+        selection.markAuthorizationRequested([.sleep])
+        let prepared = try await Self.prepareTestStores(root: f.root, defaults: defaults, keys: f.keys)
+        // Production assembly uses PhoneKeychain. Give its synthetic pairing the
+        // same test credentials so retry reaches the HealthKit gate, then erase them.
+        let pairing = try XCTUnwrap(f.controller.draft)
+        let keychain = PhoneKeychain()
+        let credentials: [(RelayKeyPurpose, String)] = [(.deviceSignature, pairing.deviceSigningKeyID), (.upload, pairing.uploadKeyID)]
+        defer { for (purpose, id) in credentials { try? keychain.delete(warehouseID: pairing.warehouseID, purpose: purpose, keyID: id) } }
+        for (purpose, id) in credentials {
+            try keychain.saveNew(f.keys.load(warehouseID: pairing.warehouseID, purpose: purpose, keyID: id),
+                warehouseID: pairing.warehouseID, purpose: purpose, keyID: id)
+        }
+        let stores = [prepared.syntheticState, prepared.personalState, prepared.directState]
+        for store in stores { try await store.clearAnchors() }
+        let model = trackedModel(try AppModel.assembleProduction(prepared: prepared, healthStore: source,
+            selectionStore: selection, defaults: defaults))
+        XCTAssertNotNil(model.syncState.relayLocalIssue)
+        XCTAssertTrue(model.isAvailable)
+        XCTAssertTrue(model.isRelayMode)
+        XCTAssertTrue(model.syncState.isPaired)
+        XCTAssertFalse(model.syncState.isPaused)
+        XCTAssertTrue(model.hasRequestedAllSelectedGroups)
+        XCTAssertTrue(UIApplication.shared.isProtectedDataAvailable)
+        XCTAssertFalse(model.isBusy)
+        let host = ProtectedAppHost(stateName: nil, build: { model }, dataAvailable: { true })
+        host.setRelayForegroundActive(true)
+        source.queryError = nil
+        let entered = expectation(description: "unlock retry is suspended in HealthKit")
+        let exited = expectation(description: "cancelled HealthKit child finished")
+        let gate = RelayReadGate()
+        source.beforeQuery = {
+            entered.fulfill()
+            await gate.wait()
+            withUnsafeCurrentTask { $0?.cancel() }
+            exited.fulfill()
+        }
+        NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        await fulfillment(of: [entered], timeout: 3)
+        NotificationCenter.default.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            var open = false
+            for store in stores { if await store.isOpen { open = true } }
+            if !open { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        for store in stores { let open = await store.isOpen; XCTAssertFalse(open, "lock must close without waiting for business retry") }
+        XCTAssertTrue(model.isBusy, "the HealthKit gate is still suspended")
+        NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        host.setRelayForegroundActive(false)
+        source.beforeQuery = nil
+        await gate.open()
+        await fulfillment(of: [exited], timeout: 3)
+        let idleDeadline = ContinuousClock.now + .seconds(2)
+        while model.isBusy && ContinuousClock.now < idleDeadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertFalse(model.isBusy)
+        try await prepared.directState.prepare()
+        let reopened = await prepared.directState.isOpen
+        XCTAssertTrue(reopened)
+        NotificationCenter.default.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+        NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        let drained = expectation(description: "protection consumer survives cancelled retry and drains the next lock/unlock")
+        var ready = false
+        let waiter = Task { ready = await host.prepareProtectedStoresIfNeeded(); drained.fulfill() }
+        await fulfillment(of: [drained], timeout: 3)
+        XCTAssertTrue(ready)
+        waiter.cancel()
+        for store in stores { let open = await store.isOpen; XCTAssertFalse(open) }
+    }
+
+    func testBackToBackLockUnlockDiscardsAndClosesInFlightPreparedBatch() async throws {
+        let prepared = try await Self.prepareTestStores(root: temporaryRoot())
+        let stores = [prepared.syntheticState, prepared.personalState, prepared.directState]
+        for store in stores { try await store.clearAnchors() }
+        let gate = RelayReadGate()
+        let entered = expectation(description: "old prepared batch is in flight")
+        let host = ProtectedAppHost(prepare: { _ in entered.fulfill(); await gate.wait(); return prepared }, dataAvailable: { true })
+        let task = Task { await host.prepareProtectedStoresIfNeeded() }
+        await fulfillment(of: [entered], timeout: 3)
+        NotificationCenter.default.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+        NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        await gate.open()
+        let installed = await task.value
+        XCTAssertFalse(installed)
+        XCTAssertTrue(host.model.isPreparingStorage)
+        for store in stores {
+            let open = await store.isOpen
+            XCTAssertFalse(open)
+        }
+    }
+
+    func testPairedProductionPreparationRestoresFilesAndSecretBeforeMainActorAssembly() async throws {
+        let f = try PersonalRelayFixture()
+        try await f.activate()
+        let cutoff = Date(timeIntervalSince1970: 1_795_000_000)
+        let personalRoot = f.root.appendingPathComponent("personal-relay")
+        let metadataURL = personalRoot.appendingPathComponent("personal-sync-metadata.json")
+        let metadata: [String: Any] = ["initialSyncCutoff": cutoff.timeIntervalSinceReferenceDate,
+            "backfillRemaining": true, "explicitBackfillPending": true, "anchorResetPending": false, "queriedGroups": ["sleep"]]
+        try JSONSerialization.data(withJSONObject: metadata).write(to: metadataURL)
+        let ledger = f.root.appendingPathComponent("relay-mode-warehouses.json")
+        try FileManager.default.removeItem(at: ledger) // Exercise the shared legacy ledger bind during preparation.
+        let domain = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let pairing = PairingConfiguration(serverURL: URL(string: "http://127.0.0.1:8000")!, deviceID: UUID().uuidString)
+        try PairingStore(userDefaults: defaults).save(pairing)
+        let secrets = BackgroundPairingSecret()
+        let prepared = try await Self.prepareTestStores(root: f.root, defaults: defaults, secretStore: secrets, keys: f.keys)
+        XCTAssertEqual(secrets.loads, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ledger.path))
+        // Remove every startup health file before assembly: a disk fallback would now fail or lose state.
+        let startupFiles = [metadataURL, personalRoot.appendingPathComponent("relay-setup.json"), ledger]
+        for file in startupFiles { try FileManager.default.moveItem(at: file, to: file.appendingPathExtension("held")) }
+        let started = ContinuousClock.now
+        let model = trackedModel(try AppModel.assembleProduction(prepared: prepared,
+            selectionStore: HealthSelectionStore(userDefaults: defaults), defaults: defaults))
+        print("PAIRED_PRODUCTION_ASSEMBLY elapsed=\(started.duration(to: .now))")
+        XCTAssertEqual(model.pairingConfiguration, pairing)
+        XCTAssertEqual(model.historicalSyncCutoff, cutoff)
+        XCTAssertTrue(model.historicalBackfillPending)
+        XCTAssertTrue(model.syncState.isPaired)
+        XCTAssertEqual(secrets.loads, 1)
+        for file in startupFiles { try FileManager.default.moveItem(at: file.appendingPathExtension("held"), to: file) }
+    }
+
+    func testLockEpochChangingDuringAssemblyDiscardsBatchBeforePublication() async throws {
+        let prepared = try await Self.prepareTestStores(root: temporaryRoot())
+        let stores = [prepared.syntheticState, prepared.personalState, prepared.directState]
+        for store in stores { try await store.clearAnchors() }
+        let readyModel = AppModel.uiTest(stateName: "status")
+        let host = ProtectedAppHost(prepare: { _ in prepared }, assemble: { _ in
+            NotificationCenter.default.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+            NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+            return readyModel
+        }, dataAvailable: { true })
+        let installed = await host.prepareProtectedStoresIfNeeded()
+        XCTAssertFalse(installed)
+        XCTAssertTrue(host.model.isPreparingStorage)
+        for store in stores {
+            let open = await store.isOpen
+            XCTAssertFalse(open)
+        }
+    }
+
+    override func tearDown() async throws {
+        for entry in RelayFixtureLifecycle.models {
+            guard let model = entry.value else { continue }
+            model.setRelayForegroundActive(false)
+            model.useProtectedDataStopSignal(SyncPauseState(paused: true))
+            model.stopNetworkMonitoring()
+            model.hideProcessingResults()
+            model.historicalAccessRefreshTask?.cancel()
+            await model.closeProtectedStores()
+        }
+        for controller in RelayFixtureLifecycle.controllers { await controller.healthState.close() }
+        for store in RelayFixtureLifecycle.stores { await store.close() }
+        for root in Set(RelayFixtureLifecycle.roots) { try? FileManager.default.removeItem(at: root) }
+        RelayFixtureLifecycle.models = []; RelayFixtureLifecycle.controllers = []
+        RelayFixtureLifecycle.stores = []; RelayFixtureLifecycle.roots = []
+        try await super.tearDown()
+    }
+
+    private func trackedController(_ controller: RelayPhoneController) -> RelayPhoneController {
+        RelayFixtureLifecycle.controllers.append(controller)
+        return controller
+    }
+
+    private func trackedModel(_ model: AppModel) -> AppModel {
+        RelayFixtureLifecycle.models.append(WeakFixtureModel(model))
+        return model
+    }
+
+    nonisolated private static func prepareTestStores(root: URL, stopSignal: SyncPauseState = SyncPauseState(),
+        defaults: UserDefaults = .standard, secretStore: any SecretStoring = KeychainSecretStore(),
+        keys: any PhoneKeyAccess = PhoneKeychain()) async throws -> PreparedProductionStores {
+        let prepared = try await AppModel.prepareProductionStores(root: root, stopSignal: stopSignal,
+            defaults: defaults, secretStore: secretStore, keys: keys)
+        await MainActor.run {
+            RelayFixtureLifecycle.roots.append(root)
+            RelayFixtureLifecycle.stores += [prepared.syntheticState, prepared.personalState, prepared.directState]
+        }
+        return prepared
+    }
+    func testAsyncHostLockedColdShortcutAndBackgroundUnlockNeverPrepareStorage() async throws {
+        var available = false
+        let host = ProtectedAppHost(prepare: { _ in
+            XCTFail("Locked shortcut and background unlock must not prepare storage")
+            throw HealthStateStoreError.protectedDataUnavailable
+        }, dataAvailable: { available })
+        let message = await host.syncFromShortcut()
+        XCTAssertEqual(message, ProtectedAppHost.lockedSyncMessage)
+        XCTAssertTrue(host.model.isPreparingStorage)
+        available = true
+        NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        await Task.yield()
+        XCTAssertTrue(host.model.isPreparingStorage)
+    }
+
+    func testAsyncHostShowsPreparingImmediatelyAndDeduplicatesBackgroundPreparation() async throws {
+        let root = temporaryRoot()
+
+        let gate = RelayReadGate()
+        let entered = expectation(description: "background prepare entered")
+        let started = ContinuousClock.now
+        let host = ProtectedAppHost(prepare: { signal in
+            XCTAssertFalse(Thread.isMainThread)
+            entered.fulfill()
+            await gate.wait()
+            return try await Self.prepareTestStores(root: root, stopSignal: signal)
+        }, assemble: { prepared in
+            let started = ContinuousClock.now
+            let model = try AppModel.assembleProduction(prepared: prepared)
+            print("PRODUCTION_ASSEMBLY elapsed=\(started.duration(to: .now))")
+            return model
+        }, dataAvailable: { true })
+        let shellElapsed = started.duration(to: .now)
+        print("PREPARING_SHELL elapsed=\(shellElapsed)")
+        XCTAssertLessThan(shellElapsed, .milliseconds(50))
+        XCTAssertTrue(host.model.isPreparingStorage)
+        XCTAssertFalse(host.model.isAvailable)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+        let first = Task { await host.prepareProtectedStoresIfNeeded() }
+        await fulfillment(of: [entered], timeout: 2)
+        let second = Task { await host.prepareProtectedStoresIfNeeded() }
+        await Task.yield()
+        XCTAssertTrue(host.model.isPreparingStorage)
+        await gate.open()
+        let results = await [first.value, second.value]
+        XCTAssertEqual(results, [true, true])
+        XCTAssertTrue(host.model.isAvailable)
+        XCTAssertFalse(host.model.isPreparingStorage)
+        XCTAssertTrue(host.model.isNetworkMonitoring)
+        await host.model.closeProtectedStores()
+        host.model.stopNetworkMonitoring()
+    }
+
+    func testAsyncHostLockDuringPreparationKeepsPreparingAndRetriesAfterUnlock() async throws {
+        let root = temporaryRoot()
+
+        let gate = RelayReadGate()
+        let entered = expectation(description: "prepared stores await publication")
+        let probe = AsyncHostPreparationProbe()
+        var available = true
+        let host = ProtectedAppHost(prepare: { signal in
+            let stores = try await Self.prepareTestStores(root: root, stopSignal: signal)
+            if await probe.firstCall() {
+                entered.fulfill()
+                await gate.wait()
+            }
+            return stores
+        }, dataAvailable: { available })
+        let preparing = Task { await host.prepareProtectedStoresIfNeeded() }
+        await fulfillment(of: [entered], timeout: 2)
+        available = false
+        NotificationCenter.default.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+        await Task.yield()
+        await gate.open()
+        let interrupted = await preparing.value
+        XCTAssertFalse(interrupted)
+        XCTAssertTrue(host.model.isPreparingStorage)
+        XCTAssertFalse(host.model.isAvailable)
+        available = true
+        // Background unlock must not start migration or replay a completed shortcut.
+        NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        await Task.yield()
+        XCTAssertTrue(host.model.isPreparingStorage)
+        host.setRelayForegroundActive(true)
+        let ready = await host.prepareProtectedStoresIfNeeded()
+        XCTAssertTrue(ready)
+        XCTAssertTrue(host.model.isNetworkMonitoring)
+        host.model.stopNetworkMonitoring()
+        await host.model.closeProtectedStores()
+    }
+
+    func testAsyncHostUnlockedCorruptionBecomesUnavailable() async throws {
+        let host = ProtectedAppHost(prepare: { _ in throw HealthStateStoreError.invalidDatabase }, dataAvailable: { true })
+        let ready = await host.prepareProtectedStoresIfNeeded()
+        XCTAssertFalse(ready)
+        XCTAssertFalse(host.model.isPreparingStorage)
+        XCTAssertFalse(host.model.isAvailable)
+    }
+
+    func testAsyncHostLockNotificationClosesAllThreeStoresAndBlocksReopening() async throws {
+        let root = temporaryRoot()
+
+        let prepared = try await Self.prepareTestStores(root: root)
+        let all = [prepared.syntheticState, prepared.personalState, prepared.directState]
+        for store in all { try await store.commit(typeIdentifier: "test", anchor: HKQueryAnchor(fromValue: 3), snapshots: []) }
+        var available = true
+        let host = ProtectedAppHost(prepare: { _ in prepared }, dataAvailable: { available })
+        let ready = await host.prepareProtectedStoresIfNeeded()
+        XCTAssertTrue(ready)
+        available = false
+        NotificationCenter.default.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+        for _ in 0..<100 {
+            var anyOpen = false
+            for store in all { if await store.isOpen { anyOpen = true } }
+            if !anyOpen { break }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        for store in all {
+            let open = await store.isOpen
+            XCTAssertFalse(open)
+            do { try await store.prepare(); XCTFail("Locked store must not reopen") }
+            catch { XCTAssertEqual(error as? HealthStateStoreError, .protectedDataUnavailable) }
+        }
+        let message = await host.syncFromShortcut()
+        XCTAssertEqual(message, ProtectedAppHost.lockedSyncMessage)
+        available = true
+        NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        await Task.yield()
+        for store in all {
+            let anchor = try await store.anchor(for: "test")
+            XCTAssertEqual(anchor, HKQueryAnchor(fromValue: 3))
+        }
+        host.model.stopNetworkMonitoring()
+        await prepared.close()
+    }
+
     func testLeavingMountedSettingsDoesNotCancelModelsHistoricalAccessRefresh() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = PayloadHealthStoreFake(records: [:])
         let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis)!
@@ -48,7 +509,7 @@ final class RelayAppTests: XCTestCase {
 
     func testCancellingHistoricalAccessRefreshCallerDoesNotCancelSharedModelTask() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = PayloadHealthStoreFake(records: [:])
         let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis)!
@@ -73,7 +534,7 @@ final class RelayAppTests: XCTestCase {
     func testHistoricalMetadataSuspensionNeverBlocksSyncReceiptsRescanBackfillShortcutOrRemoval() async throws {
         for action in ["foreground", "receipts", "manual", "rescan", "backfill", "shortcut", "removal"] {
             let f = try PersonalRelayFixture()
-            defer { try? FileManager.default.removeItem(at: f.root) }
+
             _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
             try await f.controller.activateFamily()
             try await seedRelayQueue(f, to: 1)
@@ -137,7 +598,7 @@ final class RelayAppTests: XCTestCase {
     func testHistoricalMetadataLockClearsSummaryCancelsTaskAndDiscardsOldReplyAfterUnlock() async throws {
         for useSignal in [false, true] {
             let f = try PersonalRelayFixture()
-            defer { try? FileManager.default.removeItem(at: f.root) }
+
             try await f.activate()
             try await seedRelayQueue(f, to: 1)
             let source = PayloadHealthStoreFake(records: [:])
@@ -191,7 +652,7 @@ final class RelayAppTests: XCTestCase {
 
     func testHistoricalMetadataTaskIsCancelledOnReplacementAndModelDeinitWithoutRetainingModel() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = PayloadHealthStoreFake(records: [:])
         let query = SuspendedHistoricalAccessQuery(entered: expectation(description: "metadata outlives model"))
@@ -242,7 +703,7 @@ final class RelayAppTests: XCTestCase {
 
     func testOlderAuthorizationFollowupCannotReleaseNewAuthorizationLock() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = PayloadHealthStoreFake(records: [:])
         let query = SuspendedHistoricalAccessQuery(entered: expectation(description: "old authorization metadata suspended"))
@@ -275,7 +736,7 @@ final class RelayAppTests: XCTestCase {
 
     func testEnhancedDisableFollowupCannotReleaseConcurrentEnableAuthorizationLock() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
         try await f.controller.activateFamily()
         let source = PayloadHealthStoreFake(records: [:])
@@ -314,7 +775,7 @@ final class RelayAppTests: XCTestCase {
 
     func testCoveredHistoricalMessageClearsInBothPermissionDirectionsButUnchangedAndErrorMessagesStay() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let cutoff = try await f.controller.startHistoricalBackfill(days: 120).cutoff
         let source = PayloadHealthStoreFake(records: [:])
@@ -363,7 +824,7 @@ final class RelayAppTests: XCTestCase {
     func testSavedHistoricalMessageSurvivesPermissionChangesWhileCoverageMessageClearsOnLock() async throws {
         let security = HistoricalStateSecurityFailure()
         let f = try PersonalRelayFixture(healthStateSecurity: security)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = PayloadHealthStoreFake(records: [:])
         let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis)!
@@ -417,7 +878,7 @@ final class RelayAppTests: XCTestCase {
         let failedDates = await failing.earliestAuthorizedSampleDates(for: [type])
         XCTAssertTrue(failedDates.isEmpty)
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let model = relayIssueModel(f, source: failing)
         await model.syncNow()
@@ -430,7 +891,7 @@ final class RelayAppTests: XCTestCase {
     func testHistoricalAccessAggregatesOnlySelectedCoreAndEnhancedTypesAndCoveredMessage() async throws {
         let now = Date()
         let f = try PersonalRelayFixture(now: now)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: now + 600))
         try await f.controller.activateFamily()
         _ = try await f.controller.startHistoricalBackfill(days: 120)
@@ -462,7 +923,7 @@ final class RelayAppTests: XCTestCase {
 
     func testHistoricalAccessToleranceAndForegroundClearsRestrictionEvenWhilePaused() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let cutoff = try XCTUnwrap(f.controller.initialSyncCutoff)
         let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis)!
@@ -491,7 +952,7 @@ final class RelayAppTests: XCTestCase {
 
     func testHistoricalAccessRefreshGuardsAndNonfamilyScopeExcludeEnhanced() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         for restriction in ["unpaired", "authorization", "removal", "protected", "unavailable", "direct", "synthetic"] {
             let source = PayloadHealthStoreFake(records: [:])
@@ -516,7 +977,7 @@ final class RelayAppTests: XCTestCase {
         for change in ["newer-query", "selection", "delete", "direct", "synthetic"] {
             let source = PayloadHealthStoreFake(records: [:])
             let f = try PersonalRelayFixture()
-            defer { try? FileManager.default.removeItem(at: f.root) }
+
             // Mode changes need no retained owner; metadata refresh itself only requires paired UI state.
             if change != "direct" && change != "synthetic" { try await f.activate() }
             let type = HKObjectType.quantityType(forIdentifier: .stepCount)!
@@ -555,7 +1016,7 @@ final class RelayAppTests: XCTestCase {
         let now = Date()
         let writes = RelayBatchWriteFailure()
         let f = try PersonalRelayFixture(now: now, writeFailure: writes)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let cutoff = try await f.controller.startHistoricalBackfill(days: 120, now: now).cutoff
         writes.fail(afterSuccessfulPublishes: 1)
@@ -594,7 +1055,7 @@ final class RelayAppTests: XCTestCase {
     func testRescanWithoutCutoffUsesPersonalLookbackAndRejectsUnavailableIdentity() async throws {
         for failure in ["none", "synthetic", "unpaired", "signature", "upload"] {
             let f = try PersonalRelayFixture(mode: failure == "synthetic" ? .synthetic : .personal)
-            defer { try? FileManager.default.removeItem(at: f.root) }
+
             if failure != "unpaired" { try await f.activate() }
             let now = Date()
             if failure == "none" {
@@ -621,7 +1082,7 @@ final class RelayAppTests: XCTestCase {
     func testRescanSavedResetRecoversAfterRestartAndModelPreservesFailureMessage() async throws {
         let security = HistoricalStateSecurityFailure()
         let f = try PersonalRelayFixture(healthStateSecurity: security)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         try await f.controller.collect(groups: [.sleep], healthStore: PersonalHealthFake(), now: Date())
         let model = relayIssueModel(f, source: PayloadHealthStoreFake(records: [:]))
@@ -650,7 +1111,7 @@ final class RelayAppTests: XCTestCase {
     func testRescanModelUsesEightRoundsAndWatermarkWhileShortcutKeepsOneRoundAndBusyGuard() async throws {
         for watermark in [false, true] {
             let f = try PersonalRelayFixture()
-            defer { try? FileManager.default.removeItem(at: f.root) }
+
             _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
             try await f.controller.activateFamily()
             if watermark { try await seedRelayQueue(f, to: 400) }
@@ -684,7 +1145,7 @@ final class RelayAppTests: XCTestCase {
 
     func testRescanModelGuardsDoNotResetAnchors() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let cutoff = f.controller.initialSyncCutoff
         for restriction in ["unpaired", "authorization", "paused", "removal", "protected", "unavailable", "direct", "synthetic"] {
@@ -704,7 +1165,7 @@ final class RelayAppTests: XCTestCase {
     func testRescanAfterLimitedReadUnlocksOldWorkoutAndSampleWithoutReuploadOrTimeZoneRewrite() async throws {
         let now = ISO8601DateFormatter().date(from: "2026-12-06T00:00:00Z")!
         let f = try PersonalRelayFixture(now: now)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         _ = try await f.controller.startHistoricalBackfill(days: 120, now: now)
         let source = UnlockedHistoricalHealthStoreFake()
@@ -763,7 +1224,7 @@ final class RelayAppTests: XCTestCase {
     func testExpiredDrainDeadlineIsConsumedOnceAndNewDeadlineWakesAgain() async throws {
         let clock = RelayUploadTestClock()
         let f = try PersonalRelayFixture(monotonicNow: { clock.now })
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
         try await f.controller.activateFamily()
         let now = Date() - 120
@@ -783,7 +1244,7 @@ final class RelayAppTests: XCTestCase {
     func testExpiredDrainWakeWithUnreadableQueueDoesNotRetryWithoutDefaultWait() async throws {
         let clock = RelayUploadTestClock()
         let f = try PersonalRelayFixture(monotonicNow: { clock.now })
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
         try await f.controller.activateFamily()
         let now = Date() - 120
@@ -818,7 +1279,7 @@ final class RelayAppTests: XCTestCase {
 
     func testNetworkRestorationReturnsWhileResultGETIsInFlight() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let now = Date()
         try await seedRelayQueue(f, to: 1, now: now - 61)
@@ -854,7 +1315,7 @@ final class RelayAppTests: XCTestCase {
 
     func testColdSessionIncludesCheckpointedBatchUntilItsA2Confirmation() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
         try await f.controller.activateFamily()
         let pairing = try XCTUnwrap(f.controller.draft)
@@ -895,7 +1356,7 @@ final class RelayAppTests: XCTestCase {
                 throw PhoneOutboxError.storageUnavailable
             }
         })
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
         try await f.controller.activateFamily()
         let now = Date()
@@ -926,7 +1387,7 @@ final class RelayAppTests: XCTestCase {
         for foreground in [true, false] {
             for issue in [nil, "原读取失败"] as [String?] {
                 let f = try PersonalRelayFixture()
-                defer { try? FileManager.default.removeItem(at: f.root) }
+
                 try await f.activate()
                 try await seedRelayQueue(f, to: 25)
                 let source = PersonalHealthFake()
@@ -945,7 +1406,7 @@ final class RelayAppTests: XCTestCase {
     func testMixedUploadsAndDueA2RequestsShareWindowAndA2OnlyPacingSchedulesWake() async throws {
         let clock = RelayUploadTestClock()
         let f = try PersonalRelayFixture(monotonicNow: { clock.now })
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
         try await f.controller.activateFamily()
         let now = Date()
@@ -975,7 +1436,7 @@ final class RelayAppTests: XCTestCase {
     func testPersonalResultRefreshSharesQuotaAnd429WithQueueDrain() async throws {
         let clock = RelayUploadTestClock()
         let f = try PersonalRelayFixture(monotonicNow: { clock.now })
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate() // Authentication GET consumes the first slot.
         let now = Date()
         try await seedRelayQueue(f, to: 1, now: now - 61)
@@ -1011,7 +1472,7 @@ final class RelayAppTests: XCTestCase {
     func testBusyShortWakeIsRetriedWhenAuthorizationReleasesAndExpiredWakeIsImmediate() async throws {
         let clock = RelayUploadTestClock()
         let f = try PersonalRelayFixture(monotonicNow: { clock.now })
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
         try await f.controller.activateFamily()
         let now = Date()
@@ -1040,7 +1501,7 @@ final class RelayAppTests: XCTestCase {
     func testMountedForegroundSleeperSwitchesToReopenedModelAndDrainsExpiredWork() async throws {
         let clock = RelayUploadTestClock()
         let f = try PersonalRelayFixture(monotonicNow: { clock.now })
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
         try await f.controller.activateFamily()
         try await seedRelayQueue(f, to: 61, now: Date() - 61)
@@ -1078,7 +1539,7 @@ final class RelayAppTests: XCTestCase {
 
     func testWindowlessShortcutReceivesNotificationStopEvenBeforeSystemBooleanChanges() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
         try await f.controller.activateFamily()
         let source = HistoricalPagesFake(fullPages: 20)
@@ -1126,7 +1587,7 @@ final class RelayAppTests: XCTestCase {
                     throw PhoneOutboxError.storageUnavailable
                 }
             })
-            defer { try? FileManager.default.removeItem(at: f.root) }
+
             _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
             try await f.controller.activateFamily()
             let now = Date()
@@ -1157,7 +1618,7 @@ final class RelayAppTests: XCTestCase {
                     throw PhoneOutboxError.storageUnavailable
                 }
             })
-            defer { try? FileManager.default.removeItem(at: f.root) }
+
             try await f.activate()
             let now = Date()
             _ = try await f.controller.collect(groups: [.sleep], healthStore: PersonalHealthFake(), now: now)
@@ -1187,7 +1648,7 @@ final class RelayAppTests: XCTestCase {
     func testInterruptedIncrementalReadStaysIncompleteAfterQueuedPagesReachA2UntilAFullScanReturns() async throws {
         let writes = RelayBatchWriteFailure()
         let f = try PersonalRelayFixture(writeFailure: writes)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = HistoricalPagesFake(fullPages: 0)
         let model = relayIssueModel(f, source: source)
@@ -1231,7 +1692,9 @@ final class RelayAppTests: XCTestCase {
     }
 
     private func waitForPendingUploadDrain(_ model: AppModel) async {
-        let limit = ContinuousClock.now + .seconds(3)
+        // The last upload can precede reconciliation of the rest of a 61-batch pass.
+        // Allow the simulator to finish that cryptographic/file work; keep both state assertions.
+        let limit = ContinuousClock.now + .seconds(30)
         while (model.syncState.relayPendingUpload > 0 || model.isBusy) && ContinuousClock.now < limit {
             try? await Task.sleep(for: .milliseconds(5))
         }
@@ -1241,7 +1704,7 @@ final class RelayAppTests: XCTestCase {
 
     func testProtectedStoreReopenPreservesBackgroundStopSignalUntilForeground() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = PersonalHealthFake()
         var available = false
@@ -1270,7 +1733,7 @@ final class RelayAppTests: XCTestCase {
         XCTAssertEqual(exactPercent.a1Percent, 29)
         XCTAssertEqual(exactPercent.a2Percent, 29)
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
         try await f.controller.activateFamily()
         try await seedRelayQueue(f, to: 25)
@@ -1332,7 +1795,7 @@ final class RelayAppTests: XCTestCase {
 
     func testReadingReportsSanitizedTypesAndIncreasingBatchesWithoutPercentages() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = HistoricalPagesFake(fullPages: 15)
         let model = relayIssueModel(f, source: source)
@@ -1369,7 +1832,7 @@ final class RelayAppTests: XCTestCase {
                 throw PhoneOutboxError.storageUnavailable
             }
         })
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
         try await f.controller.activateFamily()
         try await seedRelayQueue(f, to: 1)
@@ -1389,7 +1852,7 @@ final class RelayAppTests: XCTestCase {
 
     func testExpiredA1EnvelopeTemporarilyShowsCountsInsteadOfRegressingPercentages() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         try await seedRelayQueue(f, to: 1)
         let model = relayIssueModel(f, source: PersonalHealthFake())
@@ -1414,7 +1877,7 @@ final class RelayAppTests: XCTestCase {
 
     func testShortcutKeepsSingleEightRequestPassWithLargeQueue() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
         try await f.controller.activateFamily()
         try await seedRelayQueue(f, to: 25)
@@ -1430,7 +1893,7 @@ final class RelayAppTests: XCTestCase {
     func testForegroundUploadWindowStopsAtSixtyAndSchedulesEarlierWakeup() async throws {
         let clock = RelayUploadTestClock()
         let f = try PersonalRelayFixture(monotonicNow: { clock.now })
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         try await seedRelayQueue(f, to: 70)
         let model = relayIssueModel(f, source: PersonalHealthFake())
@@ -1457,7 +1920,7 @@ final class RelayAppTests: XCTestCase {
 
     func testGlobal429StopsImmediatelyAndRetainsRetryAfterAcrossForegroundAttempts() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         try await seedRelayQueue(f, to: 25)
         let model = relayIssueModel(f, source: PersonalHealthFake())
@@ -1482,7 +1945,7 @@ final class RelayAppTests: XCTestCase {
     func testForegroundDrainStopsImmediatelyForPauseCancellationLockAndBackground() async throws {
         for stop in ["pause", "cancel", "lock", "background"] {
             let f = try PersonalRelayFixture()
-            defer { try? FileManager.default.removeItem(at: f.root) }
+
             try await f.activate()
             try await seedRelayQueue(f, to: 25)
             let model = relayIssueModel(f, source: PersonalHealthFake())
@@ -1510,7 +1973,7 @@ final class RelayAppTests: XCTestCase {
     func testQueueWatermarkOnlyBlocksExplicitBackfillForManualAndShortcut() async throws {
         let clock = RelayUploadTestClock()
         let f = try PersonalRelayFixture(monotonicNow: { clock.now })
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
         try await f.controller.activateFamily()
         _ = try await f.controller.collect(groups: [.sleep], healthStore: PersonalHealthFake(), now: Date())
@@ -1553,7 +2016,7 @@ final class RelayAppTests: XCTestCase {
         let t0 = Date(timeIntervalSince1970: 1_795_478_400)
         var clock = t0
         let f = try PersonalRelayFixture(now: t0, currentTime: { clock })
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: t0 + 600))
         let executor = PersonalCutoffExecutor()
         let adapter = HealthStoreAdapter(anchoredQueryExecutor: executor)
@@ -1572,7 +2035,7 @@ final class RelayAppTests: XCTestCase {
 
     func testOrdinaryAnchoredContinuationKeepsOneRoundAcrossTwoManualSyncsAndRestart() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         _ = try await f.controller.collect(groups: [.sleep], healthStore: PersonalHealthFake(), now: Date())
         let source = HistoricalPagesFake(fullPages: 30)
@@ -1593,7 +2056,7 @@ final class RelayAppTests: XCTestCase {
 
     func testUnreadPagesWithAllQueuedBatchesAtA1ShowSentBatchesWaitingForMac() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
         try await f.controller.activateFamily()
         let now = Date()
@@ -1615,7 +2078,7 @@ final class RelayAppTests: XCTestCase {
 
     func testChangedSelectionInvalidatesOldA2UntilSelectedRangeIsQueriedAcrossRestart() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
         try await f.controller.activateFamily()
         let source = PersonalHealthFake()
@@ -1655,7 +2118,7 @@ final class RelayAppTests: XCTestCase {
 
     func testTypeFailureSummarySurvivesPausedRestartAndClearsOnlyAfterValidQuery() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
         try await f.controller.activateFamily()
         let identifier = HKQuantityTypeIdentifier.activeEnergyBurned.rawValue
@@ -1712,7 +2175,7 @@ final class RelayAppTests: XCTestCase {
     func testMetadataWriteFailureKeepsOriginalTypeFailureAndRetriesPendingFacts() async throws {
         let security = HistoricalStateSecurityFailure()
         let f = try PersonalRelayFixture(metadataSecurity: security)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
         try await f.controller.activateFamily()
         let source = PayloadHealthStoreFake(records: [:])
@@ -1761,7 +2224,7 @@ final class RelayAppTests: XCTestCase {
 
     func testRealControllerShrinksOnlyWrapperOversizePageFromSameAnchorAndQueuesAllRecords() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let pairing = try XCTUnwrap(f.controller.draft)
         let now = Date()
@@ -1815,7 +2278,7 @@ final class RelayAppTests: XCTestCase {
 
     func testDecimalEnergyAndWorkoutFieldsPassControllerPreflightAndEncryptedEnqueueUnchanged() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let value = 0.056116920884138145
         let start = Date(timeIntervalSince1970: 1_800_000_000)
@@ -1859,7 +2322,7 @@ final class RelayAppTests: XCTestCase {
         for failOtherType in [false, true] {
             let now = Date()
             let f = try PersonalRelayFixture(now: now)
-            defer { try? FileManager.default.removeItem(at: f.root) }
+
             _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: now + 600))
             try await f.controller.activateFamily()
             // First finish the core types, then enable a type with no prior anchor.
@@ -1895,7 +2358,7 @@ final class RelayAppTests: XCTestCase {
         for pendingHistory in [false, true] {
             let now = Date()
             let f = try PersonalRelayFixture(now: now)
-            defer { try? FileManager.default.removeItem(at: f.root) }
+
             _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: now + 600))
             try await f.controller.activateFamily()
             let identifier = HKQuantityTypeIdentifier.activeEnergyBurned.rawValue
@@ -1946,7 +2409,7 @@ final class RelayAppTests: XCTestCase {
         ]
         for (identifier, cause, expected) in cases {
             let f = try PersonalRelayFixture()
-            defer { try? FileManager.default.removeItem(at: f.root) }
+
             try await f.activate()
             let source = PayloadHealthStoreFake(records: [:])
             source.failedIdentifier = identifier
@@ -1964,7 +2427,7 @@ final class RelayAppTests: XCTestCase {
     func testCoveredHistoricalWindowDoesNotResetOldPairingOrCollectAgain() async throws {
         let now = Date()
         let f = try PersonalRelayFixture(now: now - 200 * 86_400)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let type = HKCategoryTypeIdentifier.sleepAnalysis.rawValue
         try await f.controller.healthState.commit(typeIdentifier: type, anchor: HKQueryAnchor(fromValue: 42), snapshots: [])
@@ -1985,7 +2448,7 @@ final class RelayAppTests: XCTestCase {
     func testShorterWindowResumesExistingBackfillWithoutResettingProgress() async throws {
         let now = Date()
         let f = try PersonalRelayFixture(now: now)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let started = try await f.controller.startHistoricalBackfill(days: 120, now: now)
         XCTAssertEqual(started, .started(cutoff: now - 120 * 86_400))
@@ -2004,7 +2467,7 @@ final class RelayAppTests: XCTestCase {
 
     func testFirstSyncPageCapPersistsRemainingPagesAcrossRestartAndClearsOnExhaustion() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = HistoricalPagesFake(fullPages: 11)
         let outcome = try await f.controller.collectWithProgress(groups: [.sleep], healthStore: source, now: Date())
@@ -2025,7 +2488,7 @@ final class RelayAppTests: XCTestCase {
         for (explicitBackfill, deletionOnly) in [(false, false), (false, true), (true, false), (true, true)] {
             let now = Date()
             let f = try PersonalRelayFixture(now: now)
-            defer { try? FileManager.default.removeItem(at: f.root) }
+
             _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: now + 600))
             try await f.controller.activateFamily()
             if explicitBackfill { _ = try await f.controller.startHistoricalBackfill(days: 120, now: now) }
@@ -2047,7 +2510,7 @@ final class RelayAppTests: XCTestCase {
     func testSavedBackfillRequestRecoversFailedAnchorWriteAndClearsMessageInSameProcess() async throws {
         let security = HistoricalStateSecurityFailure()
         let f = try PersonalRelayFixture(healthStateSecurity: security)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let type = HKCategoryTypeIdentifier.sleepAnalysis.rawValue
         try await f.controller.healthState.commit(typeIdentifier: type, anchor: HKQueryAnchor(fromValue: 42), snapshots: [])
@@ -2068,7 +2531,7 @@ final class RelayAppTests: XCTestCase {
 
     func testReceiptOnlyPollingDoesNotPublishBackfillCollectionPhase() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         _ = try await f.controller.collect(groups: [.sleep], healthStore: PersonalHealthFake(), now: Date())
         _ = try await f.controller.startHistoricalBackfill(days: 120)
@@ -2090,7 +2553,7 @@ final class RelayAppTests: XCTestCase {
     func testHistoricalBackfillReadsLegacyMetadataWithoutPendingFlag() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let f = try PersonalRelayFixture(now: now)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         struct LegacyMetadata: Encodable { let initialSyncCutoff: Date }
         let cutoff = now - 14 * 86_400
         try JSONEncoder().encode(LegacyMetadata(initialSyncCutoff: cutoff))
@@ -2104,7 +2567,7 @@ final class RelayAppTests: XCTestCase {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let writes = RelayBatchWriteFailure()
         let f = try PersonalRelayFixture(now: now, writeFailure: writes)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         writes.fail(afterSuccessfulPublishes: 1)
         do { _ = try await f.controller.collect(groups: [.sleep], healthStore: PersonalHealthFake(), now: now); XCTFail("checkpoint publication must fail") }
@@ -2130,6 +2593,7 @@ final class RelayAppTests: XCTestCase {
         XCTAssertTrue(reopened.backfillRemaining)
         let shorter = try await reopened.startHistoricalBackfill(days: 30, now: now + 86_400)
         XCTAssertEqual(shorter, .resumedExisting(cutoff: cutoff))
+        await f.controller.healthState.close() // The simulated pre-restart owner must release its connection.
         try await reopened.clear()
         XCTAssertFalse(reopened.backfillRemaining)
         XCTAssertFalse(try f.reopen(now: now).backfillRemaining)
@@ -2137,7 +2601,7 @@ final class RelayAppTests: XCTestCase {
 
     func testHistoricalBackfillProgressPersistsUntilEveryPageHasBeenRead() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         _ = try await f.controller.startHistoricalBackfill(days: 120)
         let source = HistoricalPagesFake(fullPages: 11)
@@ -2154,7 +2618,7 @@ final class RelayAppTests: XCTestCase {
     func testHistoricalBackfillFinishesInterruptedAnchorResetBeforeReadingAfterRestart() async throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let f = try PersonalRelayFixture(now: now)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         try await f.controller.collect(groups: [.sleep], healthStore: PersonalHealthFake(), now: now)
         struct InterruptedMetadata: Encodable {
@@ -2177,13 +2641,12 @@ final class RelayAppTests: XCTestCase {
 
     func testHistoricalBackfillRejectsSyntheticAndUnavailableCredentialsBeforeResettingState() async throws {
         let synthetic = try PersonalRelayFixture(mode: .synthetic)
-        defer { try? FileManager.default.removeItem(at: synthetic.root) }
         try await synthetic.activate()
         do { _ = try await synthetic.controller.startHistoricalBackfill(days: 120); XCTFail("synthetic must be rejected") }
         catch { XCTAssertEqual(error as? PhoneOutboxError, .invalidPairing) }
         XCTAssertFalse(synthetic.controller.backfillRemaining)
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let oldCutoff = f.controller.initialSyncCutoff
         f.keys.refuseSignatureLoad = true
@@ -2195,7 +2658,7 @@ final class RelayAppTests: XCTestCase {
 
     func testHistoricalBackfillModelDrainsMultipleRoundsAndReturnsToIncremental() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = HistoricalPagesFake(fullPages: 11)
         let model = relayIssueModel(f, source: source)
@@ -2214,7 +2677,7 @@ final class RelayAppTests: XCTestCase {
 
     func testHistoricalBackfillModelBoundsRoundsAndManualSyncResumesAfterRestart() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = HistoricalPagesFake(fullPages: 105)
         let model = relayIssueModel(f, source: source)
@@ -2233,7 +2696,7 @@ final class RelayAppTests: XCTestCase {
 
     func testHistoricalBackfillModelStopsAtQueueWatermarkAndShortcutReportsUploadFailure() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
         try await f.controller.activateFamily()
         let source = HistoricalPagesFake(fullPages: 500)
@@ -2264,7 +2727,7 @@ final class RelayAppTests: XCTestCase {
 
     func testHistoricalBackfillModelPauseAndBusyGuardsStopFurtherRounds() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = HistoricalPagesFake(fullPages: 100)
         let model = relayIssueModel(f, source: source)
@@ -2292,7 +2755,7 @@ final class RelayAppTests: XCTestCase {
 
     func testHistoricalBackfillModelStopsOnUploadFailureAndResumesOnManualSync() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = HistoricalPagesFake(fullPages: 11)
         let model = relayIssueModel(f, source: source)
@@ -2309,7 +2772,7 @@ final class RelayAppTests: XCTestCase {
 
     func testHistoricalBackfillModelManualRetryRecoversLocalReadFailure() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = HistoricalPagesFake(fullPages: 11)
         source.queryError = PhoneOutboxError.storageUnavailable
@@ -2327,7 +2790,7 @@ final class RelayAppTests: XCTestCase {
 
     func testHistoricalBackfillModelRequiresActiveAuthorizedUnpausedProtectedPersonalRelay() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let cutoff = f.controller.initialSyncCutoff
         for restriction in ["unpaired", "authorization", "paused", "removal", "protected", "unavailable"] {
@@ -2352,14 +2815,14 @@ final class RelayAppTests: XCTestCase {
 
     func testHistoricalBackfillModelRestoresPendingStateAndClearsItWithLocalDeletion() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let cutoff = try await f.controller.startHistoricalBackfill(days: 120).cutoff
         let domain = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
-        let model = try AppModel.buildProduction(root: f.root, personalRelay: f.controller,
-            healthStore: PersonalHealthFake(), selectionStore: HealthSelectionStore(userDefaults: defaults), defaults: defaults)
+        let model = try self.trackedModel(AppModel.buildProduction(root: f.root, personalRelay: f.controller,
+            healthStore: PersonalHealthFake(), selectionStore: HealthSelectionStore(userDefaults: defaults), defaults: defaults))
         XCTAssertEqual(model.historicalSyncCutoff, cutoff)
         XCTAssertTrue(model.historicalBackfillPending)
         await model.removeLocalData(.deleteLocal)
@@ -2373,14 +2836,14 @@ final class RelayAppTests: XCTestCase {
         let now = Date()
         let mailbox = FamilyMailboxTestRelay()
         let f = try PersonalRelayFixture(now: now, mailbox: mailbox)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         let domain = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
         let selection = HealthSelectionStore(userDefaults: defaults)
         let source = PersonalHealthFake()
-        let initial = try AppModel.buildProduction(root: f.root, personalRelay: f.controller, healthStore: source,
-                                                  selectionStore: selection, defaults: defaults)
+        let initial = try self.trackedModel(AppModel.buildProduction(root: f.root, personalRelay: f.controller, healthStore: source,
+                                                  selectionStore: selection, defaults: defaults))
         let started = await initial.startRelaySetup(mode: .personal, familyOnboarding: true)
         XCTAssertTrue(started)
         XCTAssertEqual(initial.selectedGroups, HealthDataGroup.coreGroups)
@@ -2409,8 +2872,8 @@ final class RelayAppTests: XCTestCase {
         XCTAssertFalse(stopped)
 
         let reopened = try f.reopen(now: now, mailbox: mailbox)
-        let resumed = try AppModel.buildProduction(root: f.root, personalRelay: reopened, healthStore: source,
-                                                  selectionStore: selection, defaults: defaults)
+        let resumed = try self.trackedModel(AppModel.buildProduction(root: f.root, personalRelay: reopened, healthStore: source,
+                                                  selectionStore: selection, defaults: defaults))
         XCTAssertTrue(resumed.isFamilyOnboarding)
         XCTAssertEqual(resumed.familyResponse, response)
         XCTAssertEqual(resumed.familyMailboxID, id)
@@ -2448,12 +2911,12 @@ final class RelayAppTests: XCTestCase {
         let mailbox = FamilyMailboxTestRelay()
         mailbox.isOffline = true
         let f = try PersonalRelayFixture(now: now, mailbox: mailbox)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         let domain = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
-        let model = try AppModel.buildProduction(root: f.root, personalRelay: f.controller, healthStore: PersonalHealthFake(),
-                                                  selectionStore: HealthSelectionStore(userDefaults: defaults), defaults: defaults)
+        let model = try self.trackedModel(AppModel.buildProduction(root: f.root, personalRelay: f.controller, healthStore: PersonalHealthFake(),
+                                                  selectionStore: HealthSelectionStore(userDefaults: defaults), defaults: defaults))
 
         func prepareDraft() async throws -> Task<Bool, Never> {
             if !model.isRelayMode {
@@ -2515,7 +2978,7 @@ final class RelayAppTests: XCTestCase {
     func testLegacyPersonalResultsPairingKeepsAuthorizationAndUploadsCoreOnly() async throws {
         let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-25T00:00:00Z"))
         let f = try PersonalRelayFixture(now: now, withResults: true)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let domain = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
@@ -2523,8 +2986,8 @@ final class RelayAppTests: XCTestCase {
         let selection = HealthSelectionStore(userDefaults: defaults)
         try selection.saveSelectedGroups([.activity, .optionalEnhanced])
         let source = PersonalHealthFake()
-        let model = try AppModel.buildProduction(root: f.root, personalRelay: f.controller,
-            healthStore: source, selectionStore: selection, defaults: defaults)
+        let model = try self.trackedModel(AppModel.buildProduction(root: f.root, personalRelay: f.controller,
+            healthStore: source, selectionStore: selection, defaults: defaults))
 
         XCTAssertTrue(model.syncState.isPaired)
         XCTAssertTrue(model.canViewResults)
@@ -2548,15 +3011,15 @@ final class RelayAppTests: XCTestCase {
     func testOnlyActiveFamilyPairingCanAuthorizeAndUploadEnhancedSamples() async throws {
         let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-25T00:00:00Z"))
         let f = try PersonalRelayFixture(now: now)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         let domain = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
         let selection = HealthSelectionStore(userDefaults: defaults)
         let source = PersonalHealthFake()
         source.wristTemperatures = [0.2, 36.25, -1.5, 50.0]
-        let model = try AppModel.buildProduction(root: f.root, personalRelay: f.controller,
-            healthStore: source, selectionStore: selection, defaults: defaults)
+        let model = try self.trackedModel(AppModel.buildProduction(root: f.root, personalRelay: f.controller,
+            healthStore: source, selectionStore: selection, defaults: defaults))
         let started = await model.startRelaySetup(mode: .personal, familyOnboarding: true)
         XCTAssertTrue(started)
         XCTAssertTrue(model.updateSelection([.sleep]))
@@ -2607,14 +3070,14 @@ final class RelayAppTests: XCTestCase {
     func testFamilyPendingPairingResumesAndShortcutUsesTheSameSyncGate() async throws {
         let now = ISO8601DateFormatter().date(from: "2026-11-25T00:00:00Z")!
         let f = try PersonalRelayFixture(now: now)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         let domain = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
         let selection = HealthSelectionStore(userDefaults: defaults)
         let source = PersonalHealthFake()
-        let model = try AppModel.buildProduction(root: f.root, personalRelay: f.controller,
-            healthStore: source, selectionStore: selection, defaults: defaults)
+        let model = try self.trackedModel(AppModel.buildProduction(root: f.root, personalRelay: f.controller,
+            healthStore: source, selectionStore: selection, defaults: defaults))
         let started = await model.startRelaySetup(mode: .personal)
         XCTAssertTrue(started)
         XCTAssertTrue(model.updateSelection([.sleep]))
@@ -2630,7 +3093,7 @@ final class RelayAppTests: XCTestCase {
         XCTAssertNil(response.json.range(of: RelayEnvelope.base64(secret)))
         let draftURL = f.root.appendingPathComponent("personal-relay/relay-setup.json")
         XCTAssertNil(try Data(contentsOf: draftURL).range(of: Data(RelayEnvelope.base64(secret).utf8)))
-        let reopened = try RelayPhoneController(root: f.root, mode: .personal, keys: f.keys, now: { now })
+        let reopened = try self.trackedController(RelayPhoneController(root: f.root, mode: .personal, keys: f.keys, now: { now }))
         XCTAssertEqual(try reopened.pendingFamilyResponse(), response)
         let beforeConfirmation = await f.relay.requestCount
         XCTAssertEqual(beforeConfirmation, 0)
@@ -2676,15 +3139,15 @@ final class RelayAppTests: XCTestCase {
     func testDisconnectedFamilyModelReopensSameDeviceDraftAndResumesA1Batch() async throws {
         let now = Date() - 10
         let f = try PersonalRelayFixture(now: now)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         let domain = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
         let selection = HealthSelectionStore(userDefaults: defaults)
         let source = PersonalHealthFake()
         func model(_ controller: RelayPhoneController) throws -> AppModel {
-            try AppModel.buildProduction(root: f.root, personalRelay: controller, healthStore: source,
-                                         selectionStore: selection, defaults: defaults)
+            try self.trackedModel(AppModel.buildProduction(root: f.root, personalRelay: controller, healthStore: source,
+                                         selectionStore: selection, defaults: defaults))
         }
         let initial = try model(f.controller)
         let started = await initial.startRelaySetup(mode: .personal)
@@ -2747,15 +3210,15 @@ final class RelayAppTests: XCTestCase {
     func testLegacyPersonalPhoneDrainsA2AndActivatesFamilyWithPersistentHealthCheckpoint() async throws {
         let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-25T00:00:00Z"))
         let f = try PersonalRelayFixture(now: now, withResults: true)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         let domain = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
         let selection = HealthSelectionStore(userDefaults: defaults)
         let source = PersonalHealthFake()
         func model(_ controller: RelayPhoneController) throws -> AppModel {
-            try AppModel.buildProduction(root: f.root, personalRelay: controller, healthStore: source,
-                                         selectionStore: selection, defaults: defaults)
+            try self.trackedModel(AppModel.buildProduction(root: f.root, personalRelay: controller, healthStore: source,
+                                         selectionStore: selection, defaults: defaults))
         }
 
         let initial = try model(f.controller)
@@ -2788,7 +3251,7 @@ final class RelayAppTests: XCTestCase {
         XCTAssertNotNil(oldSnapshot)
         let personalRoot = f.root.appendingPathComponent("personal-relay")
         let metadata = personalRoot.appendingPathComponent("personal-sync-metadata.json")
-        let state = personalRoot.appendingPathComponent("relay-checkpoints/health-state.json")
+        let state = personalRoot.appendingPathComponent("relay-checkpoints/health-state.sqlite")
         let originalCutoff = f.controller.initialSyncCutoff
         let originalMetadata = try Data(contentsOf: metadata)
         let originalState = try Data(contentsOf: state)
@@ -2853,7 +3316,7 @@ final class RelayAppTests: XCTestCase {
     func testFamilyDraftCancelAndReplacementPreserveHealthCheckpointAndHealMissingKey() async throws {
         let now = Date()
         let f = try PersonalRelayFixture(now: now)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         let domain = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -2864,8 +3327,8 @@ final class RelayAppTests: XCTestCase {
         let expired = try f.familyInvitation(expiresAt: now + 60)
         let expiredResponse = try await f.controller.prepareFamily(invitation: expired)
         let reopened = try f.reopen(now: now + 61)
-        let model = try AppModel.buildProduction(root: f.root, personalRelay: reopened, healthStore: PersonalHealthFake(),
-                                                 selectionStore: selection, defaults: defaults)
+        let model = try self.trackedModel(AppModel.buildProduction(root: f.root, personalRelay: reopened, healthStore: PersonalHealthFake(),
+                                                 selectionStore: selection, defaults: defaults))
         XCTAssertEqual(model.familyResponse, expiredResponse)
         await model.prepareFamilyPairing(invitation: expired)
         XCTAssertTrue(model.pairingValidationMessage?.contains("已过期") == true)
@@ -2906,7 +3369,7 @@ final class RelayAppTests: XCTestCase {
 
     func testCancelledReceiptPollDoesNotConsumeCollectionCooldown() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = PersonalHealthFake()
         let now = Date()
@@ -2929,7 +3392,7 @@ final class RelayAppTests: XCTestCase {
     func testAutomaticLocalRetryRequiresAuthorizationForEverySelectedGroup() async throws {
         for states: [HealthDataGroup: AuthorizationGroupState] in [[:], [.sleep: .requested]] {
             let f = try PersonalRelayFixture()
-            defer { try? FileManager.default.removeItem(at: f.root) }
+
             try await f.activate()
             let source = PersonalHealthFake()
             let model = relayIssueModel(f, source: source, groups: [.sleep, .heart], issue: "原读取失败",
@@ -2946,7 +3409,7 @@ final class RelayAppTests: XCTestCase {
 
     func testForegroundAndUnlockShareCooldownWhileManualSyncCanRetryImmediately() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = PersonalHealthFake()
         source.queryError = PhoneOutboxError.storageUnavailable
@@ -2969,7 +3432,7 @@ final class RelayAppTests: XCTestCase {
 
     func testWallClockRollbackDoesNotExtendRetryCooldown() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = PersonalHealthFake()
         source.queryError = PhoneOutboxError.storageUnavailable
@@ -2989,7 +3452,7 @@ final class RelayAppTests: XCTestCase {
 
     func testReceipt503SurvivesSamePollEmptyCollectionRetry() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = PersonalHealthFake()
         let now = Date()
@@ -3013,7 +3476,7 @@ final class RelayAppTests: XCTestCase {
 
     func testPendingRemovalBlocksAutomaticRetryWithoutClearingIssue() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = PersonalHealthFake()
         let removal = SyncPauseState(paused: true)
@@ -3036,7 +3499,7 @@ final class RelayAppTests: XCTestCase {
     func testLateTaskCancellationKeepsLocalIssueAfterSafeCheckpointCompletion() async throws {
         let writes = RelayBatchWriteFailure()
         let f = try PersonalRelayFixture(writeFailure: writes)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = PersonalHealthFake()
         let model = relayIssueModel(f, source: source, issue: "原读取失败")
@@ -3063,7 +3526,7 @@ final class RelayAppTests: XCTestCase {
         for failure in 0..<3 {
             let writes = RelayBatchWriteFailure()
             let f = try PersonalRelayFixture(writeFailure: writes)
-            defer { try? FileManager.default.removeItem(at: f.root) }
+
             try await f.activate()
             let source = PersonalHealthFake()
             let now = Date()
@@ -3101,7 +3564,7 @@ final class RelayAppTests: XCTestCase {
 
     func testLocalIssueRetryKeepsPersistentFailureAndCancellationAndHonorsCooldown() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = PersonalHealthFake()
         source.queryError = PhoneOutboxError.storageUnavailable
@@ -3128,7 +3591,7 @@ final class RelayAppTests: XCTestCase {
     func testCheckpointRecoveryWithoutQueryPreservesLocalIssueUntilNextRealRead() async throws {
         let writes = RelayBatchWriteFailure()
         let f = try PersonalRelayFixture(writeFailure: writes)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = PersonalHealthFake()
         let model = relayIssueModel(f, source: source)
@@ -3152,7 +3615,7 @@ final class RelayAppTests: XCTestCase {
 
     func testPartialReadFailureKeepsFailedAnchorWhileOtherTypesQueueAndCommit() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = PersonalHealthFake()
         source.queryError = PhoneOutboxError.storageUnavailable
@@ -3175,7 +3638,7 @@ final class RelayAppTests: XCTestCase {
 
     func testCapacityRetryWaitsForA2AndHonorsPauseProtectionAndPairing() async throws {
         let f = try PersonalRelayFixture(countLimit: 1)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = PersonalHealthFake()
         let now = Date()
@@ -3214,7 +3677,7 @@ final class RelayAppTests: XCTestCase {
 
     func testConcurrentUnlockAndPollDoNotStartAnotherCollection() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = PersonalHealthFake()
         let started = expectation(description: "retry query started")
@@ -3236,7 +3699,7 @@ final class RelayAppTests: XCTestCase {
 
     func testSuccessfulLocalRetryDoesNotClearQueueAttentionOrResultEntry() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = PersonalHealthFake()
         try await f.controller.collect(groups: [.sleep], healthStore: source, now: Date())
@@ -3283,18 +3746,18 @@ final class RelayAppTests: XCTestCase {
         let coordinator = SyncCoordinator(initialState: initial, loadPairing: { nil }, loadSecret: { _ in nil },
             collect: { _, _ in throw CancellationError() }, synchronizeRemote: { _, _, _ in throw CancellationError() },
             localPendingCount: { 0 }, pauseState: pauseState)
-        return AppModel(coordinator: coordinator, initialState: initial, selectedGroups: groups,
+        return self.trackedModel(AppModel(coordinator: coordinator, initialState: initial, selectedGroups: groups,
             authorizationRequest: authorizationRequest, selectionSave: { _ in }, pairingValidate: { _, _ in },
             pairingCommit: { _, _ in }, retryFailedItems: {}, removeBridgeData: { _ in },
             pendingRemoval: pendingRemoval, isAvailable: isAvailable,
             personalRelayController: controller ?? f.controller,
-            relayHealthStore: source, protectedDataAvailable: protectedDataAvailable)
+            relayHealthStore: source, protectedDataAvailable: protectedDataAvailable))
     }
 
     func testDueUpsertRetryUploadsBeforeNewDeleteDespiteReverseBatchIDs() async throws {
         let initialNow = Date(timeIntervalSince1970: 1_800_000_000)
         let f = try PersonalRelayFixture(now: initialNow)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = RelayOrderedPagesFake()
         let pairing = try XCTUnwrap(f.controller.draft)
@@ -3337,7 +3800,7 @@ final class RelayAppTests: XCTestCase {
 
     func testPersonalOnboardingRestoresPersonalRelayModeAfterAuthorizationAndRestart() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         let domain = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -3364,7 +3827,7 @@ final class RelayAppTests: XCTestCase {
     func testPendingRelayModeRestoresBeforeAuthorizationWithoutInventingPersonalRequests() async throws {
         for mode in [RelayDataMode.personal, .synthetic] {
             let f = try PersonalRelayFixture()
-            defer { try? FileManager.default.removeItem(at: f.root) }
+
             let domain = UUID().uuidString
             let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
             defer { defaults.removePersistentDomain(forName: domain) }
@@ -3382,7 +3845,7 @@ final class RelayAppTests: XCTestCase {
 
     func testDirectSetupAndLocalDeletionClearPendingRelayModeAcrossRestart() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         let domain = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -3413,7 +3876,7 @@ final class RelayAppTests: XCTestCase {
     func testResidualPendingRelayModeCannotOverrideDirectPairingOrUnconfirmedQueue() async throws {
         for hasPairing in [true, false] {
             let f = try PersonalRelayFixture()
-            defer { try? FileManager.default.removeItem(at: f.root) }
+
             let domain = UUID().uuidString
             let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
             defer { defaults.removePersistentDomain(forName: domain) }
@@ -3447,25 +3910,25 @@ final class RelayAppTests: XCTestCase {
         selection.savePendingRelayMode(.personal)
         let coordinator = SyncCoordinator(initialState: SyncViewState(), loadPairing: { nil }, loadSecret: { _ in nil },
             collect: { _, _ in }, synchronizeRemote: { _, _, _ in throw CancellationError() }, localPendingCount: { 0 })
-        let model = AppModel(coordinator: coordinator, authorizationRequest: { _ in [:] }, selectionSave: { _ in },
+        let model = self.trackedModel(AppModel(coordinator: coordinator, authorizationRequest: { _ in [:] }, selectionSave: { _ in },
             pairingValidate: { _, _ in }, pairingCommit: { _, _ in }, retryFailedItems: {},
-            savePendingRelayMode: { selection.savePendingRelayMode($0) })
+            savePendingRelayMode: { selection.savePendingRelayMode($0) }))
         await model.savePairing(serverURL: "http://localhost:8000", deviceID: "fixture", secret: "fixture-only")
         XCTAssertTrue(model.syncState.isPaired)
         XCTAssertNil(selection.pendingRelayMode())
     }
 
     private func onboardingModel(_ f: PersonalRelayFixture, defaults: UserDefaults, source: PersonalHealthFake) throws -> AppModel {
-        try AppModel.buildProduction(root: f.root,
-            syntheticRelay: RelayPhoneController(root: f.root, keys: f.keys),
-            personalRelay: RelayPhoneController(root: f.root, mode: .personal, keys: f.keys),
-            healthStore: source, selectionStore: HealthSelectionStore(userDefaults: defaults), defaults: defaults)
+        try self.trackedModel(AppModel.buildProduction(root: f.root,
+            syntheticRelay: self.trackedController(RelayPhoneController(root: f.root, keys: f.keys)),
+            personalRelay: self.trackedController(RelayPhoneController(root: f.root, mode: .personal, keys: f.keys)),
+            healthStore: source, selectionStore: HealthSelectionStore(userDefaults: defaults), defaults: defaults))
     }
 
     func testWarehouseLedgerRejectsUnsafePathsWithoutPersistentChanges() async throws {
         for kind in ["dangling-link", "live-link", "directory", "unreadable"] {
             let f = try PersonalRelayFixture()
-            defer { try? FileManager.default.removeItem(at: f.root) }
+
             let ledger = f.root.appendingPathComponent("relay-mode-warehouses.json")
             let target = f.root.appendingPathComponent("ledger-target.json")
             let bytes = try CanonicalJSON.encode([f.offer.warehouseID: "personal"])
@@ -3507,7 +3970,7 @@ final class RelayAppTests: XCTestCase {
 
     func testCanonicalWarehouseLedgerSupportsMultipleSortedBindings() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         let ids = ["ffffffff-ffff-4fff-8fff-ffffffffffff", "11111111-1111-4111-8111-111111111111",
                    "88888888-8888-4888-8888-888888888888"]
         let ledger = f.root.appendingPathComponent("relay-mode-warehouses.json")
@@ -3516,13 +3979,13 @@ final class RelayAppTests: XCTestCase {
             var fields = try CanonicalJSON.object(Data(f.offerText.utf8))
             fields["warehouse_id"] = id
             let offer = try RelayMacOffer(text: String(decoding: CanonicalJSON.encode(fields), as: UTF8.self))
-            let controller = try RelayPhoneController(root: f.root, mode: .personal, keys: f.keys)
+            let controller = try self.trackedController(RelayPhoneController(root: f.root, mode: .personal, keys: f.keys))
             let enrollment = try await controller.prepare(offer: offer)
             expected[id] = "personal"
             let raw = try Data(contentsOf: ledger)
             XCTAssertEqual(raw, try CanonicalJSON.encode(expected))
             XCTAssertEqual(try CanonicalJSON.object(raw, limit: 65_536) as? [String: String], expected)
-            let rebuilt = try RelayPhoneController(root: f.root, mode: .personal, keys: f.keys)
+            let rebuilt = try self.trackedController(RelayPhoneController(root: f.root, mode: .personal, keys: f.keys))
             let repeated = try await rebuilt.prepare(offer: offer)
             XCTAssertEqual(repeated, enrollment)
             try await rebuilt.clear()
@@ -3535,7 +3998,7 @@ final class RelayAppTests: XCTestCase {
     func testMalformedWarehouseLedgerRejectsPrepareWithoutPersistentChanges() async throws {
         for bytes in try malformedWarehouseLedgers() {
             let f = try PersonalRelayFixture()
-            defer { try? FileManager.default.removeItem(at: f.root) }
+
             let ledger = f.root.appendingPathComponent("relay-mode-warehouses.json")
             try ProtectedFileStore().write(bytes, to: ledger)
             do { _ = try await f.controller.prepare(offer: f.offer); XCTFail("malformed ledger must fail closed") }
@@ -3554,7 +4017,7 @@ final class RelayAppTests: XCTestCase {
     func testMalformedWarehouseLedgerRejectsExistingDraftInitializationWithoutChanges() async throws {
         for bytes in try malformedWarehouseLedgers() {
             let f = try PersonalRelayFixture()
-            defer { try? FileManager.default.removeItem(at: f.root) }
+
             _ = try await f.controller.prepare(offer: f.offer)
             let ledger = f.root.appendingPathComponent("relay-mode-warehouses.json")
             let draft = f.root.appendingPathComponent("personal-relay/relay-setup.json")
@@ -3563,7 +4026,7 @@ final class RelayAppTests: XCTestCase {
             let previousMetadata = try Data(contentsOf: metadata)
             let previousSaves = f.keys.saveCount
             try ProtectedFileStore().write(bytes, to: ledger)
-            XCTAssertThrowsError(try RelayPhoneController(root: f.root, mode: .personal, keys: f.keys)) {
+            XCTAssertThrowsError(try self.trackedController(RelayPhoneController(root: f.root, mode: .personal, keys: f.keys))) {
                 XCTAssertEqual($0 as? PhoneOutboxError, .ownerMismatch)
             }
             XCTAssertEqual(try Data(contentsOf: ledger), bytes)
@@ -3577,7 +4040,7 @@ final class RelayAppTests: XCTestCase {
     func testInvalidPersonalOfferHasNoWritesAndValidOfferCanRetry() async throws {
         for hasLedger in [false, true] {
             let f = try PersonalRelayFixture()
-            defer { try? FileManager.default.removeItem(at: f.root) }
+
             let ledger = f.root.appendingPathComponent("relay-mode-warehouses.json")
             if hasLedger {
                 try ProtectedFileStore().write(JSONEncoder().encode([UUID().uuidString.lowercased(): RelayDataMode.synthetic]), to: ledger)
@@ -3610,14 +4073,14 @@ final class RelayAppTests: XCTestCase {
     func testExistingIdentityKeysAreVerifiedBeforeRecreatingLedgerOrCutoff() async throws {
         for purpose in [RelayKeyPurpose.deviceSignature, .resultRecipient] {
             let f = try PersonalRelayFixture()
-            defer { try? FileManager.default.removeItem(at: f.root) }
+
             let enrollment = try await f.controller.prepare(offer: f.offer)
             let ledger = f.root.appendingPathComponent("relay-mode-warehouses.json")
             let metadata = f.root.appendingPathComponent("personal-relay/personal-sync-metadata.json")
             let draft = f.root.appendingPathComponent("personal-relay/relay-setup.json")
             let beforeDraft = try Data(contentsOf: draft)
             try FileManager.default.removeItem(at: metadata)
-            let reopened = try RelayPhoneController(root: f.root, mode: .personal, keys: f.keys)
+            let reopened = try self.trackedController(RelayPhoneController(root: f.root, mode: .personal, keys: f.keys))
             try FileManager.default.removeItem(at: ledger)
             let pairing = try XCTUnwrap(reopened.draft)
             let keyID: String
@@ -3646,14 +4109,14 @@ final class RelayAppTests: XCTestCase {
 
     func testPersonalRejectsV1BeforeCreatingIdentityMetadataOrWarehouseBinding() async throws {
         let f = try PersonalRelayFixture(withResults: false)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         do { _ = try await f.controller.prepare(offer: f.offer); XCTFail("personal requires result-capable v2") }
         catch { XCTAssertEqual(error as? PhoneOutboxError, .invalidPairing) }
         XCTAssertFalse(f.controller.hasIdentity)
         XCTAssertNil(f.controller.initialSyncCutoff)
         XCTAssertEqual(f.keys.count, 0)
         XCTAssertFalse(FileManager.default.fileExists(atPath: f.root.appendingPathComponent("relay-mode-warehouses.json").path))
-        let synthetic = try RelayPhoneController(root: f.root, keys: f.keys)
+        let synthetic = try self.trackedController(RelayPhoneController(root: f.root, keys: f.keys))
         _ = try await synthetic.prepare(offer: f.offer)
         XCTAssertTrue(synthetic.hasIdentity)
         try await synthetic.clear()
@@ -3661,25 +4124,25 @@ final class RelayAppTests: XCTestCase {
 
     func testExistingIdentityIsBoundBeforeCleanupEvenWhenLedgerWasAbsent() async throws {
         let f = try PersonalRelayFixture(mode: .synthetic, withResults: true)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         _ = try await f.controller.prepare(offer: f.offer)
         let ledger = f.root.appendingPathComponent("relay-mode-warehouses.json")
         try FileManager.default.removeItem(at: ledger) // Simulate an identity prepared by the pre-ledger app.
-        let upgraded = try RelayPhoneController(root: f.root, keys: f.keys)
+        let upgraded = try self.trackedController(RelayPhoneController(root: f.root, keys: f.keys))
         try await upgraded.clear()
-        let personal = try RelayPhoneController(root: f.root, mode: .personal, keys: f.keys)
+        let personal = try self.trackedController(RelayPhoneController(root: f.root, mode: .personal, keys: f.keys))
         do { _ = try await personal.prepare(offer: f.offer); XCTFail("legacy synthetic warehouse remains bound") }
         catch { XCTAssertEqual(error as? PhoneOutboxError, .ownerMismatch) }
     }
 
     func testClearingInactivePersonalDraftPublishesResetAndRemovesCrashStaging() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         let domain = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
-        let model = try AppModel.buildProduction(root: f.root, personalRelay: f.controller,
-            healthStore: PersonalHealthFake(), selectionStore: HealthSelectionStore(userDefaults: defaults), defaults: defaults)
+        let model = try self.trackedModel(AppModel.buildProduction(root: f.root, personalRelay: f.controller,
+            healthStore: PersonalHealthFake(), selectionStore: HealthSelectionStore(userDefaults: defaults), defaults: defaults))
         let started = await model.startRelaySetup(mode: .personal)
         XCTAssertTrue(started)
         await model.requestAuthorization()
@@ -3717,8 +4180,8 @@ final class RelayAppTests: XCTestCase {
 
     func testPersonalAndSyntheticIdentitiesCannotCrossModesAndClearIsScoped() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
-        let synthetic = try RelayPhoneController(root: f.root, keys: f.keys)
+
+        let synthetic = try self.trackedController(RelayPhoneController(root: f.root, keys: f.keys))
         _ = try await synthetic.prepare(offer: f.offer)
         XCTAssertTrue(FileManager.default.fileExists(atPath: f.root.appendingPathComponent("relay-setup.json").path))
         XCTAssertFalse(f.controller.hasIdentity)
@@ -3728,7 +4191,7 @@ final class RelayAppTests: XCTestCase {
         catch is RelayModeError {}
         try await f.controller.clear()
         XCTAssertTrue(synthetic.hasIdentity)
-        XCTAssertNotNil(try RelayPhoneController(root: f.root, keys: f.keys).draft)
+        XCTAssertNotNil(try self.trackedController(RelayPhoneController(root: f.root, keys: f.keys)).draft)
         try await synthetic.clear()
         let ledgerURL = f.root.appendingPathComponent("relay-mode-warehouses.json")
         let ledger = try Data(contentsOf: ledgerURL)
@@ -3743,19 +4206,19 @@ final class RelayAppTests: XCTestCase {
         try await f.controller.collect(groups: [.sleep], healthStore: PersonalHealthFake(), now: Date())
         let uploaded = try await f.controller.outbox.synchronize()
         XCTAssertEqual(uploaded.awaitingMac, 1)
-        let reloaded = try RelayPhoneController(root: f.root, mode: .personal, keys: f.keys)
+        let reloaded = try self.trackedController(RelayPhoneController(root: f.root, mode: .personal, keys: f.keys))
         XCTAssertTrue(reloaded.hasIdentity)
-        XCTAssertFalse(try RelayPhoneController(root: f.root, keys: f.keys).hasIdentity)
+        XCTAssertFalse(try self.trackedController(RelayPhoneController(root: f.root, keys: f.keys)).hasIdentity)
         do { _ = try await synthetic.prepare(offer: macOffer()); XCTFail("personal identity blocks synthetic setup") }
         catch is RelayModeError {}
         try await synthetic.clear()
-        XCTAssertNotNil(try RelayPhoneController(root: f.root, mode: .personal, keys: f.keys).draft)
+        XCTAssertNotNil(try self.trackedController(RelayPhoneController(root: f.root, mode: .personal, keys: f.keys)).draft)
         XCTAssertNotNil(f.controller.initialSyncCutoff)
         let excluded = try f.root.appendingPathComponent("personal-relay").resourceValues(forKeys: [.isExcludedFromBackupKey])
         XCTAssertEqual(excluded.isExcludedFromBackup, true)
         try await f.controller.clear()
         XCTAssertEqual(f.keys.count, 0)
-        let reopenedSynthetic = try RelayPhoneController(root: f.root, keys: f.keys)
+        let reopenedSynthetic = try self.trackedController(RelayPhoneController(root: f.root, keys: f.keys))
         do { _ = try await reopenedSynthetic.prepare(offer: personalOffer); XCTFail("clearing cannot reassign personal warehouse") }
         catch { XCTAssertEqual(error as? PhoneOutboxError, .ownerMismatch) }
         let bindings = try JSONDecoder().decode([String: RelayDataMode].self, from: Data(contentsOf: ledgerURL))
@@ -3769,7 +4232,7 @@ final class RelayAppTests: XCTestCase {
     func testPersonalCutoffPersistsAcrossRestartAndReachesAdapterBeforeEveryPage() async throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let f = try PersonalRelayFixture(now: now)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let cutoff = now - 14 * 86_400
         XCTAssertEqual(f.controller.initialSyncCutoff, cutoff)
@@ -3777,19 +4240,20 @@ final class RelayAppTests: XCTestCase {
         let adapter = HealthStoreAdapter(anchoredQueryExecutor: executor)
         try await f.controller.collect(groups: [.sleep], healthStore: adapter, now: now + 86_400)
         XCTAssertEqual(executor.dates, [cutoff])
-        let rebuilt = try RelayPhoneController(root: f.root, mode: .personal, keys: f.keys,
-                                               outbox: f.controller.outbox, now: { now + 30 * 86_400 })
+        let rebuilt = try self.trackedController(RelayPhoneController(root: f.root, mode: .personal, keys: f.keys,
+                                               outbox: f.controller.outbox, now: { now + 30 * 86_400 }))
         XCTAssertEqual(rebuilt.initialSyncCutoff, cutoff)
         _ = try await rebuilt.prepare(offer: f.offer)
         try await rebuilt.collect(groups: [.sleep], healthStore: adapter, now: now + 30 * 86_400)
         XCTAssertEqual(executor.dates, [cutoff, cutoff])
         let metadata = f.root.appendingPathComponent("personal-relay/personal-sync-metadata.json")
         XCTAssertTrue(FileManager.default.fileExists(atPath: metadata.path))
+        await f.controller.healthState.close()
         try await rebuilt.clear()
         XCTAssertNil(rebuilt.initialSyncCutoff)
         XCTAssertFalse(FileManager.default.fileExists(atPath: metadata.path))
-        let fresh = try RelayPhoneController(root: f.root, mode: .personal, keys: f.keys,
-                                             personalLookbackDays: 7, now: { now + 30 * 86_400 })
+        let fresh = try self.trackedController(RelayPhoneController(root: f.root, mode: .personal, keys: f.keys,
+                                             personalLookbackDays: 7, now: { now + 30 * 86_400 }))
         _ = try await fresh.prepare(offer: macOffer(withResults: true))
         XCTAssertEqual(fresh.initialSyncCutoff, now + 23 * 86_400)
         try await fresh.clear()
@@ -3797,14 +4261,14 @@ final class RelayAppTests: XCTestCase {
 
     func testPersonalAuthorizationUsesReadOnlyHealthStoreAndSyntheticNeverCallsIt() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         let domain = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
         let selection = HealthSelectionStore(userDefaults: defaults)
         let source = PersonalHealthFake()
-        let model = try AppModel.buildProduction(root: f.root, personalRelay: f.controller,
-                                                 healthStore: source, selectionStore: selection, defaults: defaults)
+        let model = try self.trackedModel(AppModel.buildProduction(root: f.root, personalRelay: f.controller,
+                                                 healthStore: source, selectionStore: selection, defaults: defaults))
         let started = await model.startRelaySetup(mode: .personal)
         XCTAssertTrue(started)
         XCTAssertEqual(model.selectedGroups, [.activity, .sleep, .heart])
@@ -3840,7 +4304,7 @@ final class RelayAppTests: XCTestCase {
 
     func testPersonalStartupNeverInventsAuthorizationAndRemovalClearsBothModes() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let domain = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
@@ -3848,9 +4312,9 @@ final class RelayAppTests: XCTestCase {
         let selection = HealthSelectionStore(userDefaults: defaults)
         selection.markAuthorizationRequested([.sleep])
         let source = PersonalHealthFake()
-        let synthetic = try RelayPhoneController(root: f.root, keys: f.keys)
-        let model = try AppModel.buildProduction(root: f.root, syntheticRelay: synthetic, personalRelay: f.controller,
-                                                 healthStore: source, selectionStore: selection, defaults: defaults)
+        let synthetic = try self.trackedController(RelayPhoneController(root: f.root, keys: f.keys))
+        let model = try self.trackedModel(AppModel.buildProduction(root: f.root, syntheticRelay: synthetic, personalRelay: f.controller,
+                                                 healthStore: source, selectionStore: selection, defaults: defaults))
         XCTAssertEqual(model.syncState.relayDataMode, .personal)
         XCTAssertEqual(model.syncState.authorizationStates[.sleep], .requested)
         XCTAssertEqual(model.syncState.authorizationStates[.activity], .notRequested)
@@ -3883,14 +4347,14 @@ final class RelayAppTests: XCTestCase {
 
     func testSyntheticStartupDoesNotRequestAuthorizationOrUseInjectedHealthStore() async throws {
         let f = try PersonalRelayFixture(mode: .synthetic)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let domain = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
         let source = PersonalHealthFake()
-        let model = try AppModel.buildProduction(root: f.root, syntheticRelay: f.controller, healthStore: source,
-            selectionStore: HealthSelectionStore(userDefaults: defaults), defaults: defaults)
+        let model = try self.trackedModel(AppModel.buildProduction(root: f.root, syntheticRelay: f.controller, healthStore: source,
+            selectionStore: HealthSelectionStore(userDefaults: defaults), defaults: defaults))
         XCTAssertEqual(model.syncState.relayDataMode, .synthetic)
         XCTAssertTrue(model.hasRequestedAllSelectedGroups)
         await model.requestAuthorization()
@@ -3907,7 +4371,7 @@ final class RelayAppTests: XCTestCase {
 
     func testPersonalHealthShapedRecordsAreEncryptedAndOnlyA2ReleasesThem() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = PersonalHealthFake()
         let now = Date(timeIntervalSince1970: 1_800_000_000)
@@ -3944,7 +4408,7 @@ final class RelayAppTests: XCTestCase {
 
     func testPersonalCredentialPreflightStopsBeforeReadingHealthStore() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let source = PersonalHealthFake()
         let pairing = try XCTUnwrap(f.controller.draft)
@@ -3957,9 +4421,9 @@ final class RelayAppTests: XCTestCase {
 
     func testPersonalResultsAndCheckpointsStayInTheirOwnDirectories() async throws {
         let f = try PersonalRelayFixture(withResults: true)
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
-        let synthetic = try RelayPhoneController(root: f.root, keys: f.keys)
+        let synthetic = try self.trackedController(RelayPhoneController(root: f.root, keys: f.keys))
         let identifier = HKCategoryTypeIdentifier.sleepAnalysis.rawValue
         try await synthetic.healthState.commit(changes: [.init(typeIdentifier: identifier,
             anchor: HKQueryAnchor(fromValue: 7), snapshots: [], removedUUIDs: [])])
@@ -3987,7 +4451,7 @@ final class RelayAppTests: XCTestCase {
 
     func testConflictingDurableModeIdentityBlocksActivationAndCollection() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
+
         try await f.activate()
         let competing = f.root.appendingPathComponent("relay-setup.json")
         try ProtectedFileStore().write(JSONEncoder().encode(try XCTUnwrap(f.controller.draft)), to: competing)
@@ -4003,8 +4467,8 @@ final class RelayAppTests: XCTestCase {
 
     func testConcurrentModePreparationCreatesOnlyOneIdentity() async throws {
         let f = try PersonalRelayFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
-        let synthetic = try RelayPhoneController(root: f.root, keys: f.keys)
+
+        let synthetic = try self.trackedController(RelayPhoneController(root: f.root, keys: f.keys))
         let first = Task { try await f.controller.prepare(offer: f.offer) }
         let second = Task { try await synthetic.prepare(offer: f.offer) }
         var successes = 0
@@ -4022,7 +4486,7 @@ final class RelayAppTests: XCTestCase {
         let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil,
                                                create: true).appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: root) }
+
         let keys = RelayAppKeys()
         let requests = ResultRequestCounter()
         let outboxRoot = root.appendingPathComponent("relay-outbox")
@@ -4031,7 +4495,7 @@ final class RelayAppTests: XCTestCase {
         let outbox = PhoneOutbox(root: outboxRoot, keys: keys, fileHooks: storage, resultHooks: storage) { _ in
             await requests.reject()
         }
-        let controller = try RelayPhoneController(root: root, keys: keys, outbox: outbox)
+        let controller = try self.trackedController(RelayPhoneController(root: root, keys: keys, outbox: outbox))
         let signer = Curve25519.Signing.PrivateKey()
         var fields = offerFields()
         fields["protocol"] = "oha-relay-pairing-v2"
@@ -4049,9 +4513,9 @@ final class RelayAppTests: XCTestCase {
         let coordinator = SyncCoordinator(initialState: initialState, loadPairing: { nil }, loadSecret: { _ in nil },
             collect: { _, _ in throw CancellationError() }, synchronizeRemote: { _, _, _ in throw CancellationError() },
             localPendingCount: { 0 })
-        let model = AppModel(coordinator: coordinator, initialState: initialState, authorizationRequest: { _ in [:] },
+        let model = self.trackedModel(AppModel(coordinator: coordinator, initialState: initialState, authorizationRequest: { _ in [:] },
             selectionSave: { _ in }, pairingValidate: { _, _ in }, pairingCommit: { _, _ in }, retryFailedItems: {},
-            relayController: controller)
+            relayController: controller))
 
         func seed(order: Int, expiresAt: Int64) throws -> Data {
             func uuid() -> String { UUID().uuidString.lowercased() }
@@ -4145,12 +4609,12 @@ final class RelayAppTests: XCTestCase {
 
     func testCanonicalOfferAliasCanReopenOriginalIdentityAndCleanupAfterRestart() async throws {
         let root = temporaryRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
+
         let keys = RelayAppKeys()
         let offer = try macOffer(origin: "https://EXAMPLE.invalid:443/")
-        let first = try RelayPhoneController(root: root, keys: keys)
+        let first = try self.trackedController(RelayPhoneController(root: root, keys: keys))
         let registration = try await first.prepare(offer: offer)
-        let reloaded = try RelayPhoneController(root: root, keys: keys)
+        let reloaded = try self.trackedController(RelayPhoneController(root: root, keys: keys))
         let same = try await reloaded.prepare(offer: offer)
         XCTAssertEqual(same, registration)
         XCTAssertTrue(reloaded.hasIdentity)
@@ -4158,13 +4622,13 @@ final class RelayAppTests: XCTestCase {
         try await reloaded.clear()
         XCTAssertFalse(reloaded.hasIdentity)
         XCTAssertEqual(keys.count, 0)
-        let after = try RelayPhoneController(root: root, keys: keys)
+        let after = try self.trackedController(RelayPhoneController(root: root, keys: keys))
         XCTAssertFalse(after.hasIdentity)
     }
 
     func testResultEnrollmentPinsMacSignerAndCreatesAndDeletesSeparateRecipient() async throws {
         let root = temporaryRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
+
         let keys = RelayAppKeys()
         var fields = offerFields()
         fields["protocol"] = "oha-relay-pairing-v2"
@@ -4175,7 +4639,7 @@ final class RelayAppTests: XCTestCase {
         }
         XCTAssertThrowsError(try parse(fields.filter { $0.key != "result_signing_public" }))
         let offer = try parse(fields)
-        let controller = try RelayPhoneController(root: root, keys: keys)
+        let controller = try self.trackedController(RelayPhoneController(root: root, keys: keys))
         let enrollment = try await controller.prepare(offer: offer)
         let publicFields = try CanonicalJSON.object(Data(enrollment.utf8))
         let pairing = try XCTUnwrap(controller.draft)
@@ -4188,7 +4652,7 @@ final class RelayAppTests: XCTestCase {
         XCTAssertEqual(try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: secret).publicKey.rawRepresentation,
                        recipient.recipientPublic)
         XCTAssertThrowsError(try keys.load(warehouseID: pairing.warehouseID, purpose: .deviceSignature, keyID: recipient.recipientKeyID))
-        let reopened = try RelayPhoneController(root: root, keys: keys)
+        let reopened = try self.trackedController(RelayPhoneController(root: root, keys: keys))
         let again = try await reopened.prepare(offer: offer)
         XCTAssertEqual(again, enrollment)
         fields["result_signing_public"] = RelayEnvelope.base64(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)
@@ -4203,10 +4667,10 @@ final class RelayAppTests: XCTestCase {
 
     func testTransportRotationRetainsPublicOwnerAndSurvivesReopen() async throws {
         let root = temporaryRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
+
         let keys = RelayAppKeys()
         let offer = try macOffer()
-        let first = try RelayPhoneController(root: root, keys: keys)
+        let first = try self.trackedController(RelayPhoneController(root: root, keys: keys))
         _ = try await first.prepare(offer: offer)
         let old = try XCTUnwrap(first.draft)
         let export = try await first.renewTransportRegistration()
@@ -4216,7 +4680,7 @@ final class RelayAppTests: XCTestCase {
         XCTAssertEqual(old.devicePublic, replacement.devicePublic)
         XCTAssertNotEqual(old.uploadKeyID, replacement.uploadKeyID)
         XCTAssertEqual(keys.count, 1)
-        let reopened = try RelayPhoneController(root: root, keys: keys)
+        let reopened = try self.trackedController(RelayPhoneController(root: root, keys: keys))
         let stableExport = try await reopened.prepare(offer: offer)
         XCTAssertEqual(export, stableExport)
         try await reopened.clear()
@@ -4225,10 +4689,10 @@ final class RelayAppTests: XCTestCase {
 
     func testFailedSigningKeyCreationKeepsClearableDraftAndNeverReplacesIdentity() async throws {
         let root = temporaryRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
+
         let keys = RelayAppKeys()
         keys.refuseSave = true
-        let controller = try RelayPhoneController(root: root, keys: keys)
+        let controller = try self.trackedController(RelayPhoneController(root: root, keys: keys))
         let offer = try macOffer()
         do { _ = try await controller.prepare(offer: offer); XCTFail("protected key must fail") } catch {}
         XCTAssertTrue(controller.hasIdentity)
@@ -4282,7 +4746,11 @@ final class RelayAppTests: XCTestCase {
             "receipt_public": RelayEnvelope.base64(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)
         ]
     }
-    private func temporaryRoot() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString) }
+    private func temporaryRoot() -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        RelayFixtureLifecycle.roots.append(root)
+        return root
+    }
 }
 
 @MainActor
@@ -4335,6 +4803,8 @@ private final class PersonalRelayFixture {
         controller = try RelayPhoneController(root: root, mode: mode, keys: keys, outbox: outbox, healthState: healthState, now: currentTime ?? { now },
                                               mailboxClient: mailbox?.client(directory: modeRoot),
                                               protectedFileStore: metadataSecurity.map { ProtectedFileStore(securityApplier: $0) } ?? ProtectedFileStore())
+        RelayFixtureLifecycle.roots.append(root)
+        RelayFixtureLifecycle.controllers.append(controller)
     }
 
     func activate() async throws {
@@ -4366,8 +4836,10 @@ private final class PersonalRelayFixture {
         let modeRoot = root.appendingPathComponent("personal-relay")
         let outbox = PhoneOutbox(root: modeRoot.appendingPathComponent("relay-outbox"), keys: keys,
                                  fileHooks: hooks, resultHooks: hooks) { try await server.send($0) }
-        return try RelayPhoneController(root: root, mode: .personal, keys: keys, outbox: outbox, now: { now },
+        let controller = try RelayPhoneController(root: root, mode: .personal, keys: keys, outbox: outbox, now: { now },
                                          mailboxClient: mailbox?.client(directory: modeRoot))
+        RelayFixtureLifecycle.controllers.append(controller)
+        return controller
     }
 }
 
