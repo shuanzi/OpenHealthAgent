@@ -129,6 +129,22 @@ protocol RelayFamilyMailboxClient: Sendable {
 
 extension PhoneFamilyMailboxClient: RelayFamilyMailboxClient {}
 
+fileprivate struct RelayPersonalSyncMetadata: Codable, Sendable {
+    let initialSyncCutoff: Date
+    let backfillRemaining: Bool?
+    let anchorResetPending: Bool?
+    let explicitBackfillPending: Bool?
+    let queriedGroups: [String]?
+    let collectionFailure: RelayCollectionFailureSummary?
+}
+
+struct RelayPreparedStartup: Sendable {
+    let operationID: String
+    let draft: PhonePairing?
+    let familyResponse: PhoneFamilyResponse?
+    fileprivate let metadata: RelayPersonalSyncMetadata?
+}
+
 @MainActor
 final class RelayPhoneController {
     nonisolated static let defaultPersonalLookbackDays = 14
@@ -147,14 +163,8 @@ final class RelayPhoneController {
     private let warehouseModesURL: URL
     private let personalLookbackDays: Int
     private let now: () -> Date
-    private struct PersonalSyncMetadata: Codable {
-        let initialSyncCutoff: Date
-        let backfillRemaining: Bool?
-        let anchorResetPending: Bool?
-        let explicitBackfillPending: Bool?
-        let queriedGroups: [String]?
-        let collectionFailure: RelayCollectionFailureSummary?
-    }
+    private typealias PersonalSyncMetadata = RelayPersonalSyncMetadata
+    let preparedFamilyResponse: PhoneFamilyResponse?
     private(set) var initialSyncCutoff: Date?
     private(set) var backfillRemaining = false
     private(set) var explicitBackfillPending = false
@@ -172,12 +182,12 @@ final class RelayPhoneController {
     var hasPendingHistoricalAnchorReset: Bool { anchorResetPending }
 
     init(root: URL, mode: RelayDataMode = .synthetic, keys: any PhoneKeyAccess = PhoneKeychain(),
-         outbox: PhoneOutbox? = nil, healthState: HealthStateStore? = nil,
+         outbox: PhoneOutbox? = nil, healthState: HealthStateStore? = nil, otherOutbox: PhoneOutbox? = nil,
          personalLookbackDays: Int = defaultPersonalLookbackDays,
          now: @escaping () -> Date = Date.init, mailboxClient: (any RelayFamilyMailboxClient)? = nil,
-         protectedFileStore: ProtectedFileStore = ProtectedFileStore()) throws {
+         protectedFileStore: ProtectedFileStore = ProtectedFileStore(), preparedStartup: RelayPreparedStartup? = nil) throws {
         self.mode = mode
-        modeOperationID = root.standardizedFileURL.resolvingSymlinksInPath().path
+        modeOperationID = preparedStartup?.operationID ?? root.standardizedFileURL.resolvingSymlinksInPath().path
         self.keys = keys
         files = protectedFileStore
         warehouseModesURL = root.appendingPathComponent("relay-mode-warehouses.json")
@@ -185,10 +195,10 @@ final class RelayPhoneController {
         self.now = now
         let personalRoot = root.appendingPathComponent("personal-relay", isDirectory: true)
         let modeRoot = mode == .personal ? personalRoot : root
-        if mode == .personal { try ProtectedFileStore.ensureDirectory(modeRoot) }
+        if mode == .personal && preparedStartup == nil { try ProtectedFileStore.ensureDirectory(modeRoot) }
         let otherRoot = mode == .personal ? root : personalRoot
         otherDraftURL = otherRoot.appendingPathComponent("relay-setup.json")
-        otherOutbox = PhoneOutbox(root: otherRoot.appendingPathComponent("relay-outbox"), keys: keys)
+        self.otherOutbox = otherOutbox ?? PhoneOutbox(root: otherRoot.appendingPathComponent("relay-outbox"), keys: keys)
         draftURL = modeRoot.appendingPathComponent("relay-setup.json")
         familyResponseURL = modeRoot.appendingPathComponent("family-response.json")
         familyMailboxClient = mailboxClient ?? PhoneFamilyMailboxClient(draftDirectory: modeRoot, resourceTimeout: 3)
@@ -197,8 +207,10 @@ final class RelayPhoneController {
         self.outbox = outbox ?? PhoneOutbox(root: modeRoot.appendingPathComponent("relay-outbox"), keys: keys)
         isActive = self.outbox.initialIsActive
         persistedOwner = self.outbox.initialOwner
-        if mode == .personal, FileManager.default.fileExists(atPath: metadataURL.path) {
-            let metadata = try JSONDecoder().decode(PersonalSyncMetadata.self, from: Data(contentsOf: metadataURL))
+        let startup = try preparedStartup ?? Self.prepareStartup(root: root, mode: mode, outbox: self.outbox,
+            keys: keys, files: protectedFileStore)
+        preparedFamilyResponse = startup.familyResponse
+        if let metadata = startup.metadata {
             initialSyncCutoff = metadata.initialSyncCutoff
             backfillRemaining = metadata.backfillRemaining ?? false
             anchorResetPending = metadata.anchorResetPending ?? false
@@ -207,12 +219,26 @@ final class RelayPhoneController {
             queriedGroups = metadata.queriedGroups
             collectionFailure = metadata.collectionFailure
         }
-        if FileManager.default.fileExists(atPath: draftURL.path) {
-            draft = try JSONDecoder().decode(PhonePairing.self, from: Data(contentsOf: draftURL))
-            try draft?.validate()
-        } else { draft = self.outbox.initialOwner }
-        // Migrate an existing identity before it can be cleared by this version.
-        if let draft { try bindWarehouse(draft.warehouseID) }
+        draft = startup.draft
+    }
+
+    nonisolated static func prepareStartup(root: URL, mode: RelayDataMode, outbox: PhoneOutbox,
+        keys: any PhoneKeyAccess = PhoneKeychain(), files: ProtectedFileStore = ProtectedFileStore()) throws -> RelayPreparedStartup {
+        let modeRoot = mode == .personal ? root.appendingPathComponent("personal-relay") : root
+        let metadataURL = modeRoot.appendingPathComponent("personal-sync-metadata.json")
+        let draftURL = modeRoot.appendingPathComponent("relay-setup.json")
+        let metadata = try mode == .personal && FileManager.default.fileExists(atPath: metadataURL.path)
+            ? JSONDecoder().decode(PersonalSyncMetadata.self, from: Data(contentsOf: metadataURL)) : nil
+        let draft = try FileManager.default.fileExists(atPath: draftURL.path)
+            ? JSONDecoder().decode(PhonePairing.self, from: Data(contentsOf: draftURL)) : outbox.initialOwner
+        try draft?.validate()
+        if let draft {
+            try bindWarehouse(draft.warehouseID, mode: mode, url: root.appendingPathComponent("relay-mode-warehouses.json"), files: files)
+        }
+        let response = try? pendingFamilyResponse(draft: draft, owner: outbox.initialOwner,
+            isActive: outbox.initialIsActive, keys: keys, url: modeRoot.appendingPathComponent("family-response.json"))
+        return RelayPreparedStartup(operationID: root.standardizedFileURL.resolvingSymlinksInPath().path,
+            draft: draft, familyResponse: response, metadata: metadata)
     }
 
     private func beginModeOperation() throws {
@@ -222,6 +248,10 @@ final class RelayPhoneController {
     private func endModeOperation() { Self.modeOperations.remove(modeOperationID) }
 
     private func warehouseModes() throws -> [String: RelayDataMode] {
+        try Self.warehouseModes(at: warehouseModesURL)
+    }
+
+    nonisolated private static func warehouseModes(at warehouseModesURL: URL) throws -> [String: RelayDataMode] {
         // Nonblocking open also prevents special files from blocking before fstat rejects them.
         let descriptor = Darwin.open(warehouseModesURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         if descriptor < 0 {
@@ -256,7 +286,12 @@ final class RelayPhoneController {
     }
 
     private func bindWarehouse(_ warehouseID: String) throws {
-        var modes = try warehouseModes()
+        try Self.bindWarehouse(warehouseID, mode: mode, url: warehouseModesURL, files: files)
+    }
+
+    nonisolated private static func bindWarehouse(_ warehouseID: String, mode: RelayDataMode, url: URL,
+        files: ProtectedFileStore) throws {
+        var modes = try warehouseModes(at: url)
         if let previous = modes[warehouseID] {
             guard previous == mode else { throw PhoneOutboxError.ownerMismatch }
             return
@@ -264,7 +299,7 @@ final class RelayPhoneController {
         modes[warehouseID] = mode
         let raw = try CanonicalJSON.encode(modes.mapValues(\.rawValue))
         guard raw.count <= 65_536 else { throw PhoneOutboxError.ownerMismatch }
-        try files.write(raw, to: warehouseModesURL)
+        try files.write(raw, to: url)
     }
 
     func requireModeIsolation() async throws {
@@ -513,19 +548,28 @@ final class RelayPhoneController {
     }
 
     func pendingFamilyResponse() throws -> PhoneFamilyResponse? {
-        guard hasPendingFamilyDraft, let draft else { return nil }
+        try Self.pendingFamilyResponse(draft: draft, owner: persistedOwner, isActive: isActive, keys: keys, url: familyResponseURL)
+    }
+
+    nonisolated private static func pendingFamilyResponse(draft: PhonePairing?, owner: PhonePairing?, isActive: Bool,
+        keys: any PhoneKeyAccess, url: URL) throws -> PhoneFamilyResponse? {
+        guard !isActive, let draft, draft.family != nil, draft != owner else { return nil }
         let upload = try keys.load(warehouseID: draft.warehouseID, purpose: .upload, keyID: draft.uploadKeyID)
         let signing = try keys.load(warehouseID: draft.warehouseID, purpose: .deviceSignature, keyID: draft.deviceSigningKeyID)
         guard upload.count == 32, upload != signing else { throw PhoneOutboxError.credentialUnavailable }
         guard try Curve25519.Signing.PrivateKey(rawRepresentation: signing).publicKey.rawRepresentation == draft.devicePublic else {
             throw PhoneOutboxError.credentialUnavailable
         }
-        return try storedFamilyResponse(for: draft)
+        return try storedFamilyResponse(for: draft, url: url)
     }
 
     private func storedFamilyResponse(for pairing: PhonePairing) throws -> PhoneFamilyResponse? {
+        try Self.storedFamilyResponse(for: pairing, url: familyResponseURL)
+    }
+
+    nonisolated private static func storedFamilyResponse(for pairing: PhonePairing, url: URL) throws -> PhoneFamilyResponse? {
         do {
-            let data = try Data(contentsOf: familyResponseURL)
+            let data = try Data(contentsOf: url)
             return try PhoneFamilyResponse(pairing: pairing, persistedJSON: data)
         } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
             return nil

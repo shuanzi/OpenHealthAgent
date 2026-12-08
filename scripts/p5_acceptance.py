@@ -103,6 +103,7 @@ ALLOWED_APPLE_IMPORTS = {
     "Network",
     "OSLog",
     "Security",
+    "SQLite3",
     "SwiftUI",
     "UIKit",
 }

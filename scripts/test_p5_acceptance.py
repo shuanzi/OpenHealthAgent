@@ -18,6 +18,18 @@ def write(root: Path, relative: str, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+def test_system_sqlite_import_is_allowed(tmp_path: Path):
+    write(tmp_path, "HealthBridge/Persistence/State.swift", "import SQLite3\n")
+    assert scan_forbidden(tmp_path) == []
+
+
+def test_third_party_sqlite_imports_remain_forbidden(tmp_path: Path):
+    for module in ("SQLite", "GRDB"):
+        write(tmp_path, "HealthBridge/Persistence/State.swift", f"import {module}\n")
+        findings = scan_forbidden(tmp_path)
+        assert any("unknown production framework import" in finding for finding in findings)
+
+
 def test_ios_healthbridge_check_runs_python_acceptance_without_macos_or_xcode(
     tmp_path: Path,
 ):
