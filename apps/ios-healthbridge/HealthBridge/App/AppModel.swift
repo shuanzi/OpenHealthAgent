@@ -60,6 +60,30 @@ struct HistoricalAccessRestriction: Equatable {
     }
 }
 
+struct PreparedDirectPairing: Sendable {
+    let configuration: PairingConfiguration?
+    let hasSecret: Bool
+}
+
+struct PreparedProductionStores: Sendable {
+    let root: URL
+    let syntheticState: HealthStateStore
+    let personalState: HealthStateStore
+    let directState: HealthStateStore
+    let outbox: FileOutboxStore
+    let syntheticOutbox: PhoneOutbox
+    let personalOutbox: PhoneOutbox
+    let syntheticStartup: RelayPreparedStartup
+    let personalStartup: RelayPreparedStartup
+    let directPairing: PreparedDirectPairing
+
+    func close() async {
+        await syntheticState.close()
+        await personalState.close()
+        await directState.close()
+    }
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     @Published private(set) var syncState: SyncViewState
@@ -189,7 +213,10 @@ final class AppModel: ObservableObject {
     }
     #endif
     let isAvailable: Bool
+    let isPreparingStorage: Bool
     let unavailableMessage: String?
+    private var protectedStores: [HealthStateStore] = []
+    private(set) var isNetworkMonitoring = false
 
     private let coordinator: SyncCoordinator
     private let authorizationRequest: @Sendable (
@@ -240,6 +267,7 @@ final class AppModel: ObservableObject {
         persistPause: @escaping @Sendable (Bool) -> Void = { _ in },
         networkMonitor: NetworkMonitor? = nil,
         isAvailable: Bool = true,
+        isPreparingStorage: Bool = false,
         unavailableMessage: String? = nil,
         relayController: RelayPhoneController? = nil,
         personalRelayController: RelayPhoneController? = nil,
@@ -264,9 +292,11 @@ final class AppModel: ObservableObject {
         self.persistPause = persistPause
         self.networkMonitor = networkMonitor
         self.isAvailable = isAvailable
+        self.isPreparingStorage = isPreparingStorage
         self.unavailableMessage = unavailableMessage
         syntheticRelayController = relayController
         self.personalRelayController = personalRelayController
+        protectedStores = [relayController?.healthState, personalRelayController?.healthState].compactMap { $0 }
         self.relayHealthStore = relayHealthStore
         self.authorizationStateLoad = authorizationStateLoad
         self.savePendingRelayMode = savePendingRelayMode
@@ -499,11 +529,13 @@ final class AppModel: ObservableObject {
 
     func startNetworkMonitoring() {
         guard isAvailable else { return }
+        isNetworkMonitoring = networkMonitor != nil
         networkMonitor?.start()
     }
 
     func stopNetworkMonitoring() {
         guard isAvailable else { return }
+        isNetworkMonitoring = false
         networkMonitor?.stop()
     }
 
@@ -1347,11 +1379,16 @@ final class AppModel: ObservableObject {
 
     func useProtectedDataStopSignal(_ signal: SyncPauseState) {
         relayProtectionStopped = signal
+        for store in protectedStores { store.useProtectedDataStopSignal(signal) }
         if signal.isPaused() {
             clearHistoricalAccessRestriction()
             cancelRelayWork()
             hideProcessingResults()
         }
+    }
+
+    func closeProtectedStores() async {
+        for store in protectedStores { await store.close() }
     }
 
     private func cancelRelayWork() {
@@ -1688,6 +1725,50 @@ final class AppModel: ObservableObject {
 }
 
 extension AppModel {
+    static func preparing() -> AppModel { unavailable(preparing: true) }
+
+    nonisolated static func prepareProductionStores(root: URL? = nil,
+        stopSignal: SyncPauseState = SyncPauseState(), defaults: UserDefaults = .standard,
+        secretStore: any SecretStoring = KeychainSecretStore(),
+        keys: any PhoneKeyAccess = PhoneKeychain()) async throws -> PreparedProductionStores {
+        guard !stopSignal.isPaused(), !Task.isCancelled else { throw HealthStateStoreError.protectedDataUnavailable }
+        let applicationSupport = try productionRoot(root)
+        try ProtectedFileStore.ensureDirectory(applicationSupport)
+        let personalRoot = applicationSupport.appendingPathComponent("personal-relay", isDirectory: true)
+        try ProtectedFileStore.ensureDirectory(personalRoot)
+        let synthetic = try HealthStateStore(root: applicationSupport.appendingPathComponent("relay-checkpoints"), stopSignal: stopSignal)
+        let personal = try HealthStateStore(root: personalRoot.appendingPathComponent("relay-checkpoints"), stopSignal: stopSignal)
+        let direct = try HealthStateStore(root: applicationSupport, stopSignal: stopSignal)
+        do {
+            try await synthetic.prepare()
+            try await personal.prepare()
+            try await direct.prepare()
+            guard !stopSignal.isPaused(), !Task.isCancelled else { throw HealthStateStoreError.protectedDataUnavailable }
+            let outbox = try FileOutboxStore(root: applicationSupport)
+            let syntheticOutbox = PhoneOutbox(root: applicationSupport.appendingPathComponent("relay-outbox"), keys: keys)
+            let personalOutbox = PhoneOutbox(root: personalRoot.appendingPathComponent("relay-outbox"), keys: keys)
+            let syntheticStartup = try RelayPhoneController.prepareStartup(root: applicationSupport, mode: .synthetic,
+                outbox: syntheticOutbox, keys: keys)
+            let personalStartup = try RelayPhoneController.prepareStartup(root: applicationSupport, mode: .personal,
+                outbox: personalOutbox, keys: keys)
+            let configuration = PairingStore(userDefaults: defaults).load()
+            let hasSecret = try configuration.map { try secretStore.load(for: $0.deviceID) != nil } ?? false
+            guard !stopSignal.isPaused(), !Task.isCancelled else { throw HealthStateStoreError.protectedDataUnavailable }
+            return PreparedProductionStores(root: applicationSupport, syntheticState: synthetic, personalState: personal,
+                directState: direct, outbox: outbox, syntheticOutbox: syntheticOutbox, personalOutbox: personalOutbox,
+                syntheticStartup: syntheticStartup, personalStartup: personalStartup,
+                directPairing: PreparedDirectPairing(configuration: configuration, hasSecret: hasSecret))
+        } catch {
+            await synthetic.close(); await personal.close(); await direct.close()
+            throw error
+        }
+    }
+
+    nonisolated private static func productionRoot(_ root: URL?) throws -> URL {
+        try root ?? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+            appropriateFor: nil, create: true).appendingPathComponent("HealthBridge", isDirectory: true)
+    }
+
     static func production() -> AppModel {
         production(build: { try buildProduction() })
     }
@@ -1705,19 +1786,36 @@ extension AppModel {
                                 healthStore: any HealthStoreReading = HealthStoreAdapter(),
                                 selectionStore: HealthSelectionStore = HealthSelectionStore(),
                                 defaults: UserDefaults = .standard) throws -> AppModel {
-            let fileManager = FileManager.default
-            let applicationSupport = try root ?? fileManager.url(
-                for: .applicationSupportDirectory,
-                in: .userDomainMask,
-                appropriateFor: nil,
-                create: true
-            ).appendingPathComponent("HealthBridge", isDirectory: true)
+            let applicationSupport = try productionRoot(root)
             try ProtectedFileStore.ensureDirectory(applicationSupport)
 
             let syntheticRelay = try syntheticRelay ?? RelayPhoneController(root: applicationSupport, mode: .synthetic)
             let personalRelay = try personalRelay ?? RelayPhoneController(root: applicationSupport, mode: .personal)
             let outboxStore = try FileOutboxStore(root: applicationSupport)
             let stateStore = try HealthStateStore(root: applicationSupport)
+            return try assembleProduction(syntheticRelay: syntheticRelay, personalRelay: personalRelay,
+                outboxStore: outboxStore, stateStore: stateStore, healthStore: healthStore,
+                selectionStore: selectionStore, defaults: defaults)
+    }
+
+    static func assembleProduction(prepared: PreparedProductionStores,
+        healthStore: any HealthStoreReading = HealthStoreAdapter(),
+        selectionStore: HealthSelectionStore = HealthSelectionStore(), defaults: UserDefaults = .standard) throws -> AppModel {
+        let synthetic = try RelayPhoneController(root: prepared.root, mode: .synthetic,
+            outbox: prepared.syntheticOutbox, healthState: prepared.syntheticState, otherOutbox: prepared.personalOutbox,
+            preparedStartup: prepared.syntheticStartup)
+        let personal = try RelayPhoneController(root: prepared.root, mode: .personal,
+            outbox: prepared.personalOutbox, healthState: prepared.personalState, otherOutbox: prepared.syntheticOutbox,
+            preparedStartup: prepared.personalStartup)
+        return try assembleProduction(syntheticRelay: synthetic, personalRelay: personal,
+            outboxStore: prepared.outbox, stateStore: prepared.directState, healthStore: healthStore,
+            selectionStore: selectionStore, defaults: defaults, preparedPairing: prepared.directPairing)
+    }
+
+    private static func assembleProduction(syntheticRelay: RelayPhoneController, personalRelay: RelayPhoneController,
+        outboxStore: FileOutboxStore, stateStore: HealthStateStore, healthStore: any HealthStoreReading,
+        selectionStore: HealthSelectionStore, defaults: UserDefaults,
+        preparedPairing: PreparedDirectPairing? = nil) throws -> AppModel {
             let pairingStore = PairingStore(userDefaults: defaults)
             let secretStore = KeychainSecretStore()
             let statusTimestamps = SyncStatusTimestampCoordinator()
@@ -1753,12 +1851,14 @@ extension AppModel {
             let pairingValidator = CandidatePairingValidator(
                 statusTimestamps: statusTimestamps
             )
-            let existingPairing = pairingStore.load()
+            let existingPairing: PairingConfiguration?
             let hasCompletePairing: Bool
-            if let existingPairing {
-                hasCompletePairing = (try secretStore.load(for: existingPairing.deviceID)) != nil
+            if let preparedPairing {
+                existingPairing = preparedPairing.configuration
+                hasCompletePairing = preparedPairing.hasSecret
             } else {
-                hasCompletePairing = false
+                existingPairing = pairingStore.load()
+                hasCompletePairing = try existingPairing.map { try secretStore.load(for: $0.deviceID) != nil } ?? false
             }
             let selectedGroups = selectionStore.selectedGroups()
             let initialState = SyncViewState(
@@ -1829,9 +1929,9 @@ extension AppModel {
                 saveFamilyOnboarding: { selectionStore.saveFamilyOnboarding($0) }
             )
             if personalRelay.hasIdentity {
-                model.restoreRelaySetup(mode: .personal, isPaired: personalRelay.isActive)
+                model.restoreRelaySetup(mode: .personal, isPaired: personalRelay.isActive, usePreparedResponse: preparedPairing != nil)
             } else if syntheticRelay.hasIdentity {
-                model.restoreRelaySetup(mode: .synthetic, isPaired: syntheticRelay.isActive)
+                model.restoreRelaySetup(mode: .synthetic, isPaired: syntheticRelay.isActive, usePreparedResponse: preparedPairing != nil)
             } else if existingPairing == nil, outboxStore.initialPendingCount == 0,
                       let pendingMode = selectionStore.pendingRelayMode() {
                 model.restoreRelaySetup(mode: pendingMode)
@@ -1841,16 +1941,17 @@ extension AppModel {
                 return pairingStore.load() == nil && pending == 0
             }
             model.isFamilyOnboarding = model.isRelayMode && selectionStore.isFamilyOnboarding
+            model.protectedStores = [syntheticRelay.healthState, personalRelay.healthState, stateStore]
             return model
     }
 
-    private func restoreRelaySetup(mode: RelayDataMode, isPaired: Bool = false) {
+    private func restoreRelaySetup(mode: RelayDataMode, isPaired: Bool = false, usePreparedResponse: Bool = false) {
         isRelayMode = true
         syncState.isRelay = true
         syncState.relayDataMode = mode
         syncState.isPaired = isPaired
         refreshHistoricalBackfillState()
-        familyResponse = try? relayController?.pendingFamilyResponse()
+        familyResponse = usePreparedResponse ? relayController?.preparedFamilyResponse : (try? relayController?.pendingFamilyResponse())
         if mode == .synthetic {
             syncState.authorizationStates = Dictionary(uniqueKeysWithValues: selectedGroups.map { ($0, .requested) })
         }
@@ -1960,7 +2061,7 @@ extension AppModel {
         return model
     }
 
-    private static func unavailable() -> AppModel {
+    static func unavailable(preparing: Bool = false) -> AppModel {
         let state = SyncViewState(errorCategory: .unknown)
         let coordinator = SyncCoordinator(
             initialState: state,
@@ -1980,6 +2081,7 @@ extension AppModel {
             pairingCommit: { _, _ in throw CancellationError() },
             retryFailedItems: { throw CancellationError() },
             isAvailable: false,
+            isPreparingStorage: preparing,
             unavailableMessage: "无法打开受保护的本地存储。为保护健康数据，HealthBridge 已停止授权、配对与同步。",
             relayHealthStore: SyntheticRelayHealthStore()
         )

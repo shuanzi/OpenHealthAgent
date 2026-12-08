@@ -78,7 +78,7 @@ enum RelayCollectionFailureCategory: String, Codable {
 
     init(_ error: Error) {
         switch error {
-        case PhoneOutboxError.invalidBatch, RelayError.invalidProtocol, is EncodingError: self = .encoding
+        case PhoneOutboxError.invalidBatch, RelayError.invalidProtocol, is EncodingError, is RFC3339TimestampError: self = .encoding
         case PhoneOutboxError.batchTooLarge: self = .size
         case PhoneOutboxError.capacity: self = .capacity
         case is HKError: self = .healthData
@@ -224,7 +224,7 @@ actor HealthKitReader {
                     continue
                 }
 
-                let tombstone = Self.tombstone(from: snapshot.payload)
+                let tombstone = try Self.tombstone(from: snapshot.payload)
                 append(tombstone, samples: &samples, workouts: &workouts, sleepSegments: &sleepSegments)
                 removedUUIDs.insert(uuid)
             }
@@ -317,7 +317,7 @@ actor HealthKitReader {
                             await warningReporter.recordPartialSync(typeIdentifier: type.identifier)
                             continue
                         }
-                        append(Self.tombstone(from: snapshot.payload), samples: &samples, workouts: &workouts, sleepSegments: &sleep)
+                        append(try Self.tombstone(from: snapshot.payload), samples: &samples, workouts: &workouts, sleepSegments: &sleep)
                         removed.insert(uuid)
                     }
                     let visible = !changes.records.isEmpty || !changes.deletedUUIDs.isEmpty
@@ -421,7 +421,7 @@ actor HealthKitReader {
         }
     }
 
-    private static func tombstone(from payload: HealthObjectPayload) -> HealthObjectPayload {
+    private static func tombstone(from payload: HealthObjectPayload) throws -> HealthObjectPayload {
         switch payload {
         case let .sample(sample):
             .sample(
@@ -432,8 +432,8 @@ actor HealthKitReader {
                     operation: .delete,
                     value: nil,
                     unit: nil,
-                    startTime: sample.startTime,
-                    endTime: sample.endTime,
+                    startTime: try sample.startTime.normalizedStrict(),
+                    endTime: try sample.endTime.normalizedStrict(),
                     sourceName: sample.sourceName,
                     sourceDevice: sample.sourceDevice,
                     metadata: sample.metadata
@@ -445,8 +445,8 @@ actor HealthKitReader {
                     externalUUID: workout.externalUUID,
                     workoutType: workout.workoutType,
                     operation: .delete,
-                    startTime: workout.startTime,
-                    endTime: workout.endTime,
+                    startTime: try workout.startTime.normalizedStrict(),
+                    endTime: try workout.endTime.normalizedStrict(),
                     durationSec: nil,
                     totalEnergyKcal: nil,
                     distanceM: nil,
@@ -463,8 +463,8 @@ actor HealthKitReader {
                     externalUUID: sleep.externalUUID,
                     stage: sleep.stage,
                     operation: .delete,
-                    startTime: sleep.startTime,
-                    endTime: sleep.endTime,
+                    startTime: try sleep.startTime.normalizedStrict(),
+                    endTime: try sleep.endTime.normalizedStrict(),
                     sourceName: sleep.sourceName
                 )
             )
