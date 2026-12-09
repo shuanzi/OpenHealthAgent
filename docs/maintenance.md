@@ -51,6 +51,8 @@ python3 scripts/docs_check.py --changed
 
 `docs-check` 校验受 Git 管理及未忽略的 Markdown：分类、入口/来源、全部登记镜像、本地文件链接、标题锚点、状态与完成证据；随后运行检查器自身的正反例和既有 P0/P6 文档门槛。`make test` 同样包含这个入口。
 
+对 catalog 分类为 `evidence` 且 `checked_at >= 2026-12-09` 的证据，`docs-check` 还逐行检查全文（含 front matter）及其引用且本地存在的 `change_manifest`，自动拦截 `/Users/`、`/home/`、`/tmp/`、`/private/tmp/`、`/private/var/folders/`、`.gemini/`、`scratch/` 等个人或易失本机路径。缺少 front matter、缺少或无法解析 `checked_at` 时同样检查；合法 `checked_at` 的日历日期早于 2026-12-09 的冻结历史证据及其 manifest 按原样豁免。新证据使用 `$VENV_PY`、`<worktree>` 等脱敏占位符和仓库相对路径。
+
 Markdown 由 [markdown-it-py](https://markdown-it-py.readthedocs.io/en/latest/using.html) 解析，覆盖表格、引用式链接、图片、行内代码和 fenced code。标题使用小写、移除标点/符号（保留连字符/下划线）、空格转连字符；重复标题追加序号，支持 HTML 显式 id/name。复杂标题建议使用显式锚点。代码块/行内代码中的计划路径不作为实际链接检查，尚不存在的产物应写为代码并标明规划。
 
 检查不访问网络、不执行文档里的命令，也不证明业务正确。非 Markdown 目标只检查存在性；外部链接按使用需要人工复核，避免网络波动阻断本地校验。`--changed` 只根据当前 Git 差异打印相关文档提醒，不自动改写或扩大检查范围。

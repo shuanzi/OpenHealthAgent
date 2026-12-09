@@ -61,7 +61,7 @@ make p6-check
 
 `make test` 编排文档检查、全部合同/fixture mirrors、P0–P6 acceptance、`make health-server-check` 服务端/RW3 回归、OpenClaw package tests/syntax/package dry-run、iOS 检查及 P6；OpenClaw 在隔离临时 HOME 中以固定版本执行 plugin `install --link` 与 `inspect --runtime`。`make p6-check` 单独运行 P6 E2E、诊断、安全回归、隐私和 release gate 检查。这是命令覆盖说明，不是本轮全量执行结果。
 
-当前 `ios-healthbridge-check` 绑定历史 iOS 17.2 / iPhone 15 Pro 模拟器，现代 Xcode 需按 [iOS README](apps/ios-healthbridge/README.md#自动化验证) 覆写 `-destination`；`scripts/p5_acceptance.py` 仍有 12 项 post-P6 静态规则待对齐，不能声称 `make test` 当前全绿。家庭 Python 套件需安装加密依赖；Mac 与 Relay Swift 套件未纳入 `make test`，须按 [Mac README](apps/macos-openhealth/README.md#构建与测试) 与 [Relay README](packages/relay-security/README.md) 分别执行 `swift test --package-path apps/macos-openhealth`、`swift test --package-path packages/relay-security`，Mac 真实后端用例还需指定装有加密依赖的 Python 环境。
+当前 `ios-healthbridge-check` 绑定历史 iOS 17.2 / iPhone 15 Pro 模拟器，现代 Xcode 需按 [iOS README](apps/ios-healthbridge/README.md#自动化验证) 覆写 `-destination`；`scripts/p5_acceptance.py` 已按 ADR 0009/0010 批准范围对齐并通过静态验收，保留冻结 13 核心量值目录与全部只读、安全和依赖底线，另核对可选增强目录及文件级 Relay 导入例外。家庭 Python 套件需安装加密依赖；Mac 与 Relay Swift 套件未纳入 `make test`，须按 [Mac README](apps/macos-openhealth/README.md#构建与测试) 与 [Relay README](packages/relay-security/README.md) 分别执行 `swift test --package-path apps/macos-openhealth`、`swift test --package-path packages/relay-security`，Mac 真实后端用例还需指定装有加密依赖的 Python 环境。
 
 普通开发依赖不安装 SQLCipher；`health-server-check` 显式排除仅依赖真实加密驱动的 `test_rw4_storage.py`，不依赖驱动的配置拒绝测试仍在普通套件内。RW4 的必需加密验收由 `make rw4-storage-tests` 在固定 Linux 验证镜像中执行，包含全部 server/RW3 测试；缺少驱动会失败，不会自动跳过。入口与限制见 [RW4 runbook](docs/deployment/rw4_local_security.md)。
 

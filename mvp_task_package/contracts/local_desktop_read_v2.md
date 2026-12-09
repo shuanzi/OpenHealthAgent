@@ -172,7 +172,13 @@ event_ref: string, created_at: string, actor: "mac-owner", action: string, resou
 
 PD-S2A 基础仅允许 relay.batch.commit、relay.device.revoke、relay.credential.revoke、worker.task.claim、worker.task.complete、worker.task.release、relay.result.prepare、relay.result.publish、desktop.token.issue、desktop.token.rotate、desktop.token.revoke 的 mac-owner 事件。resource_type 固定映射为本机入库/凭据/任务/结果类别，summary 固定低敏中文，绝不透传任意正文。
 
-家庭扩展动作见[家庭仓库契约](/contracts/family_warehouse_and_agent_v1.md#桌面查询与本机管控)。当前 `AUDIT_ACTIONS` 已包含家庭、偏好、记忆、实验与 Webhook 动作；`family.agent_schedule.write`、`agent.schedule.queued` 已写入 `audit_log`，尚待后续补入桌面白名单投影，不能据桌面不可见推定未记录。
+家庭扩展动作见[家庭仓库契约](/contracts/family_warehouse_and_agent_v1.md#桌面查询与本机管控)。当前 `AUDIT_ACTIONS` 已包含家庭、偏好、记忆、实验、Webhook 及全部三项调度审计动作；调度记录按 `member_id` 隔离，`resource_type` 与 `summary` 固定投影如下，不透传归档正文、业务日期或目标 URL：
+
+| action | resource_type | summary |
+| --- | --- | --- |
+| `family.agent_schedule.write` | 家庭管理 | Agent 定时协作配置已保存 |
+| `agent.schedule.queued` | Agent 通知 | Agent 定时协作唤醒已入队 |
+| `agent.schedule.archived` | Agent 通知 | Agent 定时协作归档已关联 |
 
 ## 11. GET /local/v2/weekly-review-trends
 
