@@ -1,6 +1,6 @@
 # OpenHealthMac（macOS 原生家庭与桌面工作台）
 
-`OpenHealthMac` 是面向 macOS 14+ 的原生 SwiftUI 只读健康浏览与家庭管控工作台（Swift 6.0），覆盖 [ADR 0008](../../docs/decisions/0008-personal-daily-s2-mac-app-and-briefings.md) 的 PD-S2A 只读能力与 [ADR 0009](../../docs/decisions/0009-family-single-db-and-personal-agent-v1.md) 的家庭管理、个人 Agent 归档浏览能力。当前已完成本地包单测，实际签名 `.app` 与真机系统 Keychain 集成属于独立现场验收（见 [STATUS](../../docs/STATUS.md)）。
+`OpenHealthMac` 是面向 macOS 14+ 的原生 SwiftUI 只读健康浏览与家庭管控工作台（Swift 6.0），覆盖 [ADR 0008](../../docs/decisions/0008-personal-daily-s2-mac-app-and-briefings.md) 的 PD-S2A 只读能力与 [ADR 0009](../../docs/decisions/0009-family-single-db-and-personal-agent-v1.md) 的家庭管理、个人 Agent 归档浏览能力。PD-S2A 与 FM1 已于 2026-12-04 完成 release `.app` 与签名 `MacKeychainBridge` 系统钥匙串现场验收；新增 PR #60/#62 能力及持续稳定性观察见 [STATUS](../../docs/STATUS.md)。
 
 ## 构建与运行
 
@@ -48,8 +48,10 @@ open /tmp/openhealth-mac-app/OpenHealthMac.app
 
 - **九项工作台导航**依次对应 `⌘1`–`⌘9`。概览、长寿与实验、每日趋势、指标探索、睡眠分期、体能训练、Agent 协作、同步与审计、家庭与管控。`⌘R` 刷新当前页。
 - **单成员隔离切换**：顶栏成员选择器自动排除待删除成员，切换成员时重置本地快照、分页游标与筛选条件，所有 `/local/v2/*` 请求严格绑定所选 `member_id`。
-- **Agent 协作**支持晨间、晚间、周复盘和监测筛选。简报与个人 Markdown 记忆以纯文本呈现。获得本机管理授权后，可采纳或归档记忆提议、整理过期条目。
-- **家庭与管控（`FamilyControlView`）**：新增/重命名/确认删除非主成员；生成在线或离线邀请二维码、核对 6 位配对短码并提交 Relay 登记、撤销/重试及沿用原 `device_id` 重配；签发/撤销成员专属 Agent Token 并复制 MCP / CLI 配置；管理本地防抖出站 Webhook。
+- **分页与刷新**：每日、样本、训练、同步流水、审计和归档采用 6 类服务端 keyset 分页（训练默认 20 条/页、归档 30 条/页）；睡眠、实验、日志、记忆与家庭资源采用有界本地分页。刷新由单一可取消任务拥有，区分 full/section/page/metricSelection/agentSchedule 五种粒度，切页或调度刷新仅拉所需资源。
+- **Agent 协作（`⌘7`）**：归档记录与个人 Markdown 记忆双子页签，支持晨间、晚间、周复盘和监测筛选；管理授权后可处理记忆提议与过期整理。`AgentDailyScheduleCard` 提供每日/周一合并定时协作配置、只读预览、真实试运行与七态记录（`queued`、`delivered`、`archived`、`failed`、`expired`、`missed_window`、`cancelled`）；`delivered` 仅表示 HTTP 2xx 受理，`archived` 才表示已归档。
+- **归档正文与周复盘**：`SafeAgentMarkdownView` 使用封闭单行白名单安全排版（标题、加粗、列表、`SwiftUI.Grid` 表格），零可点击外链、远图、HTML/WebView；完整原文切换与不支持内容的字面降级均保留 Hide Scores 占位保护。`WeeklyReviewTrendCard` 为周复盘附 12 周基线趋势小多图（默认 4 项 + 有效时可选夜间 HRV），客观零值与缺测分开显示。
+- **家庭与管控（`⌘9`，`FamilyControlView`）**：新增/重命名/确认删除非主成员；生成在线或离线邀请二维码、核对 6 位配对短码并提交 Relay 登记、撤销/重试及沿用原 `device_id` 重配；签发/撤销成员专属 Agent Token 并复制 MCP / CLI 配置；管理 8 类 Webhook 原子事件（3 入库 + 5 定时 `*_due`）、`rotate_secret` 轮换与一次性 `whsec_` Standard Webhooks 密钥展示弹窗。
 
 ## 构建与测试
 
@@ -60,4 +62,4 @@ OPENHEALTH_PYTHON=/path/to/health-server-venv/bin/python swift test --package-pa
 
 真实后端测试使用 `OPENHEALTH_PYTHON` 指定的解释器，或从 `PATH` 查找 `python3.12`。该环境需安装 health-server 测试依赖。测试在临时目录中创建合成 SQLCipher 仓库，并通过回环接口请求真实路由。找不到解释器时会跳过这组后端用例。
 
-相关契约：[本机桌面只读协议](../../contracts/local_desktop_read_v2.md)、[家庭仓库与 Personal Agent 契约](../../contracts/family_warehouse_and_agent_v1.md)、[洞察、长寿与 Markdown 记忆契约](../../contracts/insights_longevity_and_memory_v1.md)。
+相关契约：[本机桌面只读协议](../../contracts/local_desktop_read_v2.md)、[家庭仓库与 Personal Agent 契约](../../contracts/family_warehouse_and_agent_v1.md)、[洞察、长寿与 Markdown 记忆契约](../../contracts/insights_longevity_and_memory_v1.md)、[Agent 每日与周复盘定时协作契约](../../contracts/agent_daily_schedule_v1.md)、[本机 Markdown 记忆规范](../../docs/markdown_memory_spec_v1.md)。

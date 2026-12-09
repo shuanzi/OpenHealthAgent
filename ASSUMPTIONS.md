@@ -1,6 +1,6 @@
 # 实现假设
 
-本文件记录实现假设与阶段沿革，不新增产品能力或执行授权。当前进度见 [STATUS](docs/STATUS.md)，适用差异见 [Railway 决策补充](docs/decisions/0001-railway-post-p6-scope.md)。后文按 P1–P6 记录当时假设；其中的“当前/尚未”以所属阶段为范围。
+本文件记录实现假设与阶段沿革，不新增产品能力或执行授权。当前进度见 [STATUS](docs/STATUS.md)，适用决定见[决策索引](docs/decision_links.md)，适用差异见 [Railway 决策补充](docs/decisions/0001-railway-post-p6-scope.md)。后文按 P1–P6 记录当时假设；其中的“当前/尚未”以所属阶段为范围。
 
 ## 仓库入口与仍有效的默认
 
@@ -114,3 +114,10 @@
 - 合同的“长期 404”首轮按首次未知起持续 15 分钟实现；前台有运行机会时每 60 秒排期，单次最多八个请求。临时故障不换信封，隔离仍查状态，超过自动换信封上限需显式恢复。
 - App 只链接仓库内 RelayPhone/RelaySecurity 两个 library；Mac helper/验证 probe 不进入 iOS target，P5 扫描保留第三方/二进制依赖禁令并记录精确本地库例外。
 - 当前签名 iPhone 证据缺项、用户后置的真实睡眠和 RM5 远端均独立保留；不把主功能自动化通过记为整包或发布通过。
+
+## PR #60–#63 架构与兼容假设（2026-12-09）
+
+- iOS `HealthStateStore` 使用 `health-state.sqlite`、`DELETE` 日志模式和 `SQLITE_OPEN_FILEPROTECTION_COMPLETE`。旧 JSON 经流式 RFC 8259 校验保留快照原始字节，以 staging、fsync 和原子发布迁移；失败不静默丢弃旧快照。生产 `RFC3339Timestamp` 严格要求 ASCII，历史删除墓碑仅作无损规范化。P5 允许系统模块 `SQLite3`，继续禁止第三方 SQLite/GRDB 包；真机迁移与长期启动观察见 STATUS。
+- Mac `SafeAgentMarkdownParser` 采用封闭单行安全子集（标题、加粗、扁平列表与 pipe 表格），不支持内容保留字面原文；HTML、WebView、外链点击、远程图片、实体解码及完整 CommonMark 均非目标。原文切换仍受 Hide Scores 占位约束。
+- PR #61 的 `openhealth-cli` Python 3.14 `BooleanOptionalAction` 修复仅保证 CLI 参数构造兼容，不推导出服务端全栈或 Python 3.14 实机验收结论。
+- `scripts/p5_acceptance.py` 现有 12 条 post-P6 静态规则未对齐项单列跟踪（Combine/AppIntents/AVFoundation/CoreImage/RelayPhone/`mindfulSession`）；本次文档 PR 不静默放宽规则。验证覆盖及其余差异见[PR #60–#63 收口核验](docs/evidence/pr60_63_docs_consolidation_2026_12_09.md)。
