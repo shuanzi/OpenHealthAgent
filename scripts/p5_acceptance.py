@@ -96,6 +96,10 @@ PACKAGE_TOKENS = (
 )
 
 ALLOWED_APPLE_IMPORTS = {
+    "AppIntents",
+    "AVFoundation",
+    "Combine",
+    "CoreImage",
     "CryptoKit",
     "Darwin",
     "Foundation",
@@ -106,6 +110,13 @@ ALLOWED_APPLE_IMPORTS = {
     "SQLite3",
     "SwiftUI",
     "UIKit",
+}
+
+APPROVED_RELAY_IMPORT_FILES = {
+    "HealthBridge/App/AppModel.swift": {"RelayPhone", "RelaySecurity"},
+    "HealthBridge/Persistence/RelayPhoneController.swift": {"RelayPhone", "RelaySecurity"},
+    "HealthBridge/HealthKit/HealthKitReader.swift": {"RelayPhone", "RelaySecurity"},
+    "HealthBridge/UI/FamilyPairingView.swift": {"RelayPhone"},
 }
 
 ALLOWED_EXPLICIT_FRAMEWORKS = {
@@ -153,15 +164,43 @@ CORE_RAW_IDENTIFIERS = {
     "HKWorkoutTypeIdentifier",
 }
 
-CORE_IDENTIFIER_SYMBOLS = {
-    "HKQuantityTypeIdentifier": CORE_QUANTITY_IDENTIFIERS,
-    "HKCategoryTypeIdentifier": {"sleepAnalysis"},
+POST_P6_OPTIONAL_QUANTITY_IDENTIFIERS = {
+    "respiratoryRate",
+    "appleSleepingWristTemperature",
+    "oxygenSaturation",
+    "appleWalkingSteadiness",
+    "walkingSpeed",
+    "workoutEffortScore",
+    "dietaryCaffeine",
+    "dietaryWater",
+}
+
+POST_P6_OPTIONAL_CATEGORY_IDENTIFIERS = {"mindfulSession"}
+
+POST_P6_OPTIONAL_RAW_IDENTIFIERS = {
+    "HKCategoryTypeIdentifierMindfulSession",
+    "HKQuantityTypeIdentifierRespiratoryRate",
+    "HKQuantityTypeIdentifierAppleSleepingWristTemperature",
+    "HKQuantityTypeIdentifierOxygenSaturation",
+    "HKQuantityTypeIdentifierAppleWalkingSteadiness",
+    "HKQuantityTypeIdentifierWalkingSpeed",
+    "HKQuantityTypeIdentifierWorkoutEffortScore",
+    "HKQuantityTypeIdentifierDietaryCaffeine",
+    "HKQuantityTypeIdentifierDietaryWater",
+}
+
+ALLOWED_QUANTITY_IDENTIFIERS = CORE_QUANTITY_IDENTIFIERS | POST_P6_OPTIONAL_QUANTITY_IDENTIFIERS
+ALLOWED_CATEGORY_IDENTIFIERS = {"sleepAnalysis"} | POST_P6_OPTIONAL_CATEGORY_IDENTIFIERS
+ALLOWED_RAW_IDENTIFIERS = CORE_RAW_IDENTIFIERS | POST_P6_OPTIONAL_RAW_IDENTIFIERS
+ALLOWED_IDENTIFIER_SYMBOLS = {
+    "HKQuantityTypeIdentifier": ALLOWED_QUANTITY_IDENTIFIERS,
+    "HKCategoryTypeIdentifier": ALLOWED_CATEGORY_IDENTIFIERS,
 }
 
 
 def _identifier_argument_is_allowlisted(kind: str, argument: str) -> bool:
     type_name = "HKQuantityTypeIdentifier" if kind == "quantityType" else "HKCategoryTypeIdentifier"
-    allowed = CORE_IDENTIFIER_SYMBOLS.get(type_name, set())
+    allowed = ALLOWED_IDENTIFIER_SYMBOLS.get(type_name, set())
     value = argument.strip()
     shorthand = re.fullmatch(r"\.([A-Za-z_][A-Za-z0-9_]*)", value)
     if shorthand:
@@ -174,7 +213,7 @@ def _identifier_argument_is_allowlisted(kind: str, argument: str) -> bool:
     literal_raw = re.match(
         re.escape(type_name) + r"\s*\(\s*rawValue\s*:\s*\"([^\"]+)\"", value
     )
-    return bool(literal_raw and literal_raw.group(1) in CORE_RAW_IDENTIFIERS)
+    return bool(literal_raw and literal_raw.group(1) in ALLOWED_RAW_IDENTIFIERS)
 
 
 def _is_production_file(path: Path, *, fixture_root: bool) -> bool:
@@ -242,6 +281,269 @@ def _strip_swift_comments(source: str) -> str:
 
 def _mask_string_literals(source: str) -> str:
     return re.sub(r'"(?:\\.|[^"\\])*"', '""', source)
+
+
+def _mask_swift_code(source: str) -> str:
+    """Mask comments and Swift strings without changing offsets or newlines."""
+    strings = re.compile(r'(#+)?("""|")')
+
+    def skip_comment(index):
+        if source.startswith("//", index):
+            end = source.find("\n", index)
+            return len(source) if end < 0 else end
+        if not source.startswith("/*", index):
+            return None
+        index, depth = index + 2, 1
+        while index < len(source) and depth:
+            if source.startswith("/*", index):
+                depth += 1
+                index += 2
+            elif source.startswith("*/", index):
+                depth -= 1
+                index += 2
+            else:
+                index += 1
+        return index
+
+    def skip_interpolation(index):
+        depth = 1
+        while index < len(source) and depth:
+            comment = skip_comment(index)
+            string = strings.match(source, index)
+            if comment is not None:
+                index = comment
+            elif string:
+                index = skip_string(string)
+            else:
+                if source[index] == "(":
+                    depth += 1
+                elif source[index] == ")":
+                    depth -= 1
+                index += 1
+        return index
+
+    def skip_string(string):
+        hashes, quote = string.group(1) or "", string.group(2)
+        index = string.end()
+        while index < len(source):
+            if source.startswith("\\" + hashes + "(", index):
+                index = skip_interpolation(index + len(hashes) + 2)
+            elif source.startswith("\\" + hashes, index):
+                index = min(len(source), index + len(hashes) + 2)
+            elif source.startswith(quote + hashes, index):
+                return index + len(quote + hashes)
+            else:
+                index += 1
+        return index
+
+    output, index = list(source), 0
+    while index < len(source):
+        start = index
+        comment = skip_comment(index)
+        string = strings.match(source, index)
+        if comment is not None:
+            index = comment
+        elif string:
+            index = skip_string(string)
+        else:
+            index += 1
+            continue
+        output[start:index] = [char if char in "\r\n" else " " for char in source[start:index]]
+    return "".join(output)
+
+
+def _extract_balanced(masked: str, open_index: int, open_ch: str, close_ch: str) -> int | None:
+    pairs = {"(": ")", "[": "]", "{": "}"}
+    if not 0 <= open_index < len(masked) or masked[open_index] != open_ch or pairs.get(open_ch) != close_ch:
+        return None
+    stack = []
+    for index in range(open_index, len(masked)):
+        char = masked[index]
+        if char in pairs:
+            stack.append(pairs[char])
+        elif char in pairs.values():
+            if not stack or stack.pop() != char:
+                return None
+            if not stack:
+                return index
+    return None
+
+
+def _top_level_separators(masked: str, separator: str) -> list[int] | None:
+    positions, index = [], 0
+    while index < len(masked):
+        char = masked[index]
+        if char in "([{":
+            end = _extract_balanced(masked, index, char, {"(": ")", "[": "]", "{": "}"}[char])
+            if end is None:
+                return None
+            index = end
+        elif char in ")]}":
+            return None
+        elif char == separator:
+            positions.append(index)
+        index += 1
+    return positions
+
+
+def _quantity_key(raw: str, masked: str) -> str | None:
+    symbol = re.fullmatch(r"\s*(?:HKQuantityTypeIdentifier\s*)?\.\s*([A-Za-z_][A-Za-z0-9_]*)\s*", masked)
+    if symbol:
+        return symbol.group(1)
+    literal = re.fullmatch(
+        r'\s*HKQuantityTypeIdentifier\s*\(\s*rawValue\s*:\s*"(HKQuantityTypeIdentifier[A-Za-z0-9_]+)"\s*\)\s*',
+        raw,
+    )
+    if literal:
+        identifier = literal.group(1)
+        # Preserve the exact raw spelling (including VO2Max); unknown literals
+        # remain outside either catalog's approved symbol set.
+        return next((symbol for symbol in ALLOWED_QUANTITY_IDENTIFIERS
+                     if identifier in ALLOWED_RAW_IDENTIFIERS
+                     and identifier.lower() == ("HKQuantityTypeIdentifier" + symbol).lower()), identifier)
+    return None
+
+
+def _parse_quantity_dict_keys(raw_body: str, masked_body: str) -> tuple[set[str], bool]:
+    if masked_body.strip() == ":":
+        return set(), True
+    commas = _top_level_separators(masked_body, ",")
+    if commas is None:
+        return set(), False
+    keys, start = set(), 0
+    for end in commas + [len(masked_body)]:
+        raw, masked = raw_body[start:end], masked_body[start:end]
+        start = end + 1
+        if not masked.strip():
+            continue
+        colons = _top_level_separators(masked, ":")
+        if not colons:
+            return keys, False
+        key = _quantity_key(raw[:colons[0]], masked[:colons[0]])
+        if key is None:
+            return keys, False
+        keys.add(key)
+    return keys, True
+
+
+def _quantity_assignment_code(masked: str, variable: str) -> tuple[str, bool]:
+    """Keep only top-level and direct availability-block dictionary accesses."""
+    output = list(masked)
+
+    def visit(start, end):
+        index = start
+        while index < end:
+            if masked[index] != "{":
+                index += 1
+                continue
+            close = _extract_balanced(masked, index, "{", "}")
+            if close is None or close >= end:
+                return False
+            conditions = list(re.finditer(r"\bif\s+#available\s*\(", masked[start:index]))
+            available = False
+            if conditions:
+                condition = conditions[-1]
+                paren = start + condition.end() - 1
+                paren_end = _extract_balanced(masked, paren, "(", ")")
+                available = (
+                    paren_end is not None and not masked[paren_end + 1:index].strip()
+                    and not re.search(r"\belse\s*$", masked[start:start + condition.start()])
+                )
+            if available:
+                if not visit(index + 1, close):
+                    return False
+            else:
+                if re.search(r"\b" + variable + r"\b", masked[index:close + 1]):
+                    return False
+                output[index:close + 1] = " " * (close + 1 - index)
+            index = close + 1
+        return True
+
+    ok = visit(0, len(masked))
+    return "".join(output), ok
+
+
+def _quantity_catalog_keys(source: str, masked: str, name: str) -> tuple[set[str], bool]:
+    """Static structural check for approved HealthDataCatalog quantity dictionaries.
+
+    Guards against unauthorized HealthKit identifiers and common accidental drift
+    in approved static declaration forms; intentionally bounded rather than a
+    full Swift semantic compiler.
+    """
+    declarations = list(re.finditer(
+        r"\bstatic\s+let\s+" + re.escape(name)
+        + r"\s*:\s*\[\s*HKQuantityTypeIdentifier\s*:\s*MetricDefinition\s*\]\s*=\s*",
+        masked,
+    ))
+    if len(declarations) != 1:
+        return set(), False
+    start = declarations[0].end()
+    if start < len(masked) and masked[start] == "[":
+        end = _extract_balanced(masked, start, "[", "]")
+        if end is None or _catalog_expression_continues(masked[end + 1:]):
+            return set(), False
+        return _parse_quantity_dict_keys(source[start + 1:end], masked[start + 1:end])
+    if name == "quantityMetrics" or start >= len(masked) or masked[start] != "{":
+        return set(), False
+    end = _extract_balanced(masked, start, "{", "}")
+    call = re.match(r"\s*\(\s*\)", masked[end + 1:]) if end is not None else None
+    if call is None or _catalog_expression_continues(masked[end + 1 + call.end():]):
+        return set(), False
+    raw, body = source[start + 1:end], masked[start + 1:end]
+    returned = re.search(r"\breturn\s+([A-Za-z_][A-Za-z0-9_]*)\s*;?\s*$", body)
+    if not returned:
+        return set(), False
+    variable = re.escape(returned.group(1))
+    initializers = list(re.finditer(
+        r"\bvar\s+" + variable + r"\s*(?::\s*\[\s*HKQuantityTypeIdentifier\s*:\s*MetricDefinition\s*\])?\s*=\s*",
+        body,
+    ))
+    if len(initializers) != 1:
+        return set(), False
+    initial = initializers[0]
+    opening = initial.end()
+    closing = _extract_balanced(body, opening, "[", "]")
+    if closing is None or _catalog_expression_continues(body[closing + 1:]):
+        return set(), False
+    keys, ok = _parse_quantity_dict_keys(raw[opening + 1:closing], body[opening + 1:closing])
+    # Only the initial literal and static subscript writes are supported.
+    remainder = body[:initial.start()] + " " * (closing + 1 - initial.start()) + body[closing + 1:]
+    remainder, regions_ok = _quantity_assignment_code(remainder, variable)
+    if not regions_ok:
+        return keys, False
+    if re.search(r"\b(?:var|let)\s+[^=;{}]*\b" + variable + r"\b[^=;{}]*=", remainder):
+        return keys, False
+    if re.search(r"&\s*\b" + variable + r"\b|\b" + variable
+                 + r"\s*(?:\.\s*[A-Za-z_][A-Za-z0-9_]*\s*(?:\(|=)|[+\-*/%&|^]*=(?!=))", remainder):
+        return keys, False
+    for access in re.finditer(r"\b" + variable + r"\s*\[", remainder):
+        opening = access.end() - 1
+        closing = _extract_balanced(body, opening, "[", "]")
+        if closing is None:
+            return keys, False
+        tail = remainder[closing + 1:]
+        assignment = re.match(r"\s*=(?!=)\s*", tail)
+        if assignment:
+            key = _quantity_key(raw[opening + 1:closing], body[opening + 1:closing])
+            rhs_start = closing + 1 + assignment.end()
+            constructor = re.match(
+                r"(?:MetricDefinition\s*)?\.\s*init\s*\(|MetricDefinition\s*\(",
+                remainder[rhs_start:],
+            )
+            if key is None or constructor is None:
+                return keys, False
+            call_open = rhs_start + constructor.end() - 1
+            call_close = _extract_balanced(remainder, call_open, "(", ")")
+            if call_close is None or _catalog_expression_continues(remainder[call_close + 1:]):
+                return keys, False
+            keys.add(key)
+        elif re.match(r"\s*(?:[+\-*/%&|^]+=?|[!?](?!=)|\.)", tail):
+            return keys, False
+    return keys, ok
+
+
+def _catalog_expression_continues(tail: str) -> bool:
+    return bool(re.match(r"\s*(?:[.(\[\]?!=+\-*/%&|^]|\bas\b|\bis\b)", tail))
 
 
 def _line_number(source: str, offset: int) -> int:
@@ -562,8 +864,11 @@ def scan_forbidden(root: Path) -> list[str]:
         manifest = root.parent.parent / "packages/relay-security/Package.swift"
         if not manifest.is_file():
             findings.append("approved relay package manifest is missing")
+            approved_relay = False
         else:
-            findings.extend(_relay_manifest_findings(manifest.read_text()))
+            manifest_findings = _relay_manifest_findings(manifest.read_text())
+            findings.extend(manifest_findings)
+            approved_relay = not manifest_findings
     for path in sorted(root.rglob("*")):
         if not path.is_file() or not _is_production_file(
             path.relative_to(root), fixture_root=fixture_root
@@ -581,9 +886,9 @@ def scan_forbidden(root: Path) -> list[str]:
                 code,
                 re.MULTILINE,
             ):
-                relay_import = approved_relay and match.group(1) in {"RelayPhone", "RelaySecurity"} and path.relative_to(root).as_posix() in {
-                    "HealthBridge/App/AppModel.swift", "HealthBridge/Persistence/RelayPhoneController.swift"
-                }
+                relay_import = approved_relay and match.group(1) in APPROVED_RELAY_IMPORT_FILES.get(
+                    path.relative_to(root).as_posix(), set()
+                )
                 if match.group(1) not in ALLOWED_APPLE_IMPORTS and not relay_import:
                     findings.append(
                         _finding(
@@ -639,8 +944,8 @@ def scan_forbidden(root: Path) -> list[str]:
                 )
 
         for identifier_kind, allowed in (
-            ("HKQuantityTypeIdentifier", CORE_QUANTITY_IDENTIFIERS),
-            ("HKCategoryTypeIdentifier", {"sleepAnalysis"}),
+            ("HKQuantityTypeIdentifier", ALLOWED_QUANTITY_IDENTIFIERS),
+            ("HKCategoryTypeIdentifier", ALLOWED_CATEGORY_IDENTIFIERS),
         ):
             for match in re.finditer(
                 r"\b" + identifier_kind + r"\s*\.\s*([A-Za-z0-9_]+)", code
@@ -686,7 +991,7 @@ def scan_forbidden(root: Path) -> list[str]:
             r"\s*=\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)",
             code,
         ):
-            allowed = CORE_IDENTIFIER_SYMBOLS.get(match.group(1), set())
+            allowed = ALLOWED_IDENTIFIER_SYMBOLS.get(match.group(1), set())
             if match.group(2) not in allowed:
                 findings.append(
                     _finding(
@@ -738,7 +1043,7 @@ def scan_forbidden(root: Path) -> list[str]:
                         "HKWorkout",
                     )
                 )
-                if is_health_identifier and identifier not in CORE_RAW_IDENTIFIERS:
+                if is_health_identifier and identifier not in ALLOWED_RAW_IDENTIFIERS:
                     findings.append(
                         _finding(
                             path,
@@ -912,21 +1217,16 @@ def verify_deliverables(root: Path) -> list[str]:
 
     catalog = root / "HealthBridge" / "HealthKit" / "HealthDataCatalog.swift"
     if catalog.is_file():
-        catalog_code = _strip_swift_comments(catalog.read_text(encoding="utf-8"))
-        quantity_block = re.search(
-            r"static\s+let\s+quantityMetrics\s*:\s*"
-            r"\[\s*HKQuantityTypeIdentifier\s*:\s*MetricDefinition\s*\]\s*=\s*"
-            r"\[(.*?)\n\s*\]",
-            catalog_code,
-            re.DOTALL,
-        )
-        declared = (
-            set(re.findall(r"^\s*\.([A-Za-z0-9_]+)\s*:", quantity_block.group(1), re.MULTILINE))
-            if quantity_block
-            else set()
-        )
-        if declared != CORE_QUANTITY_IDENTIFIERS:
+        catalog_source = catalog.read_text(encoding="utf-8")
+        catalog_code = _mask_swift_code(catalog_source)
+        declared, ok = _quantity_catalog_keys(catalog_source, catalog_code, "quantityMetrics")
+        if not ok or declared != CORE_QUANTITY_IDENTIFIERS:
             findings.append("HealthKit quantity catalog differs from the frozen core allowlist")
+
+        if re.search(r"\boptionalEnhancedQuantityMetrics\b", catalog_code):
+            optional_declared, ok = _quantity_catalog_keys(catalog_source, catalog_code, "optionalEnhancedQuantityMetrics")
+            if not ok or optional_declared != POST_P6_OPTIONAL_QUANTITY_IDENTIFIERS:
+                findings.append("HealthKit optional enhanced quantity catalog differs from approved ADR 0010 allowlist")
 
     protected_store = root / "HealthBridge" / "Persistence" / "ProtectedFileStore.swift"
     if protected_store.is_file():

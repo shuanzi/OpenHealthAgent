@@ -93,7 +93,7 @@ PR #60（`d292436`）合入服务端性能索引与批聚合、Mac 9-Tab 分页�
 | 首次开箱与 iOS 现场 | FM2/FTUE 首次扫码/短码/首次入库、同 device_id 撤销重配仍待实测；iOS 27 权限“30 天 ↔ 全量”双向提示、锁屏恢复与快捷指令单轮抽检另留现场，不以既有配对覆盖安装/重扫替代。 |
 | PR #59 残余观察 | Mac `67bb175` 后 25h+ 零崩溃仅覆盖已观察时段；继续日常页面与同步观察。H5 旧 8 条来源保留不可变快照边界，不反复重扫或擅自改写；高频历史覆盖按实际读取/入库分别核对。 |
 | Agent 日常闭环 | PR #60/#62 已合入后端、Mac 配置卡与周复盘完整档，本轮后端自动化回归见[收口报告](evidence/pr60_63_docs_consolidation_2026_12_09.md)。按 [0011](decisions/0011-agent-daily-schedule-wakeup-v1.md) 与[正式契约](../contracts/agent_daily_schedule_v1.md)继续完成真实多槽位部署和渠道闭环：核对宿主运行版本、停用同槽位 Hermes cron、原生验证双签名，再读回两份归档与一条周一合并触达；UI 开关、订阅成功或 HTTP 2xx 均不能替代完成证据。 |
-| 后续工程 PR：静态规则与契约差异 | `scripts/p5_acceptance.py` 现有 12 条 post-P6 静态规则未对齐（Combine/AppIntents/AVFoundation/CoreImage/RelayPhone/`mindfulSession`）；`mac_desktop_read.py` 的 `AUDIT_ACTIONS` 尚未投影 `family.agent_schedule.write` / `agent.schedule.queued`；`member_webhooks.created_at` 物理 DDL 仍为可空 `TEXT`。本轮仅透明登记，另由工程 PR 修订规则、投影和 schema，不静默放宽。 |
+| 后续工程 PR：物理 DDL 与契约差异 | `member_webhooks.created_at` 物理 DDL 仍为可空 `TEXT`，另由工程 PR 修订 schema。本轮已按 ADR 0009/0010 对齐 P5 静态白名单与可选量值目录核对，并补齐 `family.agent_schedule.write` / `agent.schedule.queued` / `agent.schedule.archived` 的成员隔离、固定低敏桌面投影；相关本地自动化回归通过，不改变既有现场验收边界。 |
 | PR #63 真机启动与迁移观察 | 持续观察 `health-state.json → health-state.sqlite` 升级、冷启动、防 Watchdog 与锁屏恢复；本轮未连接实体 iPhone 复测，不能把源码修复与后端通过记作真机长期稳定。 |
 
 状态不是批准记录；适用范围以[范围补充](decisions/0001-railway-post-p6-scope.md)、[双入口决策](decisions/0002-railway-dual-entry-monolith.md)、[密文中转决定](decisions/0005-railway-ciphertext-relay-mac.md)、[个人自用精简路线](decisions/0007-personal-daily-v1-scope.md)、[家庭单库与 Personal Agent](decisions/0009-family-single-db-and-personal-agent-v1.md)和用户最新指令为准。
