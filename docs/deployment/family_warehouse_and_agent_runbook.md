@@ -1,6 +1,6 @@
 # 家庭单库与 Personal Agent 运行手册
 
-本手册面向机主日常运维与接入外部常驻 Personal Agent（如 Grok Bot、OpenClaw、Hermes 等），对应 [ADR 0009](../decisions/0009-family-single-db-and-personal-agent-v1.md) 与[家庭仓库与 Personal Agent 契约](../../contracts/family_warehouse_and_agent_v1.md)。本仓库代码当前完成本地自动化回归（FM1–FM3 为 `PARTIAL`），现场签名运行、真机快捷指令与实际线上部署需按现场验收补齐，最新状态以 [STATUS](../STATUS.md) 为准。
+本手册面向机主日常运维与接入外部常驻 Personal Agent（如 Grok Bot、OpenClaw、Hermes 等），对应 [ADR 0009](../decisions/0009-family-single-db-and-personal-agent-v1.md) 与[家庭仓库与 Personal Agent 契约](../../contracts/family_warehouse_and_agent_v1.md)。交付与现场结论统一见 [STATUS](../STATUS.md)：FM1、FM3 已于 2026-12-04 现场收口，FM2、FM-FTUE-V1、FM-AGENT-SCHEDULE 当前保持 `PARTIAL`，各自未测项继续按现场验收补齐。
 
 ## 1. 家庭配置 `relay-mac-family-personal` 与原地迁移
 
@@ -66,7 +66,7 @@
      --config <旧owner.json> upgrade-family --output <新family_owner.json>
    ```
 
-   命令独占运行时锁，先验证旧密钥与仓库身份，再复用或补建 `admin` 密钥，完成 Schema v3 迁移并把旧事实、汇总和既有配对归入主成员。新配置以 `0600` 原子发布。标准输出的 `status="complete"` 附带 `warehouse_id`、`admin_key_id`、`admin_public_key` 和 recipient/receipt 公开绑定参数。旧配置需显式指定 `--output`，也可指定原路径做原子替换。对已升级的家庭配置执行 `upgrade-family` 可再次核验。若数据库已提交而配置发布遇到 I/O 错误，使用同一输入重试可复用原 `admin` 密钥。
+   命令独占运行时锁，先验证旧密钥与仓库身份，再复用或补建 `admin` 密钥，完成 Schema v3 迁移并把旧事实、汇总和既有配对归入主成员。当前运行时启动时会自动幂等补齐 Schema v4（ADR 0010）、定时协作增量表及 PR #60 性能索引。新配置以 `0600` 原子发布。标准输出的 `status="complete"` 附带 `warehouse_id`、`admin_key_id`、`admin_public_key` 和 recipient/receipt 公开绑定参数。旧配置需显式指定 `--output`，也可指定原路径做原子替换。对已升级的家庭配置执行 `upgrade-family` 可再次核验。若数据库已提交而配置发布遇到 I/O 错误，使用同一输入重试可复用原 `admin` 密钥。
 3. 用家庭 owner 配置执行 `desktop-admin-token issue --output <desktop-admin.json>` 签发桌面管理凭据，完整命令见第 2 节。
 4. 用步骤 2 的公开参数更新 Relay 的 `OHA_RELAY_CONFIG`，将 profile 改为 `relay-family-personal`。保留原 `warehouse_id`、`volume_id`、`consumer` 与旧手机 `upload` 凭据，把新 owner 配置里的原代次同步配对复制到 Relay 的 `pairings`。重启 Relay 时在原 `queue.db` 自动提交升级，保留 queued、leased、committed 密文或回执、凭据与审计。在停机时也可以用相同环境变量显式执行升级或核验。
 
@@ -156,7 +156,7 @@ PYTHONPATH=services/health-server python3 -m health_server.mac_admin \
 
 ## 3. 新增成员、双向扫码绑定新手机与同设备重配
 
-构建并运行桌面端参见 [OpenHealthMac 组件说明](../../apps/macos-openhealth/README.md)。确保同时配置好只读凭据与管理凭据后，打开 `OpenHealthMac.app`，切换至侧边栏 **家庭与管控**（`⌘8`）。
+构建并运行桌面端参见 [OpenHealthMac 组件说明](../../apps/macos-openhealth/README.md)。确保同时配置好只读凭据与管理凭据后，打开 `OpenHealthMac.app`，切换至侧边栏 **家庭与管控**（`⌘9`）；`⌘7` 为 Agent 协作，`⌘8` 为同步与审计。
 
 ### 3.1 新增家庭成员
 
@@ -204,8 +204,12 @@ PYTHONPATH=services/health-server python3 -m health_server.mac_admin \
 在 `OpenHealthMac.app` → **家庭与管控** 选中目标成员，在 **Personal Agent 凭证** 卡片：
 
 1. 输入 **凭证名称**（如 `openclaw-main`）。
-2. 默认签发包含 `read:l1`、`read:l2`、`records:read`；如需允许 Agent 写回 `daily_brief` 与 `monitoring_record`，勾选 **允许写入简报与监控记录**（`can_write_records`）；仅在确需原始样本排查时勾选 **允许 L3 窄窗口样本读取**（强制单次 `<= 24` 小时、`<= 200` 行）。
+2. Mac 签发卡片中，偏好可用时客户端发送显式 `scopes`，基础为 `read:l1`、`read:l2`、`records:read`；「允许读取本机 Markdown 记忆（`memory:read`）」默认关闭，需显式勾选才授予。「允许写入本机 Markdown 记忆（`memory:write`）」同样独立默认关闭，勾选后才将其加入列表并传 `can_write_memory=true`。如需 Agent 写回 `daily_brief` 与 `monitoring_record`，勾选默认关闭的「允许写入简报与监控记录」（`can_write_records`）；仅在确需原始样本排查时勾选「允许 L3 窄窗口样本读取」（强制单次 `<= 24` 小时、`<= 200` 行）。
 3. 点击 **签发成员凭证**。32 字节无填充 base64url 明文 Token 仅显示一次，可点 **复制 Token**、**复制 MCP 配置** 或 **复制 CLI 环境变量** 保存到 `0600` 凭据文件或受控环境注入 `OPENHEALTH_AGENT_TOKEN`。每把 Token 永久绑定单一 `member_id`（客户端传 `member_id` / `device_id` / `warehouse_id` 一律被拒 400）；若需收紧权限，撤销旧凭证后重新签发。
+
+只有偏好不可用、客户端省略显式 `scopes`，或直接调用服务端 API 省略 `scopes` 时，服务端才采用默认集合：`read:l1`、`read:l2`、`records:read`、`records:write`、`memory:read`，并按请求开关调整。`can_write_records=false` 会移除 `records:write`（Mac 卡片默认即传 false），`allow_l3_samples=true` / `can_write_memory=true` 分别加入 `read:l3` / `memory:write`。显式列表只按允许集合和开关校验，不会自动补入未声明的记忆读写权限；历史 Token 不自动扩权。
+
+`allowed_metrics=null` 仍默认核心 13 项，`[]` 全禁；P1 支持显式选择 22 项样本指标白名单，详见[洞察契约](../../contracts/insights_longevity_and_memory_v1.md#p1-schema-v4)。
 
 ### 5.2 三种同源接入方式
 
@@ -237,6 +241,8 @@ PYTHONPATH=services/health-server python3 -m health_server.mac_admin \
      openhealth-cli --token-file ~/.config/openhealth/agent.token profile
      openhealth-cli --token-file ~/.config/openhealth/agent.token freshness
      openhealth-cli --token-file ~/.config/openhealth/agent.token brief-context --date 2026-11-13
+     # 周复盘默认上一个完整 ISO 周，也可显式指定
+     openhealth-cli --token-file ~/.config/openhealth/agent.token weekly-review-context --week-id 2026-W49
      openhealth-cli --token-file ~/.config/openhealth/agent.token trends steps --from 2026-11-01 --to 2026-11-30 --grain week
      openhealth-cli --token-file ~/.config/openhealth/agent.token sleep --date 2026-11-13
      openhealth-cli --token-file ~/.config/openhealth/agent.token workouts --workout-type walking --limit 10
@@ -258,9 +264,11 @@ PYTHONPATH=services/health-server python3 -m health_server.mac_admin \
 
 在 `OpenHealthMac.app` → **家庭与管控** → **本地防抖 Webhook** 为成员添加通知目标：
 
-- **事件与防抖**：支持勾选 `daily_sync_updated`（有健康事实变化）、`sleep_ingested`、`workout_ingested`；防抖时间 `debounce_sec` 默认 `60` 秒（允许 `1–3600`），同窗口内按事件类型合并影响日期并持久化队列，不随 Agent 归档写回触发。
+- **事件与防抖**：支持 `daily_sync_updated`（有健康事实变化）、`sleep_ingested`、`workout_ingested` 三项入库事件，及 `morning_outlook_due`、`evening_review_due`、`weekly_review_due`、`morning_sync_reminder_due`、`evening_sync_reminder_due` 五项定时原子事件，共 8 项。`batch` 仅为合并外层标记。普通入库防抖时间 `debounce_sec` 默认 `60` 秒（允许 `1–3600`），同窗口内按事件类型合并影响日期并持久化队列，不随 Agent 归档写回触发。定时事件不叠普通防抖、不与入库事件混批：常规窗口内就绪候选使用固定 120 秒收敛；到达或跨过窗口结束时刻 `end` 后、仍早于 cutoff 的兜底路径，以及显式「试运行」（`manual_test`），立即冻结入队，不等待 120 秒。
 - **目标 URL 与白名单**：公网/受信任 HTTPS 入口须校验系统证书；若接收端位于本机其他端口或容器内网 `http://...`（不得指向守护进程自身端口或链接本地/云元数据地址），必须先在 `mac_owner.json` 的 `webhook_allowed_origins` 显式加入精确 `scheme://host[:port]`。
-- **签名与重试**：勾选 **HMAC 签名** 会生成一次性 32 字节密钥，投递时附带 `X-OHA-Webhook-Signature: v1=<base64url>`（对原始 JSON body 做 HMAC-SHA256）。发送超时 5 秒，遇网络错误、429 或 5xx 至多按 `60`、`300`、`900` 秒重试；投递正文 `oha-agent-webhook-v1` 仅包含 `protocol`、`event_id`、`member_id`、`event_type`、`event_types`、`affected_dates`、`created_at` 元数据，绝不含健康数值或姓名。
+- **签名与重试**：勾选 **HMAC 签名** 会生成一次性 32 字节密钥，投递时附带 `X-OHA-Webhook-Signature: v1=<base64url>`（对原始 JSON body 做 HMAC-SHA256）；同一密钥同时提供 Standard Webhooks 的 `webhook-id`、`webhook-timestamp`、`webhook-signature` 头。生成或 `rotate_secret` 轮换时一次性显示 `whsec_` 标准 base64 密钥，请同步到接收端，不公开保存。发送超时 5 秒，遇网络错误、429 或 5xx 至多按 `60`、`300`、`900` 秒重试；投递正文 `oha-agent-webhook-v1` 仅包含 `protocol`、`event_id`、`member_id`、`event_type`、`event_types`、`affected_dates`、`created_at` 元数据，绝不含健康数值或姓名。
+
+Dispatcher 对 2xx 响应体有界读取最多 4096 字节；仅在该上限内收到完整且可解析的 UTF-8 JSON 对象、且 `status="ignored"` 时，即使 HTTP 200 也记为 `failed/reason=receiver_ignored`，不自动重试。其余 2xx（包括超出 4096 字节、非完整 JSON 或不可解析正文）均按接收端已受理记为 `delivered`；关联归档后才是 archived，渠道触达仍需独立回执。定时配置与归档关联见[唯一契约](../../contracts/agent_daily_schedule_v1.md)；Hermes 原生步骤统一见[接入指南](../../packages/openhealth-agent-skill/README.md#macmini-m1-上的-hermes-原生-webhook-接入)，不以代码合入替代宿主部署核验。
 
 ### 5.5 写回 `daily_brief` 与 `monitoring_record` 示例
 
@@ -302,4 +310,6 @@ openhealth-cli --token-file ~/.config/openhealth/agent.token write-record --file
 openhealth-cli --token-file ~/.config/openhealth/agent.token list-records --limit 10
 ```
 
-写回内容以 `(member_id, record_type, local_date, record_key)` 幂等 upsert，在 `OpenHealthMac.app` → **简报与记录**（`⌘7`）以纯文本视图只读展示；Agent 建议和简报须严格保持非医疗自我管理边界，不作临床诊断、用药或紧急判断。
+写回内容以 `(member_id, record_type, local_date, record_key)` 幂等 upsert，在 `OpenHealthMac.app` → **Agent 协作**（`⌘7`）以安全白名单结构化排版与原文视图切换只读展示，周复盘另附 12 周基线趋势小多图（遵循 Hide Scores 占位边界）；Agent 建议和简报须严格保持非医疗自我管理边界，不作临床诊断、用药或紧急判断。
+
+定时触发的归档须在 `payload_json.trigger_event_id` 携带对应事件 ID，服务端同事务核对成员、日期、槽位与记录键，关联 run 的 `archived/record_id`；周一合并事件分别关联晨间与周复盘两份归档。既有无此字段写入保持原样。详见[定时协作契约](../../contracts/agent_daily_schedule_v1.md#7-归档关联与-agent-执行)。

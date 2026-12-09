@@ -1,6 +1,6 @@
 # Agent 每日与周复盘定时协作契约 v1
 
-本契约落实 [ADR 0011](/docs/decisions/0011-agent-daily-schedule-wakeup-v1.md)，补充[家庭仓库与 Agent](/contracts/family_warehouse_and_agent_v1.md)及[洞察、长寿与记忆](/contracts/insights_longevity_and_memory_v1.md)。这是本轮后端、Mac UI 和 Agent 的唯一字段及行为事实源；研究稿中的第二期周复盘建议已由机主本次同批实施决定替代。本文定义待实现行为，实际交付见 [STATUS](/docs/STATUS.md)。
+本契约落实 [ADR 0011](/docs/decisions/0011-agent-daily-schedule-wakeup-v1.md)，补充[家庭仓库与 Agent](/contracts/family_warehouse_and_agent_v1.md)及[洞察、长寿与记忆](/contracts/insights_longevity_and_memory_v1.md)。这是本轮后端、Mac UI 和 Agent 的唯一字段及行为事实源；研究稿中的第二期周复盘建议已由机主本次同批实施决定替代。本文定义该能力的唯一契约规范，实际交付与验收状态见 [STATUS](/docs/STATUS.md)。
 
 ## 1. 所有权、类型与时间
 

@@ -1,6 +1,6 @@
 # OpenHealth Personal Agent 接入
 
-此包将单成员 Token 接到 OpenHealthAgent 家庭仓库。CLI、MCP HTTP 和 MCP stdio 共用 `/agent/v1` 的授权与审计。安装 Python 3.9 或更新版本，把本目录的 `bin` 加入 `PATH`，也可使用 [openhealth-cli](bin/openhealth-cli) 的绝对路径。CLI 仅使用 Python 标准库。
+此包将单成员 Token 接到 OpenHealthAgent 家庭仓库。CLI、MCP HTTP 和 MCP stdio 共用 `/agent/v1` 的授权与审计。安装 Python 3.9 或更新版本，把本目录的 `bin` 加入 `PATH`，也可使用 [openhealth-cli](bin/openhealth-cli) 的绝对路径。CLI 仅使用 Python 标准库。`openhealth-cli` 已在 PR #61 修复 Python 3.14 `BooleanOptionalAction` 参数构造兼容；不据此推定服务端全栈兼容。
 
 ## 连接与凭据
 
@@ -110,7 +110,7 @@ Mac 归档详版遵循 [Skill 完整规范](SKILL.md#周复盘完整档与双模
 
 ## macmini-m1 上的 Hermes 原生 Webhook 接入
 
-本节是 ADR 0011 的实施指南，**`054e491` 基线尚无新调度接口和 Standard 双签名，须先部署实现该契约的 Wave 2 服务端**。不把订阅命令成功、监听端口存在或开关打开视为接入完成。此处没有执行安装、修改真实配置或发送消息。
+本节是 ADR 0011 的实施指南。`main` 自 PR #60（`d292436`）及 PR #62（`02c8164`）起已合入调度接口、Standard Webhooks 双签名与 `weekly-review-context`。部署前须核对 `macmini-m1` 实际运行版本已升级至包含 PR #60+（周复盘完整档还需 PR #62）的构建；代码合入、订阅成功、监听端口存在、开关打开或 HTTP 2xx 都不能替代归档/真实个人渠道触达验收。此处是操作指南，现场结果见 [STATUS](../../docs/STATUS.md)。
 
 ### 本机监听与 Skill
 
@@ -174,4 +174,4 @@ Hermes 先按外层 `event_type` 过滤，故必须订阅 `batch`；Skill 再按
 
 Hermes 对路由过滤返回 `HTTP 200 {"status":"ignored",...}`（例如漏订阅 batch），真正受理通常为 `202 {"status":"accepted",...}`，重复 ID 可为 `200 {"status":"duplicate",...}`。Dispatcher 对 2xx 有界读取最多 4096 字节响应体；完整可解析 JSON 对象的 `status=ignored` 必须记 `failed/http_status=200/reason=receiver_ignored`，不自动重试，也不能显示为已受理。修复 Hermes 订阅后，可在截止前、非静默时经显式试运行按 failed 重开同槽位。其余 2xx 按契约记 delivered，UI 文案为“接收端已受理（HTTP 2xx），等待归档”；run 为 archived 才能记“已归档”，渠道没有回执时不声称已送达。
 
-签名不兼容时先核对部署是否为 Wave 2 双签名版本、whsec_ 编码与机器时钟，不退回无验签。过 cutoff、进入静默或停用后不再重试骚扰；换密钥/目标需同步 Hermes 路由并重新做原生验签验收。
+签名不兼容时先核对运行版本是否包含 PR #60 双签名与调度实现（周复盘上下文需 PR #62）、whsec_ 编码与机器时钟，不退回无验签。过 cutoff、进入静默或停用后不再重试骚扰；换密钥/目标需同步 Hermes 路由并重新做原生验签验收。

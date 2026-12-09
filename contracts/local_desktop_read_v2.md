@@ -41,7 +41,9 @@ from/to 为含首尾本地日期；省略表示该方向不按日期截断。day
 
 sleep date 优先于范围；省略 date 与 from/to 时默认最近睡眠归属日，available_dates 提供全库最近最多 365 个可见归属日，更多时在 attribution_rule_note 明确提示并支持 date 显式查询更早日期。单次最多 20000 段，超出返回 503/response_too_large，需缩小日期范围。查询有 5 秒 SQL 预算，超时返回 503/local_storage_unavailable；只读连接用 `query_only=ON`、`temp_store=MEMORY`、`busy_timeout=5000`、`BEGIN DEFERRED`，关闭前重核密钥可用性，不使用 BEGIN IMMEDIATE 或 owner 写锁。
 
-13 项指标顺序与单位：activity 为 steps/count、walking_running_distance_m/m、active_energy_kcal/kcal、exercise_minutes/min、stand_hours/h；heart 为 heart_rate_bpm/bpm、resting_heart_rate_bpm/bpm、hrv_ms/ms、vo2_max_ml_kg_min/ml/kg/min、walking_heart_rate_avg_bpm/bpm；body 为 body_mass_kg/kg、bmi/count、body_fat_percentage/%。activity 累加，其余取日均；heart_rate_bpm 图形为 range，其他 activity 为 bar，其他为 line。距离的明细和趋势均为 m。`stand_hours` 原始 `min` 行按 `/ 60.0` 展示为 h；现有 ingest 已归一化入库 `unit=h` 的行保持，绝不二次除 60。catalog.raw_unit 标示原输入 `min`，raw_unit_note 明确这两种行的口径。
+PD-S2A 基础为以下 13 项；家庭 P1（Schema v4）扩展以[洞察、长寿与记忆契约](/contracts/insights_longevity_and_memory_v1.md#桌面接口-localv2)为准：catalog 的可选布尔参数 `include_optional` 默认 `false` 返回核心 13 项，`true` 返回 13 核心 + 9 项 P1 可选 + 派生 `night_hrv_ms` 共 23 项；trend 允许这 23 项，samples 允许 22 项样本指标（不含派生 `night_hrv_ms`）。
+
+13 项基础指标顺序与单位：activity 为 steps/count、walking_running_distance_m/m、active_energy_kcal/kcal、exercise_minutes/min、stand_hours/h；heart 为 heart_rate_bpm/bpm、resting_heart_rate_bpm/bpm、hrv_ms/ms、vo2_max_ml_kg_min/ml/kg/min、walking_heart_rate_avg_bpm/bpm；body 为 body_mass_kg/kg、bmi/count、body_fat_percentage/%。activity 累加，其余取日均；heart_rate_bpm 图形为 range，其他 activity 为 bar，其他为 line。距离的明细和趋势均为 m。`stand_hours` 原始 `min` 行按 `/ 60.0` 展示为 h；现有 ingest 已归一化入库 `unit=h` 的行保持，绝不二次除 60。catalog.raw_unit 标示原输入 `min`，raw_unit_note 明确这两种行的口径。
 
 睡眠沿用 summary.py：元数据 affected_dates 的最大日期优先，否则 stored local_date；真实睡眠为 deep/core/rem/asleep 的区间并集，同期重叠不重复计时。七个 stage 均保留，单独分期也合并区间；未观察到的分期分钟数为 null（例如只记录 asleep 时，不能伪造 deep/rem 为 0）。只有 awake/in_bed 等有效段时，asleep_total_minutes 为自然零；没有段时为 missing/null。删除段可显示但不参与有效汇总。无 Workout 行表示 missing/count=null，不推断为自然零。
 
@@ -93,7 +95,7 @@ timezone 为样本时区偏移；不明或同日多偏移为 null。quality 以�
 
 ## 4. GET /local/v2/metrics/catalog
 
-无 query。返回 `{items: [...]}`，固定 13 项，每项：
+PD-S2A 基础返回 `{items: [...]}` 的 13 项。家庭 P1（Schema v4）支持可选布尔参数 `include_optional`（默认 `false`）；为 `true` 时返回 13 核心 + 9 项可选 + 派生 `night_hrv_ms` 共 23 项，详见[洞察、长寿与记忆契约](/contracts/insights_longevity_and_memory_v1.md#桌面接口-localv2)。以下为基础项字段：
 
 ```text
 metric_type: string, domain: "activity"|"heart"|"body", display_name: string, normalized_unit: string, raw_unit: string, raw_unit_note: string, aggregation_label: string, latest_state: state, latest_value: number?, latest_local_date: string?, has_any_samples: boolean
@@ -103,7 +105,7 @@ latest 指最近有有效非删除样本的日期，latest_value 为当日聚合
 
 ## 5. GET /local/v2/metrics/{metric_type}/trend
 
-metric_type 必须是上述白名单（非法 400）。可选 from/to/limit/include_baseline，`include_baseline` 为布尔值、默认 `false`；limit 默认 30，上限 365；未指定完整双边界时，返回全库相应方向内最近 limit 个已入库日（不按最近 30 个日历日截断），“全部已入库”客户端可传 limit=365。返回：
+metric_type 在 PD-S2A 为上述基础 13 项；家庭 P1（Schema v4）允许 13 核心 + 9 可选 + 派生 `night_hrv_ms` 共 23 项（非法 400），见[洞察、长寿与记忆契约](/contracts/insights_longevity_and_memory_v1.md#桌面接口-localv2)。可选 from/to/limit/include_baseline，`include_baseline` 为布尔值、默认 `false`；limit 默认 30，上限 365；未指定完整双边界时，返回全库相应方向内最近 limit 个已入库日（不按最近 30 个日历日截断），“全部已入库”客户端可传 limit=365。返回：
 
 ```text
 metric_type: string, display_name: string, normalized_unit: string, raw_unit_note: string, aggregation_label: string, chart_kind: "bar"|"line"|"range", points: [{local_date: string, state, value: number?, min_value: number?, max_value: number?, sample_count: integer}]
@@ -115,7 +117,7 @@ points 按日期升序，显式双边界时取区间内最新 limit 个日历日
 
 ## 6. GET /local/v2/metrics/{metric_type}/samples
 
-白名单校验 metric_type；可选 from/to/cursor/limit/include_deleted，limit 默认 50，上限 200。省略日期边界时覆盖该指标全库历史，通过 cursor 完整翻页。排序 `(start_time_utc DESC, id DESC)`。返回共有分页字段，加 `metric_type: string, raw_unit_note: string, total_visible_hint: integer`；items：
+PD-S2A 按基础 13 项白名单校验 metric_type；家庭 P1（Schema v4）允许 22 项样本指标，不含派生 `night_hrv_ms`，见[洞察、长寿与记忆契约](/contracts/insights_longevity_and_memory_v1.md#桌面接口-localv2)。可选 from/to/cursor/limit/include_deleted，limit 默认 50，上限 200。省略日期边界时覆盖该指标全库历史，通过 cursor 完整翻页。排序 `(start_time_utc DESC, id DESC)`。返回共有分页字段，加 `metric_type: string, raw_unit_note: string, total_visible_hint: integer`；items：
 
 ```text
 row_cursor_id: string, local_start_time: string, local_date: string, timezone_offset: string?, value: number?, normalized_unit: string, source_name: string, is_deleted: boolean
@@ -168,7 +170,9 @@ items: [{short_ref: string, committed_at: string, sample_count: integer, sleep_s
 event_ref: string, created_at: string, actor: "mac-owner", action: string, resource_type: string, summary: string
 ```
 
-仅允许 relay.batch.commit、relay.device.revoke、relay.credential.revoke、worker.task.claim、worker.task.complete、worker.task.release、relay.result.prepare、relay.result.publish、desktop.token.issue、desktop.token.rotate、desktop.token.revoke 的 mac-owner 事件。resource_type 固定映射为本机入库/凭据/任务/结果类别，summary 固定低敏中文，绝不透传任意正文。
+PD-S2A 基础仅允许 relay.batch.commit、relay.device.revoke、relay.credential.revoke、worker.task.claim、worker.task.complete、worker.task.release、relay.result.prepare、relay.result.publish、desktop.token.issue、desktop.token.rotate、desktop.token.revoke 的 mac-owner 事件。resource_type 固定映射为本机入库/凭据/任务/结果类别，summary 固定低敏中文，绝不透传任意正文。
+
+家庭扩展动作见[家庭仓库契约](/contracts/family_warehouse_and_agent_v1.md#桌面查询与本机管控)。当前 `AUDIT_ACTIONS` 已包含家庭、偏好、记忆、实验与 Webhook 动作；`family.agent_schedule.write`、`agent.schedule.queued` 已写入 `audit_log`，尚待后续补入桌面白名单投影，不能据桌面不可见推定未记录。
 
 ## 11. GET /local/v2/weekly-review-trends
 
