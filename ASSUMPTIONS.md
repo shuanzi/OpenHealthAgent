@@ -120,4 +120,4 @@
 - iOS `HealthStateStore` 使用 `health-state.sqlite`、`DELETE` 日志模式和 `SQLITE_OPEN_FILEPROTECTION_COMPLETE`。旧 JSON 经流式 RFC 8259 校验保留快照原始字节，以 staging、fsync 和原子发布迁移；失败不静默丢弃旧快照。生产 `RFC3339Timestamp` 严格要求 ASCII，历史删除墓碑仅作无损规范化。P5 允许系统模块 `SQLite3`，继续禁止第三方 SQLite/GRDB 包；真机迁移与长期启动观察见 STATUS。
 - Mac `SafeAgentMarkdownParser` 采用封闭单行安全子集（标题、加粗、扁平列表与 pipe 表格），不支持内容保留字面原文；HTML、WebView、外链点击、远程图片、实体解码及完整 CommonMark 均非目标。原文切换仍受 Hide Scores 占位约束。
 - PR #61 的 `openhealth-cli` Python 3.14 `BooleanOptionalAction` 修复仅保证 CLI 参数构造兼容，不推导出服务端全栈或 Python 3.14 实机验收结论。
-- `scripts/p5_acceptance.py` 现有 12 条 post-P6 静态规则未对齐项单列跟踪（Combine/AppIntents/AVFoundation/CoreImage/RelayPhone/`mindfulSession`）；本次文档 PR 不静默放宽规则。验证覆盖及其余差异见[PR #60–#63 收口核验](docs/evidence/pr60_63_docs_consolidation_2026_12_09.md)。
+- `scripts/p5_acceptance.py` 已按批准的 ADR 0009/0010 范围收口 Apple 框架、文件级 Relay 导入与可选只读指标白名单，并核对 `optionalEnhancedQuantityMetrics` 的完整量值键集，恢复静态验收和 scanner 回归全绿；冻结 13 核心目录及全部只读、依赖、文件保护与排除备份底线不变。[PR #60–#63 收口核验](docs/evidence/pr60_63_docs_consolidation_2026_12_09.md)保留原历史结果与覆盖范围。
