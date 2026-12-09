@@ -108,12 +108,15 @@ AUDIT_ACTIONS = {
     'family.pairings.revoke.failed': ('家庭管理', '设备撤销未能完成'),
     'family.agent-tokens.write': ('家庭管理', 'Agent 凭据已签发或撤销'),
     'family.agent-tokens.revoke': ('家庭管理', 'Agent 凭据已撤销'),
+    'family.agent_schedule.write': ('家庭管理', 'Agent 定时协作配置已保存'),
     'family.webhooks.write': ('家庭管理', 'Webhook 配置已保存'),
     'family.webhooks.delete': ('家庭管理', 'Webhook 已删除'),
     'agent.webhook.delivered': ('Agent 通知', 'Webhook 已投递'),
     'agent.webhook.retry': ('Agent 通知', 'Webhook 投递失败，等待重试'),
     'agent.webhook.failed': ('Agent 通知', 'Webhook 投递失败'),
     'agent.webhook.rejected': ('Agent 通知', 'Webhook 目标校验未通过'),
+    'agent.schedule.queued': ('Agent 通知', 'Agent 定时协作唤醒已入队'),
+    'agent.schedule.archived': ('Agent 通知', 'Agent 定时协作归档已关联'),
 }
 
 

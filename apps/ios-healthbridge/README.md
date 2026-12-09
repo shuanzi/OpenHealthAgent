@@ -70,7 +70,7 @@ App 增加“断开同步”和“删除本机 bridge 数据”两个确认入�
 make ios-healthbridge-check
 ```
 
-该命令运行 unit/UI tests、P5 scanner regression 和静态验收。`Makefile` 的 `ios-healthbridge-check` 绑定上述历史 iOS 17.2 模拟器；现代 Xcode 请使用下方 `xcodebuild` 入口并将 `-destination` 覆写为实际安装的 runtime/设备，不据此改写历史环境。PR #63 增加系统模块 `SQLite3` 允许项，继续禁止第三方 SQLite/GRDB 包。当前 `p5_acceptance.py` 仍有 12 条 post-P6 静态规则未对齐（Combine/AppIntents/AVFoundation/CoreImage/RelayPhone/`mindfulSession`），单列跟踪，不代表该命令当前全绿。scanner 冻结核心 HealthKit identifier 与系统 framework/import allowlist，并拒绝 HealthKit store 别名写入、非空 share、dynamic identifier、未经授权的 package/binary/linker dependency（RM4 仅允许仓库内两项 library）、公网 literal/interpolation/拼接 origin，以及把测试目录 Swift 误加入 production Sources。单独执行方式：
+该命令运行 unit/UI tests、P5 scanner regression 和静态验收。`Makefile` 的 `ios-healthbridge-check` 绑定上述历史 iOS 17.2 模拟器；现代 Xcode 请使用下方 `xcodebuild` 入口并将 `-destination` 覆写为实际安装的 runtime/设备，不据此改写历史环境。当前 `p5_acceptance.py` 已对齐并通过真实 App 静态验收：核心量值目录仍严格等于冻结 13 项，另按 ADR 0010 P1 允许 9 项可选只读指标，并核对 `optionalEnhancedQuantityMetrics` 的 8 项量值键集（含条件赋值）。Apple import 白名单包含已批准的 `AppIntents`、`AVFoundation`、`Combine`、`CoreImage`（含 `CoreImage.CIFilterBuiltins`）及 `SQLite3`。仓库内 Relay 包的项目声明与 manifest 均通过核对后，仅 `AppModel.swift`、`RelayPhoneController.swift`、`HealthKitReader.swift` 可导入 `RelayPhone`/`RelaySecurity`，`FamilyPairingView.swift` 仅可导入 `RelayPhone`。scanner 继续拒绝 HealthKit store 别名写入、非空 share、dynamic identifier、未批准指标与框架、第三方 SQLite/GRDB 或其他未经授权的 package/binary/linker dependency、公网 literal/interpolation/拼接 origin，以及把测试目录 Swift 误加入 production Sources；受保护文件和排除备份的要求不变。单独执行方式：
 
 ```bash
 xcodebuild test \

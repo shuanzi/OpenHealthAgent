@@ -8,7 +8,7 @@ import json
 import re
 import subprocess
 import unicodedata
-from datetime import datetime
+from datetime import date, datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -18,6 +18,79 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 KINDS = {'navigation', 'decision', 'contract', 'design', 'plan', 'runbook',
          'evidence', 'historical', 'template', 'mirror', 'runtime', 'reference', 'policy'}
+EVIDENCE_PATH_HYGIENE_SINCE = date(2026, 12, 9)
+FRONT_MATTER = re.compile(r'\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|$)', re.S)
+FORBIDDEN_EVIDENCE_PATHS = [
+    re.compile(r'(?<![A-Za-z0-9_./-])/(?:Users|home)/'),
+    re.compile(r'(?<![A-Za-z0-9_./-])/(?:private/)?tmp/'),
+    re.compile(r'(?<![A-Za-z0-9_./-])/(?:private/)?var/folders/'),
+    re.compile(r'(?<![A-Za-z0-9_./-])(?:\.gemini/|/?scratch/)'),
+    re.compile(r'/\.gemini/'),
+]
+
+
+class DuplicateFrontMatterKey(ValueError):
+    pass
+
+
+def safe_metadata_key(key):
+    return key if isinstance(key, str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', key) else None
+
+
+class UniqueKeySafeLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        self.flatten_mapping(node)
+        keys = set()
+        for key_node, _ in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            try:
+                if key in keys:
+                    raise DuplicateFrontMatterKey(f'front matter 存在重复键: {safe_metadata_key(key) or "<redacted>"}')
+                keys.add(key)
+            except TypeError as exc:
+                raise yaml.constructor.ConstructorError(None, None, 'front matter 键不可哈希', None) from exc
+        return super().construct_mapping(node, deep=deep)
+
+
+class EvidencePathFrontMatterLoader(UniqueKeySafeLoader):
+    def construct_safe_timestamp(self, node):
+        try:
+            return self.construct_yaml_timestamp(node)
+        except ValueError:
+            return self.construct_scalar(node)
+
+
+EvidencePathFrontMatterLoader.add_constructor(
+    'tag:yaml.org,2002:timestamp',
+    EvidencePathFrontMatterLoader.construct_safe_timestamp,
+)
+
+
+def iter_structured_strings(obj, path='$'):
+    if isinstance(obj, str):
+        yield path, obj
+    elif isinstance(obj, dict):
+        for key, value in obj.items():
+            yield from iter_structured_strings(key, path + '.<key>')
+            safe_key = safe_metadata_key(key)
+            location = f'{path}.{safe_key}' if safe_key is not None else f'{path}[<key>]'
+            yield from iter_structured_strings(value, location)
+    elif isinstance(obj, (list, tuple)):
+        for index, value in enumerate(obj):
+            yield from iter_structured_strings(value, f'{path}[{index}]')
+
+
+def forbidden_evidence_path(candidate):
+    candidate = re.sub(
+        r'https?://(?:\[[0-9A-Fa-f:%._-]+\](?::\d+)?)?[^\s"\'<>)\]]*',
+        ' ', candidate, flags=re.IGNORECASE,
+    )
+    candidate = re.sub(
+        r'file://(?:\[[0-9A-Fa-f:%._-]+\]|[^/\s"\'<>)\]]*)',
+        ' ', candidate, flags=re.IGNORECASE,
+    )
+    return next((match for pattern in FORBIDDEN_EVIDENCE_PATHS
+                 if (match := pattern.search(candidate))), None)
 
 
 def require(condition, message):
@@ -151,6 +224,12 @@ def check_cycles(edges):
             node = edges[node]
 
 
+def document_classification(name, catalog, by_path):
+    matches = [by_path[name]] if name in by_path else [g for g in catalog.get('groups', []) if fnmatch.fnmatchcase(name, g['glob'])]
+    require(len(matches) == 1, f'文档需唯一分类: {name} ({len(matches)} 个匹配)')
+    return matches[0]
+
+
 def check_catalog(root, catalog, docs):
     declarations = catalog.get('documents', [])
     by_path = {}
@@ -161,9 +240,7 @@ def check_catalog(root, catalog, docs):
         by_path[name] = item
     edges = {p['target']: p['source'] for p in catalog['mirrors']}
     for name in docs:
-        matches = [by_path[name]] if name in by_path else [g for g in catalog.get('groups', []) if fnmatch.fnmatchcase(name, g['glob'])]
-        require(len(matches) == 1, f'文档需唯一分类: {name} ({len(matches)} 个匹配)')
-        item = matches[0]
+        item = document_classification(name, catalog, by_path)
         require(item.get('kind') in KINDS and isinstance(item.get('scope'), str) and item['scope'], f'分类无效: {name}')
         if item.get('source'):
             require(local_path(root, item['source']).is_file(), f'主来源不存在: {name}')
@@ -200,9 +277,9 @@ def tables(tokens):
 
 def check_evidence(root, path, package):
     text = path.read_text()
-    match = re.match(r'\A---\n(.*?)\n---(?:\n|$)', text, flags=re.S)
+    match = FRONT_MATTER.match(text)
     require(match is not None, f'完成证据缺少 front matter: {path.name}')
-    data = yaml.safe_load(match.group(1))
+    data = yaml.load(match.group(1), Loader=UniqueKeySafeLoader)
     required = ['evidence_id', 'work_packages', 'checked_at', 'code_baseline', 'worktree_state',
                 'environment', 'data_class', 'commands', 'result', 'limitations']
     require(isinstance(data, dict) and all(k in data for k in required), f'证据字段缺失: {path.name}')
@@ -263,6 +340,75 @@ def check_status(root, catalog):
     return len(rows)
 
 
+def check_evidence_paths(root, catalog, docs):
+    by_path = {item['path']: item for item in catalog.get('documents', [])}
+
+    def scan(name, text):
+        for lineno, line in enumerate(text.splitlines(), 1):
+            match = forbidden_evidence_path(line)
+            if match:
+                require(False, f'证据包含个人或易失本机路径: {name}:{lineno} ({match.group(0)})')
+
+    def scan_decoded(name, data):
+        for location, candidate in iter_structured_strings(data):
+            match = forbidden_evidence_path(candidate)
+            if match:
+                require(False, f'证据包含个人或易失本机路径: {name}:解码 {location} ({match.group(0)})')
+
+    for name in docs:
+        if document_classification(name, catalog, by_path).get('kind') != 'evidence':
+            continue
+        text = (root / name).read_text()
+        match = FRONT_MATTER.match(text)
+        front_matter = match.group(1) if match else ''
+        try:
+            data = yaml.load(front_matter, Loader=EvidencePathFrontMatterLoader)
+        except DuplicateFrontMatterKey as exc:
+            raise DuplicateFrontMatterKey(f'{name}: {exc}') from exc
+        except yaml.YAMLError:
+            # Syntactically broken YAML grants no exemption. Its raw lines and
+            # any recoverable manifest reference still go through the path gate.
+            data = None
+        structured = data
+        data = data if isinstance(data, dict) else {}
+        checked_at = data.get('checked_at')
+        if isinstance(checked_at, datetime):
+            checked_date = checked_at.date()
+        elif isinstance(checked_at, date):
+            checked_date = checked_at
+        elif isinstance(checked_at, str):
+            try:
+                checked_date = datetime.fromisoformat(checked_at).date()
+            except ValueError:
+                checked_date = None
+        else:
+            checked_date = None
+        if checked_date is not None and checked_date < EVIDENCE_PATH_HYGIENE_SINCE:
+            continue
+        scan(name, text)
+        scan_decoded(name, structured)
+        manifest = data.get('change_manifest')
+        if not isinstance(manifest, str):
+            fallback = re.search(
+                r'^\s*change_manifest\s*:\s*(?:"([^"\r\n]+)"|\'([^\'\r\n]+)\'|([^"\'\s#]+))',
+                front_matter, re.M,
+            )
+            manifest = next(group for group in fallback.groups() if group is not None) if fallback else None
+        if isinstance(manifest, str):
+            manifest = manifest.strip()
+            path = local_path(root, manifest)
+            if path.is_file():
+                manifest_text = path.read_text()
+                scan(manifest, manifest_text)
+                try:
+                    decoded = json.loads(manifest_text, object_pairs_hook=list)
+                except json.JSONDecodeError:
+                    # Malformed JSON has no decoded representation; its raw
+                    # content was already scanned above.
+                    decoded = None
+                scan_decoded(manifest, decoded)
+
+
 def impact_notes(root, catalog):
     changed = subprocess.check_output(['git', 'diff', '--name-only', 'HEAD', '-z'], cwd=root).decode().split('\0')
     changed += subprocess.check_output(['git', 'ls-files', '--others', '--exclude-standard', '-z'], cwd=root).decode().split('\0')
@@ -287,6 +433,7 @@ def main():
         check_catalog(ROOT, catalog, docs)
         links = check_links(ROOT, docs)
         states = check_status(ROOT, catalog)
+        check_evidence_paths(ROOT, catalog, docs)
         print(f'文档检查通过: {len(docs)} 份 Markdown，{links} 个本地链接，{mirrors} 对镜像，{states} 个工作包')
         if args.changed:
             impact_notes(ROOT, catalog)

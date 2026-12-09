@@ -114,6 +114,41 @@ def manual(env, slot='morning_outlook'):
     return env[2].post(f'/local/v2/members/{env[6]}/agent-schedule/run', headers=env[3], json={'slot':slot})
 
 
+def test_schedule_audit_projection_is_fixed_and_member_isolated(scheduled):
+    _, _, client, admin, read, _, member = scheduled
+    other = make_member(client, admin)
+    _, _, hook_body = configure(scheduled)
+    run = manual(scheduled)
+    assert run.status_code == 202, run.text
+    _, token = issue(client, admin, member)
+    body = dict(record_type='daily_brief', record_key='morning_outlook', local_date='2026-12-08',
+                title='Private schedule title', summary_markdown='Private schedule body',
+                payload_json={'trigger_event_id': run.json()['event_id']})
+    archived = client.post('/agent/v1/records', headers=token, json=body)
+    assert archived.status_code == 201, archived.text
+    expected = {
+        'family.agent_schedule.write': ('家庭管理', 'Agent 定时协作配置已保存'),
+        'agent.schedule.queued': ('Agent 通知', 'Agent 定时协作唤醒已入队'),
+        'agent.schedule.archived': ('Agent 通知', 'Agent 定时协作归档已关联'),
+    }
+    response = client.get('/local/v2/audit/events', params={'member_id': member}, headers=read)
+    assert response.status_code == 200, response.text
+    events = [item for item in response.json()['items'] if item['action'] in expected]
+    assert len(events) == 3 and {item['action'] for item in events} == set(expected)
+    for item in events:
+        assert set(item) == {'event_ref', 'created_at', 'actor', 'action', 'resource_type', 'summary'}
+        assert item['actor'] == 'mac-owner'
+        assert (item['resource_type'], item['summary']) == expected[item['action']]
+        summary = item['resource_type'] + item['summary']
+        assert all(value not in summary for value in (
+            body['title'], body['summary_markdown'], body['local_date'], hook_body['target_url'],
+            run.json()['event_id'], archived.json()['record_id'],
+        ))
+    isolated = client.get('/local/v2/audit/events', params={'member_id': other}, headers=read)
+    assert isolated.status_code == 200, isolated.text
+    assert not any(item['action'] in expected for item in isolated.json()['items'])
+
+
 @pytest.mark.parametrize('change,code,field', [
     ({'morning_end_local':'07:00'},'schedule_invalid_time_window','morning_end_local'),
     ({'evening_late_cutoff_local':'22:00'},'schedule_invalid_time_window','evening_late_cutoff_local'),
