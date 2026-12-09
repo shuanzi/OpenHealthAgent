@@ -1,6 +1,6 @@
 # iOS HealthBridge
 
-> 本文保留原本地直连与 RM4 合成中转说明。PD-S1 新增个人只读 HealthKit 中转，使用独立存储和配对；本轮仅完成本地代码与模拟器验证，真实数据和真机验收未执行。当前项目阶段和发布限制见 [STATUS](../../docs/STATUS.md)。
+> 本文保留原本地直连与 RM4 合成中转说明。PD-S1 个人只读 HealthKit 中转使用独立存储和配对，已于 2026-11-29 完成主力真机个人最小验收（真实自然零值维持 `NOT_OBSERVED` / `PARTIAL`）。FM2、PR #63 现场状态与项目发布限制统一见 [STATUS](../../docs/STATUS.md)。
 
 HealthBridge 是 iOS 17.0+ 的本地优先采集器。它按组请求四类核心 HealthKit 读取权限，将增量数据写入本机受保护 Outbox，并使用 HMAC 发送到用户明确配置的本地 `health-server`。
 
@@ -34,11 +34,19 @@ HealthBridge 是 iOS 17.0+ 的本地优先采集器。它按组请求四类核�
 
 已激活的个人或家庭中转可在设置中选择「补同步历史数据」：近 30 天、90 天或 120 天（推荐，完整覆盖长寿双窗）。仅扩展到更早起点时重置读取游标，保留删除索引与加密队列；选择已覆盖窗口不会重读，进行中的回补从原位置继续。已同步记录会自动跳过或按身份去重，跨时区不重映射已有对象，删除仍使用原快照。仅用户启动的历史回补采用前台手动最多 8 轮预算与 400 批未确认水位；普通增量、前台自动触发和快捷指令保持单轮，快捷指令会说明剩余历史分页。中断或写入失败后的已保存请求可在下次同步恢复，全部分页读完回到增量读取；暂停、重试和等待 Mac 确认分别提示，批次上传/A2 与历史读取进度分别显示。
 
-iOS 27 起，个人数据中转会只读查询系统限制的历史读取起点，并在设置页提示；当前窗口早于受限起点超过 1 小时时，同步页也会提示。检测仅保留在内存，独立异步调度，不等待或阻塞采集、上传、回执与重扫；暂停同步时仍可刷新，锁屏会取消查询并清空摘要，解锁后在前台或设置页重新刷新。旧系统或检测失败不影响同步；权限摘要变化会撤销旧的覆盖提示，保留错误或已保存请求提示。若系统「健康 → 头像 → App → HealthBridge」此前选择「过去 30 天」，请改为「所有已记录的数据」，返回「设置 → 补同步历史数据」点击并确认「重新扫描当前窗口」。重扫保留原窗口起点、配对、不可变快照和本机队列，仅重置读取游标；已有记录自动跳过，中断可继续，沿用手动回补预算、上传限速及 Mac 入库确认规则。
+iOS 27 起且构建满足 `#if compiler(>=6.4)` SDK 编译期门控时，个人数据中转会只读查询系统限制的历史读取起点，并在设置页提示；当前窗口早于受限起点超过 1 小时时，同步页也会提示。检测仅保留在内存，独立异步调度，不等待或阻塞采集、上传、回执与重扫；暂停同步时仍可刷新，锁屏会取消查询并清空摘要，解锁后在前台或设置页重新刷新。旧 SDK/旧系统返回空提示，检测失败也不阻塞同步；权限摘要变化会撤销旧的覆盖提示，保留错误或已保存请求提示。若系统「健康 → 头像 → App → HealthBridge」此前选择「过去 30 天」，请改为「所有已记录的数据」，返回「设置 → 补同步历史数据」点击并确认「重新扫描当前窗口」。重扫保留原窗口起点、配对、不可变快照和本机队列，仅重置读取游标；已有记录自动跳过，中断可继续，沿用手动回补预算、上传限速及 Mac 入库确认规则。
 
 普通分页未读尽时显示「还有数据待读取」，失败按类型显示脱敏诊断。三阶段实时主卡展示实际请求起点、扫描类型计数、上传 A1 和 Mac 入库 A2；读取未结束时只报批数，读尽后才展示本次打开 App 后发起的同步进度，冷重启回到持久队列与三步状态。前台以有界片连续排空，遵循中转合同每设备 upload 角色每分钟最多 60 次请求（POST、状态 GET 与结果 GET 共用）及全局 429 Retry-After 退避；A2 仍依赖 Mac 拉取和 60 秒回执冷却，不承诺固定耗时。快捷指令与网络恢复路径仍为整个操作单轮最多 8 请求，不改变上述采集预算、水位或 A1/A2 保留规则。
 
 状态页显示“密文中转 · 个人健康数据（只读）”，结果页显示“个人日汇总快照（步数与睡眠）”；零步、零睡眠与缺项分别显示为 `0 步`、`0 小时` 和 `暂无数据`。合成入口、原路径和“合成日汇总快照”保持原行为；RM5 合成 USB 与观察工具只在合成模式生效。`relay-personal-ready` 是不访问真实 HealthKit 或网络的内存 UI 场景。
+
+## 受保护 SQLite 状态存储与异步启动（PR #63）
+
+`HealthStateStore` 将 anchor 与快照按需存于 `health-state.sqlite`，使用系统 `SQLite3`、`SQLITE_OPEN_FILEPROTECTION_COMPLETE`、`DELETE` 日志模式、`0600` 权限和排除备份；不开 WAL。旧 `health-state.json` 一次性经过严格流式 RFC 8259 校验，保留每份快照 JSON 原始字节（含未知字段、数值字面及来源），在 staging 库提交后 `fsync` 并原子发布，再清理旧文件；迁移失败保留旧快照，绝不静默丢弃或伪装空库。
+
+生产 `RFC3339Timestamp` 严格接受 ASCII 时间戳；历史删除墓碑只允许无损规范化（如 Unicode 十进数字转 ASCII、去单个尾换行、去超出九位的全零小数尾），不能截掉非零精度。无法规范化时保留原状态和读取位点。
+
+`ProtectedAppHost` 先显示 `StoragePreparingView`，异步准备生产存储后才组装模型，避免冷启动主线程 I/O；有序 `AsyncStream` 单消费者处理保护事件并隔离过期准备结果。临时锁屏/受保护数据不可用保持准备态，真实损坏进入不可用态；不回退测试数据，也不建议把删除本机数据作为常规恢复。升级迁移、冷启动与锁屏恢复的真机长期观察见 [STATUS](../../docs/STATUS.md)。
 
 ## 三个核心页
 
@@ -62,7 +70,7 @@ App 增加“断开同步”和“删除本机 bridge 数据”两个确认入�
 make ios-healthbridge-check
 ```
 
-该命令运行 unit/UI tests、P5 scanner regression 和静态验收。scanner 冻结核心 HealthKit identifier 与系统 framework/import allowlist，并拒绝 HealthKit store 别名写入、非空 share、dynamic identifier、未经授权的 package/binary/linker dependency（RM4 仅允许仓库内两项 library）、公网 literal/interpolation/拼接 origin，以及把测试目录 Swift 误加入 production Sources。单独执行方式：
+该命令运行 unit/UI tests、P5 scanner regression 和静态验收。`Makefile` 的 `ios-healthbridge-check` 绑定上述历史 iOS 17.2 模拟器；现代 Xcode 请使用下方 `xcodebuild` 入口并将 `-destination` 覆写为实际安装的 runtime/设备，不据此改写历史环境。PR #63 增加系统模块 `SQLite3` 允许项，继续禁止第三方 SQLite/GRDB 包。当前 `p5_acceptance.py` 仍有 12 条 post-P6 静态规则未对齐（Combine/AppIntents/AVFoundation/CoreImage/RelayPhone/`mindfulSession`），单列跟踪，不代表该命令当前全绿。scanner 冻结核心 HealthKit identifier 与系统 framework/import allowlist，并拒绝 HealthKit store 别名写入、非空 share、dynamic identifier、未经授权的 package/binary/linker dependency（RM4 仅允许仓库内两项 library）、公网 literal/interpolation/拼接 origin，以及把测试目录 Swift 误加入 production Sources。单独执行方式：
 
 ```bash
 xcodebuild test \

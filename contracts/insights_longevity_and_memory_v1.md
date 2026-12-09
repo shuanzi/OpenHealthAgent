@@ -30,8 +30,8 @@ P0 不做破坏性迁移。已有数据的三态、设备关联、成员隔离�
 
 ```sql
 CREATE TABLE member_experiments (
-    experiment_id TEXT PRIMARY KEY,
-    member_id TEXT NOT NULL REFERENCES family_members(member_id),
+    experiment_id TEXT PRIMARY KEY NOT NULL,
+    member_id TEXT NOT NULL REFERENCES family_members(member_id) ON DELETE CASCADE,
     tag_key TEXT NOT NULL, title TEXT NOT NULL, target_metric TEXT NOT NULL,
     status TEXT NOT NULL CHECK(status IN ('active','paused','completed','archived')),
     started_date TEXT NOT NULL, ended_date TEXT,
@@ -40,8 +40,8 @@ CREATE TABLE member_experiments (
 );
 
 CREATE TABLE member_behavior_logs (
-    log_id TEXT PRIMARY KEY,
-    member_id TEXT NOT NULL REFERENCES family_members(member_id),
+    log_id TEXT PRIMARY KEY NOT NULL,
+    member_id TEXT NOT NULL REFERENCES family_members(member_id) ON DELETE CASCADE,
     local_date TEXT NOT NULL, tag_key TEXT NOT NULL,
     occurred INTEGER NOT NULL CHECK(occurred IN (0,1)),
     value_text TEXT, logged_time_local TEXT,
@@ -50,6 +50,8 @@ CREATE TABLE member_behavior_logs (
     UNIQUE(member_id, local_date, tag_key)
 );
 ```
+
+PR #60 在原库幂等补充性能索引 `health_samples_member_live_local_date ON health_samples(member_id,local_date) WHERE is_deleted=0` 与 `audit_log_created_id_idx ON audit_log(created_at DESC,id DESC)`，不改变事实或 schema v4 标记。
 
 `health_samples.metric_type` 增加下列白名单，与 `HealthBridge` 的 `HealthDataCatalog`、服务端 ingest 和查询权限一致。均为可选只读增强，单项拒绝授权或设备不可用时维持原 13 项同步。P1 iOS 继续零表单。家庭个人配置接受 22 项，旧非家庭与单人路径继续接收原 13 项。
 
@@ -174,6 +176,9 @@ CREATE TABLE member_behavior_logs (
 
 | 阶段 | 方法与路径 | 增量请求或响应 |
 | --- | --- | --- |
+| P1 | `GET /local/v2/metrics/catalog` | 可选布尔 `include_optional`，默认 `false` 返回核心 13 项；`true` 返回 13 核心 + 9 可选 + 派生 `night_hrv_ms` 共 23 项。 |
+| P1 | `GET /local/v2/metrics/{metric_type}/trend` | 允许上述 23 项；沿用日期、limit、三态及 `include_baseline`，夜间 HRV 为派生趋势。 |
+| P1 | `GET /local/v2/metrics/{metric_type}/samples` | 允许 22 项样本指标（13 核心 + 9 可选），不含派生 `night_hrv_ms`；沿用分页与删除筛选。 |
 | P0 | `GET /local/v2/overview` | `readiness`、`baseline_summary`、`latest_agent_brief`（概览归属日最新晨或昏简报，当日无两键时为 `null`）和 `longevity_teaser`。P1 加入协同偏离和 ACWR 摘要。`longevity_teaser.elder_mobility_included` 仅在长寿结果包含行动机能维度时为 `true`。 |
 | P0 | `GET /local/v2/sleep/segments` | 增 `sleep_dimensions`（含七日睡眠债及今晚建议入睡窗），沿用既有分期与稀疏数据语义。 |
 | P0 | `GET /local/v2/longevity` | 分维水位、30 天速度、覆盖、正向支柱与改进杠杆。参考健康年龄拆解受 D4 条件限制，P1 支持选配第七维。 |
@@ -182,9 +187,10 @@ CREATE TABLE member_behavior_logs (
 | P0 | `POST /local/v2/memory/proposals/{entry_id}/resolve` | `action`（`accept` 或 `dismiss`）、`expected_etag`，可选 `target_section`。采用同源记忆语义。 |
 | P0 | `POST /local/v2/memory/compact` | 整理已过期的活跃条目，支持 `expected_etag`，响应沿用记忆整理结构。 |
 | P0/P1 | `POST /local/v2/members/{member_id}/preferences` | 按提供的键更新该成员偏好。P0 可设 `sleep_target_min`、`hide_scores_mode`、`health_age_opt_in`，P1 另有 `step_target`、`max_hr_override`、`age_years`、`elder_mobility_enabled`。 |
-| P1 | `GET /local/v2/workouts` | 单次训练增 `hr_zones_minutes`、`training_load`、`estimated_hr_max`，分页外层增 `acwr_7d_28d`。 |
+| P1 | `GET /local/v2/workouts` | 单次训练增 `hr_zones_minutes`、`training_load`、`estimated_hr_max`、`workout_effort_score`、`training_coverage`、`training_status`、`training_load_method`，分页外层增 `acwr_7d_28d`。 |
 | P1 | `GET /local/v2/experiments` | 活跃和已归档实验、`5/5` 样本进度、满足门控的统计对比及近期日志。 |
-| P1 | `POST /local/v2/experiments/{experiment_id}` | 将同成员实验标记 `paused`、`completed` 或 `archived`，或修正指定的同成员已有日志，来源标 `mac_correction`。 |
+| P1 | `POST /local/v2/experiments` | 请求 `{tag_key,title,target_metric,member_id?,started_date?}`；`started_date` 默认成员今日且不得为未来日。同成员 `(tag_key,started_date)` 重键返回 `409`。成功 `201` 返回实验对象（初始 `active`、`ended_date=null`）、`active_experiment_count`、`active_experiment_warning`（超过 5 项提示，否则 null）；对 HealthKit 自动标签同步近 90 天至今日行为日志。 |
+| P1 | `POST /local/v2/experiments/{experiment_id}` | 可选 `member_id`；`status` 与 `log_correction` 至少一项，可组合或单独传。`status` 支持 `active`（重新激活、清空 `ended_date` 并同步自动日志）、`paused`、`completed`、`archived`。`log_correction={local_date,occurred,value_text?}` 更正前先为支持 HealthKit 自动同步的标签同步当日自动行为日志；符合自动日志生成条件（同标签有活跃实验）且当日存在有效 HealthKit 观测时，即使物理表此前无当日条目，也会先补建再更新为 `mac_correction`。仅在同步后仍无该成员同标签同日日志时返回 `404`。成功 `200` 返回实验对象及活跃计数/提示。 |
 
 Mac 九项导航、子页签、展示优先级见 [ADR 0010](/docs/decisions/0010-insights-longevity-and-markdown-memory-v1.md)。校准态显示覆盖进度或缺测，协同偏离使用非阻塞提示。Markdown 归档正文始终视为不可信输入；允许原生白名单结构化子集（标题、加粗、列表、`SwiftUI.Grid` 表格）安全排版，绝不解析可点击外链、绝不加载远程图片、不自动执行或外发。保留完整原文视图，不支持或解析失败的内容降级为纯文本；不能通过渲染启用 HTML、WebView 或远程资源。此排版不改变 Hide Scores 的历史归档占位契约：隐藏时标题和正文仍整篇占位、载荷清空，原文视图也不得绕过投影。
 
@@ -203,7 +209,7 @@ Mac 九项导航、子页签、展示优先级见 [ADR 0010](/docs/decisions/001
 | P0 | `POST /agent/v1/memory/entries/{entry_id}/archive` | `archive_memory_entry` | `memory archive` | `memory:write` | `{reason?, expected_etag}`。移动单条至月归档，追加本机流水。 |
 | P0 | `POST /agent/v1/memory/compact` | `compact_member_memory` | `memory compact` | `memory:write` | `{expected_etag?}`。仅整理过期短期条目，返回 `archived_count`、`remaining_active_count`、`pending_proposals_count`、`new_etag`。 |
 | P0 | `POST /agent/v1/memory/proposals/{entry_id}/resolve` | `resolve_memory_proposal` | `memory resolve-proposal` | `memory:write` | `{action, target_section?, expected_etag}`。经用户明确同意后，`accept` 转为长期 `confirmed`，`dismiss` 归档。 |
-| P1 | `GET /agent/v1/workouts` | `list_workouts` | `workouts` | `read:l2` | 单次训练增区间、训练负荷和最大心率估算标志，分页外层增 `acwr_7d_28d`。 |
+| P1 | `GET /agent/v1/workouts` | `list_workouts` | `workouts` | `read:l2` | 单次训练增 `hr_zones_minutes`、`training_load`、`estimated_hr_max`、`workout_effort_score`、`training_coverage`、`training_status`、`training_load_method`，分页外层增 `acwr_7d_28d`；遵守 Token 指标裁剪与隐藏规则。 |
 | P1 | `GET /agent/v1/experiments` | `list_experiments` | `experiments` | `read:l1` | 返回成员实验及样本进度，目标指标遵从允许列表。 |
 | P1 | `POST /agent/v1/behavior-logs` | `log_behavior` | `log-behavior` | `records:write` | `{local_date, tag_key, occurred, value_text?, logged_time_local?, source?}`。日期合法且 `occurred` 为 JSON 布尔值，Agent 来源限定 `agent_chat`。同成员同日期同标签幂等写入，返回日志投影。 |
 | P1 | `GET /agent/v1/experiments/impacts` | `get_experiment_impacts` | `experiment-impacts` | `read:l1` | 返回实验统计状态及分组计数。通过 `5/5` 门控后才有检验和效应字段，并附相关性说明。 |

@@ -1,6 +1,6 @@
 # health-server
 
-当前源码包含 P1–P4 的存储、HMAC ingest、Outbox、聚合/context 和受控 report/ack/audit；P6 增加本地运行与诊断验收。模块入口见 [架构地图](../../ARCHITECTURE.md)，运行见 [本地 runbook](../../docs/p6_local_runbook.md)，状态见 [STATUS](../../docs/STATUS.md)。RW4 已为独立加密合成 profile 接入实际 SQLCipher，生产数据仍未开放；显式 dev/test 明文不能用于生产。
+当前源码包含 P1–P4 存储、HMAC ingest、Outbox、聚合/context 和受控 report/ack/audit，P6 本地运行与诊断，以及 ADR 0009–0011 的家庭单库、洞察/记忆、定时协作和 PR #60/#62 性能与周复盘。模块入口见 [架构地图](../../ARCHITECTURE.md)，运行见 [本地 runbook](../../docs/p6_local_runbook.md)，状态见 [STATUS](../../docs/STATUS.md)。RW4 独立加密合成 profile 已接实际 SQLCipher；该历史范围与家庭个人数据路径分别验收，显式 dev/test 明文不能用于生产。
 
 RW4 的密钥注入、持久撤销/防重放和受控删除见[云仓库合同](../../contracts/post_p6_cloud_storage_security.md)与[本地安全 runbook](../../docs/deployment/rw4_local_security.md)。本轮只验证合成数据，Railway 远端和当前签名 iPhone 仍有独立验收条件。
 
@@ -43,12 +43,13 @@ python3 -m pytest services/health-server/tests
 
 RM3 的独立合成 Mac owner、SQLCipher 原子入库和本机任务 API 见 [运行说明](../../docs/deployment/relay_mac_processor.md)。该入口不复用旧云端 mobile API；当前原生门禁状态见 [验收记录](../../docs/evidence/rm3_processor.md)。
 
-## 家庭单库与 Personal Agent（ADR 0009）
+## 家庭单库、洞察记忆与定时协作（ADR 0009–0011）
 
-[ADR 0009](../../docs/decisions/0009-family-single-db-and-personal-agent-v1.md) 新增家庭配置 `relay-mac-family-personal`（协议见[家庭仓库与 Personal Agent 契约](../../contracts/family_warehouse_and_agent_v1.md)，操作流程见[家庭配置与 Agent 运行手册](../../docs/deployment/family_warehouse_and_agent_runbook.md)）：
+家庭配置 `relay-mac-family-personal` 按 [ADR 0009](../../docs/decisions/0009-family-single-db-and-personal-agent-v1.md)、[0010](../../docs/decisions/0010-insights-longevity-and-markdown-memory-v1.md) 与 [0011](../../docs/decisions/0011-agent-daily-schedule-wakeup-v1.md) 推进。协议见[家庭契约](../../contracts/family_warehouse_and_agent_v1.md)、[洞察契约](../../contracts/insights_longevity_and_memory_v1.md)、[定时协作契约](../../contracts/agent_daily_schedule_v1.md)，操作见[运行手册](../../docs/deployment/family_warehouse_and_agent_runbook.md)，验收仍以 STATUS 为准。
 
-- **Schema v3 与原地迁移**：`health_server/family_schema.py`、`database.py`、`ingest.py` 与 `summary.py` 支持单个 SQLCipher 库按 `member_id` 隔离事实/批次/汇总、将已有单人库事务内原地升级并归入默认 `owner` 主成员，并在入库进程内同步刷新派生摘要（不再依赖 `MacSyntheticWorker`）。
-- **家庭管理与 Relay 在线配对**：`health_server/mac_family_admin.py` 与 `mac_admin.py` 新增 `desktop-admin-token` 签发/轮换/吊销与 `/local/v2/*` 成员、设备、Token、Webhook 管理；`relay_queue.py` 与 `relay_api.py` 新增钉住 Mac `admin` Ed25519 公钥的 `/relay/v1/admin/pairings` 与 `/relay/v1/admin/pairings/revoke`（含 `unknown_epoch` 区分）。
-- **Personal Agent 同源接口与防抖通知**：`health_server/mac_agent_api.py` 与 `mcp_server.py` 提供单成员 Token 绑定的 `/agent/v1/*` HTTP 与 Streamable HTTP MCP 入口（支持非回环强制 TLS 监听与 Host 白名单）；`mac_webhooks.py` 提供事务内防抖累积与带 DNS 校验的 HMAC-SHA256 仅元数据出站投递。
-- **可移植密钥层**：`health_server/mac_keys.py` 支持家庭模式默认长连接 Keychain Broker（`--personal-keychain-broker`）与预留 Linux 主机的受控目录 `FileKeys` 提供器。
-- **家庭回归测试入口**：`services/health-server/tests/test_fm1_family_warehouse.py`、`test_fm2_relay_admin.py` 与 `test_fm3_personal_agent.py`。
+- **Schema v4 + 调度增量**：`family_schema.py`、`database.py`、`ingest.py` 与 `summary.py` 负责原地升级、成员隔离及同事务派生。新家庭库显式业务表 35 张（基础 14 + RM3 6 + 家庭 10 + v4 3 + 调度 2），PR #60 增加有效样本日期和审计索引、批聚合等性能优化；不另升 v5。
+- **家庭管理与 Relay 配对**：`mac_family_admin.py`、`mac_admin.py` 管理双凭据、成员、设备、Token、Webhook 与实验；`relay_queue.py`、`relay_api.py` 提供钉住 Mac admin 公钥的在线登记/撤销与单次扫码信箱，`mac_keys.py` 默认使用长连接 Keychain Broker。
+- **洞察、记忆与周复盘**：`insights_engine.py` 负责确定性洞察、长寿和实验统计；`memory_store.py` 管理独立本机 Markdown 唯一记忆来源；`weekly_review.py` 为 Agent 周上下文与桌面 12 周趋势共享计算核心，保持指标授权、三态与 Hide Scores。
+- **同源 Agent 与定时通知**：`mac_agent_api.py`、`mcp_server.py` 提供单成员 HTTP/MCP；`mac_schedules.py` 实现两表四接口、60 秒轮询、120 秒收敛和七态运行记录。`mac_webhooks.py` 提供 8 类原子事件、OHA 与 Standard Webhooks 双签名及 `receiver_ignored` 不自动重试语义；受理不等于归档或渠道触达。
+
+家庭与增量回归入口均位于 `services/health-server/tests/`：`test_fm1_family_warehouse.py`、`test_fm2_relay_admin.py`、`test_fm3_personal_agent.py`、`test_ftue_mailbox_and_bootstrap.py`、`test_p0_p1_desktop_routes.py`、`test_insights_engine.py`、`test_markdown_memory_store.py`、`test_p0_p1_agent_mcp_cli.py`、`test_backend_performance.py`、`test_agent_daily_schedule.py`、`test_weekly_review_context.py`。请用已安装 SQLCipher、cryptography、pyhpke 等依赖的 Python 执行，不能将依赖缺失导致的跳过当作通过。

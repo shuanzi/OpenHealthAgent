@@ -41,6 +41,8 @@ CREATE TABLE member_webhooks (
     enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
     last_triggered_at TEXT, last_status_code INTEGER, created_at TEXT NOT NULL
 );
+-- 实现差异：当前 family_schema.py:82 的物理 DDL 中 created_at 为可空 TEXT；
+-- 服务端写入始终填充 UTC RFC 3339 时间戳，留待后续 schema 整理对齐。
 
 CREATE TABLE member_agent_records (
     record_id TEXT PRIMARY KEY, member_id TEXT NOT NULL REFERENCES family_members(member_id),
@@ -107,7 +109,7 @@ macOS 家庭配置默认使用本机长连接原生 Keychain Broker，每事务�
 | `/local/v2/pairings/enroll` | `{member_id,device_display_name,device_id?}` 创建邀请（仅同成员撤销后的重配允许传原 `device_id`）返回 201 和 `{invite}`；`{member_id,device_response,confirmation_code}` 核对扫码回码并提交，返回 `{device_id,pairing_epoch,status}`，两端完成为 200/active，待对账为 202/pending。 |
 | `/local/v2/pairings/{device_id}/revoke` | `{pairing_epoch}`，沿用下文两端撤销，返回 202/pending 或 200/revoked。 |
 | `/local/v2/pairings/{device_id}/retry` | `{pairing_epoch}` 指定配对代次，重试持久的待处理或失败操作。返回 `{device_id,pairing_epoch,status}`，收敛为 200/active 或 200/revoked，待确认或仍失败为 202/pending 或 202/sync_failed，未知操作为 404。 |
-| `/local/v2/agent-tokens` | `{member_id,label,scopes?,allow_l3_samples?,allowed_metrics?,can_write_records?}`，返回 201 和 `{token_id,token,mcp_config,cli_config}`。完整秘密仅此响应一次。 |
+| `/local/v2/agent-tokens` | `{member_id,label,scopes?,allow_l3_samples?,allowed_metrics?,can_write_records?,can_write_memory?}`，返回 201 和 `{token_id,token,mcp_config,cli_config}`。完整秘密仅此响应一次。 |
 | `/local/v2/agent-tokens/{token_id}/revoke` | `{}`，实时撤销，返回 204。 |
 | `/local/v2/webhooks` | `{member_id,webhook_id?,label,target_url,event_types,debounce_sec?,enabled?,sign?,rotate_secret?}` 新增或更新。返回 201 或 200；签名生成/轮换时一次性提供 `{webhook_id,enabled,secret_hmac_b64,signing_secret,standard_webhook_secret}`，普通更新只返回前两项。三个秘密字段的派生与轮换语义见[定时协作契约](/contracts/agent_daily_schedule_v1.md#4-webhook-七字段与双签名)。 |
 | `/local/v2/webhooks/{webhook_id}/delete` | `{}`，停止投递并清理待发送事件，返回 204。 |
@@ -198,15 +200,17 @@ iOS 家庭配置只显示采集、待上传、A1/A2 和同步错误，移除结�
 
 Agent 只能通过凭据绑定确定成员。JSON、query、MCP 或 CLI 一律拒绝 `member_id`、`device_id`、仓库选择或空范围访问。数据库读取、写入、游标及审计只使用已授权成员。每次请求记录脱敏 `audit_log`，包括固定路由或工具名、结果和时间。已认证调用可记内部 `token_id`、`member_id`，成功时更新 `last_used_at`。无效凭据不推测归属。请求体、指标值、Token、模型输出、底层异常及健康查询日期禁止进入审计。无仓库密钥时只留无身份无正文的本地失败计数，拒绝提供数据，恢复后可写汇总审计。
 
-| 作用域 | 默认 | 使用条件 |
+| 作用域 | 服务端省略 scopes 时的默认 | 使用条件 |
 | --- | --- | --- |
 | `read:l1` | 开 | 成员资料、同步新鲜度、日周趋势、日简报聚合上下文 |
 | `read:l2` | 开 | 睡眠分期时间段及单次体能训练摘要，简报的相应字段仅在有权限时填充 |
 | `read:l3` | 关 | 同时需要 `allow_l3_samples=1`、该指标在允许列表内及强制窄窗口 |
 | `records:read` | 开 | 列举本成员 Agent 归档 |
 | `records:write` | 开 | 同时需要 `can_write_records=1`，仅写 Agent 归档 |
+| `memory:read` | 开 | 读取本成员 Markdown 记忆；显式 scopes 必须声明，历史 Token 不自动升级 |
+| `memory:write` | 关 | `can_write_memory=true` 是前置开关；显式 scopes 还须声明 `memory:write`，不随 records 写权限开启 |
 
-签发时若省略 `scopes`，使用表中默认开启项，`allow_l3_samples=true` 时加入 `read:l3`，`can_write_records=false` 时移除 `records:write`。显式 `scopes` 仍受两项开关约束。缺省 `allowed_metrics=null` 表示允许[桌面 v2 指标定义](/contracts/local_desktop_read_v2.md)的全部 13 项，`[]` 表示全部禁止，显式列表必须是白名单内无重复子集。机主按成员签发对应权限，收缩已有凭据的权限通过撤销和重发完成。禁用指标从 L1 投影与覆盖计数中移除，L2 训练心率、消耗、距离等有相应指标定义的附带字段按同一白名单置 null。L2 睡眠和训练本身由其 L2 作用域保护。按指标访问未授权指标返回 403，未知指标返回 400。
+仅当签发请求省略 `scopes` 时，服务端采用表中默认集合（含 `memory:read`），并按开关调整：`allow_l3_samples=true` 加入 `read:l3`，`can_write_records=false` 移除 `records:write`，`can_write_memory=true` 加入 `memory:write`。显式传入 `scopes` 列表时，仅校验其为允许集合内的无重复子集，允许集合受 `allow_l3_samples`、`can_write_records`、`can_write_memory` 约束；不合法项返回 400，不会自动补入未声明的 `memory:read` 或 `memory:write`。`can_write_memory=true` 只是显式声明 `memory:write` 的前置开关。既有 Token 需重签才能扩权。缺省 `allowed_metrics=null` 仍表示允许[桌面 v2 指标定义](/contracts/local_desktop_read_v2.md)的核心 13 项，`[]` 表示全部禁止；ADR 0010 P1（Schema v4）允许显式列表在 22 项样本指标白名单内选择无重复子集，见[洞察契约](/contracts/insights_longevity_and_memory_v1.md#p1-schema-v4)。机主按成员签发对应权限，收缩已有凭据的权限通过撤销和重发完成。禁用指标从 L1 投影与覆盖计数中移除，L2 训练心率、消耗、距离等有相应指标定义的附带字段按同一白名单置 null。L2 睡眠和训练本身由其 L2 作用域保护。按指标访问未授权指标返回 403，未知指标返回 400。
 
 JSON 共有规则沿用桌面 v2 的 `snake_case`、UTC 时间、明确可空字段、日期格式和 `no-store` 约束。拒绝未知和重复输入；错误固定为 `{error}`，状态 400/401/403/404/405/409/429/503。周复盘普通非法 `week_id` 固定返回 `400 {"error":"invalid_request","message":"invalid week_id"}`，未来周固定返回 `400 {"error":"invalid_request","message":"future week_id is not allowed"}`；均为脱敏文案，绝不回显用户输入。成员本地时区取守护进程明确配置的 IANA 时区（迁移默认现有仓库本地时区），事实查询尊重已存本地归属日。分页沿用桌面 v2 的不透明 keyset 语义，绑定成员、Token、路由、筛选与方向。租约、原始 HealthKit ID、健康来源设备 ID、凭据及数据库路径不会返回给 Agent。
 
@@ -225,7 +229,7 @@ JSON 共有规则沿用桌面 v2 的 `snake_case`、UTC 时间、明确可空字
 | `POST /agent/v1/records` | 记录对象，详见下文 | 具写入权限。新记录 201，更新或幂等重放 200，返回记录投影。 |
 | `GET /agent/v1/records` | 可选 `record_type,from,to,cursor,limit` | `records:read`。共享记录分页，默认 30、最多 100。 |
 
-简报中的 `today` 对应所请求的 `date`，`yesterday` 对应前一日。每项均为 `{local_date,coverage:{observed_metric_count,allowed_metric_count},metrics:[{metric_type,unit,state,value}]}`，按 13 项白名单的固定顺序保留已授权项，三态沿用桌面协议且真实零值计入覆盖。`baselines` 为 `[{metric_type,window_days,from,to,observed_days,mean,delta}]`，7/28 个自然日的窗口截至 `date` 前一天。从成员有效日聚合求均值，真实零值参与，缺项不补零。`delta` 为 `today.value - mean`，任一缺失则 null。周趋势的活动指标按窗口内有效日累加，其余按窗口内有效日取均值，范围截断周按实际覆盖日算，保留正值、自然零值、缺失及样本数。`recent_sleep` 是截至 `date` 的最近睡眠摘要或 null，`recent_workouts` 是同一范围最近最多三次训练摘要。缺少 L2 时分别为 null 和 []。
+简报中的 `today` 对应所请求的 `date`，`yesterday` 对应前一日。每项均为 `{local_date,coverage:{observed_metric_count,allowed_metric_count},metrics:[{metric_type,unit,state,value}]}`，按已授权指标白名单顺序保留（基础 13 项见桌面 v2，P1 扩展见洞察契约），三态沿用桌面协议且真实零值计入覆盖。`baselines` 为 `[{metric_type,window_days,from,to,observed_days,mean,delta}]`，7/28 个自然日的窗口截至 `date` 前一天。从成员有效日聚合求均值，真实零值参与，缺项不补零。`delta` 为 `today.value - mean`，任一缺失则 null。周趋势的活动指标按窗口内有效日累加，其余按窗口内有效日取均值，范围截断周按实际覆盖日算，保留正值、自然零值、缺失及样本数。`recent_sleep` 是截至 `date` 的最近睡眠摘要或 null，`recent_workouts` 是同一范围最近最多三次训练摘要。缺少 L2 时分别为 null 和 []。
 
 ### 业务写回
 
@@ -254,7 +258,7 @@ JSON 共有规则沿用桌面 v2 的 `snake_case`、UTC 时间、明确可空字
 | `write_member_record` | `POST /agent/v1/records` |
 | `list_member_records` | `GET /agent/v1/records` |
 
-`openhealth-cli` 提供对应的 `profile`、`freshness`、`brief-context`、`weekly-review-context [--week-id YYYY-Www]`、`trends`、`sleep`、`workouts`、`samples`、`write-record`、`list-records`，以及 `mcp --stdio` 桥接入口。P0/P1 增量工具见[洞察契约](/contracts/insights_longevity_and_memory_v1.md#personal-agent-httpmcp-与-cli)；工具集合以发现及实际授权为准，不固定总数。签发响应提供 MCP HTTP/stdio 与 CLI 配置片段，配置使用受保护凭据文件（权限 0600）或受控注入的 `OPENHEALTH_AGENT_TOKEN`；禁止命令行明文 Token。CLI 数据和错误码分别写 stdout 与脱敏 stderr，失败返回非零。`SKILL.md` 说明成员授权、三态数值、最小外发、归档和非医疗输出范围。
+`openhealth-cli` 提供对应的 `profile`、`freshness`、`brief-context`、`weekly-review-context [--week-id YYYY-Www]`、`trends`、`sleep`、`workouts`、`samples`、`write-record`、`list-records`，以及 `mcp --stdio` 桥接入口。P0/P1 增量工具见[洞察契约](/contracts/insights_longevity_and_memory_v1.md#personal-agent-httpmcp-与-cli)；MCP `tools/list` 返回服务端完整工具注册表，不按当前 Token 裁剪。实际可调用权限由各业务端点按 Token 作用域实时校验；含 `read:l1` 的客户端可通过 `get_member_profile` 核对 `capabilities` 与 `allowed_metrics`。不含 `read:l1` 的最小权限 Token（例如仅授 `memory:write`）调用 `GET /agent/v1/profile` 返回 HTTP 403 `{"error":"forbidden"}`；经 MCP `tools/call`（Streamable HTTP）调用 `get_member_profile` 返回 HTTP 200 JSON-RPC 结果且 `result.isError=true`、内容为 `{"error":"forbidden"}`（业务层 403 用于服务端内部判定与脱敏审计）。其可调用集合仍以签发授权和各端点实时作用域校验为准；工具总数不固定。签发响应提供 MCP HTTP/stdio 与 CLI 配置片段，配置使用受保护凭据文件（权限 0600）或受控注入的 `OPENHEALTH_AGENT_TOKEN`；禁止命令行明文 Token。CLI 数据和错误码分别写 stdout 与脱敏 stderr，失败返回非零。`SKILL.md` 说明成员授权、三态数值、最小外发、归档和非医疗输出范围。
 
 ### 本地防抖 Webhook
 

@@ -1,0 +1,97 @@
+{
+  "code_baseline": "5228e8dae915235f2ab1dfbf5057b7af39325512",
+  "files": [
+    {
+      "path": "AGENTS.md",
+      "sha256": "3e493060b7c504cc499a6bf110074623789d5f8de477e2ccb2061f71f1871915"
+    },
+    {
+      "path": "ARCHITECTURE.md",
+      "sha256": "8433fe0f664cc428cdac0f7d3b743e9309f7ae2e65006192d9514af06175ab97"
+    },
+    {
+      "path": "ASSUMPTIONS.md",
+      "sha256": "b3e0172d58987c1c1e97756beaa5b3178c4cc57d8b17fd0041f65d26c3a9664e"
+    },
+    {
+      "path": "README.md",
+      "sha256": "406a11a44bf486e0f5986f05e06ba839afa5d523a387b7861c19cf0d1e61d852"
+    },
+    {
+      "path": "apps/ios-healthbridge/README.md",
+      "sha256": "7a6dd31e1267abd4690793398cd645d6a9364d26e18f7d58c88b4b860557b66f"
+    },
+    {
+      "path": "apps/macos-openhealth/README.md",
+      "sha256": "22b969ea9e84ad33dfdcffd9a83737ee70bf8dd30dca9d88eca3a496157c4de3"
+    },
+    {
+      "path": "contracts/agent_daily_schedule_v1.md",
+      "sha256": "55f94ccfdb5bc3e3b33c492de677af6778ac70ca1342663a5907db66c3aa665c"
+    },
+    {
+      "path": "contracts/family_warehouse_and_agent_v1.md",
+      "sha256": "2e56943dd0d95e9ba217e19835c42159251f5fb1063892d142889630e5871387"
+    },
+    {
+      "path": "contracts/insights_longevity_and_memory_v1.md",
+      "sha256": "d98e419c546f2e10e0ee392f14016aae29492b665c9230ffce1f767cc01648b0"
+    },
+    {
+      "path": "contracts/local_desktop_read_v2.md",
+      "sha256": "4b9ea8fca32cb48691adc900cfd8c8fc2c774b46bdd938a77c3713ad48c46abe"
+    },
+    {
+      "path": "docs/README.md",
+      "sha256": "19b6932094f0e3d37e4769e79214b96b18a96d035e76c79e70dbc99dbd8787b9"
+    },
+    {
+      "path": "docs/STATUS.md",
+      "sha256": "4d1e7a87242d8dd5178ccaab7f4d9b9c29d153b99bd5da3b5d6726da0f6c70ac"
+    },
+    {
+      "path": "docs/catalog.yaml",
+      "sha256": "2af19ccb85364428d0f0e5d3dcc81d4fc275c0735419e00f23749040968e241c"
+    },
+    {
+      "path": "docs/decision_links.md",
+      "sha256": "14cdf1a4af8a9907b89b095035bd9da4de82bf22e911c7a2f36da8bc908c8007"
+    },
+    {
+      "path": "docs/deployment/family_warehouse_and_agent_runbook.md",
+      "sha256": "54a89e658f40bfbe3be73c500f2268e333d201311e5c976316a2a95560373bad"
+    },
+    {
+      "path": "docs/scope_guardrails.md",
+      "sha256": "471a598890460b860ac16680bc2d9f13d1e7a8c0c5e6e61c92c647106dab0d2a"
+    },
+    {
+      "path": "mvp_task_package/contracts/agent_daily_schedule_v1.md",
+      "sha256": "55f94ccfdb5bc3e3b33c492de677af6778ac70ca1342663a5907db66c3aa665c"
+    },
+    {
+      "path": "mvp_task_package/contracts/family_warehouse_and_agent_v1.md",
+      "sha256": "2e56943dd0d95e9ba217e19835c42159251f5fb1063892d142889630e5871387"
+    },
+    {
+      "path": "mvp_task_package/contracts/insights_longevity_and_memory_v1.md",
+      "sha256": "d98e419c546f2e10e0ee392f14016aae29492b665c9230ffce1f767cc01648b0"
+    },
+    {
+      "path": "mvp_task_package/contracts/local_desktop_read_v2.md",
+      "sha256": "4b9ea8fca32cb48691adc900cfd8c8fc2c774b46bdd938a77c3713ad48c46abe"
+    },
+    {
+      "path": "packages/openhealth-agent-skill/README.md",
+      "sha256": "d74d95261f8ef04c1e806a9ab8762501085caca1ba11eea8b9089f79127c7665"
+    },
+    {
+      "path": "packages/relay-security/README.md",
+      "sha256": "3ea16c507b0335fb43b452890e302721c4d90aaeb6247cf6c62c67033bfb8c12"
+    },
+    {
+      "path": "services/health-server/README.md",
+      "sha256": "ca9c741163e3b5ab85fab7d990ac0d9219257e1bf6a0402b8c9cc8554c5bcf22"
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 # 架构地图
 
-代码核对基线：PR #10 合并后 `eb35884` 的本地 MVP，2026-11-04。此图描述本工作区已有源码，不证明任何环境已部署；动态状态见 [STATUS](docs/STATUS.md)。
+代码核对基线：`main@5228e8d`（2026-12-09，PR #59–#63 已合入本地主干）。本页描述已有源码，不证明任何环境已部署；旧 MVP、RW1/RW4 与 RM 章节保留历史演进脉络，动态状态统一见 [STATUS](docs/STATUS.md)。
 
 RW3 在本地合成网络启用[私网摘要路由](services/health-server/health_server/integration_reader.py)，普通 HTTP 接收器独立验签、保存收件并拉取摘要。server 将日更新事件与接收端投递记录一起提交。独立[发送器](deployment/railway/rw3-private/sender.py)通过私网领取租约并回报结果，健康数据库仅挂载在 server。[故障演练记录](docs/evidence/rw3_persistent_delivery.md)
 
@@ -40,30 +40,46 @@ flowchart LR
 
 ## 家庭单库与常驻 Personal Agent 实现
 
-[ADR 0009](docs/decisions/0009-family-single-db-and-personal-agent-v1.md) 确立 `relay-mac-family-personal` 家庭单库与外部常驻 Personal Agent 架构，取代原 PD-S2B 内置云模型定时简报路线。本节记录 `FM0–FM3` 已实现源码模块与数据流；Schema v3、授权边界与验收条件见[家庭仓库与 Agent 契约](contracts/family_warehouse_and_agent_v1.md)，操作流程见[家庭配置与 Agent 运行手册](docs/deployment/family_warehouse_and_agent_runbook.md)，实施进度与待现场验收项见 [STATUS](docs/STATUS.md)。
+[ADR 0009](docs/decisions/0009-family-single-db-and-personal-agent-v1.md) 确立 `relay-mac-family-personal`，由 [0010](docs/decisions/0010-insights-longevity-and-markdown-memory-v1.md) 增加洞察、长寿与本机 Markdown 记忆，[0011](docs/decisions/0011-agent-daily-schedule-wakeup-v1.md) 补充确定性定时唤醒。Schema v4 + 调度增量的新家庭库显式业务表为 35 张（基础 14 + RM3 6 + 家庭 10 + v4 3 + 调度 2；不含 SQLite 内部表，旧结果升级可另留历史表），并包含 PR #60 性能索引。表数是源码 DDL 组合计数，不是本轮读取个人数据库结果。`oha-memory-md-v1` 是本机独立目录中的明文 UTF-8 Markdown，正文与索引不进入 SQLCipher。
+
+协议分别见[家庭仓库](contracts/family_warehouse_and_agent_v1.md)、[洞察与记忆](contracts/insights_longevity_and_memory_v1.md)、[定时协作](contracts/agent_daily_schedule_v1.md)及[桌面 v2](contracts/local_desktop_read_v2.md)，操作见[家庭运行手册](docs/deployment/family_warehouse_and_agent_runbook.md)，验收边界见 [STATUS](docs/STATUS.md)。
 
 ```mermaid
 flowchart LR
-    IOS["iPhone HealthBridge / SyncHealthDataIntent"] -->|oha-family-pair-v1 双向扫码与短码| MACUI["OpenHealthMac 桌面管控台"]
-    MACUI -->|Ed25519 oha-relay-admin-v1| RELAY["零明文 Relay 队列"]
-    IOS -->|HPKE 密文上行 / A2 确认释放| RELAY
-    RELAY -->|MacPuller 拉取并写回 A2| OWNER["Mac Owner (mac_runtime + Keychain Broker)"]
-    OWNER -->|Schema v3 member_id 隔离 + 进程内派生| DB[(单 SQLCipher 仓库)]
-    DB -->|/local/v2/* desktop_read + desktop_admin| MACUI
-    DB -->|/agent/v1/* + MCP + CLI/Skill| AGENT["外部常驻 Personal Agent"]
-    OWNER -->|oha-agent-webhook-v1 防抖元数据通知| AGENT
-    AGENT -->|write-record: daily_brief / monitoring_record| DB
+    HK["只读 HealthKit"] --> IOS["HealthBridge / 受保护 SQLite + Outbox"]
+    IOS -->|PhoneFamilyMailbox 单次扫码 / 双向配对| UI["OpenHealthMac / 9 项导航"]
+    UI -->|Ed25519 管理签名| RELAY["零明文 Relay"]
+    IOS -->|HPKE 上行 / A2 才释放| RELAY
+    RELAY -->|拉取 / A2| OWNER["Mac Owner + 长连接 Keychain Broker"]
+    OWNER -->|成员隔离 / 同事务派生| DB[("SQLCipher v4 + 调度增量")]
+    DB -->|desktop_read / desktop_admin| UI
+    DB --> CORE["insights_engine / weekly_review 共用计算"]
+    CORE -->|授权 HTTP / MCP / CLI| AGENT["外部 Personal Agent"]
+    OWNER --> SCHEDULE["mac_schedules / 确定性就绪判断"]
+    SCHEDULE -->|元数据 / 双签名 Webhook| AGENT
+    AGENT -->|记录 + trigger_event_id| DB
+    AGENT <-->|独立记忆作用域 / memory_store| MEMORY[("本机 oha-memory-md-v1 Markdown")]
+    MEMORY -->|只读投影 / 管理提议| UI
+    DB -->|安全 Markdown / 原文 / 12 周趋势| UI
 ```
 
-- **数据流摘要**：家庭成员手机通过 `PhoneFamilyPairing` 与 `OpenHealthMac` 完成 `oha-family-pair-v1` 双向扫码及 6 位短码确认后，Mac 用独立 `admin` Ed25519 私钥向 Relay 签发 `oha-relay-admin-v1` 设备与独立 upload 凭据登记；手机在收到 Mac 签发的 A2 回执前保留受保护 Outbox，且停用 `0006` 加密结果回程，支持通过 `SyncHealthDataIntent` 快捷指令触发同步。Mac `mac_runtime` 通过长连接原生 Keychain Broker（或 Linux 显式文件提供器）按事务复核密钥，在单个 SQLCipher Schema v3 库内按 `member_id` 隔离入库并在同事务内完成派生汇总更新与 Webhook 候选累积（移除 `MacSyntheticWorker` 依赖）；外部 Personal Agent 仅持单成员绑定 Token，经 `/agent/v1/*`、Streamable HTTP MCP、CLI / `stdio` MCP 访问授权数据并写回个人归档，由 `OpenHealthMac` 以纯文本只读呈现。
+手机通过 `PhoneFamilyPairing` 双向扫码及六位短码，或 `PhoneFamilyMailbox` 单次扫码加密信箱完成配对；Mac 用独立 admin 私钥向 Relay 登记与撤销设备。手机保留受保护 Outbox 直到有效 A2，家庭模式停用旧结果回程，`SyncHealthDataIntent` 复用同步与保护边界。Mac 在单个 SQLCipher 事务中按 `member_id` 隔离入库、更新派生汇总并累积 Webhook 候选，不依赖 `MacSyntheticWorker`。
 
-| 模块组 | 已实现入口 | 职责与隔离边界 |
+外部 Agent 只持单成员 Token，经同源 API、MCP 或 CLI 读取授权数据并写个人归档及独立 Markdown 记忆。MCP `tools/list` 返回完整注册表而不按 Token 过滤，业务端点按 Token 实时验权。含 `read:l1` 的客户端可通过 `get_member_profile` 核对 capabilities 与 allowed_metrics；不含该 scope 的最小权限 Token（如仅 `memory:write`）直接调用 `GET /agent/v1/profile` 返回 HTTP 403；经 MCP `tools/call` 调用 `get_member_profile` 返回 HTTP 200 且 `result.isError=true`、内容为 `{"error":"forbidden"}`，仍按签发授权及各端点实时校验使用工具。Mac 调度仅判断就绪并发元数据，Agent 负责生成、归档和已授权触达；Dispatcher 对 2xx 响应体最多读取 4096 字节，仅在上限内完整可解析的 JSON 对象 `status="ignored"` 时记 `failed/receiver_ignored` 且不自动重试；其余 2xx（包括超限或非完整 JSON）仅记 `delivered` 受理，run 关联归档后才是 `archived`。
+
+| 模块组 | 已实现入口 | 职责与边界 |
 | --- | --- | --- |
-| 单库 Schema v3 与原地迁移 | [family_schema](services/health-server/health_server/family_schema.py)、[database](services/health-server/health_server/database.py)、[ingest](services/health-server/health_server/ingest.py)、[summary](services/health-server/health_server/summary.py) | `family_members` 等 9+1 张家庭与队列控制表；事务内原地升级 v1/v2 单人库归入 `owner`；`member_id` 隔离事实、`(member_id, device_id, id)` 批次去重及入库进程内日/周/基线刷新 |
-| 本机家庭管控与在线配对对账 | [mac_family_admin](services/health-server/health_server/mac_family_admin.py)、[relay_queue](services/health-server/health_server/relay_queue.py)、[PhoneFamilyPairing](packages/relay-security/Sources/RelayPhone/PhoneFamilyPairing.swift) | 成员增删改、`oha-family-pair-v1` 邀请生成与签名验证、`rm3_admin_ops` 五态持久对账与 `unknown_epoch` 区分、Relay 钉住 `admin_public_key` 签名登记/撤销（不接收 `member_id`） |
-| 长连接 Keychain Broker 与可移植密钥层 | [mac_keys](services/health-server/health_server/mac_keys.py)、[MacKeychainBridge](packages/relay-security/Sources/MacKeychainBridge/main.swift) | `--personal-keychain-broker` 长连接管道与 `FileKeys` 目录密钥提供器；支持 `admin` 用途 `OHA-RELAY-ADMIN-v1` 签名；每事务开始与提交前仍复核密钥、不缓存秘密 |
-| Personal Agent 同源 API、MCP、CLI/Skill 与防抖 Webhook | [mac_agent_api](services/health-server/health_server/mac_agent_api.py)、[mcp_server](services/health-server/health_server/mcp_server.py)、[mac_webhooks](services/health-server/health_server/mac_webhooks.py)、[openhealth-agent-skill](packages/openhealth-agent-skill/README.md) | Token 单成员绑定、L1/L2/L3 与 `records` 作用域及指标白名单、非回环强制 TLS 监听、`POST /agent/v1/mcp` 与 `openhealth-cli mcp --stdio` 通过工具发现使用已授权集合，HTTP/MCP/CLI 共用业务实现、防抖仅元数据 Webhook（含 DNS 绑定校验与 HMAC-SHA256） |
-| macOS 桌面管控台与 iOS 快捷指令 | [FamilyControlView](apps/macos-openhealth/Sources/OpenHealthMac/FamilyControlView.swift)、[AgentRecordsView](apps/macos-openhealth/Sources/OpenHealthMac/AgentRecordsView.swift)、[SyncHealthDataIntent](apps/ios-healthbridge/HealthBridge/Intents/SyncHealthDataIntent.swift) | `OpenHealthMac` 顶栏单成员切换、成员/设备扫码/Token/Webhook 管控（`desktop_admin`）及不可信 Markdown 纯文本归档展示；iOS `AppIntents`「同步健康数据」复用受保护 Outbox 与锁屏检查 |
+| Schema v4、调度增量与性能 | [family_schema](services/health-server/health_server/family_schema.py)、[database](services/health-server/health_server/database.py)、[summary](services/health-server/health_server/summary.py) | 原地升级、35 张业务表、成员隔离；PR #60 `health_samples_member_live_local_date` / `audit_log_created_id_idx` 及批聚合，调度不另升 v5 |
+| 家庭管控与持久对账 | [mac_family_admin](services/health-server/health_server/mac_family_admin.py)、[relay_queue](services/health-server/health_server/relay_queue.py) | `rm3_admin_ops` 三态持久操作：`pending`/`done`/`failed`；设备五态 `active`/`pending_enroll`/`pending_revoke`/`sync_failed`/`revoked` 为只读投影；`unknown_epoch` 独立处理 |
+| 密钥层 | [mac_keys](services/health-server/health_server/mac_keys.py)、[MacKeychainBridge](packages/relay-security/Sources/MacKeychainBridge/main.swift) | 长连接 Broker，每事务开始与提交前实时复核密钥；Linux 仅显式受控 FileKeys |
+| 洞察与周复盘 | [insights_engine](services/health-server/health_server/insights_engine.py)、[weekly_review](services/health-server/health_server/weekly_review.py) | 白盒洞察、长寿、实验；桌面 12 周与 Agent 周上下文共用计算核心，遵守三态、指标权限与 Hide Scores |
+| Markdown 记忆 | [memory_store](services/health-server/health_server/memory_store.py) | 独立本机 Markdown 唯一可写来源；etag、增量条目、过期整理和提议处理，不复制入 SQLCipher |
+| 调度与 Webhook | [mac_schedules](services/health-server/health_server/mac_schedules.py)、[mac_webhooks](services/health-server/health_server/mac_webhooks.py) | 60 秒轮询；常规候选固定 120 秒收敛，end 兜底与显式试运行立即冻结入队；7 态 run、8 类原子事件、Standard Webhooks/OHA 双签名及上述有界 `receiver_ignored` 判定 |
+| Agent 同源接入 | [mac_agent_api](services/health-server/health_server/mac_agent_api.py)、[mcp_server](services/health-server/health_server/mcp_server.py)、[CLI/Skill](packages/openhealth-agent-skill/README.md) | 单成员绑定、L1/L2/L3、records 与独立 memory 作用域、指标白名单；非回环强制 TLS |
+| OpenHealthMac | [WorkspaceModel](apps/macos-openhealth/Sources/OpenHealthMacCore/WorkspaceModel.swift)、[AgentDailyScheduleCard](apps/macos-openhealth/Sources/OpenHealthMac/AgentDailyScheduleCard.swift)、[WeeklyReviewTrendCard](apps/macos-openhealth/Sources/OpenHealthMac/WeeklyReviewTrendCard.swift) | `⌘1–⌘9` 九项导航；6 类服务端 keyset + 有界本地分页；调度配置/预览/真实试运行与 12 周小多图 |
+| 安全归档排版 | [SafeAgentMarkdownParser](apps/macos-openhealth/Sources/OpenHealthMacCore/SafeAgentMarkdownParser.swift)、[SafeAgentMarkdownView](apps/macos-openhealth/Sources/OpenHealthMac/SafeAgentMarkdownView.swift) | 封闭单行白名单子集、原文切换与 Hide Scores 占位；零可点击外链、远图、HTML/WebView，不支持内容按字面保留 |
+| iOS 状态与异步启动 | [HealthStateStore](apps/ios-healthbridge/HealthBridge/Persistence/HealthStateStore.swift)、[RFC3339Timestamp](apps/ios-healthbridge/HealthBridge/Domain/IngestModels.swift)、[ProtectedAppHost](apps/ios-healthbridge/HealthBridge/App/HealthBridgeApp.swift) | `health-state.sqlite`、`SQLITE_OPEN_FILEPROTECTION_COMPLETE`、`DELETE` 日志；一次性保字节流式 RFC 8259 迁移；严格 ASCII 时间戳；异步准备壳与有序 AsyncStream 保护事件消费者 |
+| iOS 配对与同步入口 | [PhoneFamilyMailbox](packages/relay-security/Sources/RelayPhone/PhoneFamilyMailbox.swift)、[SyncHealthDataIntent](apps/ios-healthbridge/HealthBridge/Intents/SyncHealthDataIntent.swift) | 单次扫码信箱与原生快捷指令；只读 HealthKit，不绕过锁屏保护 |
 
 ## 原全云路线与实现差距
 
