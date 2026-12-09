@@ -4,11 +4,12 @@
 
 恢复开发先看 [当前状态与停点](docs/STATUS.md)，再按 [文档导航](docs/README.md) 阅读 [架构地图](ARCHITECTURE.md)、适用合同和工作包。P0–P6 的历史验收与发布限制见 [阶段索引](mvp_task_package/checklists/PHASE_ACCEPTANCE.md)及 [P6 release gate](docs/p6_release_gate_checklist.md)。
 
-演进脉络：以 [STATUS](docs/STATUS.md) 为唯一动态进度入口；现主线在 [0005](docs/decisions/0005-railway-ciphertext-relay-mac.md) 密文中转与 [0007](docs/decisions/0007-personal-daily-v1-scope.md) 个人日常路线上，经 [0008](docs/decisions/0008-personal-daily-s2-mac-app-and-briefings.md)（本机只读桌面工作台 `OpenHealthMac`）升级至 [0009](docs/decisions/0009-family-single-db-and-personal-agent-v1.md)（家庭单 SQLCipher 库 `member_id` 隔离 + 常驻 Personal Agent 同源双模接入）；旧 [0001](docs/decisions/0001-railway-post-p6-scope.md)–[0002](docs/decisions/0002-railway-dual-entry-monolith.md) 全云与 D3 范围保留历史记录。
+演进脉络：以 [STATUS](docs/STATUS.md) 为唯一动态进度入口；现主线在 [0005](docs/decisions/0005-railway-ciphertext-relay-mac.md) 密文中转与 [0007](docs/decisions/0007-personal-daily-v1-scope.md) 个人日常路线上，经 [0008](docs/decisions/0008-personal-daily-s2-mac-app-and-briefings.md)（本机只读桌面工作台 `OpenHealthMac`）升级至 [0009](docs/decisions/0009-family-single-db-and-personal-agent-v1.md)（家庭单 SQLCipher 库 `member_id` 隔离 + 常驻 Personal Agent 同源双模接入），再由 [0010](docs/decisions/0010-insights-longevity-and-markdown-memory-v1.md) 扩充洞察、长寿与 Markdown 记忆，[0011](docs/decisions/0011-agent-daily-schedule-wakeup-v1.md) 补充确定性定时唤醒；PR #62 周复盘与安全 Markdown、PR #63 iOS SQLite/异步启动的交付及边界见 [STATUS](docs/STATUS.md)；旧 [0001](docs/decisions/0001-railway-post-p6-scope.md)–[0002](docs/decisions/0002-railway-dual-entry-monolith.md) 全云与 D3 范围保留历史记录。
 
 ## 仓库入口
 
 ```text
+apps/brand/still-chamber/       双端品牌图标与发布脚本
 apps/ios-healthbridge/          P5 iOS HealthBridge App
 apps/macos-openhealth/          原生 SwiftUI 家庭与桌面工作台 OpenHealthMac
 services/health-server/         P1–P4 本地 health-server 与 OpenClaw / Relay / Agent API
@@ -41,6 +42,8 @@ scripts/p6_acceptance.py        P6 privacy/release gate 静态验收
 - 密文中转与手机回程决策：[0005](docs/decisions/0005-railway-ciphertext-relay-mac.md)、[0006](docs/decisions/0006-relay-phone-results.md)
 - 个人日常与家庭主线决策：[0007](docs/decisions/0007-personal-daily-v1-scope.md)、[0008](docs/decisions/0008-personal-daily-s2-mac-app-and-briefings.md)、[0009](docs/decisions/0009-family-single-db-and-personal-agent-v1.md)
 - 桌面与家庭契约：[本机桌面只读契约](contracts/local_desktop_read_v2.md)、[家庭仓库与 Personal Agent 契约](contracts/family_warehouse_and_agent_v1.md)
+- 洞察与定时协作：[0010](docs/decisions/0010-insights-longevity-and-markdown-memory-v1.md)、[0011](docs/decisions/0011-agent-daily-schedule-wakeup-v1.md)、[洞察、长寿与记忆契约](contracts/insights_longevity_and_memory_v1.md)、[定时协作契约](contracts/agent_daily_schedule_v1.md)、[本机 Markdown 记忆规范](docs/markdown_memory_spec_v1.md)
+- Personal Agent：[通用接入指南](packages/openhealth-agent-skill/README.md)
 - 家庭运维与中转评估：[家庭配置与 Agent 运行手册](docs/deployment/family_warehouse_and_agent_runbook.md)、[免费中转备选评估](docs/deployment/free_relay_options_2026.md)
 - Railway 全云部署方案（已认可，未实施）：[部署设计](docs/railway_deployment_plan.md)
 - Railway 详细技术文档：[技术设计与架构](docs/railway_technical_design.md)、[实现方案与验收矩阵](docs/railway_implementation_plan.md)
@@ -56,7 +59,9 @@ make test
 make p6-check
 ```
 
-`make test` 会先运行文档检查，验证根目录与 task package 的全部合同/fixture mirrors，执行 P0–P6 acceptance、`make health-server-check` 普通 server/RW3 回归、OpenClaw package tests/syntax/package dry-run、iOS tests，并在隔离临时 HOME 中用固定版本 OpenClaw 执行 plugin `install --link` 与 `inspect --runtime`。`make p6-check` 单独运行 P6 E2E、诊断、安全回归、隐私和 release gate 检查。
+`make test` 编排文档检查、全部合同/fixture mirrors、P0–P6 acceptance、`make health-server-check` 服务端/RW3 回归、OpenClaw package tests/syntax/package dry-run、iOS 检查及 P6；OpenClaw 在隔离临时 HOME 中以固定版本执行 plugin `install --link` 与 `inspect --runtime`。`make p6-check` 单独运行 P6 E2E、诊断、安全回归、隐私和 release gate 检查。这是命令覆盖说明，不是本轮全量执行结果。
+
+当前 `ios-healthbridge-check` 绑定历史 iOS 17.2 / iPhone 15 Pro 模拟器，现代 Xcode 需按 [iOS README](apps/ios-healthbridge/README.md#自动化验证) 覆写 `-destination`；`scripts/p5_acceptance.py` 仍有 12 项 post-P6 静态规则待对齐，不能声称 `make test` 当前全绿。家庭 Python 套件需安装加密依赖；Mac 与 Relay Swift 套件未纳入 `make test`，须按 [Mac README](apps/macos-openhealth/README.md#构建与测试) 与 [Relay README](packages/relay-security/README.md) 分别执行 `swift test --package-path apps/macos-openhealth`、`swift test --package-path packages/relay-security`，Mac 真实后端用例还需指定装有加密依赖的 Python 环境。
 
 普通开发依赖不安装 SQLCipher；`health-server-check` 显式排除仅依赖真实加密驱动的 `test_rw4_storage.py`，不依赖驱动的配置拒绝测试仍在普通套件内。RW4 的必需加密验收由 `make rw4-storage-tests` 在固定 Linux 验证镜像中执行，包含全部 server/RW3 测试；缺少驱动会失败，不会自动跳过。入口与限制见 [RW4 runbook](docs/deployment/rw4_local_security.md)。
 

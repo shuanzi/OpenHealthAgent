@@ -17,6 +17,14 @@ documents:
   kind: contract
   scope: agent-daily-schedule-v1
   source: docs/decisions/0011-agent-daily-schedule-wakeup-v1.md
+- path: mvp_task_package/contracts/agent_daily_schedule_v1.md
+  kind: mirror
+  scope: agent-daily-schedule-v1
+  source: contracts/agent_daily_schedule_v1.md
+- path: docs/evidence/pr60_63_docs_consolidation_2026_12_09.md
+  kind: evidence
+  scope: pr60-63-docs-consolidation
+  source: docs/STATUS.md
 - path: docs/evidence/pr59_baseline_2026_12_06.md
   kind: evidence
   scope: pr59-baseline
@@ -89,6 +97,10 @@ documents:
   kind: contract
   scope: pd-s2a-local-desktop-read
   source: docs/decisions/0008-personal-daily-s2-mac-app-and-briefings.md
+- path: mvp_task_package/contracts/local_desktop_read_v2.md
+  kind: mirror
+  scope: pd-s2a-local-desktop-read
+  source: contracts/local_desktop_read_v2.md
 - path: docs/decisions/0007-personal-daily-v1-scope.md
   kind: decision
   scope: personal-daily-v1-scope
@@ -674,6 +686,12 @@ impact_rules:
   - ARCHITECTURE.md
   - services/health-server/README.md
   - docs/railway_technical_design.md
+  - contracts/family_warehouse_and_agent_v1.md
+  - contracts/insights_longevity_and_memory_v1.md
+  - contracts/agent_daily_schedule_v1.md
+  - contracts/local_desktop_read_v2.md
+  - docs/deployment/family_warehouse_and_agent_runbook.md
+  - docs/STATUS.md
 - paths:
   - packages/openclaw-health/**
   review:
@@ -684,6 +702,9 @@ impact_rules:
   review:
   - apps/ios-healthbridge/README.md
   - docs/p6_release_gate_checklist.md
+  - contracts/family_warehouse_and_agent_v1.md
+  - contracts/insights_longevity_and_memory_v1.md
+  - docs/deployment/family_warehouse_and_agent_runbook.md
 - paths:
   - docs/railway*
   - mvp_task_package/post_p6/railway/**
@@ -691,3 +712,42 @@ impact_rules:
   - docs/decisions/0001-railway-post-p6-scope.md
   - docs/decisions/0002-railway-dual-entry-monolith.md
   - docs/STATUS.md
+- paths:
+  - apps/macos-openhealth/**
+  review:
+  - apps/macos-openhealth/README.md
+  - contracts/local_desktop_read_v2.md
+  - contracts/family_warehouse_and_agent_v1.md
+  - contracts/insights_longevity_and_memory_v1.md
+  - contracts/agent_daily_schedule_v1.md
+  - docs/deployment/family_warehouse_and_agent_runbook.md
+  - docs/STATUS.md
+- paths:
+  - packages/openhealth-agent-skill/**
+  review:
+  - packages/openhealth-agent-skill/README.md
+  - packages/openhealth-agent-skill/SKILL.md
+  - contracts/family_warehouse_and_agent_v1.md
+  - contracts/insights_longevity_and_memory_v1.md
+  - contracts/agent_daily_schedule_v1.md
+  - docs/markdown_memory_spec_v1.md
+- paths:
+  - packages/relay-security/**
+  review:
+  - packages/relay-security/README.md
+  - contracts/post_p6_ciphertext_relay.md
+  - contracts/family_warehouse_and_agent_v1.md
+  - docs/deployment/relay_mac_local.md
+- paths:
+  - scripts/p5_acceptance.py
+  - scripts/test_p5_acceptance.py
+  review:
+  - apps/ios-healthbridge/README.md
+  - docs/p5_acceptance_checklist.md
+- paths:
+  - docs/decisions/**
+  review:
+  - docs/decision_links.md
+  - docs/README.md
+  - docs/STATUS.md
+  - ARCHITECTURE.md
