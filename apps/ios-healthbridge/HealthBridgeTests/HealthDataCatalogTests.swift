@@ -34,20 +34,49 @@ final class HealthDataCatalogTests: XCTestCase {
         XCTAssertEqual(sentinels, HealthDataCatalog.backgroundSentinels(for: HealthDataGroup.coreGroups))
     }
 
-    func testBackgroundDeliveryEligibilityDefaultsToFalsePersistsAndClears() throws {
+    func testBackgroundDeliveryStateIsAtomicAndClearPreservesDeregistrationEvidence() throws {
         let suite = "HealthDataCatalogTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = HealthSelectionStore(userDefaults: defaults)
+        XCTAssertEqual(store.backgroundDeliveryState, .clean)
         XCTAssertFalse(store.backgroundDeliveryEligible)
-        store.setBackgroundDeliveryEligible(true)
-        XCTAssertTrue(HealthSelectionStore(userDefaults: defaults).backgroundDeliveryEligible)
-        store.setBackgroundDeliveryEligible(false)
-        XCTAssertFalse(store.backgroundDeliveryEligible)
-        store.setBackgroundDeliveryEligible(true)
         store.clear()
-        XCTAssertFalse(HealthSelectionStore(userDefaults: defaults).backgroundDeliveryEligible)
         XCTAssertTrue(defaults.persistentDomain(forName: suite)?.isEmpty ?? true)
+        for state in [BackgroundDeliveryPersistenceState.enabled, .disablePending] {
+            store.setBackgroundDeliveryState(state)
+            XCTAssertEqual(HealthSelectionStore(userDefaults: defaults).backgroundDeliveryState, state)
+            XCTAssertEqual(store.backgroundDeliveryEligible, state == .enabled)
+            XCTAssertEqual(store.backgroundDeliveryDisablePending, state == .disablePending)
+            XCTAssertEqual(defaults.persistentDomain(forName: suite)?.count, 1)
+            XCTAssertEqual(defaults.string(forKey: "health.backgroundDeliveryState"), state.rawValue)
+            try store.saveSelectedGroups([.sleep])
+            store.markAuthorizationRequested([.sleep])
+            store.savePendingRelayMode(.personal)
+            store.saveFamilyOnboarding(true)
+            store.clear()
+            XCTAssertEqual(store.backgroundDeliveryState, .disablePending)
+            XCTAssertFalse(store.backgroundDeliveryEligible)
+            XCTAssertEqual(defaults.persistentDomain(forName: suite)?.count, 1)
+            store.setBackgroundDeliveryState(.clean)
+            XCTAssertTrue(defaults.persistentDomain(forName: suite)?.isEmpty ?? true)
+        }
+    }
+
+    func testLegacyBackgroundDeliveryFlagsMigrateToOneAuthoritativeKey() throws {
+        let suite = "HealthDataCatalogTests.legacy.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        for pending in [false, true] {
+            defaults.set(true, forKey: "health.backgroundDeliveryEligible")
+            defaults.set(pending, forKey: "health.backgroundDeliveryDisablePending")
+            let store = HealthSelectionStore(userDefaults: defaults)
+            XCTAssertEqual(store.backgroundDeliveryState, pending ? .disablePending : .enabled)
+            XCTAssertEqual(defaults.persistentDomain(forName: suite)?.count, 1)
+            XCTAssertNil(defaults.object(forKey: "health.backgroundDeliveryEligible"))
+            XCTAssertNil(defaults.object(forKey: "health.backgroundDeliveryDisablePending"))
+            store.setBackgroundDeliveryState(.clean)
+        }
     }
 
     func testContainsExactlyTheThirteenContractQuantityMetrics() {
