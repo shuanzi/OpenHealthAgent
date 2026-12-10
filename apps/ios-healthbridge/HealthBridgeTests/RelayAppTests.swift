@@ -14,6 +14,11 @@ private actor AsyncHostPreparationProbe {
     func firstCall() -> Bool { calls += 1; return calls == 1 }
 }
 
+private actor UnpublishedHostStoresProbe {
+    private(set) var prepared: PreparedProductionStores?
+    func record(_ stores: PreparedProductionStores) { prepared = stores }
+}
+
 private actor ForegroundInvocationProbe {
     private(set) var count = 0
     let entered: XCTestExpectation
@@ -1035,6 +1040,105 @@ final class RelayAppTests: XCTestCase {
                 XCTAssertEqual(tasks.ended.count, 1)
                 XCTAssertEqual(source.queries, 1, "error and expired debounce never start an extra read")
             }
+        }
+    }
+
+    func testDeliveryIdleErrorWaitsForUnpublishedColdPreparationStoresToCloseIncludingExpiration() async throws {
+        for mode in ["normal", "softDeadline", "systemExpiration"] {
+            let root = temporaryRoot()
+            let probe = UnpublishedHostStoresProbe()
+            let gate = RelayReadGate()
+            let opened = expectation(description: "cold preparation opened real SQLite before publication")
+            let preparationCancelled = expectation(description: "background idle closure cancels unused preparation")
+            let closeTasks = HostBackgroundTasks()
+            let idleClosed = expectation(description: "idle store closure finished")
+            closeTasks.onEnd = { idleClosed.fulfill() }
+            let host = ProtectedAppHost(prepare: { signal in
+                let prepared = try await Self.prepareTestStores(root: root, stopSignal: signal)
+                // Empty stores stay read-only and unopened until their first write.
+                // Materialize all three handles before suspending publication.
+                for store in [prepared.syntheticState, prepared.personalState, prepared.directState] {
+                    try await store.clearAnchors()
+                }
+                await probe.record(prepared)
+                await withTaskCancellationHandler { opened.fulfill(); await gate.wait() }
+                onCancel: { preparationCancelled.fulfill() }
+                return prepared
+            }, assemble: { _ in
+                XCTFail("cancelled unpublished preparation must never install a model")
+                return .unavailable()
+            }, dataAvailable: { true }, backgroundTasks: closeTasks)
+            host.setRelayForegroundActive(true)
+            let preparing = Task { await host.prepareProtectedStoresIfNeeded() }
+            await fulfillment(of: [opened], timeout: 3)
+            let captured = await probe.prepared
+            let prepared = try XCTUnwrap(captured)
+            let stores = [prepared.syntheticState, prepared.personalState, prepared.directState]
+            for store in stores { let open = await store.isOpen; XCTAssertTrue(open) }
+            XCTAssertTrue(host.model.isPreparingStorage)
+            XCTAssertTrue(host.model.protectedStores.isEmpty, "only the unpublished batch owns these handles")
+            host.handleScenePhaseChanged(.background)
+            await fulfillment(of: [preparationCancelled], timeout: 3)
+            XCTAssertTrue(closeTasks.ended.isEmpty, "idle closer is still waiting for prepareTask")
+
+            let timeline = HostSyncTimeline()
+            let domain = "RelayAppTests.unpublishedBarrier.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+            let health = HostObserverHealthStore()
+            let tasks = HostBackgroundTasks()
+            let barrierEntered = expectation(description: "idle observer error entered Host barrier")
+            let expired = XCTestExpectation(description: "deadline cancels the waiting observer barrier")
+            expired.assertForOverFulfill = true
+            let completed = expectation(description: "observer completes after unpublished SQLite closes")
+            let ended = expectation(description: "observer lease ends after completion")
+            let premature = expectation(description: "no observer completion or lease end before unpublished stores close")
+            premature.isInverted = true
+            tasks.onEnd = {
+                if !timeline.values.contains("unpublishedStoresClosed") { premature.fulfill() }
+                timeline.append("endBackgroundTaskCalled"); ended.fulfill()
+            }
+            let coordinator = BackgroundDeliveryCoordinator(healthStore: health,
+                selectionStore: HealthSelectionStore(userDefaults: defaults), backgroundTasks: tasks,
+                debounceDuration: .seconds(30),
+                softDeadlineDuration: mode == "softDeadline" ? .milliseconds(20) : .seconds(2),
+                closeBarrier: {
+                    await withTaskCancellationHandler {
+                        barrierEntered.fulfill()
+                        await host.waitForBackgroundCloseBarrier()
+                    } onCancel: { expired.fulfill() }
+                    for store in stores { let open = await store.isOpen; XCTAssertFalse(open, mode) }
+                    for store in await host.model.protectedStores { let open = await store.isOpen; XCTAssertFalse(open, mode) }
+                    timeline.append("unpublishedStoresClosed")
+                }, runner: { _ in
+                    XCTFail("observer errors only wait for cleanup, never run sync")
+                    return .init(status: .failed, hasResidualWork: true)
+                })
+            addTeardownBlock {
+                await gate.open()
+                _ = await preparing.value
+                await coordinator.disableAll()
+                UserDefaults(suiteName: domain)?.removePersistentDomain(forName: domain)
+            }
+            coordinator.syncRegistrations(for: [.sleep], eligible: true)
+            health.send(error: NSError(domain: "test.observer", code: 1)) {
+                if !timeline.values.contains("unpublishedStoresClosed") { premature.fulfill() }
+                timeline.append("observerCompletionCalled"); completed.fulfill()
+            }
+            await fulfillment(of: [barrierEntered], timeout: 3)
+            if mode == "systemExpiration" { tasks.expire() }
+            if mode != "normal" { await fulfillment(of: [expired], timeout: 3) }
+            await fulfillment(of: [premature], timeout: 0.03)
+            XCTAssertTrue(tasks.ended.isEmpty)
+            XCTAssertTrue(host.model.isPreparingStorage)
+            for store in stores { let open = await store.isOpen; XCTAssertTrue(open, mode) }
+            await gate.open()
+            await fulfillment(of: [completed, ended, idleClosed], timeout: 3)
+            let installed = await preparing.value
+            XCTAssertFalse(installed)
+            for store in stores { let open = await store.isOpen; XCTAssertFalse(open, mode) }
+            XCTAssertEqual(timeline.values,
+                ["unpublishedStoresClosed", "observerCompletionCalled", "endBackgroundTaskCalled"], mode)
+            XCTAssertEqual(tasks.ended.count, 1)
         }
     }
 

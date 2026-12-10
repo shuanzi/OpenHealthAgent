@@ -319,7 +319,6 @@ final class ProtectedAppHost: ObservableObject {
 
     private func waitForPreparation(_ task: Task<Bool, Never>, generation: UInt64,
                                     cancelOnCancellation: Bool) async -> Bool {
-        guard cancelOnCancellation else { return await task.value }
         let wait = ProtectedPreparationWait()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -328,6 +327,8 @@ final class ProtectedAppHost: ObservableObject {
             }
         } onCancel: {
             Task { @MainActor [weak self] in
+                // A caller may stop waiting without cancelling another owner's preparation.
+                if !cancelOnCancellation { wait.resolve(false); return }
                 guard let self else { wait.resolve(false); return }
                 if self.relayForegroundActive {
                     // The foreground keeps the shared preparation; the expired caller detaches.
@@ -361,25 +362,38 @@ final class ProtectedAppHost: ObservableObject {
     func waitForBackgroundCloseBarrier() async {
         guard !relayForegroundActive else { return }
         repeat {
+            if let preparation = prepareTask, !relayForegroundActive {
+                if activeBackgroundSyncCount == 0 {
+                    preparationGeneration &+= 1
+                    preparation.cancel()
+                }
+                _ = await waitForPreparation(preparation, generation: taskGeneration, cancelOnCancellation: false)
+            }
             await waitForBackgroundEnvelopes()
             await waitForProtectedStoreIdle()
         } while !Task.isCancelled && !relayForegroundActive
-            && (activeBackgroundSyncCount > 0 || model.isProtectedStoreBusy)
+            && (activeBackgroundSyncCount > 0 || model.isProtectedStoreBusy || prepareTask != nil)
         if Task.isCancelled, !relayForegroundActive {
-            model.cancelActiveRelayWork()
-            if let preparation = prepareTask {
-                preparationGeneration &+= 1
-                preparation.cancel()
-                _ = await preparation.value
-            }
-            repeat {
-                await waitForBackgroundEnvelopes(ignoringCancellation: true)
-                await waitForProtectedStoreIdle(ignoringCancellation: true)
-            } while !relayForegroundActive && (activeBackgroundSyncCount > 0 || model.isProtectedStoreBusy)
+            await runUncancelledBackgroundCloseBarrier()
         }
-        if !relayForegroundActive, activeBackgroundSyncCount == 0, !model.isProtectedStoreBusy {
+        if !relayForegroundActive, activeBackgroundSyncCount == 0, !model.isProtectedStoreBusy, prepareTask == nil {
             await model.closeProtectedStores()
         }
+    }
+
+    private func runUncancelledBackgroundCloseBarrier(allowingCurrentEnvelope: Bool = false) async {
+        guard !relayForegroundActive else { return }
+        model.cancelActiveRelayWork()
+        repeat {
+            if let preparation = prepareTask, !relayForegroundActive {
+                preparationGeneration &+= 1
+                preparation.cancel()
+                _ = await preparation.value // Includes closing unpublished prepared stores.
+            }
+            await waitForBackgroundEnvelopes(ignoringCancellation: true, allowingCurrentEnvelope: allowingCurrentEnvelope)
+            await waitForProtectedStoreIdle(ignoringCancellation: true)
+        } while !relayForegroundActive && (activeBackgroundSyncCount > (allowingCurrentEnvelope ? 1 : 0)
+            || model.isProtectedStoreBusy || prepareTask != nil)
     }
 
     private func backgroundSyncEnvelope(trigger: BackgroundSyncTrigger) async
@@ -413,16 +427,8 @@ final class ProtectedAppHost: ObservableObject {
             } while !Task.isCancelled && !relayForegroundActive && (activeBackgroundSyncCount > 0 || model.isProtectedStoreBusy)
             if Task.isCancelled {
                 if !relayForegroundActive {
-                    model.cancelActiveRelayWork()
-                    if let preparation = prepareTask {
-                        preparationGeneration &+= 1
-                        preparation.cancel()
-                    }
                     // Cancellation ends the busy wait, never the protected-store barrier.
-                    repeat {
-                        await waitForBackgroundEnvelopes(ignoringCancellation: true)
-                        await waitForProtectedStoreIdle(ignoringCancellation: true)
-                    } while !relayForegroundActive && (activeBackgroundSyncCount > 0 || model.isProtectedStoreBusy)
+                    await runUncancelledBackgroundCloseBarrier()
                 }
                 if relayForegroundActive {
                     return (.init(status: .interrupted, hasResidualWork: true), "同步已中断，请在 HealthBridge 查看进度")
@@ -440,16 +446,11 @@ final class ProtectedAppHost: ObservableObject {
         }
         if !relayForegroundActive, activeBackgroundSyncCount == 1 {
             if Task.isCancelled {
-                model.cancelActiveRelayWork()
-                if let preparation = prepareTask {
-                    preparationGeneration &+= 1
-                    preparation.cancel()
-                    _ = await preparation.value
-                }
+                await runUncancelledBackgroundCloseBarrier(allowingCurrentEnvelope: true)
             }
             for task in Array(foregroundSyncTasks.values) { await task.value }
             if trigger != .shortcut || Task.isCancelled { await waitForProtectedStoreIdle(ignoringCancellation: true) }
-            if !relayForegroundActive, !model.isProtectedStoreBusy {
+            if !relayForegroundActive, !model.isProtectedStoreBusy, prepareTask == nil {
                 await model.closeProtectedStores()
                 didCloseProtectedStores = true
             }
@@ -560,11 +561,12 @@ final class ProtectedAppHost: ObservableObject {
         scheduleIdleStoreClosure()
     }
 
-    private func waitForBackgroundEnvelopes(ignoringCancellation: Bool = false) async {
+    private func waitForBackgroundEnvelopes(ignoringCancellation: Bool = false,
+                                           allowingCurrentEnvelope: Bool = false) async {
         if ignoringCancellation {
             // AsyncStream.next() itself reacts to cancellation. Isolate this barrier's waiter
             // in an uncancelled task; foreground activation still releases it through its publisher.
-            await Task { @MainActor in await self.waitForBackgroundEnvelopes() }.value
+            await Task { @MainActor in await self.waitForBackgroundEnvelopes(allowingCurrentEnvelope: allowingCurrentEnvelope) }.value
             return
         }
         let (events, sink) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -572,7 +574,7 @@ final class ProtectedAppHost: ObservableObject {
         let foreground = $relayForegroundActive.sink { _ in sink.yield(()) }
         defer { observer.cancel(); foreground.cancel(); sink.finish() }
         var iterator = events.makeAsyncIterator()
-        while activeBackgroundSyncCount > 0, !relayForegroundActive, !Task.isCancelled {
+        while activeBackgroundSyncCount > (allowingCurrentEnvelope ? 1 : 0), !relayForegroundActive, !Task.isCancelled {
             guard await iterator.next() != nil else { return }
         }
     }
