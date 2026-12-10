@@ -208,18 +208,20 @@ struct ShortcutsOnboardingCard: View {
     @State private var trigger: Trigger = .charger
 
     private enum Trigger: String, CaseIterable, Identifiable {
-        case charger, alarm
+        case charger, alarm, openApp
         var id: Self { self }
         var title: String {
             switch self {
             case .charger: "🔌 连接充电器时（推荐）"
             case .alarm: "⏰ 起床闹钟停止时"
+            case .openApp: "📱 打开常用 App 时（如微信，推荐避开锁屏）"
             }
         }
         var instruction: String {
             switch self {
             case .charger: "选「充电器」和「已连接」，设为「立即运行」。"
             case .alarm: "选「闹钟」和「停止时」，指定起床闹钟，设为「立即运行」。"
+            case .openApp: "选「App」和「打开时」，选微信等每天必开 App，设为「立即运行」。"
             }
         }
     }
@@ -229,7 +231,7 @@ struct ShortcutsOnboardingCard: View {
             Text("再花 30 秒，开启每天自动同步")
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
-            Text("设置一次后，每天无需手动打开 HealthBridge。手机锁定时若无法读取，请解锁后再同步。")
+            Text("设置一次后，每天无需手动打开 HealthBridge。手机锁定时若无法读取，请解锁后再同步。日常切回桌面即可，请勿上滑关闭 HealthBridge，以便系统自动同步。")
                 .font(.subheadline).foregroundStyle(BridgeStyle.secondary)
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(Trigger.allCases) { option in
