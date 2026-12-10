@@ -64,19 +64,48 @@ private final class HostBackgroundTasks: BackgroundTaskControlling {
 }
 
 private final class HostObserverHealthStore: HealthBackgroundDelivering, @unchecked Sendable {
+    private enum Failure: Error { case disableAll }
+    private typealias Update = @Sendable (@escaping @Sendable () -> Void, (any Error)?) -> Void
     private let lock = NSLock()
-    private var update: (@Sendable (@escaping @Sendable () -> Void, (any Error)?) -> Void)?
+    private var updates: [String: (UUID, Update)] = [:]
+    private var enabled: Set<String> = []
+    private var calls: [String] = []
+    private var failDisableAll = false
+    var operations: [String] { lock.withLock { calls } }
+    var activeIdentifiers: Set<String> { lock.withLock { Set(updates.keys) } }
+    var enabledIdentifiers: Set<String> { lock.withLock { enabled } }
+    func setDisableAllFailure(_ failure: Bool) { lock.withLock { failDisableAll = failure } }
     func executeObserver(for sampleType: HKSampleType,
         updateHandler: @escaping @Sendable (@escaping @Sendable () -> Void, (any Error)?) -> Void
     ) -> any HealthObserverQueryCancelling {
-        lock.withLock { update = updateHandler }
-        return HostObserverToken { [weak self] in self?.lock.withLock { self?.update = nil } }
+        let identifier = sampleType.identifier
+        let token = UUID()
+        lock.withLock { updates[identifier] = (token, updateHandler); calls.append("execute:\(identifier)") }
+        return HostObserverToken { [weak self] in
+            guard let self else { return }
+            self.lock.withLock {
+                if self.updates[identifier]?.0 == token { self.updates.removeValue(forKey: identifier) }
+                self.calls.append("stop:\(identifier)")
+            }
+        }
     }
-    func enableBackgroundDelivery(for sampleType: HKSampleType, frequency: HKUpdateFrequency) async throws {}
-    func disableBackgroundDelivery(for sampleType: HKSampleType) async throws {}
-    func disableAllBackgroundDelivery() async throws {}
-    func send(_ completion: @escaping @Sendable () -> Void) {
-        let callback = lock.withLock { update }
+    func enableBackgroundDelivery(for sampleType: HKSampleType, frequency: HKUpdateFrequency) async throws {
+        lock.withLock { calls.append("enable:\(sampleType.identifier)"); enabled.insert(sampleType.identifier) }
+    }
+    func disableBackgroundDelivery(for sampleType: HKSampleType) async throws {
+        lock.withLock { calls.append("disable:\(sampleType.identifier)"); enabled.remove(sampleType.identifier) }
+    }
+    func disableAllBackgroundDelivery() async throws {
+        let failed = lock.withLock {
+            calls.append("disableAll")
+            if !failDisableAll { enabled.removeAll() }
+            return failDisableAll
+        }
+        if failed { throw Failure.disableAll }
+    }
+    func send(for identifier: String = HKCategoryTypeIdentifier.sleepAnalysis.rawValue,
+              _ completion: @escaping @Sendable () -> Void) {
+        let callback = lock.withLock { updates[identifier]?.1 }
         callback?(completion, nil)
     }
 }
@@ -99,7 +128,335 @@ private final class HostSyncTimeline: @unchecked Sendable {
 }
 
 @MainActor
+private final class HostLifecycleRunner {
+    weak var host: ProtectedAppHost?
+    var afterRun: ((BackgroundSyncOutcome) async -> Void)?
+    func run(_ trigger: BackgroundSyncTrigger) async -> BackgroundSyncOutcome {
+        guard let host else {
+            XCTFail("lifecycle runner must be attached before any observer event")
+            return .init(status: .failed, hasResidualWork: true)
+        }
+        let outcome = await host.runBackgroundSync(trigger: trigger)
+        await afterRun?(outcome)
+        return outcome
+    }
+}
+
+@MainActor
+private struct HostDeliveryFixture {
+    let host: ProtectedAppHost
+    let delivery: BackgroundDeliveryCoordinator
+    let health: HostObserverHealthStore
+    let selection: HealthSelectionStore
+    let defaults: UserDefaults
+    let tasks: HostBackgroundTasks
+    let runner: HostLifecycleRunner
+    let preparationStarted: SyncPauseState
+}
+
+@MainActor
 final class RelayAppTests: XCTestCase {
+    private func deliveryFixture(_ f: PersonalRelayFixture, source: any HealthStoreReading = PersonalHealthFake(),
+                                 groups: Set<HealthDataGroup> = [.sleep], requested: Set<HealthDataGroup> = [.sleep],
+                                 cold: Bool = false, dataAvailable: @escaping @MainActor () -> Bool = { true }) async throws -> HostDeliveryFixture {
+        let domain = "RelayAppTests.lifecycle.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        let selection = HealthSelectionStore(userDefaults: defaults)
+        try selection.saveSelectedGroups(groups)
+        selection.markAuthorizationRequested(requested)
+        let health = HostObserverHealthStore()
+        let tasks = HostBackgroundTasks()
+        let runner = HostLifecycleRunner()
+        let delivery = BackgroundDeliveryCoordinator(healthStore: health, selectionStore: selection,
+            backgroundTasks: tasks, debounceDuration: .milliseconds(1), runner: { await runner.run($0) })
+        let preparationStarted = SyncPauseState()
+        let host: ProtectedAppHost
+        if cold {
+            let keychain = PhoneKeychain()
+            if let pairing = f.controller.draft {
+                var credentials: [(RelayKeyPurpose, String)] = [(.deviceSignature, pairing.deviceSigningKeyID), (.upload, pairing.uploadKeyID)]
+                if let result = pairing.resultKeys { credentials.append((.resultRecipient, result.recipientKeyID)) }
+                for (purpose, id) in credentials {
+                    try keychain.saveNew(f.keys.load(warehouseID: pairing.warehouseID, purpose: purpose, keyID: id),
+                        warehouseID: pairing.warehouseID, purpose: purpose, keyID: id)
+                }
+                addTeardownBlock { for (purpose, id) in credentials {
+                    try? keychain.delete(warehouseID: pairing.warehouseID, purpose: purpose, keyID: id)
+                } }
+            }
+            let root = f.root
+            let keys = f.keys
+            let personal = f.controller.mode == .personal
+            var hooks = PhoneFiles.Hooks()
+            hooks.simulateCompleteProtection = true
+            let relay = f.relay
+            // A new process reads active ownership from disk, rather than reusing an
+            // outbox whose immutable initial snapshot predates activation.
+            let outbox = PhoneOutbox(root: root.appendingPathComponent(personal ? "personal-relay/relay-outbox" : "relay-outbox"),
+                keys: keys, fileHooks: hooks, resultHooks: hooks) { try await relay.send($0) }
+            host = ProtectedAppHost(prepare: { signal in
+                preparationStarted.setPaused(true)
+                let base = try await Self.prepareTestStores(root: root, stopSignal: signal,
+                    defaults: UserDefaults(suiteName: domain)!, keys: keys)
+                // Keep production preparation/assembly and its actual three SQLite actors,
+                // while routing the encrypted relay traffic through the test transport.
+                return PreparedProductionStores(root: base.root, syntheticState: base.syntheticState,
+                    personalState: base.personalState, directState: base.directState, outbox: base.outbox,
+                    syntheticOutbox: personal ? base.syntheticOutbox : outbox,
+                    personalOutbox: personal ? outbox : base.personalOutbox,
+                    syntheticStartup: base.syntheticStartup, personalStartup: base.personalStartup, directPairing: base.directPairing)
+            }, assemble: { prepared in
+                self.trackedModel(try AppModel.assembleProduction(prepared: prepared, healthStore: source,
+                    selectionStore: selection, defaults: defaults))
+            }, dataAvailable: dataAvailable, backgroundTasks: HostBackgroundTasks(), backgroundDelivery: delivery)
+        } else {
+            let model = trackedModel(try AppModel.buildProduction(root: f.root,
+                syntheticRelay: f.controller.mode == .synthetic ? f.controller : nil,
+                personalRelay: f.controller.mode == .personal ? f.controller : nil,
+                healthStore: source, selectionStore: selection, defaults: defaults))
+            RelayFixtureLifecycle.stores += model.protectedStores
+            for store in model.protectedStores { try await store.clearAnchors() }
+            host = ProtectedAppHost(stateName: nil, build: { model }, dataAvailable: dataAvailable,
+                backgroundTasks: HostBackgroundTasks(), backgroundDelivery: delivery)
+        }
+        runner.host = host
+        addTeardownBlock { @MainActor in
+            runner.afterRun = nil
+            host.model.onBackgroundDeliveryStateChanged = nil
+            health.setDisableAllFailure(false)
+            delivery.syncRegistrations(for: [], eligible: false)
+            await delivery.waitForRegistrationUpdates()
+            UserDefaults(suiteName: domain)?.removePersistentDomain(forName: domain)
+        }
+        return .init(host: host, delivery: delivery, health: health, selection: selection,
+            defaults: defaults, tasks: tasks, runner: runner, preparationStarted: preparationStarted)
+    }
+
+    func testDeliveryLifecycleObserverUsesHostBudgetAndClosesBeforeCompletionAndTaskEnd() async throws {
+        let f = try PersonalRelayFixture()
+        _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
+        try await f.controller.activateFamily()
+        try await seedRelayQueue(f, to: 24)
+        let source = HistoricalPagesFake(fullPages: 12)
+        let fixture = try await deliveryFixture(f, source: source)
+        await fixture.delivery.waitForRegistrationUpdates()
+        let stores = fixture.host.model.protectedStores
+        XCTAssertEqual(stores.count, 3)
+        let timeline = HostSyncTimeline()
+        let ended = expectation(description: "observer background task ended")
+        fixture.runner.afterRun = { outcome in
+            XCTAssertEqual(outcome, .init(status: .completed(hasNewData: true), hasResidualWork: true))
+            for store in stores { let open = await store.isOpen; XCTAssertFalse(open) }
+            timeline.append("storesClosed")
+        }
+        fixture.tasks.onEnd = { timeline.append("endBackgroundTask"); ended.fulfill() }
+        let before = await f.relay.requestCount
+        fixture.health.send { timeline.append("observerCompletion") }
+        await fulfillment(of: [ended], timeout: 5)
+        let after = await f.relay.requestCount
+        XCTAssertEqual(source.queries, 1)
+        XCTAssertEqual(after - before, 8)
+        XCTAssertEqual(fixture.host.model.syncState.relayAwaitingMac, 8)
+        XCTAssertEqual(fixture.host.model.syncState.relayCommittedCount, 0, "do not await this round's A2")
+        XCTAssertEqual(timeline.values, ["storesClosed", "observerCompletion", "endBackgroundTask"])
+        XCTAssertEqual(fixture.tasks.ended.count, 1)
+    }
+
+    func testDeliveryLifecycleLegacyPairedUpgradeRegistersAfterFirstUnlockedAssembly() async throws {
+        for family in [false, true] {
+            let f = try PersonalRelayFixture()
+            if family {
+                _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
+                try await f.controller.activateFamily()
+            } else { try await f.activate() }
+            var available = false
+            let fixture = try await deliveryFixture(f, cold: true, dataAvailable: { available })
+            XCTAssertEqual(fixture.selection.backgroundDeliveryState, .clean)
+            fixture.host.installLaunchBackgroundObservers()
+            let locked = await fixture.host.prepareProtectedStoresIfNeeded()
+            XCTAssertFalse(locked)
+            XCTAssertFalse(fixture.preparationStarted.isPaused())
+            XCTAssertTrue(fixture.health.operations.isEmpty)
+            available = true
+            let prepared = await fixture.host.prepareProtectedStoresIfNeeded()
+            XCTAssertTrue(prepared)
+            XCTAssertTrue(fixture.preparationStarted.isPaused())
+            XCTAssertTrue(fixture.host.model.isBackgroundRelayEligible)
+            XCTAssertEqual(fixture.host.model.isFamilyRelay, family)
+            XCTAssertEqual(fixture.selection.backgroundDeliveryState, .enabled)
+            await fixture.delivery.waitForRegistrationUpdates()
+            let expected = Set(HealthDataCatalog.backgroundSentinels(for: [.sleep]).map(\.sampleType.identifier))
+            XCTAssertEqual(fixture.health.activeIdentifiers, expected)
+            XCTAssertEqual(fixture.health.enabledIdentifiers, expected)
+        }
+    }
+
+    func testDeliveryLifecyclePairingActivationRegistersFamilyAndPersonal() async throws {
+        for family in [false, true] {
+            let f = try PersonalRelayFixture()
+            if family { _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600)) }
+            let fixture = try await deliveryFixture(f)
+            XCTAssertTrue(fixture.health.operations.isEmpty)
+            let activated: Bool
+            if family { activated = await fixture.host.model.activateFamilyPairing() }
+            else {
+                let started = await fixture.host.model.startRelaySetup(mode: .personal)
+                XCTAssertTrue(started)
+                XCTAssertTrue(fixture.host.model.updateSelection([.sleep]))
+                fixture.host.model.previewRelayPairing(offerText: f.offerText)
+                await fixture.host.model.prepareRelayPairing(offerText: f.offerText, fingerprintVerified: true)
+                activated = await fixture.host.model.activateRelayPairing(
+                    uploadKey: RelayEnvelope.base64(Data(repeating: 0x45, count: 32)), locallyVerified: true)
+            }
+            XCTAssertTrue(activated, fixture.host.model.pairingValidationMessage ?? "activation")
+            await fixture.delivery.waitForRegistrationUpdates()
+            XCTAssertEqual(fixture.selection.backgroundDeliveryState, .enabled)
+            XCTAssertEqual(fixture.health.activeIdentifiers, Set(HealthDataCatalog.backgroundSentinels(for: [.sleep]).map(\.sampleType.identifier)))
+        }
+    }
+
+    func testDeliveryLifecycleSelectionRequiresAuthorizationThenRestoresAndRemovesOnlyHeart() async throws {
+        let f = try PersonalRelayFixture()
+        try await f.activate()
+        let source = PersonalHealthFake()
+        let fixture = try await deliveryFixture(f, source: source)
+        await fixture.delivery.waitForRegistrationUpdates()
+        XCTAssertTrue(fixture.host.model.updateSelection([.sleep, .heart]))
+        XCTAssertEqual(fixture.selection.backgroundDeliveryState, .disablePending)
+        XCTAssertTrue(fixture.health.activeIdentifiers.isEmpty)
+        await fixture.delivery.waitForRegistrationUpdates()
+        XCTAssertEqual(fixture.selection.backgroundDeliveryState, .clean)
+        await fixture.host.model.requestAuthorization()
+        await fixture.delivery.waitForRegistrationUpdates()
+        XCTAssertEqual(source.authorizationCalls, 1)
+        XCTAssertEqual(fixture.selection.backgroundDeliveryState, .enabled)
+        XCTAssertEqual(fixture.health.enabledIdentifiers,
+            Set(HealthDataCatalog.backgroundSentinels(for: [.sleep, .heart]).map(\.sampleType.identifier)))
+        let before = fixture.health.operations.count
+        XCTAssertTrue(fixture.host.model.updateSelection([.sleep]))
+        await fixture.delivery.waitForRegistrationUpdates()
+        let delta = Array(fixture.health.operations.dropFirst(before))
+        let heartIDs = HealthDataCatalog.backgroundSentinels(for: [.heart]).map(\.sampleType.identifier)
+        XCTAssertEqual(Set(delta), Set(heartIDs.flatMap { ["stop:\($0)", "disable:\($0)"] }))
+        XCTAssertEqual(delta.count, 4)
+        XCTAssertEqual(fixture.selection.backgroundDeliveryState, .enabled)
+    }
+
+    func testDeliveryLifecycleSyntheticAndDirectStayCleanWithoutAnyHealthKitRegistration() async throws {
+        for (synthetic, cold) in [(false, false), (true, false), (false, true), (true, true)] {
+            let f = try PersonalRelayFixture(mode: synthetic ? .synthetic : .personal)
+            if synthetic { try await f.activate() }
+            let fixture = try await deliveryFixture(f, cold: cold)
+            fixture.host.installLaunchBackgroundObservers()
+            if cold {
+                XCTAssertTrue(fixture.health.operations.isEmpty)
+                let prepared = await fixture.host.prepareProtectedStoresIfNeeded()
+                XCTAssertTrue(prepared)
+            }
+            XCTAssertEqual(fixture.host.model.isRelayMode, synthetic)
+            fixture.host.model.setPaused(true)
+            fixture.host.model.setPaused(false)
+            await fixture.host.model.removeLocalData(.deleteLocal)
+            let switched = await fixture.host.model.startRelaySetup(mode: .synthetic)
+            XCTAssertTrue(switched)
+            XCTAssertTrue(fixture.host.model.startDirectSetup())
+            await fixture.delivery.waitForRegistrationUpdates()
+            XCTAssertEqual(fixture.selection.backgroundDeliveryState, .clean)
+            XCTAssertTrue(fixture.health.operations.isEmpty)
+        }
+    }
+
+    func testDeliveryLifecyclePauseResumeDisconnectAndDeleteFailureColdCleanup() async throws {
+        let f = try PersonalRelayFixture()
+        _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
+        try await f.controller.activateFamily()
+        let fixture = try await deliveryFixture(f)
+        await fixture.delivery.waitForRegistrationUpdates()
+        fixture.host.model.setPaused(true)
+        XCTAssertEqual(fixture.selection.backgroundDeliveryState, .disablePending)
+        XCTAssertTrue(fixture.health.activeIdentifiers.isEmpty)
+        await fixture.delivery.waitForRegistrationUpdates()
+        XCTAssertEqual(fixture.selection.backgroundDeliveryState, .clean)
+        fixture.host.model.setPaused(false)
+        await fixture.delivery.waitForRegistrationUpdates()
+        XCTAssertEqual(fixture.selection.backgroundDeliveryState, .enabled)
+        await fixture.host.model.removeLocalData(.disconnect)
+        await fixture.delivery.waitForRegistrationUpdates()
+        XCTAssertFalse(fixture.host.model.syncState.isPaired)
+        XCTAssertEqual(fixture.selection.backgroundDeliveryState, .clean)
+        XCTAssertTrue(fixture.health.enabledIdentifiers.isEmpty)
+        await fixture.host.model.removeLocalData(.deleteLocal)
+        await fixture.delivery.waitForRegistrationUpdates()
+        let before = fixture.health.operations.count
+        let switched = await fixture.host.model.startRelaySetup(mode: .synthetic)
+        XCTAssertTrue(switched)
+        XCTAssertTrue(fixture.host.model.startDirectSetup())
+        await fixture.delivery.waitForRegistrationUpdates()
+        XCTAssertEqual(fixture.health.operations.count, before, "clean mode changes never touch HealthKit")
+
+        let deleting = try PersonalRelayFixture()
+        try await deleting.activate()
+        let failed = try await deliveryFixture(deleting)
+        await failed.delivery.waitForRegistrationUpdates()
+        failed.health.setDisableAllFailure(true)
+        await failed.host.model.removeLocalData(.deleteLocal)
+        await failed.delivery.waitForRegistrationUpdates()
+        XCTAssertEqual(failed.selection.backgroundDeliveryState, .disablePending,
+            "selection.clear must preserve the failed healthd deregistration")
+        XCTAssertTrue(failed.health.activeIdentifiers.isEmpty)
+        XCTAssertFalse(failed.host.model.isRelayMode)
+        let coldHealth = HostObserverHealthStore()
+        let cold = BackgroundDeliveryCoordinator(healthStore: coldHealth, selectionStore: failed.selection,
+            backgroundTasks: HostBackgroundTasks(), runner: { _ in XCTFail("cleanup never runs sync"); return .init(status: .failed, hasResidualWork: true) })
+        cold.installLaunchObserversIfEligible()
+        await cold.waitForRegistrationUpdates()
+        XCTAssertEqual(coldHealth.operations, ["disableAll"])
+        XCTAssertEqual(failed.selection.backgroundDeliveryState, .clean)
+    }
+
+    func testDeliveryLifecycleStaleMirrorSelfHealsButRemote401KeepsRegistration() async throws {
+        for paused in [false, true] {
+            let f = try PersonalRelayFixture()
+            if paused { try await f.activate() }
+            let fixture = try await deliveryFixture(f)
+            await fixture.delivery.waitForRegistrationUpdates()
+            if paused {
+                fixture.host.model.setPaused(true)
+                await fixture.delivery.waitForRegistrationUpdates()
+            }
+            // Simulate a previously enabled defaults mirror whose Class A pairing no longer qualifies.
+            fixture.selection.setBackgroundDeliveryState(.enabled)
+            fixture.host.installLaunchBackgroundObservers()
+            await fixture.delivery.waitForRegistrationUpdates()
+            let ended = expectation(description: "stale mirror deregistered")
+            fixture.runner.afterRun = { outcome in
+                XCTAssertEqual(outcome.status, .skippedIneligible(shouldDeregister: true))
+            }
+            fixture.tasks.onEnd = { ended.fulfill() }
+            fixture.health.send {}
+            await fulfillment(of: [ended], timeout: 5)
+            XCTAssertEqual(fixture.selection.backgroundDeliveryState, .clean)
+            XCTAssertTrue(fixture.health.activeIdentifiers.isEmpty)
+            XCTAssertTrue(fixture.health.enabledIdentifiers.isEmpty)
+        }
+
+        let f = try PersonalRelayFixture()
+        try await f.activate()
+        let fixture = try await deliveryFixture(f)
+        await fixture.delivery.waitForRegistrationUpdates()
+        await f.relay.revoke(pairing: try XCTUnwrap(f.controller.draft))
+        let before = fixture.health.operations.count
+        let ended = expectation(description: "401 cycle finished")
+        fixture.runner.afterRun = { outcome in XCTAssertEqual(outcome.status, .failed) }
+        fixture.tasks.onEnd = { ended.fulfill() }
+        fixture.health.send {}
+        await fulfillment(of: [ended], timeout: 5)
+        XCTAssertTrue(fixture.host.model.isBackgroundRelayEligible)
+        XCTAssertEqual(fixture.selection.backgroundDeliveryState, .enabled)
+        XCTAssertFalse(fixture.health.activeIdentifiers.isEmpty)
+        XCTAssertEqual(fixture.health.operations.count, before, "network credentials are not local eligibility")
+    }
+
     private func backgroundHost(_ f: PersonalRelayFixture, source: any HealthStoreReading,
                                 tasks: HostBackgroundTasks? = nil) async throws -> ProtectedAppHost {
         let domain = "RelayAppTests.background.\(UUID().uuidString)"

@@ -309,7 +309,7 @@ final class BackgroundDeliveryTests: XCTestCase {
             let f = makeFixture()
             try f.selection.saveSelectedGroups(selected)
             f.selection.markAuthorizationRequested(requested)
-            f.selection.setBackgroundDeliveryEligible(mirror)
+            f.selection.setBackgroundDeliveryState(mirror ? .enabled : .clean)
             f.coordinator.installLaunchObserversIfEligible()
             let expected = installs ? identifiers(for: selected.intersection(HealthDataGroup.coreGroups)) : []
             // Mounting is synchronous; no actor yield or protected-store preparation is needed.
@@ -320,6 +320,12 @@ final class BackgroundDeliveryTests: XCTestCase {
                 XCTAssertEqual(frequencies, Dictionary(uniqueKeysWithValues:
                     HealthDataCatalog.backgroundSentinels(for: selected.intersection(HealthDataGroup.coreGroups))
                         .map { ($0.sampleType.identifier, $0.frequency) }))
+            } else {
+                XCTAssertEqual(f.selection.backgroundDeliveryState, mirror ? .disablePending : .clean)
+                await waitForRegistrations(in: f)
+                let operations = await f.health.registrations.operations
+                XCTAssertEqual(operations, mirror ? ["disableAll"] : [])
+                XCTAssertEqual(f.selection.backgroundDeliveryState, .clean)
             }
         }
     }
@@ -713,9 +719,10 @@ final class BackgroundDeliveryTests: XCTestCase {
         }
         await interrupted.open()
         await coordinatorA.waitForRegistrationUpdates()
-        selectionC.setBackgroundDeliveryDisablePending(true)
+        selectionC.setBackgroundDeliveryState(.disablePending)
         selectionC.clear()
-        XCTAssertFalse(HealthSelectionStore(userDefaults: defaults).backgroundDeliveryDisablePending)
+        XCTAssertTrue(HealthSelectionStore(userDefaults: defaults).backgroundDeliveryDisablePending)
+        selectionC.setBackgroundDeliveryState(.clean)
         XCTAssertTrue(defaults.persistentDomain(forName: suite)?.isEmpty ?? true)
     }
 
@@ -754,6 +761,40 @@ final class BackgroundDeliveryTests: XCTestCase {
         await waitForRegistrations(in: f)
         let final = await f.health.registrations.operations
         XCTAssertEqual(final, withoutHeart)
+    }
+
+    func testCleanIneligibleRegistrationsAndLaunchNeverTouchHealthKit() async {
+        let f = makeFixture()
+        f.coordinator.installLaunchObserversIfEligible()
+        f.coordinator.syncRegistrations(for: HealthDataGroup.coreGroups, eligible: false)
+        f.coordinator.syncRegistrations(for: [], eligible: false)
+        f.coordinator.syncRegistrations(for: [.optionalEnhanced], eligible: true)
+        await f.coordinator.waitForRegistrationUpdates()
+        XCTAssertEqual(f.selection.backgroundDeliveryState, .clean)
+        XCTAssertTrue(f.health.observers.activeIdentifiers.isEmpty)
+        for identifier in identifiers(for: HealthDataGroup.coreGroups) {
+            XCTAssertEqual(f.health.observers.executeCount(for: identifier), 0)
+        }
+        let operations = await f.health.registrations.operations
+        XCTAssertTrue(operations.isEmpty)
+    }
+
+    func testAtomicDisablePendingSurvivesClearUntilHealthKitConfirms() async {
+        let f = makeFixture()
+        f.coordinator.syncRegistrations(for: [.sleep], eligible: true)
+        await waitForRegistrations(in: f)
+        XCTAssertEqual(f.selection.backgroundDeliveryState, .enabled)
+        let gate = BackgroundTestGate()
+        await f.health.registrations.blockNextDisableAll(on: gate)
+        f.coordinator.requestDisableAll()
+        XCTAssertEqual(f.selection.backgroundDeliveryState, .disablePending)
+        await fulfillment(of: [gate.entered], timeout: 2)
+        f.selection.clear()
+        XCTAssertEqual(f.selection.backgroundDeliveryState, .disablePending)
+        XCTAssertFalse(f.selection.backgroundDeliveryEligible)
+        await gate.open()
+        await waitForRegistrations(in: f)
+        XCTAssertEqual(f.selection.backgroundDeliveryState, .clean)
     }
 
     private func makeFixture(events: BackgroundTestEvents = BackgroundTestEvents(),

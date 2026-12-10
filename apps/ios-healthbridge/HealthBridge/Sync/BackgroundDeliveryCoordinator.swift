@@ -102,15 +102,20 @@ final class BackgroundDeliveryCoordinator {
         if selectionStore.backgroundDeliveryEligible, !core.isEmpty,
            core.allSatisfy({ authorization[$0] != .notRequested }) {
             syncRegistrations(for: core, eligible: true)
-        } else if selectionStore.backgroundDeliveryDisablePending {
+        } else if selectionStore.backgroundDeliveryState != .clean {
             requestDisableAll()
         }
     }
 
     func syncRegistrations(for groups: Set<HealthDataGroup>, eligible: Bool) {
-        guard eligible else { requestDisableAll(); return }
-        registrationGeneration &+= 1
         let target = HealthDataCatalog.backgroundSentinels(for: groups)
+        guard eligible, !target.isEmpty else {
+            if observers.isEmpty, deliveryRegistrations.isEmpty,
+               selectionStore.backgroundDeliveryState == .clean, registrationTask == nil { return }
+            requestDisableAll()
+            return
+        }
+        registrationGeneration &+= 1
         let targetIDs = Set(target.map(\.sampleType.identifier))
         for identifier in observers.keys.sorted() where !targetIDs.contains(identifier) {
             observers.removeValue(forKey: identifier)?.cancellation.cancel()
@@ -125,8 +130,7 @@ final class BackgroundDeliveryCoordinator {
             }
             observers[identifier] = Observer(sentinel: sentinel, cancellation: cancellation)
         }
-        selectionStore.setBackgroundDeliveryEligible(!target.isEmpty)
-        if !target.isEmpty { selectionStore.setBackgroundDeliveryDisablePending(false) }
+        selectionStore.setBackgroundDeliveryState(.enabled)
         enqueueRegistrationUpdate(target: target, disableAll: false)
     }
 
@@ -157,8 +161,7 @@ final class BackgroundDeliveryCoordinator {
         registrationGeneration &+= 1
         for observer in observers.values { observer.cancellation.cancel() }
         observers.removeAll()
-        selectionStore.setBackgroundDeliveryEligible(false)
-        selectionStore.setBackgroundDeliveryDisablePending(true)
+        selectionStore.setBackgroundDeliveryState(.disablePending)
         return enqueueRegistrationUpdate(target: [], disableAll: true)
     }
 
@@ -186,7 +189,7 @@ final class BackgroundDeliveryCoordinator {
                 deliveryRegistrations.removeAll()
                 confirmedDisabledIdentifiers.formUnion(
                     HealthDataCatalog.backgroundSentinels(for: HealthDataGroup.coreGroups).map(\.sampleType.identifier))
-                if generation == registrationGeneration { selectionStore.setBackgroundDeliveryDisablePending(false) }
+                if generation == registrationGeneration { selectionStore.setBackgroundDeliveryState(.clean) }
             } catch { logger.warning("background_delivery_disable_all_failed") }
             guard generation == registrationGeneration else { return }
             return

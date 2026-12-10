@@ -325,6 +325,13 @@ final class AppModel: ObservableObject {
 
     var isProtectedStoreBusy: Bool { syncOperationActive || removalActive }
 
+    var onBackgroundDeliveryStateChanged: ((Set<HealthDataGroup>, Bool) -> Void)?
+
+    func syncBackgroundDeliveryRegistration() {
+        let personal = isRelayMode && syncState.relayDataMode == .personal
+        onBackgroundDeliveryStateChanged?(personal ? effectivePersonalReadGroups : [], personal && isBackgroundRelayEligible)
+    }
+
     private var relayDataAvailable: Bool { protectedDataAvailable() && !relayProtectionStopped.isPaused() }
 
     var requiresRemovalRetry: Bool { pendingRemoval() }
@@ -609,6 +616,7 @@ final class AppModel: ObservableObject {
             clearHistoricalAccessRestriction()
             scheduleHistoricalAccessRestrictionRefresh()
         }
+        syncBackgroundDeliveryRegistration()
     }
 
     func requestAuthorization() async {
@@ -617,6 +625,7 @@ final class AppModel: ObservableObject {
         if isRelayMode && syncState.relayDataMode == .synthetic {
             syncState.authorizationStates = Dictionary(uniqueKeysWithValues: groups.map { ($0, .requested) })
             scheduleHistoricalAccessRestrictionRefresh()
+            syncBackgroundDeliveryRegistration()
             if syncState.isPaired { await sync(trigger: .manual) }
             return
         }
@@ -638,6 +647,7 @@ final class AppModel: ObservableObject {
             else { syncState = await coordinator.currentState() }
             ownsAuthorizationLock = false
             authorizationOperationActive = false
+            syncBackgroundDeliveryRegistration()
             scheduleHistoricalAccessRestrictionRefresh()
             if syncState.isPaired, hasRequestedAllSelectedGroups {
                 await sync(trigger: .manual)
@@ -686,6 +696,7 @@ final class AppModel: ObservableObject {
             pairingValidationMessage = nil
             savePendingRelayMode(mode)
             saveFamilyOnboarding(isFamilyOnboarding)
+            syncBackgroundDeliveryRegistration()
             return true
         } catch {
             pairingValidationMessage = error.localizedDescription
@@ -710,6 +721,7 @@ final class AppModel: ObservableObject {
         savePendingRelayMode(nil)
         isFamilyOnboarding = false
         saveFamilyOnboarding(false)
+        syncBackgroundDeliveryRegistration()
         return true
     }
 
@@ -994,6 +1006,7 @@ final class AppModel: ObservableObject {
         if paused { cancelRelayWork() }
         syncState.serverStatusIsCurrent = false
         coordinator.setPaused(paused)
+        syncBackgroundDeliveryRegistration()
     }
 
     func removeLocalData(_ action: BridgeRemovalAction) async {
@@ -1008,7 +1021,10 @@ final class AppModel: ObservableObject {
         if action == .deleteLocal { clearHistoricalAccessRestriction() }
         resultExpiryTask?.cancel()
         resultExpiryTask = nil
-        defer { removalActive = false }
+        defer {
+            removalActive = false
+            syncBackgroundDeliveryRegistration()
+        }
         do {
             #if DEBUG
             if action == .deleteLocal {
@@ -1208,7 +1224,10 @@ final class AppModel: ObservableObject {
         guard isAvailable, !isBusy, !pendingRemoval(), relayDataAvailable, familyResponse != nil,
               let relayController, hasRequestedAllSelectedGroups else { return false }
         pairingOperationActive = true
-        defer { pairingOperationActive = false }
+        defer {
+            pairingOperationActive = false
+            syncBackgroundDeliveryRegistration()
+        }
         do {
             try await relayController.activateFamily()
             familyResponse = nil
@@ -1286,7 +1305,10 @@ final class AppModel: ObservableObject {
             return false
         }
         pairingOperationActive = true
-        defer { pairingOperationActive = false }
+        defer {
+            pairingOperationActive = false
+            syncBackgroundDeliveryRegistration()
+        }
         do {
             try await relayController.activate(uploadKey: uploadKey.trimmingCharacters(in: .whitespacesAndNewlines))
             isRelayMode = true
@@ -1302,6 +1324,7 @@ final class AppModel: ObservableObject {
 
     private func refreshRelayState() async {
         guard let relayController else { return }
+        let wasEligible = isBackgroundRelayEligible
         refreshHistoricalBackfillState()
         syncState.isRelay = true
         do {
@@ -1309,6 +1332,7 @@ final class AppModel: ObservableObject {
             let snapshot = try await relayController.outbox.snapshot()
             applyRelaySnapshot(snapshot)
         } catch { syncState.errorCategory = .unknown }
+        if wasEligible != isBackgroundRelayEligible { syncBackgroundDeliveryRegistration() }
     }
 
     private func applyRelaySnapshot(_ snapshot: PhoneOutboxSnapshot) {

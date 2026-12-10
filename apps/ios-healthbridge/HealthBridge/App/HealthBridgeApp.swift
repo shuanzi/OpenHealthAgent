@@ -2,8 +2,20 @@ import SwiftUI
 import UIKit
 import Combine
 
+@MainActor
+final class HealthBridgeAppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        if !ProcessInfo.processInfo.arguments.contains("--ui-test-state") {
+            ProtectedAppHost.shared.installLaunchBackgroundObservers()
+        }
+        return true
+    }
+}
+
 @main
 struct HealthBridgeApp: App {
+    @UIApplicationDelegateAdaptor(HealthBridgeAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var host: ProtectedAppHost
 
@@ -101,11 +113,22 @@ private final class ProtectedDataEvents: @unchecked Sendable {
 
 @MainActor
 final class ProtectedAppHost: ObservableObject {
-    static let shared = ProtectedAppHost(prepare: { signal in
-        try await AppModel.prepareProductionStores(stopSignal: signal)
-    })
+    static let shared: ProtectedAppHost = {
+        let delivery = BackgroundDeliveryCoordinator(healthStore: HealthStoreAdapter(),
+            selectionStore: HealthSelectionStore(), runner: { trigger in
+                await ProtectedAppHost.shared.runBackgroundSync(trigger: trigger)
+            })
+        return ProtectedAppHost(prepare: { signal in
+            try await AppModel.prepareProductionStores(stopSignal: signal)
+        }, backgroundDelivery: delivery)
+    }()
     static let lockedSyncMessage = "受保护数据暂不可用，请解锁手机后重试同步。"
-    @Published private(set) var model: AppModel
+    @Published private(set) var model: AppModel {
+        didSet {
+            oldValue.onBackgroundDeliveryStateChanged = nil
+            observeModelActivity()
+        }
+    }
     let isFixture: Bool
     private let build: @MainActor () -> AppModel
     private let dataAvailable: @MainActor () -> Bool
@@ -130,6 +153,7 @@ final class ProtectedAppHost: ObservableObject {
     private var foregroundSyncTasks: [UInt64: Task<Void, Never>] = [:]
     private var foregroundTaskToken: UInt64 = 0
     private let backgroundTasks: any BackgroundTaskControlling
+    private let backgroundDelivery: BackgroundDeliveryCoordinator?
     @Published private var activeBackgroundSyncCount = 0
     private var idleCloseTask: Task<Void, Never>?
     private var idleCloseTaskID = UIBackgroundTaskIdentifier.invalid
@@ -137,11 +161,13 @@ final class ProtectedAppHost: ObservableObject {
     private var modelActivityObserver: AnyCancellable?
     init(stateName: String?, build: @escaping @MainActor () -> AppModel = { .production() },
          dataAvailable: @escaping @MainActor () -> Bool = { UIApplication.shared.isProtectedDataAvailable },
-         backgroundTasks: any BackgroundTaskControlling = UIApplicationBackgroundTaskController()) {
+         backgroundTasks: any BackgroundTaskControlling = UIApplicationBackgroundTaskController(),
+         backgroundDelivery: BackgroundDeliveryCoordinator? = nil) {
         isFixture = stateName != nil
         self.build = build
         self.dataAvailable = dataAvailable
         self.backgroundTasks = backgroundTasks
+        self.backgroundDelivery = backgroundDelivery
         prepareStores = nil
         assemble = { try AppModel.assembleProduction(prepared: $0) }
         model = stateName.map(AppModel.uiTest(stateName:)) ?? build()
@@ -151,11 +177,13 @@ final class ProtectedAppHost: ObservableObject {
     init(prepare: @escaping @Sendable (SyncPauseState) async throws -> PreparedProductionStores,
          assemble: @escaping @MainActor (PreparedProductionStores) throws -> AppModel = { try AppModel.assembleProduction(prepared: $0) },
          dataAvailable: @escaping @MainActor () -> Bool = { UIApplication.shared.isProtectedDataAvailable },
-         backgroundTasks: any BackgroundTaskControlling = UIApplicationBackgroundTaskController()) {
+         backgroundTasks: any BackgroundTaskControlling = UIApplicationBackgroundTaskController(),
+         backgroundDelivery: BackgroundDeliveryCoordinator? = nil) {
         isFixture = false
         build = { .unavailable() }
         self.dataAvailable = dataAvailable
         self.backgroundTasks = backgroundTasks
+        self.backgroundDelivery = backgroundDelivery
         prepareStores = prepare
         self.assemble = assemble
         model = .preparing()
@@ -197,6 +225,12 @@ final class ProtectedAppHost: ObservableObject {
     }
 
     private func observeModelActivity() {
+        if !isFixture, let backgroundDelivery {
+            model.onBackgroundDeliveryStateChanged = { [weak backgroundDelivery] groups, eligible in
+                backgroundDelivery?.syncRegistrations(for: groups, eligible: eligible)
+            }
+            if model.isAvailable { model.syncBackgroundDeliveryRegistration() }
+        }
         modelActivityObserver = model.objectWillChange.sink { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -209,6 +243,10 @@ final class ProtectedAppHost: ObservableObject {
                 }
             }
         }
+    }
+
+    func installLaunchBackgroundObservers() {
+        backgroundDelivery?.installLaunchObserversIfEligible()
     }
 
     func prepareProtectedStoresIfNeeded(cancelPreparationOnCancellation: Bool = false) async -> Bool {
@@ -259,7 +297,6 @@ final class ProtectedAppHost: ObservableObject {
                     readyModel.useProtectedDataStopSignal(signal)
                     readyModel.setRelayForegroundActive(self.relayForegroundActive)
                     self.model = readyModel
-                    self.observeModelActivity()
                     readyModel.startNetworkMonitoring()
                     return true
                 } catch {
@@ -627,7 +664,6 @@ final class ProtectedAppHost: ObservableObject {
         guard !isFixture, !model.isAvailable, dataAvailable(), !protectedDataStopSignal.isPaused() else { return }
         model.stopNetworkMonitoring()
         model = build()
-        observeModelActivity()
         model.useProtectedDataStopSignal(protectedDataStopSignal)
         model.setRelayForegroundActive(relayForegroundActive)
         model.startNetworkMonitoring()
