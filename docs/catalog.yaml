@@ -9,6 +9,10 @@ entrypoints:
 - docs/STATUS.md
 - docs/maintenance.md
 documents:
+- path: docs/evidence/ios_bg_sync_p1_automation_2026_12_10.md
+  kind: evidence
+  scope: ios-background-sync-p1
+  source: docs/decisions/0012-ios-event-driven-background-sync-v1.md
 - path: docs/decisions/0012-ios-event-driven-background-sync-v1.md
   kind: decision
   scope: ios-background-sync-v1
