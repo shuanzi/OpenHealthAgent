@@ -215,7 +215,7 @@ final class AppModel: ObservableObject {
     let isAvailable: Bool
     let isPreparingStorage: Bool
     let unavailableMessage: String?
-    private var protectedStores: [HealthStateStore] = []
+    private(set) var protectedStores: [HealthStateStore] = []
     private(set) var isNetworkMonitoring = false
 
     private let coordinator: SyncCoordinator
@@ -326,6 +326,16 @@ final class AppModel: ObservableObject {
     private var relayDataAvailable: Bool { protectedDataAvailable() && !relayProtectionStopped.isPaused() }
 
     var requiresRemovalRetry: Bool { pendingRemoval() }
+
+    var isBackgroundRelayEligible: Bool {
+        isAvailable && isRelayMode && syncState.relayDataMode == .personal && syncState.isPaired
+            && !syncState.isPaused && !requiresRemovalRetry && hasRequestedAllSelectedGroups
+    }
+
+    var hasBackgroundResidualWork: Bool {
+        collectionPending || historicalBackfillPending || syncState.relayPendingUpload > 0
+            || syncState.localPendingCount >= 400
+    }
 
     var isFamilyRelay: Bool { isRelayMode && relayController?.draft?.family != nil }
     var effectivePersonalReadGroups: Set<HealthDataGroup> {
@@ -894,14 +904,26 @@ final class AppModel: ObservableObject {
         return familyReceivedComplete ? "家人 Mac 已收妥" : "等待首次同步"
     }
 
+    var shortcutSyncBlockMessage: String? {
+        if !relayDataAvailable { return ProtectedAppHost.lockedSyncMessage }
+        if !isAvailable { return "受保护的本机存储暂不可用，请稍后重试" }
+        if !isFamilyRelay || !syncState.isPaired { return "请先在 HealthBridge 完成家庭配对" }
+        if !hasRequestedAllSelectedGroups { return "请先在 HealthBridge 确认 Apple 健康读取权限" }
+        if syncState.isPaused || pendingRemoval() { return "同步已暂停，请在 HealthBridge 恢复同步" }
+        if isBusy { return "HealthBridge 正在执行其他操作，请稍后查看同步状态" }
+        return nil
+    }
+
+    func runBackgroundRelayPass() async -> HealthCollectionResult? {
+        await sync(trigger: .manual, allowMultiPassBackfill: false, maxPagesPerType: 1)
+    }
+
     func syncFromShortcut() async -> String {
-        guard relayDataAvailable else { return ProtectedAppHost.lockedSyncMessage }
-        guard isAvailable else { return "受保护的本机存储暂不可用，请稍后重试" }
-        guard isFamilyRelay, syncState.isPaired else { return "请先在 HealthBridge 完成家庭配对" }
-        guard hasRequestedAllSelectedGroups else { return "请先在 HealthBridge 确认 Apple 健康读取权限" }
-        guard !syncState.isPaused, !pendingRemoval() else { return "同步已暂停，请在 HealthBridge 恢复同步" }
-        guard !isBusy else { return "HealthBridge 正在执行其他操作，请稍后查看同步状态" }
-        let collection = await sync(trigger: .manual, allowMultiPassBackfill: false)
+        if let message = shortcutSyncBlockMessage { return message }
+        return shortcutSyncMessage(collection: await runBackgroundRelayPass())
+    }
+
+    func shortcutSyncMessage(collection: HealthCollectionResult?) -> String {
         guard relayDataAvailable else { return ProtectedAppHost.lockedSyncMessage }
         if Task.isCancelled { return "同步已中断，请在 HealthBridge 查看进度" }
         if syncState.isPaused { return "同步已暂停，请在 HealthBridge 恢复同步" }
@@ -1030,7 +1052,8 @@ final class AppModel: ObservableObject {
     }
 
     @discardableResult
-    func sync(trigger: SyncTrigger, allowMultiPassBackfill: Bool = true) async -> HealthCollectionResult? {
+    func sync(trigger: SyncTrigger, allowMultiPassBackfill: Bool = true,
+              maxPagesPerType: Int? = nil) async -> HealthCollectionResult? {
         #if DEBUG
         if trigger != .manual,
            queueObservation.map({ $0.blocksAutomaticUpload || $0.testsResults }) == true { return nil }
@@ -1055,7 +1078,8 @@ final class AppModel: ObservableObject {
                 return nil
             }
             return await synchronizeRelay(allowBackfillRounds: trigger == .manual && allowMultiPassBackfill,
-                                          foregroundDrain: allowMultiPassBackfill && trigger != .networkRestored)
+                                          foregroundDrain: allowMultiPassBackfill && trigger != .networkRestored,
+                                          maxPagesPerType: maxPagesPerType)
         }
         syncState = await coordinator.sync(trigger: trigger)
         return nil
@@ -1430,7 +1454,8 @@ final class AppModel: ObservableObject {
     }
 
     private func collectRelayWithProgress(_ controller: RelayPhoneController, groups: Set<HealthDataGroup>,
-                                          healthStore: any HealthStoreReading, now: Date) async throws -> RelayCollectionOutcome {
+                                          healthStore: any HealthStoreReading, now: Date,
+                                          maxPagesPerType: Int? = nil) async throws -> RelayCollectionOutcome {
         retainDeterminateProgress()
         collectionInterrupted = true
         sessionProgress.isReading = true
@@ -1456,6 +1481,7 @@ final class AppModel: ObservableObject {
             let inForeground = relayRunsInForeground
             let work = Task { [coordinator, protection = relayProtectionStopped, foreground = relayForegroundStopped] in
                 try await controller.collectWithProgress(groups: groups, healthStore: healthStore, now: now,
+                    maxPagesPerType: maxPagesPerType,
                     onProgress: { sink.yield($0) }, shouldContinue: {
                         !coordinator.isPaused() && !protection.isPaused() && (!inForeground || !foreground.isPaused())
                     })
@@ -1587,7 +1613,8 @@ final class AppModel: ObservableObject {
 
     @discardableResult
     private func synchronizeRelay(collect: Bool = true, now: Date? = nil, synchronizeRemote: Bool = true,
-                                  allowBackfillRounds: Bool = false, foregroundDrain: Bool = false) async -> HealthCollectionResult? {
+                                  allowBackfillRounds: Bool = false, foregroundDrain: Bool = false,
+                                  maxPagesPerType: Int? = nil) async -> HealthCollectionResult? {
         guard let relayController, relayDataAvailable else { return nil }
         if synchronizeRemote { syncState.errorCategory = nil }
         await refreshRelayState()
@@ -1632,7 +1659,7 @@ final class AppModel: ObservableObject {
                         ? relayHealthStore : SyntheticRelayHealthStore()
                     isCollectingRelay = true
                     let outcome = try await collectRelayWithProgress(relayController, groups: selected,
-                                                                     healthStore: store, now: collectionNow)
+                        healthStore: store, now: collectionNow, maxPagesPerType: maxPagesPerType)
                     isCollectingRelay = false
                     refreshHistoricalBackfillState()
                     if case .queriedSelectedTypes = outcome.result { historicalBackfillMessage = nil }
