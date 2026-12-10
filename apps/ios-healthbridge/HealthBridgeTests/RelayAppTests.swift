@@ -739,6 +739,78 @@ final class RelayAppTests: XCTestCase {
         NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
     }
 
+    func testArchitectureDirectNetworkRestoreResumesWhileInactiveOnlyAfterStoreClosure() async throws {
+        let f = try PersonalRelayFixture(mode: .synthetic)
+        let store = f.controller.healthState
+        try await store.clearAnchors()
+        let monitor = NetworkMonitor()
+        let configuration = PairingConfiguration(serverURL: URL(string: "http://127.0.0.1:8000")!, deviceID: "direct-network-test")
+        let initial = SyncViewState(isPaired: true, authorizationStates: [.sleep: .requested])
+        let allowed = SyncPauseState()
+        let events = HostSyncTimeline()
+        let premature = expectation(description: "direct network restore cannot enter sync while SQLite is closing")
+        premature.isInverted = true
+        let restored = expectation(description: "inactive direct mode still reaches coordinator networkRestored sync")
+        let coordinator = SyncCoordinator(initialState: initial, loadPairing: { configuration }, loadSecret: { _ in Data([1]) },
+            collect: { _, _ in
+                if !allowed.isPaused() { premature.fulfill() }
+                try await store.clearAnchors()
+                events.append("collect")
+            }, synchronizeRemote: { _, _, trigger in
+                XCTAssertEqual(trigger, .networkRestored)
+                events.append("networkRestored")
+                restored.fulfill()
+                return ServerSyncStatus(deviceID: configuration.deviceID, lastBatchAt: nil, lastSuccessAt: nil,
+                    serverProcessingBacklogCount: 0, serverStatus: "ready")
+            }, localPendingCount: { 0 })
+        let model = trackedModel(AppModel(coordinator: coordinator, initialState: initial, selectedGroups: [.sleep],
+            pairingConfiguration: configuration, authorizationRequest: { _ in [:] }, selectionSave: { _ in },
+            pairingValidate: { _, _ in }, pairingCommit: { _, _ in }, retryFailedItems: {},
+            networkMonitor: monitor, relayController: f.controller))
+        XCTAssertFalse(model.isRelayMode)
+        XCTAssertEqual(model.protectedStores.count, 1)
+        model.setRelayForegroundActive(false)
+        model.startNetworkMonitoring()
+        XCTAssertTrue(model.isNetworkMonitoring)
+        let callback = try XCTUnwrap(monitor.onNetworkRestored)
+        let gate = RelayReadGate()
+        let partialClose = expectation(description: "real SQLite closed while closeProtectedStores is still active")
+        model.afterClosingProtectedStore = { _ in partialClose.fulfill(); await gate.wait() }
+        let closing = Task { await model.closeProtectedStores() }
+        addTeardownBlock { @MainActor in
+            await gate.open()
+            await closing.value
+            model.afterClosingProtectedStore = nil
+            model.stopNetworkMonitoring()
+        }
+        await fulfillment(of: [partialClose], timeout: 3)
+        XCTAssertTrue(model.isClosingProtectedStores)
+        let finished = expectation(description: "inactive direct network sync finishes")
+        let observer = model.$syncOperationActive.dropFirst().sink {
+            if !allowed.isPaused() { premature.fulfill() }
+            if !$0 { finished.fulfill() }
+        }
+        callback()
+        await fulfillment(of: [premature], timeout: 0.03)
+        XCTAssertFalse(model.syncOperationActive)
+        XCTAssertTrue(events.values.isEmpty)
+        let closed = await store.isOpen
+        XCTAssertFalse(closed)
+        await gate.open()
+        await closing.value
+        XCTAssertFalse(model.isClosingProtectedStores)
+        allowed.setPaused(true)
+        callback()
+        await fulfillment(of: [restored, finished], timeout: 3)
+        XCTAssertEqual(events.values, ["collect", "networkRestored"])
+        let reopened = await store.isOpen
+        XCTAssertTrue(reopened)
+        XCTAssertTrue(model.syncState.isPaired)
+        XCTAssertNil(model.syncState.errorCategory)
+        model.afterClosingProtectedStore = nil
+        withExtendedLifetime(observer) {}
+    }
+
     func testArchitectureNetworkRestoreCannotReopenStoresDuringCloseOrAfterBackgroundCompletion() async throws {
         let f = try PersonalRelayFixture()
         try await f.activate()

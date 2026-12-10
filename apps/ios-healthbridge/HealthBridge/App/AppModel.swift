@@ -309,7 +309,8 @@ final class AppModel: ObservableObject {
         refreshHistoricalBackfillState()
         networkMonitor?.onNetworkRestored = { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self, !self.relayForegroundStopped.isPaused(), !self.isClosingProtectedStores else { return }
+                guard let self, !self.isClosingProtectedStores else { return }
+                if self.isRelayMode, self.syncState.relayDataMode == .personal, self.relayForegroundStopped.isPaused() { return }
                 await self.sync(trigger: .networkRestored)
             }
         }
