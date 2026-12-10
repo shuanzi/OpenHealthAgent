@@ -137,6 +137,64 @@ final class BackgroundDeliveryTests: XCTestCase {
         XCTAssertEqual(f.tasks.endedIDs.count, 1)
     }
 
+    func testNormalEventDuringErrorBarrierKeepsItsCompletionAndRunsInTheNextCycle() async {
+        let events = BackgroundTestEvents()
+        let barrier = BackgroundTestGate()
+        let probe = BackgroundRunnerProbe(events: events)
+        let f = makeFixture(events: events, debounce: .zero, closeBarrier: {
+            await barrier.wait()
+            events.append("storesClosed")
+        }, runner: { await probe.run($0) })
+        f.tasks.ended.expectedFulfillmentCount = 2
+        let errorCompleted = expectation(description: "error released after barrier")
+        let normalCompleted = expectation(description: "normal event released after its runner")
+        f.coordinator.receiveObserverUpdate(completionHandler: {
+            events.append("errorCompletion"); errorCompleted.fulfill()
+        }, error: BackgroundTestError.failed)
+        await fulfillment(of: [barrier.entered], timeout: 2)
+        let triggersBefore = await probe.triggers
+        XCTAssertTrue(triggersBefore.isEmpty)
+        XCTAssertTrue(f.tasks.endedIDs.isEmpty)
+        let coordinator = f.coordinator
+        await Task.detached {
+            coordinator.receiveObserverUpdate(completionHandler: {
+                events.append("normalCompletion"); normalCompleted.fulfill()
+            }, error: nil)
+        }.value
+        await barrier.open()
+        await fulfillment(of: [errorCompleted, probe.entered[0]], timeout: 2)
+        XCTAssertEqual(Array(events.values.prefix(3)), ["storesClosed", "errorCompletion", "end"])
+        XCTAssertFalse(events.values.contains("normalCompletion"))
+        await probe.finish(.init(status: .completed(hasNewData: true), hasResidualWork: false))
+        await fulfillment(of: [normalCompleted, f.tasks.ended], timeout: 2)
+        let triggers = await probe.triggers
+        XCTAssertEqual(triggers, [.healthKitObserver])
+        XCTAssertEqual(f.tasks.endedIDs.count, 2)
+        XCTAssertEqual(events.values.filter { $0 == "errorCompletion" }.count, 1)
+        XCTAssertEqual(events.values.filter { $0 == "normalCompletion" }.count, 1)
+    }
+
+    func testStaleLaunchMirrorMountsObserversButNeverEnablesBeforeIneligibleCleanup() async throws {
+        let f = makeFixture(debounce: .zero, runner: { _ in
+            .init(status: .skippedIneligible(shouldDeregister: true), hasResidualWork: true)
+        })
+        try f.selection.saveSelectedGroups([.sleep])
+        f.selection.markAuthorizationRequested([.sleep])
+        f.selection.setBackgroundDeliveryState(.enabled)
+        f.coordinator.installLaunchObserversIfEligible()
+        XCTAssertEqual(f.health.observers.activeIdentifiers, identifiers(for: [.sleep]))
+        await waitForRegistrations(in: f)
+        let launchOperations = await f.health.registrations.operations
+        XCTAssertTrue(launchOperations.isEmpty)
+        let completed = expectation(description: "stale launch cleaned before callback")
+        f.health.observers.send(identifier: HKCategoryTypeIdentifier.sleepAnalysis.rawValue) { completed.fulfill() }
+        await fulfillment(of: [completed, f.tasks.ended], timeout: 2)
+        let operations = await f.health.registrations.operations
+        XCTAssertEqual(operations, ["disableAll"])
+        XCTAssertEqual(f.selection.backgroundDeliveryState, .clean)
+        XCTAssertTrue(f.health.observers.activeIdentifiers.isEmpty)
+    }
+
     func testRemovingHeartStopsAndDisablesOnlyRemovedSentinels() async {
         let f = makeFixture()
         f.coordinator.syncRegistrations(for: [.sleep, .heart], eligible: true)
@@ -315,6 +373,10 @@ final class BackgroundDeliveryTests: XCTestCase {
             // Mounting is synchronous; no actor yield or protected-store preparation is needed.
             XCTAssertEqual(f.health.observers.activeIdentifiers, expected)
             if installs {
+                await waitForRegistrations(in: f)
+                let launchOperations = await f.health.registrations.operations
+                XCTAssertTrue(launchOperations.isEmpty, "defaults cannot authorize healthd enable or disable")
+                f.coordinator.syncRegistrations(for: selected.intersection(HealthDataGroup.coreGroups), eligible: true)
                 await waitForRegistrations(in: f)
                 let frequencies = await f.health.registrations.enabledFrequencies
                 XCTAssertEqual(frequencies, Dictionary(uniqueKeysWithValues:
@@ -799,6 +861,7 @@ final class BackgroundDeliveryTests: XCTestCase {
 
     private func makeFixture(events: BackgroundTestEvents = BackgroundTestEvents(),
                              debounce: Duration = .milliseconds(20), deadline: Duration = .seconds(1),
+                             closeBarrier: (@Sendable () async -> Void)? = nil,
                              runner: @escaping BackgroundSyncRunner = { _ in
                                  .init(status: .completed(hasNewData: false), hasResidualWork: false)
                              }) -> BackgroundFixture {
@@ -808,7 +871,8 @@ final class BackgroundDeliveryTests: XCTestCase {
         let health = BackgroundHealthStoreMock(events: events)
         let tasks = BackgroundTestTasks(events: events)
         let coordinator = BackgroundDeliveryCoordinator(healthStore: health, selectionStore: selection,
-            backgroundTasks: tasks, debounceDuration: debounce, softDeadlineDuration: deadline, runner: runner)
+            backgroundTasks: tasks, debounceDuration: debounce, softDeadlineDuration: deadline,
+            closeBarrier: closeBarrier, runner: runner)
         addTeardownBlock {
             await health.registrations.openAllGates()
             await coordinator.disableAll()

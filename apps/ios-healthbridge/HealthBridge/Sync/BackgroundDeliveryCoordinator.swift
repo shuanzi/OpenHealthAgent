@@ -62,6 +62,7 @@ final class BackgroundDeliveryCoordinator {
     private let debounceDuration: Duration
     private let softDeadlineDuration: Duration
     private let runner: BackgroundSyncRunner
+    nonisolated private let closeBarrier: (@Sendable () async -> Void)?
     nonisolated private let logger = Logger(subsystem: "local.openhealthagent.HealthBridge", category: "BackgroundSync")
     nonisolated private let callbackInbox = BackgroundObserverInbox()
     private var observers: [String: Observer] = [:]
@@ -82,6 +83,7 @@ final class BackgroundDeliveryCoordinator {
         backgroundTasks: any BackgroundTaskControlling = UIApplicationBackgroundTaskController(),
         debounceDuration: Duration = .seconds(2),
         softDeadlineDuration: Duration = .seconds(20),
+        closeBarrier: (@Sendable () async -> Void)? = nil,
         runner: @escaping BackgroundSyncRunner
     ) {
         self.healthStore = healthStore
@@ -89,6 +91,7 @@ final class BackgroundDeliveryCoordinator {
         self.backgroundTasks = backgroundTasks
         self.debounceDuration = debounceDuration
         self.softDeadlineDuration = softDeadlineDuration
+        self.closeBarrier = closeBarrier
         self.runner = runner
     }
 
@@ -101,7 +104,9 @@ final class BackgroundDeliveryCoordinator {
         let authorization = selectionStore.authorizationStates()
         if selectionStore.backgroundDeliveryEligible, !core.isEmpty,
            core.allSatisfy({ authorization[$0] != .notRequested }) {
-            syncRegistrations(for: core, eligible: true)
+            // Defaults only justify receiving the launch event. Class A state must
+            // confirm eligibility before any persistent healthd registration changes.
+            installObservers(for: HealthDataCatalog.backgroundSentinels(for: core))
         } else if selectionStore.backgroundDeliveryState != .clean {
             requestDisableAll()
         }
@@ -116,6 +121,12 @@ final class BackgroundDeliveryCoordinator {
             return
         }
         registrationGeneration &+= 1
+        installObservers(for: target)
+        selectionStore.setBackgroundDeliveryState(.enabled)
+        enqueueRegistrationUpdate(target: target, disableAll: false)
+    }
+
+    private func installObservers(for target: [BackgroundSentinel]) {
         let targetIDs = Set(target.map(\.sampleType.identifier))
         for identifier in observers.keys.sorted() where !targetIDs.contains(identifier) {
             observers.removeValue(forKey: identifier)?.cancellation.cancel()
@@ -130,8 +141,6 @@ final class BackgroundDeliveryCoordinator {
             }
             observers[identifier] = Observer(sentinel: sentinel, cancellation: cancellation)
         }
-        selectionStore.setBackgroundDeliveryState(.enabled)
-        enqueueRegistrationUpdate(target: target, disableAll: false)
     }
 
     // Synchronous callers revoke the mirror and live queries before yielding to HealthKit.
@@ -232,18 +241,19 @@ final class BackgroundDeliveryCoordinator {
 
     nonisolated func receiveObserverUpdate(completionHandler: @escaping @Sendable () -> Void, error: (any Error)?) {
         let completion = BackgroundObserverCompletion(completionHandler)
-        let disposition = callbackInbox.enqueue(completion, hasError: error != nil)
+        let disposition = callbackInbox.enqueue(completion, hasError: error != nil,
+            completeIdleErrorImmediately: closeBarrier == nil)
         if error != nil { logger.warning("background_observer_update_failed") }
         switch disposition {
         case .completeImmediately: completion.call()
         case .queued: break
-        case .startCycle:
-            Task { @MainActor [self] in startCycle() }
+        case .startCycle(let onlyErrors):
+            Task { @MainActor [self] in startCycle(onlyErrors: onlyErrors) }
         }
     }
 
-    private func startCycle() {
-        state = .debouncing
+    private func startCycle(onlyErrors: Bool = false) {
+        state = onlyErrors ? .running : .debouncing
         runGeneration &+= 1
         let generation = runGeneration
         cancellationRequested = false
@@ -258,12 +268,21 @@ final class BackgroundDeliveryCoordinator {
             cancelRun(generation: generation)
         }
         syncTask = Task { [self] in
+            if onlyErrors {
+                await closeBarrier?()
+                finishRun(generation: generation,
+                    outcome: .init(status: Task.isCancelled ? .interrupted : .failed, hasResidualWork: true),
+                    started: started, onlyErrors: true)
+                return
+            }
             do { try await Task.sleep(for: debounceDuration) }
             catch {
+                await closeBarrier?()
                 finishRun(generation: generation, outcome: .init(status: .interrupted, hasResidualWork: true), started: started)
                 return
             }
             guard !Task.isCancelled else {
+                await closeBarrier?()
                 finishRun(generation: generation, outcome: .init(status: .interrupted, hasResidualWork: true), started: started)
                 return
             }
@@ -290,11 +309,19 @@ final class BackgroundDeliveryCoordinator {
         syncTask?.cancel()
     }
 
-    private func finishRun(generation: UInt64, outcome: BackgroundSyncOutcome, started: ContinuousClock.Instant) {
+    private func finishRun(generation: UInt64, outcome: BackgroundSyncOutcome, started: ContinuousClock.Instant,
+                           onlyErrors: Bool = false) {
         guard generation == runGeneration, state != .idle else { return }
-        // The runner has returned only after its protected-store cleanup or foreground handoff.
-        while let completions = callbackInbox.takeBatchOrFinishCycle() {
-            for completion in completions { completion.call() }
+        // The runner or injected barrier has completed protected-store cleanup or handoff.
+        var needsSyncCycle = false
+        draining: while true {
+            switch callbackInbox.takeBatchOrFinishCycle(onlyErrors: onlyErrors) {
+            case .batch(let completions): for completion in completions { completion.call() }
+            case .finished: break draining
+            case .needsSyncCycle:
+                needsSyncCycle = true
+                break draining
+            }
         }
         let identifier = backgroundTaskID
         backgroundTaskID = .invalid
@@ -315,34 +342,41 @@ final class BackgroundDeliveryCoordinator {
         softDeadlineTask?.cancel()
         softDeadlineTask = nil
         if identifier != .invalid { backgroundTasks.endBackgroundTask(identifier) }
+        // Normal events arriving during an error-only barrier retain their completions
+        // and own a new sync cycle, including when the barrier's lease expired.
+        if needsSyncCycle { startCycle() }
     }
 }
 
 private final class BackgroundObserverInbox: @unchecked Sendable {
-    enum Disposition { case completeImmediately, queued, startCycle }
+    enum Disposition { case completeImmediately, queued, startCycle(onlyErrors: Bool) }
+    enum Drain { case batch([BackgroundObserverCompletion]), finished, needsSyncCycle }
     private let lock = NSLock()
     private var isCycleActive = false
-    private var pendingCompletions: [BackgroundObserverCompletion] = []
+    private var pendingCompletions: [(completion: BackgroundObserverCompletion, hasError: Bool)] = []
 
-    func enqueue(_ completion: BackgroundObserverCompletion, hasError: Bool) -> Disposition {
+    func enqueue(_ completion: BackgroundObserverCompletion, hasError: Bool,
+                 completeIdleErrorImmediately: Bool) -> Disposition {
         lock.withLock {
-            if !isCycleActive && hasError { return .completeImmediately }
-            pendingCompletions.append(completion)
+            if !isCycleActive && hasError && completeIdleErrorImmediately { return .completeImmediately }
+            pendingCompletions.append((completion, hasError))
             if isCycleActive { return .queued }
             isCycleActive = true
-            return .startCycle
+            return .startCycle(onlyErrors: hasError)
         }
     }
 
-    func takeBatchOrFinishCycle() -> [BackgroundObserverCompletion]? {
+    func takeBatchOrFinishCycle(onlyErrors: Bool) -> Drain {
         lock.withLock {
             if pendingCompletions.isEmpty {
                 isCycleActive = false
-                return nil
+                return .finished
             }
-            let batch = pendingCompletions
-            pendingCompletions.removeAll()
-            return batch
+            let batch = pendingCompletions.filter { !onlyErrors || $0.hasError }.map(\.completion)
+            if batch.isEmpty { return .needsSyncCycle }
+            if onlyErrors { pendingCompletions.removeAll { $0.hasError } }
+            else { pendingCompletions.removeAll() }
+            return .batch(batch)
         }
     }
 }

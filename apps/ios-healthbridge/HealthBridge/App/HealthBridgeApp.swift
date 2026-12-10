@@ -115,7 +115,8 @@ private final class ProtectedDataEvents: @unchecked Sendable {
 final class ProtectedAppHost: ObservableObject {
     static let shared: ProtectedAppHost = {
         let delivery = BackgroundDeliveryCoordinator(healthStore: HealthStoreAdapter(),
-            selectionStore: HealthSelectionStore(), runner: { trigger in
+            selectionStore: HealthSelectionStore(),
+            closeBarrier: { await ProtectedAppHost.shared.waitForBackgroundCloseBarrier() }, runner: { trigger in
                 await ProtectedAppHost.shared.runBackgroundSync(trigger: trigger)
             })
         return ProtectedAppHost(prepare: { signal in
@@ -353,6 +354,32 @@ final class ProtectedAppHost: ObservableObject {
 
     func syncFromShortcut() async -> String {
         await backgroundSyncEnvelope(trigger: .shortcut).message
+    }
+
+    // Observer errors and cancellation during debounce never enter a sync envelope,
+    // but still cannot release HealthKit's completion while background work owns SQLite.
+    func waitForBackgroundCloseBarrier() async {
+        guard !relayForegroundActive else { return }
+        repeat {
+            await waitForBackgroundEnvelopes()
+            await waitForProtectedStoreIdle()
+        } while !Task.isCancelled && !relayForegroundActive
+            && (activeBackgroundSyncCount > 0 || model.isProtectedStoreBusy)
+        if Task.isCancelled, !relayForegroundActive {
+            model.cancelActiveRelayWork()
+            if let preparation = prepareTask {
+                preparationGeneration &+= 1
+                preparation.cancel()
+                _ = await preparation.value
+            }
+            repeat {
+                await waitForBackgroundEnvelopes(ignoringCancellation: true)
+                await waitForProtectedStoreIdle(ignoringCancellation: true)
+            } while !relayForegroundActive && (activeBackgroundSyncCount > 0 || model.isProtectedStoreBusy)
+        }
+        if !relayForegroundActive, activeBackgroundSyncCount == 0, !model.isProtectedStoreBusy {
+            await model.closeProtectedStores()
+        }
     }
 
     private func backgroundSyncEnvelope(trigger: BackgroundSyncTrigger) async
