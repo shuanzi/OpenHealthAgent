@@ -3534,7 +3534,7 @@ final class RelayAppTests: XCTestCase {
             _ = try await f.controller.outbox.synchronize(now: now)
             try await f.relay.commit(pairing: XCTUnwrap(f.controller.draft), receiptKey: f.receipt)
             let model = relayIssueModel(f, source: source, groups: [.heart])
-            if failure == 0 { source.queryError = NSError(domain: HKErrorDomain, code: HKError.errorDatabaseInaccessible.rawValue) }
+            if failure == 0 { source.queryError = NSError(domain: HKErrorDomain, code: HKError.errorInvalidArgument.rawValue) }
             if failure == 1 { f.keys.refuseSignatureLoad = true }
             if failure == 2 { writes.fail(afterSuccessfulPublishes: 0) }
             await model.syncNow()
