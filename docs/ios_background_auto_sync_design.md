@@ -177,7 +177,7 @@ struct BackgroundSyncOutcome: Sendable {
    - 检查 `!model.isBusy`；若已有前台/其他同步在进行，返回 `.skippedBusy`。
 4. **受控单轮执行**：
    - 复用既有 `AppModel.synchronizeRelay(...)`，传入显式后台参数：
-     - `maxPagesPerType: 1`（每类型最多读 1 页 = 100 条样本，24 类极端上限 2400 条，内存峰值数 MB）；
+     - `maxPagesPerType: 1`（每类型最多提交 1 页 = ≤ 100 条、≤ 512KB；若单页 100 条超限则沿用既有同锚点折半缩页 `100 → 50 → … → 1` 最多 7 次有界查询，提交该 1 页并标 `hasMorePages = true`，绝不读取或提交第 2 页；24 类极端上限 2400 条，内存峰值数 MB）；
      - `allowBackfillRounds: false`（严禁后台跑 8 轮历史回补）；
      - `foregroundDrain: false`（复用现有单轮 `maxRequests: 8` 上传上限，耗时 1～4 秒）；
      - 若处于历史回补高水位（`localPendingCount >= 400`），沿用既有水位规则跳过新采集，只执行 8 次上传/A2 轮询以释放队列容量；
@@ -286,7 +286,7 @@ struct BackgroundSyncOutcome: Sendable {
    - 后台信封执行期间 `relayForegroundActive` 变为 `true` → 不关闭存储，信封结束后自动置 `pendingForegroundSync = true` 并触发前台完整同步；
    - 20 秒软截止 / `expirationHandler` 触发 → 取消在途任务、关闭存储、释放全部 `completionHandler` 与 `endBackgroundTask`；
    - 暂停 / 断开 / 删除本机数据 / 切换 `synthetic` → 触发 `disableAllBackgroundDelivery` 并停止全部活查询；
-   - 后台模式分页严格上限 1 页/类型、上传严格上限 8 请求、不进入 8 轮回补。
+   - 后台模式分页严格上限每类最多提交 1 页（超限同锚点折半缩页后立即停止并标 `hasMorePages = true`，绝不提交第 2 页）、上传严格上限 8 请求、不进入 8 轮回补。
 
 ### 8.2 真机高区分度实测（Phase 1 验收与 Phase 2 决策依据）
 `enableBackgroundDelivery` 在模拟器无效，必须在免费 Personal Team 签名的实体 iPhone 上完成以下 5 项实测：
