@@ -133,7 +133,7 @@ final class AppModel: ObservableObject {
     private var relayTransportTask: Task<PhoneOutboxPassResult, Error>?
     @Published private(set) var resultSnapshot: PhoneResultSnapshot?
     @Published private(set) var resultRefreshing = false { didSet { resumePendingForegroundWake() } }
-    private var resultOperationActive = false { didSet { resumePendingForegroundWake() } }
+    @Published private(set) var resultOperationActive = false { didSet { resumePendingForegroundWake() } }
     @Published private(set) var resultLoadFailed = false
     private var resultTask: Task<Void, Never>?
     private var resultExpiryTask: Task<Void, Never>?
