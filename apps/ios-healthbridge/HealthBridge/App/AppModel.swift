@@ -134,6 +134,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var resultSnapshot: PhoneResultSnapshot?
     @Published private(set) var resultRefreshing = false { didSet { resumePendingForegroundWake() } }
     @Published private(set) var resultOperationActive = false { didSet { resumePendingForegroundWake() } }
+    @Published private(set) var closingProtectedStoresCount = 0
+    #if DEBUG
+    var afterClosingProtectedStore: ((Int) async -> Void)?
+    #endif
     @Published private(set) var resultLoadFailed = false
     private var resultTask: Task<Void, Never>?
     private var resultExpiryTask: Task<Void, Never>?
@@ -305,7 +309,8 @@ final class AppModel: ObservableObject {
         refreshHistoricalBackfillState()
         networkMonitor?.onNetworkRestored = { [weak self] in
             Task { @MainActor [weak self] in
-                await self?.sync(trigger: .networkRestored)
+                guard let self, !self.relayForegroundStopped.isPaused(), !self.isClosingProtectedStores else { return }
+                await self.sync(trigger: .networkRestored)
             }
         }
     }
@@ -320,10 +325,11 @@ final class AppModel: ObservableObject {
     }
 
     var isBusy: Bool {
-        syncOperationActive || pairingOperationActive || authorizationOperationActive || removalActive || resultOperationActive
+        syncOperationActive || pairingOperationActive || authorizationOperationActive || removalActive || resultOperationActive || isClosingProtectedStores
     }
 
-    var isProtectedStoreBusy: Bool { syncOperationActive || removalActive }
+    var isClosingProtectedStores: Bool { closingProtectedStoresCount > 0 }
+    var isProtectedStoreBusy: Bool { syncOperationActive || removalActive || isClosingProtectedStores }
 
     var onBackgroundDeliveryStateChanged: ((Set<HealthDataGroup>, Bool) -> Void)?
 
@@ -1013,7 +1019,7 @@ final class AppModel: ObservableObject {
         guard isAvailable, !removalActive else { return }
         hideProcessingResults()
         setPaused(true)
-        guard !syncOperationActive, !pairingOperationActive, !authorizationOperationActive else {
+        guard !syncOperationActive, !pairingOperationActive, !authorizationOperationActive, !isClosingProtectedStores else {
             removalMessage = "已暂停新的同步，请等待当前操作结束后重试。"
             return
         }
@@ -1438,7 +1444,14 @@ final class AppModel: ObservableObject {
     }
 
     func closeProtectedStores() async {
-        for store in protectedStores { await store.close() }
+        closingProtectedStoresCount += 1
+        defer { closingProtectedStoresCount -= 1 }
+        for (index, store) in protectedStores.enumerated() {
+            await store.close()
+            #if DEBUG
+            await afterClosingProtectedStore?(index)
+            #endif
+        }
     }
 
     var hasOpenProtectedStores: Bool {
@@ -1847,7 +1860,8 @@ extension AppModel {
                                 personalRelay: RelayPhoneController? = nil,
                                 healthStore: any HealthStoreReading = HealthStoreAdapter(),
                                 selectionStore: HealthSelectionStore = HealthSelectionStore(),
-                                defaults: UserDefaults = .standard) throws -> AppModel {
+                                defaults: UserDefaults = .standard,
+                                networkMonitor: NetworkMonitor = NetworkMonitor()) throws -> AppModel {
             let applicationSupport = try productionRoot(root)
             try ProtectedFileStore.ensureDirectory(applicationSupport)
 
@@ -1857,7 +1871,7 @@ extension AppModel {
             let stateStore = try HealthStateStore(root: applicationSupport)
             return try assembleProduction(syntheticRelay: syntheticRelay, personalRelay: personalRelay,
                 outboxStore: outboxStore, stateStore: stateStore, healthStore: healthStore,
-                selectionStore: selectionStore, defaults: defaults)
+                selectionStore: selectionStore, defaults: defaults, networkMonitor: networkMonitor)
     }
 
     static func assembleProduction(prepared: PreparedProductionStores,
@@ -1877,7 +1891,7 @@ extension AppModel {
     private static func assembleProduction(syntheticRelay: RelayPhoneController, personalRelay: RelayPhoneController,
         outboxStore: FileOutboxStore, stateStore: HealthStateStore, healthStore: any HealthStoreReading,
         selectionStore: HealthSelectionStore, defaults: UserDefaults,
-        preparedPairing: PreparedDirectPairing? = nil) throws -> AppModel {
+        preparedPairing: PreparedDirectPairing? = nil, networkMonitor: NetworkMonitor = NetworkMonitor()) throws -> AppModel {
             let pairingStore = PairingStore(userDefaults: defaults)
             let secretStore = KeychainSecretStore()
             let statusTimestamps = SyncStatusTimestampCoordinator()
@@ -1982,7 +1996,7 @@ extension AppModel {
                 removeBridgeData: { try await removal.perform($0) },
                 pendingRemoval: { removal.hasPendingRemoval },
                 persistPause: { removal.savePaused($0) },
-                networkMonitor: NetworkMonitor(),
+                networkMonitor: networkMonitor,
                 relayController: syntheticRelay,
                 personalRelayController: personalRelay,
                 relayHealthStore: healthStore,
