@@ -1415,6 +1415,15 @@ final class AppModel: ObservableObject {
         for store in protectedStores { await store.close() }
     }
 
+    var hasOpenProtectedStores: Bool {
+        get async {
+            for store in protectedStores { if await store.isOpen { return true } }
+            return false
+        }
+    }
+
+    func cancelActiveRelayWork() { cancelRelayWork() }
+
     private func cancelRelayWork() {
         relayCollectionTask?.cancel()
         relayTransportTask?.cancel()
