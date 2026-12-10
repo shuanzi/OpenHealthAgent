@@ -1,0 +1,312 @@
+# iOS HealthBridge 事件驱动后台自动同步设计方案
+
+> **文档状态：Phase 1 已批准设计基线（对应 [ADR 0012](decisions/0012-ios-event-driven-background-sync-v1.md)）**。线上协议（`oha-relay-v1`）、Mac 调度契约与 P5 历史验收边界均保持不变；代码实现与真机验收状态统一以 [STATUS](STATUS.md) 为唯一事实源。
+
+## 1. 背景、目标与非目标
+
+### 1.1 背景与痛点
+当前 `HealthBridge`（iOS 17.0+）仅在以下时机同步：用户手动打开 App 进入前台、App 活跃期间网络恢复、或用户手动配置的「快捷指令个人自动化」（[SyncHealthDataIntent.swift](../apps/ios-healthbridge/HealthBridge/Intents/SyncHealthDataIntent.swift)）。
+
+随着 [ADR 0011](decisions/0011-agent-daily-schedule-wakeup-v1.md) 与 [agent_daily_schedule_v1.md](../contracts/agent_daily_schedule_v1.md) 上线，Mac `mac_runtime` 在晨间（默认 `07:00–10:30`，cutoff `11:00`）与晚间（默认 `21:30–22:00`，cutoff `22:15`）按成员数据就绪度唤醒外部 Agent。既有触发方式存在两处明显短板：
+1. 现有快捷指令引导（[SettingsView.swift](../apps/ios-healthbridge/HealthBridge/UI/SettingsView.swift#L210-L225)）仅推荐「连接充电器」与「起床闹钟停止」：睡前插充电器常晚于 `22:15` 或插上即锁屏；闹钟停止瞬间若手机未完成 Face ID 解锁，会直接命中锁屏受限提示且不再自动重试。
+2. 若用户全天未主动打开 `HealthBridge`，白天与傍晚的步数/训练难以及时落库，容易错过晚间快照或导致晨间简报降级为缺数据。
+
+### 1.2 目标
+1. **无感增量上传**：在不手动打开 `HealthBridge`、不付 `$99/年` Apple Developer Program 费用的前提下，依托 iOS `HealthKit Background Delivery` 实现解锁后自动后台增量采集与加密上传，覆盖晨间（睡眠 + HRV/RHR）与晚间（当日活动/训练快照）的数据新鲜度需求。
+2. **复用并加固既有后台通路**：将现有快捷指令后台路径与新的 `HKObserverQuery` 唤醒收敛到同一后台执行信封，顺带修复 4 项已查明的存量缺陷。
+3. **严守安全与功耗底线**：维持本机存储 Class A（`FileProtectionType.complete` / `WhenUnlocked`）不降级，全天后台活跃时长控制在数十秒量级（续航影响 < 1%），杜绝挂起态 SQLite 句柄风险与 `healthd` 回调泄漏。
+
+### 1.3 明确非目标
+- **不做进程后台常驻（Daemon 永驻）**：不使用静音音频、持续 GPS/基站位置变更或 VoIP 等伪保活手段。
+- **不绕过 iOS 锁屏硬件加密**：锁屏期间系统 HealthKit 数据库不可读，方案面向“锁屏暂存 + 日常解锁瞬间后台静默补传”，不承诺锁屏态实时上传。
+- **不引入付费专属能力**：不接入 APNs 静默推送（`aps-environment`）。
+- **不改变既有模式边界**：`synthetic` 合成模式禁止注册任何 HealthKit Observer；冻结的 P5 本地直连模式保持不动；不做 `BGProcessingTask` 夜间全量历史回补；不引入后台 `URLSession`（避免降级待传密文文件保护级别）。
+
+---
+
+## 2. 既有源码基线与已识别存量缺陷
+
+经核查当前基线（`main@5228e8d`，含 PR #63 受保护 SQLite 迁移与异步启动准备壳），关键发现如下：
+
+1. **现有快捷指令已构成一条真实后台单轮通路**：
+   `SyncHealthDataIntent` 声明了 `openAppWhenRun = false`（[SyncHealthDataIntent.swift](../apps/ios-healthbridge/HealthBridge/Intents/SyncHealthDataIntent.swift#L6)），执行路径为 `ProtectedAppHost.shared.syncFromShortcut()` → `AppModel.syncFromShortcut()` → `AppModel.sync(trigger: .manual, allowMultiPassBackfill: false)` → `synchronizeRelay(allowBackfillRounds: false, foregroundDrain: false)`（[AppModel.swift](../apps/ios-healthbridge/HealthBridge/App/AppModel.swift#L897-L904)）。其中 `foregroundDrain == false` 已原生将上传约束在单轮最多 `maxRequests: 8`（[AppModel.swift](../apps/ios-healthbridge/HealthBridge/App/AppModel.swift#L1693)）。
+2. **存量缺陷 1 — 后台结束与切后台未关闭 Class A SQLite 连接**：
+   [HealthBridgeApp.swift](../apps/ios-healthbridge/HealthBridge/App/HealthBridgeApp.swift#L301-L315) 仅在收到 `protectedDataWillBecomeUnavailableNotification` 时调用 `closeProtectedStores()`。若进程在手机未锁屏态被快捷指令或后台唤醒拉起（或用户从前台切到桌面），结束后进入挂起（Suspended），随后用户锁屏时挂起进程无法接收系统通知，Class A 密钥从内存擦除后残留的 SQLite 句柄会在下次读盘时触发 I/O 错误、`DELETE` 模式热日志残留，或在持有文件锁挂起时触发 `0xdead10cc`。经核查 [HealthStateStore.swift](../apps/ios-healthbridge/HealthBridge/Persistence/HealthStateStore.swift#L530-L532)，`read(...)` 与 `writeTransaction(...)` 均会在 `db == nil` 时自动调用 `prepare()` 重开连接，因此闲置主动关库安全且无副作用。
+3. **存量缺陷 2 — 后台运行期间打开 App 会吞掉前台完整同步**：
+   [HealthBridgeApp.swift](../apps/ios-healthbridge/HealthBridge/App/HealthBridgeApp.swift#L277-L292) 的 `scheduleForegroundSyncIfNeeded()` 先将 `pendingForegroundSync` 置为 `false` 再调用 `model.syncOnForeground()`；若此时后台快捷指令/Observer 正在运行，`AppModel.sync()` 会在 `guard !isBusy`（[AppModel.swift](../apps/ios-healthbridge/HealthBridge/App/AppModel.swift#L1038)）直接返回 `nil`，导致前台完整同步（含前台匀速排空与历史回补续跑）被静默吞掉。
+4. **存量缺陷 3 — 锁屏临界态 `HKError.errorDatabaseInaccessible` 会写入持久红条错误**：
+   [HealthKitReader.swift](../apps/ios-healthbridge/HealthBridge/HealthKit/HealthKitReader.swift#L357-L366) 将所有非 `CancellationError` 异常归入 `firstFailure` 并抛出 `RelayTypeCollectionFailure`，随后 [RelayPhoneController.swift](../apps/ios-healthbridge/HealthBridge/Persistence/RelayPhoneController.swift#L753-L764) 将其写入 `personal-sync-metadata.json` 并在 UI 显示 `relayLocalIssue` 红条，进而令 [AppModel.swift](../apps/ios-healthbridge/HealthBridge/App/AppModel.swift#L1039-L1042) 在下次打开前台时跳过自动采集。
+5. **存量缺陷 4 — 后台分页未独立限流**：
+   [RelayPhoneController.swift](../apps/ios-healthbridge/HealthBridge/Persistence/RelayPhoneController.swift#L748) 硬编码 `maxRelayPagesPerType: mode == .personal ? 10 : 1`。后台通道若允许每类型读 10 页（最多 24 类 × 10 页 × 100 条），在积压或回补期间可能超出 ~25–30 秒后台预算与 Jetsam 内存上限。
+6. **存量约束 — 免费签名权限与 `AppModel.syncFromShortcut()` 守卫差异**：
+   - 本机 Personal Team `.mobileprovision` 已实证包含 `com.apple.developer.healthkit.background-delivery = true`。
+   - `AppModel.syncFromShortcut()` 当前校验 `guard isFamilyRelay, syncState.isPaired`（[AppModel.swift](../apps/ios-healthbridge/HealthBridge/App/AppModel.swift#L900)）；而共用后台信封需面向所有 `personal` 密文中转模式（同时覆盖家庭中转与个人单人中转），快捷指令仅在入口外层保留其家庭提示文案守卫。
+
+---
+
+## 3. 总体架构与执行时序
+
+### 3.1 架构拓扑
+不新建第二套后台同步状态机，只增加薄层事件接入（`AppDelegate` + 规划新增 `BackgroundDeliveryCoordinator`）并复用单一 `ProtectedAppHost` 后台信封与既有 `AppModel` / `RelayPhoneController` / `PhoneOutbox` 管线：
+
+```mermaid
+flowchart TD
+    HKD["iOS healthd (系统常驻监听)"] -->|样本变化且允许唤醒| OBS["HKObserverQuery (哨兵集合)"]
+    SC["iOS 快捷指令 AppIntent"] -->|openAppWhenRun = false| ENV
+    BG["Phase 2 条件启用: BGAppRefreshTask"] -->|仅残留补偿| ENV
+
+    OBS -->|收集 completionHandler + 2s 防抖合并| COORD["BackgroundDeliveryCoordinator (规划新增)"]
+    COORD --> ENV["ProtectedAppHost.runBackgroundSync(trigger:)"]
+
+    ENV --> CHK{"受保护数据可用?<br/>personal 中转已配对且未暂停?"}
+    CHK -->|锁屏/不可用| FIN["Exact-Once 收尾器"]
+    CHK -->|已撤销/暂停/切模式| DEREG["disableAllBackgroundDelivery + 清镜像标记"] --> FIN
+    CHK -->|具备资格| PREP["prepareProtectedStoresIfNeeded()"]
+    PREP --> RUN["AppModel.runBackgroundRelayPass(maxPagesPerType: 1, maxRequests: 8)"]
+    RUN --> HKR["HealthKitReader (增量读取 + 锁屏映射 CancellationError)"]
+    HKR --> OBX["PhoneOutbox (HPKE 加密入队 + A1 上传 + 顺带查旧 A2)"]
+    OBX --> FIN
+
+    FIN --> FG{"此时用户是否已切回前台 active?"}
+    FG -->|是| HANDOFF["保留存储不关闭; 置 pendingForegroundSync = true 并触发前台完整同步"]
+    FG -->|否| CLOSE["await model.closeProtectedStores()"]
+    CLOSE --> DONE["批量调用所有挂起 HK completionHandler / setTaskCompleted / endBackgroundTask"]
+    HANDOFF --> DONE
+```
+
+### 3.2 模块职责划分
+
+| 模块 | 状态 | 职责与边界 |
+| :--- | :--- | :--- |
+| `HealthDataCatalog` | 修改既有 | 唯一事实源：新增按组静态哨兵定义 `backgroundSentinels(for:)` |
+| `HealthSelectionStore` | 修改既有 | 新增 `UserDefaults` 派生布尔镜像 `backgroundDeliveryEligible`（仅用于冷启动极早期决定是否挂起 `HKObserverQuery`，不做额外一致性校验） |
+| `HealthStoreAdapter` | 修改既有 | 封装只读后台观察接口（`executeObserver` / `stopQuery` / `enableBackgroundDelivery` / `disableAllBackgroundDelivery`），便于纯单测注入 mock |
+| `BackgroundDeliveryCoordinator` | **规划新增** | 维护活跃 `HKObserverQuery` 句柄、执行 `enableBackgroundDelivery`/`disableAllBackgroundDelivery`、实现 2 秒防抖合并、管理 `beginBackgroundTask` 与 20 秒软截止兜底，保证 Exact-Once 收尾 |
+| `HealthBridgeApp` / `ProtectedAppHost` | 修改既有 | 通过 `@UIApplicationDelegateAdaptor` 在 `didFinishLaunchingWithOptions` 同步注册观察者；提供共用信封 `runBackgroundSync(trigger:)`；修复前台接管竞态与 `.background` 闲置关库 |
+| `AppModel` / `RelayPhoneController` | 修改既有 | `collectWithProgress` 支持调用方显式传入 `maxPagesPerType`（前台 10、后台 1）；在暂停/断开/删数/切模式时通知反注册；在配对激活/改选组时刷新订阅 |
+| `HealthKitReader` | 修改既有 | 在 `queryChanges` 统一将 `HKError.errorDatabaseInaccessible` 转为 `CancellationError` |
+
+---
+
+## 4. 核心模块详细设计
+
+### 4.1 哨兵订阅映射（SSOT）
+哨兵只决定**何时由系统唤醒**；一旦唤醒，同步管线仍按用户全部已选组（含 `.optionalEnhanced`）执行增量游标扫描。因此无需在全部 24 类指标上注册监听，避免触发 24 路独立唤醒风暴和 `healthd` 节流惩罚。
+
+在 [HealthDataCatalog.swift](../apps/ios-healthbridge/HealthBridge/HealthKit/HealthDataCatalog.swift) 中新增结构体与静态方法：
+
+```swift
+struct BackgroundSentinel: Hashable, Sendable {
+    let sampleType: HKSampleType
+    let frequency: HKUpdateFrequency
+}
+```
+
+| `HealthDataGroup` | 注册哨兵 `HKSampleType` | `HKUpdateFrequency` | 设计理由 |
+| :--- | :--- | :--- | :--- |
+| `.sleep` | `HKCategoryType(.sleepAnalysis)` | `.immediate` | 每日自然触发仅 1～2 次；缩短早晨睡眠出炉到入库的延迟 |
+| `.activity` | `HKObjectType.workoutType()` | `.immediate` | 单次训练结束即时入库，几乎零额外功耗 |
+| `.activity` | `HKQuantityType(.stepCount)` | `.hourly` | **核心心跳**：锁屏期间被消费的夜间事件，靠用户解锁后首个 `.hourly` 步数更新稳定补齐；系统底层对步数本身也封顶为 `.hourly` |
+| `.heart` | `HKQuantityType(.restingHeartRate)` | `.hourly` | 支撑 ADR 0011 晨间 `has_recovery_today` 资格；不额外订阅高噪声的 `heartRate` 以免全天无谓唤醒 |
+| `.heart` | `HKQuantityType(.heartRateVariabilitySDNN)` | `.hourly` | 与静息心率互补支撑晨间恢复资格 |
+| `.body` | `HKQuantityType(.bodyMass)` | `.hourly` | 保证即使用户仅勾选身体指标组也能触发自动同步 |
+| `.optionalEnhanced` | **无独立哨兵** | — | 随上述核心哨兵唤醒时一并增量扫描，不额外增加系统注册数 |
+
+- 动态推导规则：根据用户 `effectivePersonalReadGroups` ∩ `已请求授权的组` 求哨兵并集（默认全选四核心组时共 **6 个哨兵**）。若用户修改所选组或完成新组授权，立即差量重同步 `HKObserverQuery` 与 `enableBackgroundDelivery`。
+
+### 4.2 冷启动早期注册与 `UserDefaults` 派生镜像
+iOS 要求：当 App 因 HealthKit 后台更新从 `Not Running` 状态被冷启动时，必须在 `application(_:didFinishLaunchingWithOptions:)` **返回之前**重新创建并 `execute` 对应的 `HKObserverQuery`，否则触发本次冷启动的投递事件会丢失。
+
+- **为什么不能在 `didFinishLaunching` 读 `.complete` 文件**：冷启动瞬间手机可能处于锁屏临界态，且 PR #63 严禁主线程阻塞磁盘 I/O。
+- **派生镜像设计**：在 [HealthSelectionStore.swift](../apps/ios-healthbridge/HealthBridge/Persistence/HealthSelectionStore.swift) 新增 `backgroundDeliveryEligible: Bool`（`UserDefaults` 存储），由 Class A 真实状态单向派生：
+  - 当 `personal`（含家庭）中转配对激活、未暂停且至少一个已选核心组已完成授权请求时置为 `true`；
+  - 当暂停、断开、删除本机数据、切换到 `synthetic` 或直连模式时置为 `false`。
+- **过时自愈（不设过度一致性校验）**：`didFinishLaunching` 仅根据 `backgroundDeliveryEligible == true` 与 `selectedGroups()` 同步挂载哨兵 `HKObserverQuery`；若镜像滞后于 Class A 真实状态（例如外部意外失效），进入后台信封后会在常规资格检查中拦截，并顺带调用反注册与修正镜像为 `false`。
+
+### 4.3 2 秒防抖合并器与 Exact-Once `completionHandler` 收尾器
+Apple 官方 `HKObserverQueryCompletionHandler` 文档明确规定：若不调用 `completionHandler`，HealthKit 会退避重试，**连续 3 次未响应后将停止向该 App 发送后台更新**。
+
+`BackgroundDeliveryCoordinator`（运行在 `@MainActor` 或独立状态保护 Actor）执行如下协议：
+
+1. **回调接入与防抖合并**：
+   - 任一哨兵的 `HKObserverQuery` 更新回调触发时（不论 `error` 是否为空），立即将 `(triggerIdentifier, completionHandler)` 登记进待结算列表 `pendingCompletions`。
+   - 若当前尚未启动后台信封：立即向系统申请 `UIApplication.shared.beginBackgroundTask(withName: "HealthBridge.BackgroundSync")`（防止 2 秒防抖等待期间进程被立即挂起），并启动/重置 2 秒防抖定时器（同一次解锁瞬间涌入的多个哨兵回调会被合并为 **1 次**信封执行）。
+   - 若此时已有后台信封正在运行且尚未进入收尾阶段：将新的 `completionHandler` 追加进当前批次的 `pendingCompletions`，随本次信封结束一起释放（不开启第二轮死循环）。
+   - 若正在执行收尾或 `error != nil`：立即调用该 `completionHandler()`，不挂起。
+2. **有界超时与唯一收尾器（Exact-Once Finalizer）**：
+   - 信封执行受两重截止保护：`beginBackgroundTask` 的系统 `expirationHandler` 以及 **20 秒软截止定时器**（留足数秒余量给 SQLite 关库与 `completionHandler` 回调）。
+   - 任意一方触发时，取消当前后台 `Task` 并走同一个一次性收尾逻辑：
+     1. 确认所有采集与 HTTP 子任务已退出；
+     2. 若 `!ProtectedAppHost.shared.relayForegroundActive`，执行 `await model.closeProtectedStores()`；
+     3. 取出并清空 `pendingCompletions`，逐一调用 `completionHandler()`；
+     4. 若为 `BGAppRefreshTask`（Phase 2），调用 `task.setTaskCompleted(success:)`；
+     5. 最后调用 `UIApplication.shared.endBackgroundTask(taskID)`。
+   - **顺序铁律**：`closeProtectedStores()` **必须严格早于**调用 `HKObserverQuery` `completionHandler()` 与 `endBackgroundTask()`，因为系统在收到最后一个完成信号后可于毫秒内挂起进程。
+
+### 4.4 共用后台信封 `ProtectedAppHost.runBackgroundSync(trigger:)`
+统一入口定义如下：
+
+```swift
+enum BackgroundSyncTrigger: Sendable {
+    case shortcut
+    case healthKitObserver
+    case backgroundAppRefresh // Phase 2 预留
+}
+
+struct BackgroundSyncOutcome: Sendable {
+    enum Status: Sendable {
+        case completed(hasNewData: Bool)
+        case skippedLocked
+        case skippedIneligible(shouldDeregister: Bool)
+        case skippedBusy
+        case interrupted
+        case failed
+    }
+    let status: Status
+    let hasResidualWork: Bool // 供 Phase 2 判断是否提交一次性 BGAppRefreshTask
+}
+```
+
+执行流程：
+1. **锁屏快返**：检查 `dataAvailable() && !protectedDataStopSignal.isPaused()`，不满足直接返回 `.skippedLocked`（`hasResidualWork = true`），不尝试打开任何受保护文件。
+2. **异步准备受保护存储**：调用既有 `await prepareProtectedStoresIfNeeded()`。若准备期锁屏或失败，返回 `.skippedLocked` 或 `.failed`。
+3. **资格与互斥检查**：
+   - 检查 `model.isAvailable`、`model.isRelayMode && model.syncState.relayDataMode == .personal`、`model.syncState.isPaired`、`model.hasRequestedAllSelectedGroups`、`!model.syncState.isPaused`、`!model.requiresRemovalRetry`。
+   - 若不满足（例如发现已暂停、已撤销断开、或处于 `synthetic`/直连模式），返回 `.skippedIneligible(shouldDeregister: true)`，触发显式反注册。
+   - 快捷指令入口 `syncFromShortcut()` 在调用信封前/后继续保留其 `isFamilyRelay` 文案守卫，不破坏 FM2 既有行为与测试。
+   - 检查 `!model.isBusy`；若已有前台/其他同步在进行，返回 `.skippedBusy`。
+4. **受控单轮执行**：
+   - 复用既有 `AppModel.synchronizeRelay(...)`，传入显式后台参数：
+     - `maxPagesPerType: 1`（每类型最多读 1 页 = 100 条样本，24 类极端上限 2400 条，内存峰值数 MB）；
+     - `allowBackfillRounds: false`（严禁后台跑 8 轮历史回补）；
+     - `foregroundDrain: false`（复用现有单轮 `maxRequests: 8` 上传上限，耗时 1～4 秒）；
+     - 若处于历史回补高水位（`localPendingCount >= 400`），沿用既有水位规则跳过新采集，只执行 8 次上传/A2 轮询以释放队列容量；
+     - **绝不等待当轮 A2**：发完本轮新批次（达成 A1）并顺带轮询一轮历史未决批次的 A2 后即刻返回，本轮 A2 留待下次唤醒或前台顺带确认。
+5. **收尾与前台交接**：
+   - 记下 `hasResidualWork`（若 `collectionPending || historicalBackfillPending || syncState.relayPendingUpload > 0 || syncState.localPendingCount >= 400` 则为 `true`）。
+   - **若此时 `self.relayForegroundActive == true`（后台跑一半用户打开了 App）**：
+     - **不关闭受保护存储**；
+     - 在释放 `syncOperationActive` 后，将 `pendingForegroundSync = true` 并调用 `scheduleForegroundSyncIfNeeded()`，令前台完整同步（10 页/类 + 前台匀速排空）无缝接管。
+   - **若此时 `!self.relayForegroundActive`**：
+     - 立即 `await model.closeProtectedStores()` 关闭全部三个 `HealthStateStore` SQLite 连接。
+
+### 4.5 前台切后台闲置关库与 `0xdead10cc` 防护
+除后台信封结束关库外，在 [HealthBridgeApp.swift](../apps/ios-healthbridge/HealthBridge/App/HealthBridgeApp.swift#L36-L44) 的 `scenePhase` 变化处补齐：
+- 当 `newPhase == .background` 时，先调用既有的 `host.setRelayForegroundActive(false)` 取消前台采集/HTTP，待前台任务退出且无活跃后台信封时，借助短时 `beginBackgroundTask` 调用 `await model.closeProtectedStores()`。
+- 下次前台激活或后台唤醒访问 `HealthStateStore` 时，其 `read(...)` / `writeTransaction(...)` 会按需自动重开连接，零额外状态维护。
+
+### 4.6 锁屏错误瞬态语义统一
+在 [HealthKitReader.swift](../apps/ios-healthbridge/HealthBridge/HealthKit/HealthKitReader.swift#L372-L385) 的 `queryChanges` 中增加一条统一规则（不分前台/后台、覆盖核心与增强类型）：
+
+```swift
+} catch let error as HKError where error.code == .errorDatabaseInaccessible {
+    throw CancellationError()
+}
+```
+
+影响核验：
+- **Relay 模式**（`HealthKitReader.collectRelayPages` → `RelayPhoneController.collectWithProgress` → `AppModel.synchronizeRelay`）：`CancellationError` 立即中止当前轮次，已提交类型的 checkpoint 保留，受锁类型的 anchor 不前移，**不写入 `collectionFailure` / `personal-sync-metadata.json` / `relayLocalIssue`**。
+- **Legacy Direct 模式**（[SyncCoordinator.swift](../apps/ios-healthbridge/HealthBridge/Sync/SyncCoordinator.swift#L184-L186)）：已显式捕获 `CancellationError` 并安全返回，不设置 `errorCategory = .healthData`。
+
+### 4.7 显式反注册矩阵
+因为 `enableBackgroundDelivery` 状态会**跨 App 重启持久化保存在系统 `healthd` 中**，以下全部状态迁移必须显式调用 `BackgroundDeliveryCoordinator.disableAll()`（执行 `healthStore.disableAllBackgroundDelivery()`、对全部活 `HKObserverQuery` 执行 `healthStore.stop(query)`、并将 `HealthSelectionStore.backgroundDeliveryEligible = false`）：
+
+| 触发事件 | 代码入口 | 动作 |
+| :--- | :--- | :--- |
+| 用户暂停同步 | `AppModel.setPaused(true)` | 立即反注册；恢复 `setPaused(false)` 时若符合条件重新注册 |
+| 断开同步 / 删除本机数据 | `AppModel.removeLocalData(.disconnect / .deleteLocal)` | 立即反注册（及 Phase 2 取消全部 `BGTaskScheduler` 请求） |
+| 切换至 `synthetic` 或直连模式 | `AppModel.startRelaySetup(mode: .synthetic)` / `startDirectSetup()` | 立即反注册，确保合成模式零 HealthKit 订阅 |
+| 后台信封内发现配对失效/撤销/暂停 | `ProtectedAppHost.runBackgroundSync` 返回 `.skippedIneligible(shouldDeregister: true)` | 自愈反注册，终止后续无意义唤醒 |
+
+### 4.8 可观测性与隐私边界
+- **不新增 `UserDefaults` 唤醒时间日志**：`UserDefaults` 并非 Class A 加密存储，记录 `sleepAnalysis` 唤醒时间戳会直接暴露用户作息规律。
+- **脱敏诊断**：iOS 侧仅通过已在白名单内的 `OSLog`（`subsystem: "local.openhealthagent.HealthBridge", category: "BackgroundSync"`）输出纯状态码与计数（触发源、耗时毫秒、批次数、结果分类），绝不记录任何样本值、设备 ID、仓库 ID 或健康类型明细。
+- **端到端延迟事实源**：直接利用 Mac 仓库已有的 `batches.received_at` 与样本 `end_time` 差值衡量后台唤醒实效，无需在 iOS 侧造第二份统计存储。
+
+---
+
+## 5. 功耗、性能与保活边界权衡（含反过度校验说明）
+
+1. **为什么 v1 不加硬编码时间窗、本机冷却窗与自建电量/发热门控**（按仓库“反过度校验”四问审计）：
+   - **硬编码时间窗**：iOS 端无权读取 Mac `member_agent_schedules`，硬编码 `07:00–10:30` 等时刻会制造第二份配置事实源，用户在 Mac 调整窗后立即失配。
+   - **30/45 分钟本机冷却**：`healthd` 底层已将步数/RHR/HRV 限频为 `.hourly`，且 `isBusy` 已阻止并发重入，目前无事实证据表明会出现高频唤醒风暴；反之，冷却跳过必须调用 `completionHandler()`，会导致紧随 RHR 到达的 HRV 被当次消费、晨间就绪推迟 1 小时，门控损失大于收益。**结论：v1 删除冷却，待 Phase 1 真机测得实际日唤醒次数后（如实测 > 30 次/日）再凭数据决定是否补加。**
+   - **自建低电量/发热门控**：iOS 系统调度器（`dasd` / `healthd`）已原生接管低电量与热降频，重复设门控无事实依据。
+2. **预期功耗与预算**：
+   - 全天由 6 个哨兵触发的自然唤醒约 8～16 次；每次增量扫描（1 页/类）+ 1～2 次 HTTPS POST 耗时约 1.5～3 秒，全天后台总活跃时长 < 45 秒，对整机续航影响 **< 1%**。
+3. **保活边界与自愈双保险**：
+   - **用户上滑强杀（Force Quit）**：iOS 会暂停全部 HealthKit 与 `BGTask` 后台唤醒直到下次拉起。应对策略：在设置页提示“日常切回桌面即可，请勿上滑关闭”，并在快捷指令引导中补充「打开常用 App（如微信）时」触发器——用户打开微信时手机 100% 处于解锁态，既避免锁屏失败，又能在误杀后自动冷启动复活后台订阅。
+   - **免费签名 7 天到期**：过期后内核拒绝拉起 App，属于免费签名物理限制；依赖 Mac 端 ADR 0011 的 `missing_data_action = 'remind_once'` 及时暴露断更，提醒机主重新签名安装。
+
+---
+
+## 6. 分阶段实施路线与 Phase 2 准入条件
+
+### Phase 1：纯 HealthKit Background Delivery + 共用信封 + 快捷指令引导优化（优先落地）
+- **范围**：
+  1. `HealthBridge.entitlements` 新增 `<key>com.apple.developer.healthkit.background-delivery</key><true/>`；
+  2. 实现 `HealthDataCatalog` 哨兵、`HealthSelectionStore` 镜像标记、`HealthStoreAdapter` 观察封装、`BackgroundDeliveryCoordinator`（2 秒防抖 + Exact-Once 收尾）、`ProtectedAppHost.runBackgroundSync(trigger:)` 共用信封、前台接管竞态修复、`.background` 闲置关库、`HKError.errorDatabaseInaccessible` 瞬态映射与全路径反注册；
+  3. [SettingsView.swift](../apps/ios-healthbridge/HealthBridge/UI/SettingsView.swift) 快捷指令引导补充“打开常用 App 时”触发选项及“请勿上滑关闭 App”简短提示。
+- **门禁影响**：**不修改 `Info.plist`、不修改 `scripts/p5_acceptance.py` 框架白名单**，P5 静态门禁零放宽。
+
+### Phase 2（条件启用）：`BGAppRefreshTask` 残留补偿
+- **启用前提（数据驱动门禁）**：仅当 Phase 1 真机 3 晚过夜 + 锁屏测试暴露出以下任一真实缺口时才立项开启：
+  1. 锁屏跳过某次夜间/晚间样本后，因长时间无步数更新导致晨间或晚间窗口内未能靠下一个 `.hourly` 哨兵补齐；
+  2. 后台单轮 1 页/8 请求预算产生 `hasMorePages` / 待传 Outbox 残留，且日常唤醒不足以在当日窗口前排空。
+- **最小实现约束**：仅当 `runBackgroundSync` 返回 `hasResidualWork == true` 时提交一次 `BGAppRefreshTaskRequest`（设置 `earliestBeginDate`，不设固定周期轮询）；任务入口直接复用同一个 `ProtectedAppHost.runBackgroundSync(trigger: .backgroundAppRefresh)`。
+- **届时门禁变更**：需经机主明确确认后，在 `Info.plist` 增加 `UIBackgroundModes: [fetch]` 与 `BGTaskSchedulerPermittedIdentifiers`，并将 `BackgroundTasks` 加入 [p5_acceptance.py](../scripts/p5_acceptance.py) 的 `ALLOWED_APPLE_IMPORTS` 白名单。
+
+---
+
+## 7. 代码改动清单与契约/门禁影响
+
+| 文件路径 | 阶段 | 改动摘要 |
+| :--- | :--- | :--- |
+| [HealthBridge.entitlements](../apps/ios-healthbridge/HealthBridge/HealthBridge.entitlements) | Phase 1 | 新增 `com.apple.developer.healthkit.background-delivery = true` |
+| [HealthDataCatalog.swift](../apps/ios-healthbridge/HealthBridge/HealthKit/HealthDataCatalog.swift) | Phase 1 | 新增 `BackgroundSentinel` 与按组哨兵映射（SSOT） |
+| [HealthSelectionStore.swift](../apps/ios-healthbridge/HealthBridge/Persistence/HealthSelectionStore.swift) | Phase 1 | 新增派生标记 `backgroundDeliveryEligible` 及 `clear()` 清理 |
+| [HealthStoreAdapter.swift](../apps/ios-healthbridge/HealthBridge/HealthKit/HealthStoreAdapter.swift) | Phase 1 | 扩展协议支持 `HKObserverQuery` 执行/停止与 `enableBackgroundDelivery` / `disableAllBackgroundDelivery` |
+| [HealthKitReader.swift](../apps/ios-healthbridge/HealthBridge/HealthKit/HealthKitReader.swift) | Phase 1 | `queryChanges` 统一将 `HKError.errorDatabaseInaccessible` 转为 `CancellationError` |
+| [RelayPhoneController.swift](../apps/ios-healthbridge/HealthBridge/Persistence/RelayPhoneController.swift) | Phase 1 | `collectWithProgress` 增加可配置参数 `maxPagesPerType: Int = 10`（后台传 `1`） |
+| `HealthBridge/Sync/BackgroundDeliveryCoordinator.swift`（规划新增） | Phase 1 | 观察者注册/反注册、2 秒防抖合并、`beginBackgroundTask` + 20s 软截止、Exact-Once 收尾器 |
+| [HealthBridgeApp.swift](../apps/ios-healthbridge/HealthBridge/App/HealthBridgeApp.swift) | Phase 1 | 新增 `@UIApplicationDelegateAdaptor` 冷启动注册；新增 `runBackgroundSync(trigger:)` 共用信封；修复前台接管竞态与 `.background` 闲置关库 |
+| [AppModel.swift](../apps/ios-healthbridge/HealthBridge/App/AppModel.swift) | Phase 1 | 接入共用后台信封；在配对激活/改组/暂停/恢复/断开/删数/切模式时同步订阅或反注册 |
+| [SettingsView.swift](../apps/ios-healthbridge/HealthBridge/UI/SettingsView.swift) | Phase 1 | 快捷指令引导补充“打开常用 App 时”触发建议与不强杀提示 |
+| `HealthBridgeTests/BackgroundDeliveryTests.swift`（规划新增） | Phase 1 | 覆盖防抖合并、Exact-Once 回调、关库先后顺序、锁屏瞬态错误、前台接管竞态、全路径反注册、合成模式零注册 |
+| [Info.plist](../apps/ios-healthbridge/HealthBridge/Info.plist) / [p5_acceptance.py](../scripts/p5_acceptance.py) | 仅 Phase 2 | 仅 Phase 2 触发时新增 `UIBackgroundModes: [fetch]`、`BGTaskSchedulerPermittedIdentifiers` 与 `BackgroundTasks` 白名单 |
+
+---
+
+## 8. 测试与真机验收矩阵
+
+### 8.1 自动化单测与静态门禁（实施阶段必跑）
+1. `python3 scripts/p5_acceptance.py` 与 `PYTHONPATH=scripts python3 -m pytest scripts/test_p5_acceptance.py -v`（确保 Phase 1 零放宽通过）。
+2. `xcodebuild test`（覆盖新增 `BackgroundDeliveryTests` 与既有全量 `HealthBridgeTests`）：
+   - 多哨兵 2 秒内并发到达 → 仅触发 1 次 `runBackgroundSync`，全部 `completionHandler` 均在 `closeProtectedStores()` **之后**恰好调用 1 次；
+   - 锁屏唤醒（`isProtectedDataAvailable == false`）及采集中途触发 `HKError.errorDatabaseInaccessible` → 立即收尾回调、不写 `relayLocalIssue` / `personal-sync-metadata.json`、不前移受锁类型 anchor；
+   - 后台信封执行期间 `relayForegroundActive` 变为 `true` → 不关闭存储，信封结束后自动置 `pendingForegroundSync = true` 并触发前台完整同步；
+   - 20 秒软截止 / `expirationHandler` 触发 → 取消在途任务、关闭存储、释放全部 `completionHandler` 与 `endBackgroundTask`；
+   - 暂停 / 断开 / 删除本机数据 / 切换 `synthetic` → 触发 `disableAllBackgroundDelivery` 并停止全部活查询；
+   - 后台模式分页严格上限 1 页/类型、上传严格上限 8 请求、不进入 8 轮回补。
+
+### 8.2 真机高区分度实测（Phase 1 验收与 Phase 2 决策依据）
+`enableBackgroundDelivery` 在模拟器无效，必须在免费 Personal Team 签名的实体 iPhone 上完成以下 5 项实测：
+
+| 编号 | 实测场景 | 观察手段（事实源） | 通过标准 |
+| :--- | :--- | :--- | :--- |
+| **L1** | **真机过夜 3 晚**（佩戴 Apple Watch，App 退回桌面不打开前台、不强杀） | Mac SQLCipher 仓库查询批次入库时间与样本 `end_time` 差值 | 3 晚均在次日用户首次解锁后、`morning_end`（`10:30`）前自动满足 `has_sleep_today && has_recovery_today`，且日均唤醒次数正常、系统电池面板无异常耗电 |
+| **L2** | **锁屏冷启动唤醒**（锁屏状态下由 Watch 或其他写入源产生样本） | 设备控制台脱敏 OSLog + UI 状态 + 解锁后 Mac 入库 | 锁屏唤醒正常回调 completion 且不产生 `relayLocalIssue` 红条；用户解锁后由下一轮 `.hourly` 哨兵补齐数据（**本项同步裁决是否需要启动 Phase 2**） |
+| **L3** | **前后台竞态与关库**（后台同步进行中打开 App，结束后再切回桌面并锁屏） | Xcode Organizer 崩溃日志 / 设备日志 + UI 同步进度 | 前台完整同步正常接管不被吞掉；锁屏及复开后零 `0xdead10cc`、零 SQLite I/O 错误 |
+| **L4** | **全路径反注册**（依次执行暂停、断开、切 `synthetic` 后产生新样本） | 设备 OSLog | App 不再被 `healthd` 后台拉起 |
+| **L5** | **Xcode 覆盖重装不打开 App & 7 天过期感知** | 覆盖安装后静默观察 + 模拟过期缺数 | 覆盖安装后后台投递正常恢复；模拟断更后 Mac 侧 `missing_data_reminder` 正常触发 |
+
+---
+
+## 9. 与 Advisor 研讨收敛记录
+
+本方案在定稿前与只读 `Advisor`（`claude-opus-5-5`，`high`）完成单线架构评审，关键收敛与取舍留痕如下：
+1. **采纳 — 复用既有快捷指令后台通路为统一信封**：`Advisor` 一手指出 `SyncHealthDataIntent`（`openAppWhenRun = false`）已具备后台单轮上传能力，避免了另起一套独立后台状态机的过度设计，并顺带暴露了现有快捷指令结束未关库与切前台被 `isBusy` 吞同步两处存量缺陷。
+2. **采纳 — 删除 v1 硬编码时间窗、本机冷却与自建电量/发热门控**：按“反过度校验”原则审计后，确认冷却门控会因强制调用 `completionHandler` 而丢弃紧随到达的 HRV/RHR 事件，改为先测 Phase 1 真实日唤醒频次再按数据决策。
+3. **采纳 — Phase 1 不碰 `Info.plist` 与 `p5_acceptance.py` 白名单，Phase 2 条件启用 `BGAppRefreshTask`**：先以最小门禁改动验证核心价值，避免无实证引入 `BackgroundTasks`。
+4. **已联网核实并细化两项细节**：
+   - 已核对 Apple 官方文档原文确认 `HKObserverQueryCompletionHandler` 连续 3 次未调用即停发后台更新，以及 `0xdead10cc` 与 Class A 挂起关库机理；
+   - 结合 `docs/catalog.yaml` 现有规则（`docs/superpowers/**/*.md` 已归类为 P5 历史文档），将本设计文档落于 `docs/ios_background_auto_sync_design.md`（`kind: design`），避免与 P5 历史目录分类冲突；同时在共用信封外保留 `SyncHealthDataIntent` 的既有 `isFamilyRelay` 提示守卫并补充 `.background` 闲置关库。
