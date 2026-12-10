@@ -323,6 +323,8 @@ final class AppModel: ObservableObject {
         syncOperationActive || pairingOperationActive || authorizationOperationActive || removalActive || resultOperationActive
     }
 
+    var isProtectedStoreBusy: Bool { syncOperationActive || removalActive }
+
     private var relayDataAvailable: Bool { protectedDataAvailable() && !relayProtectionStopped.isPaused() }
 
     var requiresRemovalRetry: Bool { pendingRemoval() }

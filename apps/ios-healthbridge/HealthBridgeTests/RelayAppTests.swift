@@ -623,6 +623,120 @@ final class RelayAppTests: XCTestCase {
                           try XCTUnwrap(events.firstIndex(of: "endBackgroundTaskCalled")))
     }
 
+    func testBackgroundHostAuthorizationPromptNeverBlocksCoordinatorStoreClosureOrExpiration() async throws {
+        for mode in ["normal", "debounceSoftDeadline", "debounceSystemExpiration", "runningSoftDeadline", "runningSystemExpiration"] {
+            let f = try PersonalRelayFixture()
+            _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
+            try await f.controller.activateFamily()
+            let source = PersonalHealthFake()
+            let authorization = RelayReadGate()
+            let authorizationEntered = expectation(description: "HealthKit authorization prompt remains suspended")
+            let authorizationCancelled = SyncPauseState()
+            source.beforeAuthorization = {
+                await withTaskCancellationHandler {
+                    authorizationEntered.fulfill()
+                    await authorization.wait()
+                } onCancel: { authorizationCancelled.setPaused(true) }
+            }
+            let closeTasks = HostBackgroundTasks()
+            let host = try await backgroundHost(f, source: source, tasks: closeTasks)
+            let stores = host.model.protectedStores
+            host.setRelayForegroundActive(true)
+            let request = Task { await host.model.setOptionalEnhancedEnabled(true) }
+            addTeardownBlock { await authorization.open(); _ = await request.value }
+            await fulfillment(of: [authorizationEntered], timeout: 3)
+            XCTAssertTrue(host.model.authorizationOperationActive)
+            XCTAssertTrue(host.model.isBusy)
+            XCTAssertFalse(host.model.isProtectedStoreBusy)
+            for store in stores { let open = await store.isOpen; XCTAssertTrue(open) }
+
+            let idleClosed = expectation(description: "background scene closes SQLite despite authorization")
+            closeTasks.onEnd = { idleClosed.fulfill() }
+            host.handleScenePhaseChanged(.background)
+            await fulfillment(of: [idleClosed], timeout: 3)
+            closeTasks.onEnd = nil
+            for store in stores { let open = await store.isOpen; XCTAssertFalse(open) }
+            XCTAssertTrue(host.model.authorizationOperationActive)
+
+            let timeline = HostSyncTimeline()
+            let domain = "RelayAppTests.authorization.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+            let health = HostObserverHealthStore()
+            let tasks = HostBackgroundTasks()
+            let began = expectation(description: "coordinator acquires background time")
+            let entered = XCTestExpectation(description: "coordinator runner is active")
+            let cancelled = XCTestExpectation(description: "soft deadline or expiration cancels the active runner")
+            let runnerGate = RelayReadGate()
+            let completed = expectation(description: "observer completion cannot wait for authorization")
+            let ended = expectation(description: "background time ends while authorization is still pending")
+            let debouncing = mode.hasPrefix("debounce")
+            let runningCancellation = mode.hasPrefix("running")
+            let systemExpiration = mode.hasSuffix("SystemExpiration")
+            tasks.onBegin = { _ in began.fulfill() }
+            tasks.onEnd = { timeline.append("endBackgroundTaskCalled"); ended.fulfill() }
+            if debouncing { timeline.append("storesClosed") }
+            let coordinator = BackgroundDeliveryCoordinator(healthStore: health,
+                selectionStore: HealthSelectionStore(userDefaults: defaults), backgroundTasks: tasks,
+                debounceDuration: debouncing ? .seconds(1) : .milliseconds(1),
+                softDeadlineDuration: mode == "normal" || systemExpiration ? .seconds(2) : .milliseconds(20),
+                runner: { trigger in
+                    timeline.append("runnerEntered")
+                    entered.fulfill()
+                    if runningCancellation {
+                        // Hold the running runner until the actual coordinator cancels it,
+                        // then exercise the real Host with its cancelled task context.
+                        await withTaskCancellationHandler { await runnerGate.wait() }
+                        onCancel: { cancelled.fulfill() }
+                    }
+                    let outcome = await host.runBackgroundSync(trigger: trigger)
+                    XCTAssertEqual(outcome.status, runningCancellation ? .interrupted : .skippedBusy)
+                    for store in stores { let open = await store.isOpen; XCTAssertFalse(open) }
+                    timeline.append("storesClosed")
+                    return outcome
+                })
+            addTeardownBlock {
+                await runnerGate.open()
+                await coordinator.disableAll()
+                UserDefaults(suiteName: domain)?.removePersistentDomain(forName: domain)
+            }
+            if !debouncing {
+                // Give the running Host real open connections to close independently
+                // of the earlier scene cleanup, while the same authorization is suspended.
+                for store in stores {
+                    try await store.clearAnchors()
+                    let open = await store.isOpen
+                    XCTAssertTrue(open)
+                }
+            }
+            coordinator.syncRegistrations(for: [.sleep], eligible: true)
+            health.send { timeline.append("observerCompletionCalled"); completed.fulfill() }
+            await fulfillment(of: [began], timeout: 3)
+            if runningCancellation { await fulfillment(of: [entered], timeout: 3) }
+            if systemExpiration { tasks.expire() }
+            if runningCancellation {
+                await fulfillment(of: [cancelled], timeout: 3)
+                await runnerGate.open()
+            }
+            await fulfillment(of: [completed, ended], timeout: 3)
+            XCTAssertTrue(host.model.authorizationOperationActive, "authorization was never released: \(mode)")
+            XCTAssertFalse(host.model.isProtectedStoreBusy)
+            XCTAssertFalse(authorizationCancelled.isPaused())
+            XCTAssertEqual(source.queries, 0, "general isBusy still excludes a new synchronization")
+            for store in stores { let open = await store.isOpen; XCTAssertFalse(open) }
+            let events = timeline.values
+            XCTAssertEqual(events.contains("runnerEntered"), !debouncing)
+            XCTAssertLessThan(try XCTUnwrap(events.firstIndex(of: "storesClosed")),
+                              try XCTUnwrap(events.firstIndex(of: "observerCompletionCalled")))
+            XCTAssertLessThan(try XCTUnwrap(events.firstIndex(of: "observerCompletionCalled")),
+                              try XCTUnwrap(events.firstIndex(of: "endBackgroundTaskCalled")))
+            XCTAssertEqual(tasks.ended.count, 1)
+            await authorization.open()
+            let enabled = await request.value
+            XCTAssertTrue(enabled)
+            XCTAssertFalse(host.model.authorizationOperationActive)
+        }
+    }
+
     func testSceneBackgroundClosesImmediatelyAfterCancelledResultOperationFinishes() async throws {
         let f = try PersonalRelayFixture()
         try await f.activate()
@@ -5931,6 +6045,7 @@ private final class PersonalHealthFake: HealthStorePageReading, @unchecked Senda
     var failingTypes: Set<String> = []
     var wristTemperatures = [36.25]
     var beforeQuery: (() async -> Void)?
+    var beforeAuthorization: (() async -> Void)?
     var requestedReadTypes: Set<HKObjectType> = []
     let stepUUID = UUID()
     private let start = try! RFC3339Timestamp("2026-11-24T08:00:00Z")
@@ -5939,6 +6054,7 @@ private final class PersonalHealthFake: HealthStorePageReading, @unchecked Senda
     func requestReadAuthorization(readTypes: Set<HKObjectType>) async throws {
         authorizationCalls += 1
         requestedReadTypes = readTypes
+        await beforeAuthorization?()
         if denyAuthorization { throw CancellationError() }
     }
     func anchoredChanges(for type: HKSampleType, anchor: HKQueryAnchor?) async throws -> AnchoredChanges {
