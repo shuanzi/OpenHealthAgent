@@ -11,7 +11,7 @@ final class BackgroundDeliveryTests: XCTestCase {
         let probe = BackgroundRunnerProbe(events: events)
         let f = makeFixture(events: events, runner: { await probe.run($0) })
         f.coordinator.syncRegistrations(for: [.sleep, .heart], eligible: true)
-        await waitForOperations(3, in: f)
+        await waitForRegistrations(in: f)
         let identifiers = f.health.observers.activeIdentifiers.sorted()
         let completed = XCTestExpectation(description: "all observer completions")
         completed.expectedFulfillmentCount = identifiers.count
@@ -70,7 +70,7 @@ final class BackgroundDeliveryTests: XCTestCase {
     private func verifyExpirationRace(systemFirst: Bool) async {
         let events = BackgroundTestEvents()
         let probe = BackgroundRunnerProbe(events: events)
-        let f = makeFixture(events: events, deadline: .milliseconds(20), runner: { await probe.run($0) })
+        let f = makeFixture(events: events, debounce: .zero, deadline: .milliseconds(20), runner: { await probe.run($0) })
         let premature = XCTestExpectation(description: "no finalization before cancellation cleanup")
         premature.isInverted = true
         let completed = XCTestExpectation(description: "completion after cleanup")
@@ -106,6 +106,7 @@ final class BackgroundDeliveryTests: XCTestCase {
         for _ in 0..<2 {
             f.coordinator.receiveObserverUpdate(completionHandler: { completed.fulfill() }, error: nil)
         }
+        await fulfillment(of: [f.tasks.began], timeout: 2)
         f.tasks.expire(0)
         f.tasks.expire(0)
         await fulfillment(of: [completed, f.tasks.ended], timeout: 2)
@@ -123,19 +124,33 @@ final class BackgroundDeliveryTests: XCTestCase {
         XCTAssertTrue(f.tasks.endedIDs.isEmpty)
     }
 
-    func testRemovingHeartStopsAndDisablesOnlyRemovedSentinels() async {
+    func testSoftDeadlineAlsoBoundsTheDebouncePhase() async {
+        let events = BackgroundTestEvents()
+        let probe = BackgroundRunnerProbe(events: events)
+        let f = makeFixture(events: events, debounce: .milliseconds(50), deadline: .milliseconds(20),
+                            runner: { await probe.run($0) })
+        let completed = XCTestExpectation(description: "debounce soft deadline completion")
+        f.coordinator.receiveObserverUpdate(completionHandler: { completed.fulfill() }, error: nil)
+        await fulfillment(of: [completed, f.tasks.ended], timeout: 2)
+        let triggers = await probe.triggers
+        XCTAssertTrue(triggers.isEmpty)
+        XCTAssertEqual(f.tasks.endedIDs.count, 1)
+    }
+
+    func testRemovingHeartStopsItsQueriesAndDisablesUnselectedManagedSentinels() async {
         let f = makeFixture()
         f.coordinator.syncRegistrations(for: [.sleep, .heart], eligible: true)
-        await waitForOperations(3, in: f)
+        await waitForRegistrations(in: f)
         f.coordinator.syncRegistrations(for: [.sleep], eligible: true)
         let heart = identifiers(for: [.heart])
         XCTAssertEqual(f.health.observers.activeIdentifiers, identifiers(for: [.sleep]))
         for identifier in heart { XCTAssertEqual(f.health.observers.stopCount(for: identifier), 1) }
-        await waitForOperations(5, in: f)
+        await waitForRegistrations(in: f)
         let enabled = await f.health.registrations.enabledIdentifiers
         let operations = await f.health.registrations.operations
         XCTAssertEqual(enabled, identifiers(for: [.sleep]))
-        XCTAssertEqual(Set(operations.suffix(2)), Set(heart.map { "disable:\($0)" }))
+        let unselected = identifiers(for: HealthDataGroup.coreGroups).subtracting(identifiers(for: [.sleep]))
+        XCTAssertEqual(Set(operations.suffix(unselected.count)), Set(unselected.map { "disable:\($0)" }))
         XCTAssertEqual(f.health.observers.executeCount(for: HKCategoryTypeIdentifier.sleepAnalysis.rawValue), 1)
         XCTAssertTrue(f.selection.backgroundDeliveryEligible)
     }
@@ -143,10 +158,10 @@ final class BackgroundDeliveryTests: XCTestCase {
     func testSupersededDiffStillDisablesPreviouslyEnabledTypes() async {
         let f = makeFixture()
         f.coordinator.syncRegistrations(for: [.sleep, .heart], eligible: true)
-        await waitForOperations(3, in: f)
+        await waitForRegistrations(in: f)
         f.coordinator.syncRegistrations(for: [.sleep], eligible: true)
         f.coordinator.syncRegistrations(for: [.sleep, .body], eligible: true)
-        await waitForOperations(6, in: f)
+        await waitForRegistrations(in: f)
         let enabled = await f.health.registrations.enabledIdentifiers
         XCTAssertEqual(enabled, identifiers(for: [.sleep, .body]))
         XCTAssertEqual(f.health.observers.activeIdentifiers, identifiers(for: [.sleep, .body]))
@@ -172,20 +187,21 @@ final class BackgroundDeliveryTests: XCTestCase {
         let enabled = await f.health.registrations.enabledIdentifiers
         let operations = await f.health.registrations.operations
         XCTAssertTrue(enabled.isEmpty)
-        XCTAssertEqual(operations, ["enable:\(HKCategoryTypeIdentifier.sleepAnalysis.rawValue)", "disableAll"])
+        XCTAssertEqual(operations.filter { $0.hasPrefix("enable:") }, ["enable:\(HKCategoryTypeIdentifier.sleepAnalysis.rawValue)"])
+        XCTAssertEqual(operations.last, "disableAll")
     }
 
     func testLaterReadditionWinsOverInFlightTypeDisable() async {
         let f = makeFixture()
         f.coordinator.syncRegistrations(for: [.sleep, .heart], eligible: true)
-        await waitForOperations(3, in: f)
+        await waitForRegistrations(in: f)
         let gate = BackgroundTestGate()
-        await f.health.registrations.blockNextDisable(on: gate)
+        await f.health.registrations.blockNextDisable(on: gate, identifier: identifiers(for: [.heart]).sorted().first)
         f.coordinator.syncRegistrations(for: [.sleep], eligible: true)
         await fulfillment(of: [gate.entered], timeout: 2)
         f.coordinator.syncRegistrations(for: [.sleep, .heart], eligible: true)
         await gate.open()
-        await waitForOperations(5, in: f)
+        await waitForRegistrations(in: f)
         let enabled = await f.health.registrations.enabledIdentifiers
         XCTAssertEqual(enabled, identifiers(for: [.sleep, .heart]))
         XCTAssertEqual(f.health.observers.activeIdentifiers, identifiers(for: [.sleep, .heart]))
@@ -200,19 +216,22 @@ final class BackgroundDeliveryTests: XCTestCase {
         f.coordinator.syncRegistrations(for: [.sleep], eligible: true)
         XCTAssertEqual(f.health.observers.activeIdentifiers, identifiers(for: [.sleep]))
         await gate.open()
-        await waitForOperations(3, in: f)
+        await waitForRegistrations(in: f)
         let enabled = await f.health.registrations.enabledIdentifiers
         let operations = await f.health.registrations.operations
         let removed = try XCTUnwrap(HealthDataCatalog.backgroundSentinels(for: [.heart]).first?.sampleType.identifier)
         XCTAssertEqual(enabled, identifiers(for: [.sleep]))
-        XCTAssertEqual(operations, ["enable:\(removed)", "disable:\(removed)",
-            "enable:\(HKCategoryTypeIdentifier.sleepAnalysis.rawValue)"])
+        XCTAssertEqual(operations.filter { $0.hasPrefix("enable:") },
+            ["enable:\(removed)", "enable:\(HKCategoryTypeIdentifier.sleepAnalysis.rawValue)"])
+        XCTAssertTrue(operations.contains("disable:\(removed)"))
+        XCTAssertLessThan(operations.firstIndex(of: "enable:\(removed)") ?? .max,
+                          operations.firstIndex(of: "disable:\(removed)") ?? .min)
     }
 
     func testLaterEligibleRegistrationRunsAfterInFlightGlobalDisable() async {
         let f = makeFixture()
         f.coordinator.syncRegistrations(for: [.body], eligible: true)
-        await waitForOperations(1, in: f)
+        await waitForRegistrations(in: f)
         let gate = BackgroundTestGate()
         await f.health.registrations.blockNextDisableAll(on: gate)
         let disabled = XCTestExpectation(description: "superseded global disable returned")
@@ -221,7 +240,7 @@ final class BackgroundDeliveryTests: XCTestCase {
         f.coordinator.syncRegistrations(for: [.heart], eligible: true)
         await gate.open()
         await fulfillment(of: [disabled], timeout: 2)
-        await waitForOperations(4, in: f)
+        await waitForRegistrations(in: f)
         let enabled = await f.health.registrations.enabledIdentifiers
         XCTAssertEqual(enabled, identifiers(for: [.heart]))
         XCTAssertEqual(f.health.observers.activeIdentifiers, identifiers(for: [.heart]))
@@ -235,7 +254,7 @@ final class BackgroundDeliveryTests: XCTestCase {
             return .init(status: .skippedIneligible(shouldDeregister: true), hasResidualWork: false)
         })
         f.coordinator.syncRegistrations(for: [.sleep], eligible: true)
-        await waitForOperations(1, in: f)
+        await waitForRegistrations(in: f)
         let gate = BackgroundTestGate()
         await f.health.registrations.blockNextDisableAll(on: gate)
         let completed = XCTestExpectation(description: "all callbacks after deregistration")
@@ -267,14 +286,15 @@ final class BackgroundDeliveryTests: XCTestCase {
         for status in statuses {
             let f = makeFixture(runner: { _ in .init(status: status, hasResidualWork: true) })
             f.coordinator.syncRegistrations(for: [.sleep], eligible: true)
-            await waitForOperations(1, in: f)
+            await waitForRegistrations(in: f)
             f.coordinator.receiveObserverUpdate(completionHandler: {}, error: nil)
             await fulfillment(of: [f.tasks.ended], timeout: 2)
             XCTAssertTrue(f.selection.backgroundDeliveryEligible)
             let enabled = await f.health.registrations.enabledIdentifiers
             let operations = await f.health.registrations.operations
             XCTAssertEqual(enabled, identifiers(for: [.sleep]))
-            XCTAssertEqual(operations.count, 1)
+            XCTAssertFalse(operations.contains("disableAll"))
+            XCTAssertEqual(operations.count, identifiers(for: HealthDataGroup.coreGroups).count)
         }
     }
 
@@ -296,7 +316,7 @@ final class BackgroundDeliveryTests: XCTestCase {
             // Mounting is synchronous; no actor yield or protected-store preparation is needed.
             XCTAssertEqual(f.health.observers.activeIdentifiers, expected)
             if installs {
-                await waitForOperations(expected.count, in: f)
+                await waitForRegistrations(in: f)
                 let frequencies = await f.health.registrations.enabledFrequencies
                 XCTAssertEqual(frequencies, Dictionary(uniqueKeysWithValues:
                     HealthDataCatalog.backgroundSentinels(for: selected.intersection(HealthDataGroup.coreGroups))
@@ -309,12 +329,12 @@ final class BackgroundDeliveryTests: XCTestCase {
         for useEligibility in [true, false] {
             let f = makeFixture()
             f.coordinator.syncRegistrations(for: [.sleep, .heart], eligible: true)
-            await waitForOperations(3, in: f)
+            await waitForRegistrations(in: f)
             if useEligibility { f.coordinator.syncRegistrations(for: HealthDataGroup.coreGroups, eligible: false) }
             else { f.coordinator.requestDisableAll() }
             XCTAssertFalse(f.selection.backgroundDeliveryEligible)
             XCTAssertTrue(f.health.observers.activeIdentifiers.isEmpty)
-            await waitForOperations(4, in: f)
+            await waitForRegistrations(in: f)
             let enabled = await f.health.registrations.enabledIdentifiers
             XCTAssertTrue(enabled.isEmpty)
         }
@@ -323,7 +343,7 @@ final class BackgroundDeliveryTests: XCTestCase {
     func testDisableAllFailureRetainsNoLocalQueriesAndCanBeRetried() async {
         let f = makeFixture()
         f.coordinator.syncRegistrations(for: [.sleep], eligible: true)
-        await waitForOperations(1, in: f)
+        await waitForRegistrations(in: f)
         await f.health.registrations.setDisableAllFailure(true)
         await f.coordinator.disableAll()
         XCTAssertFalse(f.selection.backgroundDeliveryEligible)
@@ -359,6 +379,231 @@ final class BackgroundDeliveryTests: XCTestCase {
         XCTAssertEqual(f.tasks.endedIDs.count, 2)
     }
 
+    func testStaleIneligibleRunnerDoesNotRevokeReactivatedSubscriptions() async {
+        let events = BackgroundTestEvents()
+        let probe = BackgroundRunnerProbe(events: events)
+        let f = makeFixture(events: events, runner: { await probe.run($0) })
+        f.coordinator.syncRegistrations(for: [.sleep], eligible: true)
+        await waitForRegistrations(in: f)
+        let completed = XCTestExpectation(description: "old cycle completion")
+        f.health.observers.send(identifier: HKCategoryTypeIdentifier.sleepAnalysis.rawValue) { completed.fulfill() }
+        await fulfillment(of: [probe.entered[0]], timeout: 2)
+        f.coordinator.syncRegistrations(for: [.heart], eligible: true)
+        await waitForRegistrations(in: f)
+        let before = await f.health.registrations.operations
+        await probe.finish(.init(status: .skippedIneligible(shouldDeregister: true), hasResidualWork: false))
+        await fulfillment(of: [completed, f.tasks.ended], timeout: 2)
+        let after = await f.health.registrations.operations
+        let enabled = await f.health.registrations.enabledIdentifiers
+        XCTAssertEqual(after, before)
+        XCTAssertEqual(enabled, identifiers(for: [.heart]))
+        XCTAssertEqual(f.health.observers.activeIdentifiers, identifiers(for: [.heart]))
+        XCTAssertTrue(f.selection.backgroundDeliveryEligible)
+    }
+
+    func testSelfHealFollowsSupersedingDisableAllUntilTheRealDeregistrationCompletes() async {
+        let events = BackgroundTestEvents()
+        let f = makeFixture(events: events, runner: { _ in
+            events.append("runner_returned")
+            return .init(status: .skippedIneligible(shouldDeregister: true), hasResidualWork: false)
+        })
+        let enable = BackgroundTestGate()
+        let deregister = BackgroundTestGate()
+        await f.health.registrations.blockNextEnable(on: enable)
+        await f.health.registrations.blockNextDisableAll(on: deregister)
+        f.coordinator.syncRegistrations(for: [.sleep], eligible: true)
+        await fulfillment(of: [enable.entered], timeout: 2)
+        let stopped = XCTestExpectation(description: "self-heal queued first disableAll")
+        f.health.observers.notifyWhenStopped(1, expectation: stopped)
+        let completed = XCTestExpectation(description: "completion after replacement disableAll")
+        let premature = XCTestExpectation(description: "replacement deregistration still pending")
+        premature.isInverted = true
+        f.health.observers.send(identifier: HKCategoryTypeIdentifier.sleepAnalysis.rawValue) {
+            if !events.values.contains("deregister_released") { premature.fulfill() }
+            events.append("completion"); completed.fulfill()
+        }
+        await fulfillment(of: [stopped], timeout: 2)
+        // Supersede the self-heal's queued disableAll before its preceding enable can finish.
+        f.coordinator.requestDisableAll()
+        await enable.open()
+        await fulfillment(of: [deregister.entered], timeout: 2)
+        XCTAssertFalse(events.values.contains("completion"))
+        XCTAssertTrue(f.tasks.endedIDs.isEmpty)
+        await fulfillment(of: [premature], timeout: 0.03)
+        events.append("deregister_released")
+        await deregister.open()
+        await fulfillment(of: [completed, f.tasks.ended], timeout: 2)
+        let operations = await f.health.registrations.operations
+        XCTAssertEqual(operations.filter { $0 == "disableAll" }.count, 1)
+        XCTAssertLessThan(events.values.firstIndex(of: "disableAll") ?? .max,
+                          events.values.firstIndex(of: "completion") ?? .min)
+    }
+
+    func testNewerRevocationAlreadyInFlightWhenOldRunnerReturnsIsAwaitedWithoutAnotherDisableAll() async {
+        let events = BackgroundTestEvents()
+        let probe = BackgroundRunnerProbe(events: events)
+        let f = makeFixture(events: events, runner: { await probe.run($0) })
+        f.coordinator.syncRegistrations(for: [.sleep], eligible: true)
+        await waitForRegistrations(in: f)
+        let deregister = BackgroundTestGate()
+        await f.health.registrations.blockNextDisableAll(on: deregister)
+        let completed = XCTestExpectation(description: "callback after newer revocation")
+        let premature = XCTestExpectation(description: "new revocation has not completed")
+        premature.isInverted = true
+        f.health.observers.send(identifier: HKCategoryTypeIdentifier.sleepAnalysis.rawValue) {
+            if !events.values.contains("deregister_released") { premature.fulfill() }
+            events.append("completion"); completed.fulfill()
+        }
+        await fulfillment(of: [probe.entered[0]], timeout: 2)
+        f.coordinator.requestDisableAll()
+        await fulfillment(of: [deregister.entered], timeout: 2)
+        await probe.finish(.init(status: .skippedIneligible(shouldDeregister: true), hasResidualWork: false))
+        await fulfillment(of: [premature], timeout: 0.03)
+        XCTAssertTrue(f.tasks.endedIDs.isEmpty)
+        events.append("deregister_released")
+        await deregister.open()
+        await fulfillment(of: [completed, f.tasks.ended], timeout: 2)
+        let operations = await f.health.registrations.operations
+        XCTAssertEqual(operations.filter { $0 == "disableAll" }.count, 1)
+    }
+
+    func testNativeCallbacksDuringClosureAndDrainAreCapturedBeforeEndingTheSameCycle() async {
+        await verifyNativeCallbackInbox(deregistering: false)
+    }
+
+    func testNativeCallbacksDuringDeregistrationAndDrainAreCapturedBeforeEndingTheSameCycle() async {
+        await verifyNativeCallbackInbox(deregistering: true)
+    }
+
+    private func verifyNativeCallbackInbox(deregistering: Bool) async {
+        let events = BackgroundTestEvents()
+        let closing = BackgroundTestGate()
+        let deregister = BackgroundTestGate()
+        let f = makeFixture(events: events, runner: { _ in
+            await closing.wait()
+            events.append("runner_returned")
+            return .init(status: deregistering ? .skippedIneligible(shouldDeregister: true) : .completed(hasNewData: false),
+                         hasResidualWork: false)
+        })
+        f.coordinator.syncRegistrations(for: [.sleep], eligible: true)
+        await waitForRegistrations(in: f)
+        if deregistering { await f.health.registrations.blockNextDisableAll(on: deregister) }
+        let observers = f.health.observers
+        let identifier = HKCategoryTypeIdentifier.sleepAnalysis.rawValue
+        let completed = XCTestExpectation(description: "all native callbacks drained in one cycle")
+        completed.expectedFulfillmentCount = deregistering ? 6 : 4
+        await Task.detached {
+            observers.send(identifier: identifier) {
+                events.append("completion:first")
+                // Keep the main actor inside the drain while a genuine background update returns.
+                // A Task-to-main-actor-only inbox would miss this callback until after endBackgroundTask.
+                let delivered = DispatchSemaphore(value: 0)
+                DispatchQueue.global().async {
+                    observers.send(identifier: identifier, error: BackgroundTestError.failed) {
+                        events.append("completion:during_drain"); completed.fulfill()
+                    }
+                    delivered.signal()
+                }
+                XCTAssertEqual(delivered.wait(timeout: .now() + 1), .success)
+                completed.fulfill()
+            }
+        }.value
+        await fulfillment(of: [closing.entered], timeout: 2)
+        await Task.detached {
+            DispatchQueue.concurrentPerform(iterations: 2) { index in
+                observers.send(identifier: identifier, error: index == 0 ? nil : BackgroundTestError.failed) {
+                    events.append("completion:during_close:\(index)"); completed.fulfill()
+                }
+            }
+        }.value
+        XCTAssertFalse(events.values.contains { $0.hasPrefix("completion:") })
+        await closing.open()
+        if deregistering {
+            await fulfillment(of: [deregister.entered], timeout: 2)
+            await Task.detached {
+                DispatchQueue.concurrentPerform(iterations: 2) { index in
+                    observers.send(identifier: identifier, error: index == 0 ? nil : BackgroundTestError.failed) {
+                        events.append("completion:during_deregister:\(index)"); completed.fulfill()
+                    }
+                }
+            }.value
+            XCTAssertFalse(events.values.contains { $0.hasPrefix("completion:") })
+            XCTAssertTrue(f.tasks.endedIDs.isEmpty)
+            await deregister.open()
+        }
+        await fulfillment(of: [completed, f.tasks.ended], timeout: 2)
+        XCTAssertEqual(f.tasks.names.count, 1)
+        XCTAssertEqual(f.tasks.endedIDs.count, 1)
+        XCTAssertEqual(events.values.filter { $0.hasPrefix("completion:") }.count, deregistering ? 6 : 4)
+        assertFinalizationFollowsRunner(events)
+        if deregistering {
+            XCTAssertLessThan(events.values.firstIndex(of: "disableAll") ?? .max,
+                              events.values.firstIndex(of: "completion:first") ?? .min)
+        }
+    }
+
+    func testSoftDeadlineInterruptsAnIndefinitelySuspendedDeregistrationWait() async {
+        await verifyInterruptedDeregistration(systemExpiration: false)
+    }
+
+    func testSystemExpirationInterruptsAnIndefinitelySuspendedDeregistrationWait() async {
+        await verifyInterruptedDeregistration(systemExpiration: true)
+    }
+
+    private func verifyInterruptedDeregistration(systemExpiration: Bool) async {
+        let events = BackgroundTestEvents()
+        let f = makeFixture(events: events, deadline: .milliseconds(50), runner: { _ in
+            events.append("runner_returned")
+            return .init(status: .skippedIneligible(shouldDeregister: true), hasResidualWork: false)
+        })
+        f.coordinator.syncRegistrations(for: [.sleep], eligible: true)
+        await waitForRegistrations(in: f)
+        let deregister = BackgroundTestGate()
+        await f.health.registrations.blockNextDisableAll(on: deregister)
+        let completed = XCTestExpectation(description: "callbacks released without a HealthKit response")
+        completed.expectedFulfillmentCount = 2
+        let observers = f.health.observers
+        let identifier = HKCategoryTypeIdentifier.sleepAnalysis.rawValue
+        observers.send(identifier: identifier) { events.append("completion:first"); completed.fulfill() }
+        await fulfillment(of: [deregister.entered], timeout: 2)
+        await Task.detached {
+            observers.send(identifier: identifier, error: BackgroundTestError.failed) {
+                events.append("completion:late"); completed.fulfill()
+            }
+        }.value
+        if systemExpiration { f.tasks.expire(0) }
+        // HealthKit remains suspended until after all UIKit/callback assertions have passed.
+        await fulfillment(of: [completed, f.tasks.ended], timeout: 2)
+        let beforeRelease = await f.health.registrations.operations
+        XCTAssertFalse(beforeRelease.contains("disableAll"))
+        XCTAssertFalse(f.selection.backgroundDeliveryEligible)
+        XCTAssertTrue(observers.activeIdentifiers.isEmpty)
+        XCTAssertEqual(f.tasks.endedIDs.count, 1)
+        assertFinalizationFollowsRunner(events)
+        await deregister.open()
+        await waitForRegistrations(in: f)
+        f.tasks.expire(0)
+        XCTAssertEqual(events.values.filter { $0.hasPrefix("completion:") }.count, 2)
+        XCTAssertEqual(f.tasks.endedIDs.count, 1)
+    }
+
+    func testColdCoordinatorClearsAllUnselectedPersistedManagedSentinels() async {
+        let f = makeFixture()
+        await f.health.registrations.seedEnabled(HealthDataCatalog.backgroundSentinels(for: HealthDataGroup.coreGroups))
+        XCTAssertTrue(f.health.observers.activeIdentifiers.isEmpty)
+        f.coordinator.syncRegistrations(for: [.sleep], eligible: true)
+        await waitForRegistrations(in: f)
+        let operations = await f.health.registrations.operations
+        let enabled = await f.health.registrations.enabledIdentifiers
+        let unselected = identifiers(for: HealthDataGroup.coreGroups).subtracting(identifiers(for: [.sleep]))
+        XCTAssertEqual(unselected.count, 5)
+        let disables = operations.filter { $0.hasPrefix("disable:") }
+        XCTAssertEqual(Set(disables), Set(unselected.map { "disable:\($0)" }))
+        XCTAssertEqual(disables.count, unselected.count)
+        XCTAssertEqual(enabled, identifiers(for: [.sleep]))
+        XCTAssertEqual(f.health.observers.activeIdentifiers, identifiers(for: [.sleep]))
+    }
+
     private func makeFixture(events: BackgroundTestEvents = BackgroundTestEvents(),
                              debounce: Duration = .milliseconds(20), deadline: Duration = .seconds(1),
                              runner: @escaping BackgroundSyncRunner = { _ in
@@ -379,9 +624,9 @@ final class BackgroundDeliveryTests: XCTestCase {
         return BackgroundFixture(coordinator: coordinator, health: health, selection: selection, tasks: tasks)
     }
 
-    private func waitForOperations(_ count: Int, in fixture: BackgroundFixture) async {
-        let reached = XCTestExpectation(description: "registration operation count \(count)")
-        await fixture.health.registrations.notifyWhenOperationCount(count, expectation: reached)
+    private func waitForRegistrations(in fixture: BackgroundFixture) async {
+        let reached = XCTestExpectation(description: "latest registration intent completed")
+        Task { await fixture.coordinator.waitForRegistrationUpdates(); reached.fulfill() }
         await fulfillment(of: [reached], timeout: 2)
     }
 
@@ -464,6 +709,7 @@ private actor BackgroundRunnerProbe {
 
 @MainActor
 private final class BackgroundTestTasks: BackgroundTaskControlling {
+    let began = XCTestExpectation(description: "background task began")
     let ended = XCTestExpectation(description: "background task ended")
     let events: BackgroundTestEvents
     var names: [String] = []
@@ -474,6 +720,7 @@ private final class BackgroundTestTasks: BackgroundTaskControlling {
     func beginBackgroundTask(withName name: String, expirationHandler: @escaping @Sendable () -> Void) -> UIBackgroundTaskIdentifier {
         names.append(name)
         handlers.append(expirationHandler)
+        began.fulfill()
         return UIBackgroundTaskIdentifier(rawValue: names.count)
     }
     func endBackgroundTask(_ identifier: UIBackgroundTaskIdentifier) {
@@ -532,9 +779,9 @@ private final class BackgroundObserverLedger: @unchecked Sendable {
             }
         }
     }
-    func send(identifier: String, completion: @escaping @Sendable () -> Void) {
+    func send(identifier: String, error: (any Error)? = nil, completion: @escaping @Sendable () -> Void) {
         let handler = lock.withLock { handlers[identifier] }
-        handler?(completion, nil)
+        handler?(completion, error)
     }
 }
 
@@ -550,28 +797,26 @@ private actor BackgroundRegistrationProbe {
     private(set) var operations: [String] = []
     private var enableGate: BackgroundTestGate?
     private var disableGate: BackgroundTestGate?
+    private var disableGateIdentifier: String?
     private var disableAllGate: BackgroundTestGate?
     private var gates: [BackgroundTestGate] = []
     private var disableAllFailure = false
-    private var waiters: [(Int, XCTestExpectation)] = []
     var enabledIdentifiers: Set<String> { Set(enabled.keys) }
     var enabledFrequencies: [String: HKUpdateFrequency] { enabled }
     init(events: BackgroundTestEvents) { self.events = events }
+    func seedEnabled(_ sentinels: [BackgroundSentinel]) {
+        enabled = Dictionary(uniqueKeysWithValues: sentinels.map { ($0.sampleType.identifier, $0.frequency) })
+    }
     func blockNextEnable(on gate: BackgroundTestGate) { enableGate = gate; gates.append(gate) }
-    func blockNextDisable(on gate: BackgroundTestGate) { disableGate = gate; gates.append(gate) }
+    func blockNextDisable(on gate: BackgroundTestGate, identifier: String? = nil) {
+        disableGate = gate; disableGateIdentifier = identifier; gates.append(gate)
+    }
     func blockNextDisableAll(on gate: BackgroundTestGate) { disableAllGate = gate; gates.append(gate) }
     func setDisableAllFailure(_ enabled: Bool) { disableAllFailure = enabled }
     func openAllGates() async { for gate in gates { await gate.open() } }
-    func notifyWhenOperationCount(_ count: Int, expectation: XCTestExpectation) {
-        if operations.count >= count { expectation.fulfill() }
-        else { waiters.append((count, expectation)) }
-    }
     private func record(_ operation: String) {
         operations.append(operation)
         events.append(operation)
-        let ready = waiters.filter { operations.count >= $0.0 }
-        waiters.removeAll { operations.count >= $0.0 }
-        for (_, expectation) in ready { expectation.fulfill() }
     }
     func enable(_ identifier: String, frequency: HKUpdateFrequency) async throws {
         let gate = enableGate
@@ -581,8 +826,8 @@ private actor BackgroundRegistrationProbe {
         record("enable:\(identifier)")
     }
     func disable(_ identifier: String) async {
-        let gate = disableGate
-        disableGate = nil
+        let gate = disableGateIdentifier == nil || disableGateIdentifier == identifier ? disableGate : nil
+        if gate != nil { disableGate = nil; disableGateIdentifier = nil }
         await gate?.wait()
         enabled.removeValue(forKey: identifier)
         record("disable:\(identifier)")

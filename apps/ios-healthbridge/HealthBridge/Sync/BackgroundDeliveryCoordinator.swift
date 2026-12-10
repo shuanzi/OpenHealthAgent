@@ -62,13 +62,13 @@ final class BackgroundDeliveryCoordinator {
     private let debounceDuration: Duration
     private let softDeadlineDuration: Duration
     private let runner: BackgroundSyncRunner
-    private let logger = Logger(subsystem: "local.openhealthagent.HealthBridge", category: "BackgroundSync")
+    nonisolated private let logger = Logger(subsystem: "local.openhealthagent.HealthBridge", category: "BackgroundSync")
+    nonisolated private let callbackInbox = BackgroundObserverInbox()
     private var observers: [String: Observer] = [:]
     private var deliveryRegistrations: [String: DeliveryRegistration] = [:]
     private var registrationGeneration: UInt64 = 0
     private var registrationTask: Task<Void, Never>?
     private var state = State.idle
-    private var pendingCompletions: [BackgroundObserverCompletion] = []
     private var syncTask: Task<Void, Never>?
     private var softDeadlineTask: Task<Void, Never>?
     private var backgroundTaskID = UIBackgroundTaskIdentifier.invalid
@@ -116,10 +116,8 @@ final class BackgroundDeliveryCoordinator {
             if observers[identifier]?.sentinel.frequency == sentinel.frequency { continue }
             observers.removeValue(forKey: identifier)?.cancellation.cancel()
             let cancellation = healthStore.executeObserver(for: sentinel.sampleType) { [weak self] completion, error in
-                Task { @MainActor [weak self] in
-                    guard let self else { completion(); return }
-                    self.receiveObserverUpdate(completionHandler: completion, error: error)
-                }
+                guard let self else { completion(); return }
+                self.receiveObserverUpdate(completionHandler: completion, error: error)
             }
             observers[identifier] = Observer(sentinel: sentinel, cancellation: cancellation)
         }
@@ -133,7 +131,21 @@ final class BackgroundDeliveryCoordinator {
     }
 
     func disableAll() async {
-        await startDisablingAll().value
+        _ = startDisablingAll()
+        await waitForRegistrationUpdates()
+    }
+
+    // A superseded queue entry is not a completed deregistration. Follow its replacement,
+    // but let the caller stop waiting without cancelling HealthKit's independent work.
+    func waitForRegistrationUpdates() async {
+        while let task = registrationTask {
+            let generation = registrationGeneration
+            guard await BackgroundRegistrationWait.wait(for: task) else {
+                logger.warning("background_delivery_wait_interrupted")
+                return
+            }
+            if generation == registrationGeneration { return }
+        }
     }
 
     private func startDisablingAll() -> Task<Void, Never> {
@@ -171,12 +183,18 @@ final class BackgroundDeliveryCoordinator {
         }
 
         let targetIDs = Set(target.map(\.sampleType.identifier))
-        for identifier in deliveryRegistrations.keys.sorted() where !targetIDs.contains(identifier) {
+        // healthd persists subscriptions across process death; the in-memory cache cannot
+        // tell us which unselected types an interrupted previous process left enabled.
+        var managedTypes = Dictionary(uniqueKeysWithValues:
+            HealthDataCatalog.backgroundSentinels(for: HealthDataGroup.coreGroups)
+                .map { ($0.sampleType.identifier, $0.sampleType) })
+        for (identifier, registration) in deliveryRegistrations { managedTypes[identifier] = registration.sampleType }
+        for identifier in managedTypes.keys.sorted() where !targetIDs.contains(identifier) {
             guard generation == registrationGeneration else { return }
-            guard let registration = deliveryRegistrations[identifier] else { continue }
-            deliveryRegistrations[identifier]?.frequency = nil
+            guard let sampleType = managedTypes[identifier] else { continue }
+            deliveryRegistrations[identifier] = DeliveryRegistration(sampleType: sampleType, frequency: nil)
             do {
-                try await healthStore.disableBackgroundDelivery(for: registration.sampleType)
+                try await healthStore.disableBackgroundDelivery(for: sampleType)
                 deliveryRegistrations.removeValue(forKey: identifier)
             } catch { logger.warning("background_delivery_disable_failed") }
             guard generation == registrationGeneration else { return }
@@ -196,14 +214,19 @@ final class BackgroundDeliveryCoordinator {
         }
     }
 
-    func receiveObserverUpdate(completionHandler: @escaping @Sendable () -> Void, error: (any Error)?) {
+    nonisolated func receiveObserverUpdate(completionHandler: @escaping @Sendable () -> Void, error: (any Error)?) {
         let completion = BackgroundObserverCompletion(completionHandler)
-        if error != nil {
-            logger.warning("background_observer_update_failed")
-            if state == .idle { completion.call(); return }
+        let disposition = callbackInbox.enqueue(completion, hasError: error != nil)
+        if error != nil { logger.warning("background_observer_update_failed") }
+        switch disposition {
+        case .completeImmediately: completion.call()
+        case .queued: break
+        case .startCycle:
+            Task { @MainActor [self] in startCycle() }
         }
-        pendingCompletions.append(completion)
-        guard state == .idle else { return }
+    }
+
+    private func startCycle() {
         state = .debouncing
         runGeneration &+= 1
         let generation = runGeneration
@@ -211,6 +234,12 @@ final class BackgroundDeliveryCoordinator {
         let started = ContinuousClock.now
         backgroundTaskID = backgroundTasks.beginBackgroundTask(withName: "HealthBridge.BackgroundSync") { [weak self] in
             Task { @MainActor [weak self] in self?.cancelRun(generation: generation) }
+        }
+        let deadlineDuration = softDeadlineDuration
+        softDeadlineTask = Task { [self] in
+            do { try await Task.sleep(for: deadlineDuration) }
+            catch { return }
+            cancelRun(generation: generation)
         }
         syncTask = Task { [self] in
             do { try await Task.sleep(for: debounceDuration) }
@@ -223,33 +252,32 @@ final class BackgroundDeliveryCoordinator {
                 return
             }
             state = .running
-            let deadlineDuration = softDeadlineDuration
-            softDeadlineTask = Task { [self] in
-                do { try await Task.sleep(for: deadlineDuration) }
-                catch { return }
-                cancelRun(generation: generation)
-            }
+            let cycleRegistrationGeneration = registrationGeneration
             let outcome = await runner(.healthKitObserver)
-            softDeadlineTask?.cancel()
-            if case .skippedIneligible(shouldDeregister: true) = outcome.status { await disableAll() }
-            finishRun(generation: generation, outcome: outcome, started: started)
+            if case .skippedIneligible(shouldDeregister: true) = outcome.status {
+                if cycleRegistrationGeneration == registrationGeneration { await disableAll() }
+                else if !selectionStore.backgroundDeliveryEligible {
+                    // Respect newer revocation without creating yet another registration generation.
+                    await waitForRegistrationUpdates()
+                }
+            }
+            let finalOutcome = Task.isCancelled
+                ? BackgroundSyncOutcome(status: .interrupted, hasResidualWork: true) : outcome
+            finishRun(generation: generation, outcome: finalOutcome, started: started)
         }
     }
 
     private func cancelRun(generation: UInt64) {
         guard generation == runGeneration, state != .idle, !cancellationRequested else { return }
         cancellationRequested = true
+        logger.warning("background_sync_deadline_reached")
         syncTask?.cancel()
     }
 
     private func finishRun(generation: UInt64, outcome: BackgroundSyncOutcome, started: ContinuousClock.Instant) {
         guard generation == runGeneration, state != .idle else { return }
-        softDeadlineTask?.cancel()
-        softDeadlineTask = nil
         // The runner has returned only after its protected-store cleanup or foreground handoff.
-        while !pendingCompletions.isEmpty {
-            let completions = pendingCompletions
-            pendingCompletions.removeAll()
+        while let completions = callbackInbox.takeBatchOrFinishCycle() {
             for completion in completions { completion.call() }
         }
         let identifier = backgroundTaskID
@@ -268,7 +296,75 @@ final class BackgroundDeliveryCoordinator {
         case .failed: status = "failed"
         }
         logger.info("background_sync_finished trigger=healthkit_observer status=\(status, privacy: .public) elapsed_ms=\(milliseconds)")
+        softDeadlineTask?.cancel()
+        softDeadlineTask = nil
         if identifier != .invalid { backgroundTasks.endBackgroundTask(identifier) }
+    }
+}
+
+private final class BackgroundObserverInbox: @unchecked Sendable {
+    enum Disposition { case completeImmediately, queued, startCycle }
+    private let lock = NSLock()
+    private var isCycleActive = false
+    private var pendingCompletions: [BackgroundObserverCompletion] = []
+
+    func enqueue(_ completion: BackgroundObserverCompletion, hasError: Bool) -> Disposition {
+        lock.withLock {
+            if !isCycleActive && hasError { return .completeImmediately }
+            pendingCompletions.append(completion)
+            if isCycleActive { return .queued }
+            isCycleActive = true
+            return .startCycle
+        }
+    }
+
+    func takeBatchOrFinishCycle() -> [BackgroundObserverCompletion]? {
+        lock.withLock {
+            if pendingCompletions.isEmpty {
+                isCycleActive = false
+                return nil
+            }
+            let batch = pendingCompletions
+            pendingCompletions.removeAll()
+            return batch
+        }
+    }
+}
+
+private final class BackgroundRegistrationWait: @unchecked Sendable {
+    private let lock = NSLock()
+    private var result: Bool?
+    private var continuation: CheckedContinuation<Bool, Never>?
+
+    static func wait(for task: Task<Void, Never>) async -> Bool {
+        let wait = BackgroundRegistrationWait()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if wait.install(continuation) {
+                    Task { await task.value; wait.resolve(true) }
+                }
+            }
+        } onCancel: { wait.resolve(false) }
+    }
+
+    private func install(_ continuation: CheckedContinuation<Bool, Never>) -> Bool {
+        let result = lock.withLock {
+            if self.result == nil { self.continuation = continuation }
+            return self.result
+        }
+        if let result { continuation.resume(returning: result); return false }
+        return true
+    }
+
+    private func resolve(_ result: Bool) {
+        let continuation = lock.withLock {
+            guard self.result == nil else { return nil as CheckedContinuation<Bool, Never>? }
+            self.result = result
+            let continuation = self.continuation
+            self.continuation = nil
+            return continuation
+        }
+        continuation?.resume(returning: result)
     }
 }
 
