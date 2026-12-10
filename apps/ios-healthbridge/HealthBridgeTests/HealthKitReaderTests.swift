@@ -100,6 +100,64 @@ final class HealthKitReaderTests: XCTestCase {
     }
 
     @MainActor
+    func testPersonalControllerOversizeRetriesConsumeOneCommittedPageAndForegroundContinues() async throws {
+        let timestamp = try RFC3339Timestamp("2026-07-12T00:00:00Z")
+        let records = (0..<100).map { _ in
+            SleepRecord(uuid: UUID(), value: HKCategoryValueSleepAnalysis.asleepCore.rawValue,
+                start: timestamp, end: timestamp, sourceName: String(repeating: "x", count: 20_000))
+        }
+        for budget: Int? in [1, nil] {
+            let (controller, _) = try await makeRelayController(mode: .personal)
+            let pairing = try XCTUnwrap(controller.draft)
+            func batchData(count: Int) throws -> Data {
+                try JSONEncoder().encode(IngestBatch(deviceID: pairing.deviceID, batchID: UUID().uuidString.lowercased(),
+                    sentAt: timestamp, source: .healthkit, samples: [], workouts: [],
+                    sleepSegments: records.prefix(count).map { HealthPayloadMapper().mapSleep($0) }))
+            }
+            for count in [100, 50] {
+                XCTAssertThrowsError(try PhoneOutbox.validateBatchPayload(batchData(count: count), pairing: pairing)) {
+                    XCTAssertEqual($0 as? PhoneOutboxError, .batchTooLarge)
+                }
+            }
+            XCTAssertNoThrow(try PhoneOutbox.validateBatchPayload(batchData(count: 25), pairing: pairing))
+            let source = RelayOversizeBudgetPagesFake(records: records.map(HealthStoreRecord.sleep))
+            let progress = CollectionProgressRecorder()
+            let outcome: RelayCollectionOutcome
+            if let budget {
+                outcome = try await controller.collectWithProgress(groups: [.sleep], healthStore: source, now: instant,
+                    maxPagesPerType: budget, onProgress: { progress.append($0) })
+            } else {
+                outcome = try await controller.collectWithProgress(groups: [.sleep], healthStore: source, now: instant,
+                    onProgress: { progress.append($0) })
+            }
+            let background = budget == 1
+            let committedRecords = background ? 25 : 100
+            let expectedBatches = background ? 1 : 4
+            let expectedLimits = background ? [100, 50, 25] : [100, 50, 25, 100, 50, 25, 100, 50, 25, 100]
+            let expectedAnchors: [HKQueryAnchor?] = background ? [nil, nil, nil] : [nil, nil, nil,
+                HKQueryAnchor(fromValue: 25), HKQueryAnchor(fromValue: 25), HKQueryAnchor(fromValue: 25),
+                HKQueryAnchor(fromValue: 50), HKQueryAnchor(fromValue: 50), HKQueryAnchor(fromValue: 50),
+                HKQueryAnchor(fromValue: 75)]
+            XCTAssertEqual(source.limits, expectedLimits)
+            XCTAssertEqual(source.anchors, expectedAnchors)
+            XCTAssertEqual(outcome, .init(result: .queriedSelectedTypes(hasNewData: true), hasMorePages: background))
+            XCTAssertEqual(controller.backfillRemaining, background)
+            let batches = try await controller.outbox.unconfirmedBatchIDs()
+            XCTAssertEqual(batches.count, expectedBatches)
+            XCTAssertEqual(progress.events.last?.enqueuedBatches, expectedBatches)
+            XCTAssertEqual(progress.events.last?.enqueuedBatchIDs, batches)
+            let anchor = try await controller.healthState.anchor(for: HKCategoryTypeIdentifier.sleepAnalysis.rawValue)
+            XCTAssertEqual(anchor, HKQueryAnchor(fromValue: committedRecords))
+            let lastCommitted = try await controller.healthState.snapshot(for: records[committedRecords - 1].uuid)
+            XCTAssertNotNil(lastCommitted)
+            if background {
+                let unread = try await controller.healthState.snapshot(for: records[committedRecords].uuid)
+                XCTAssertNil(unread)
+            }
+        }
+    }
+
+    @MainActor
     func testPersonalControllerClampsNonpositivePageBudgetToOne() async throws {
         let (controller, _) = try await makeRelayController(mode: .personal)
         let source = RelaySequenceFake(record: makeSleepRecord(), sizes: [100])
@@ -2074,6 +2132,29 @@ private final class RelaySequenceFake: HealthStorePageReading {
         }
         return AnchoredChanges(records: records,
             deletedUUIDs: deletionOnFirstPage && page == 1 ? [deletedUUID] : [], newAnchor: HKQueryAnchor(fromValue: page))
+    }
+}
+
+private final class RelayOversizeBudgetPagesFake: HealthStorePageReading {
+    let isHealthDataAvailable = true
+    let records: [HealthStoreRecord]
+    var limits: [Int] = []
+    var anchors: [HKQueryAnchor?] = []
+    private var offsets: [HKQueryAnchor: Int] = [:]
+
+    init(records: [HealthStoreRecord]) { self.records = records }
+    func requestReadAuthorization(readTypes: Set<HKObjectType>) async throws {}
+    func anchoredChanges(for type: HKSampleType, anchor: HKQueryAnchor?) async throws -> AnchoredChanges {
+        try await anchoredChanges(for: type, anchor: anchor, limit: 100)
+    }
+    func anchoredChanges(for type: HKSampleType, anchor: HKQueryAnchor?, limit: Int) async throws -> AnchoredChanges {
+        limits.append(limit)
+        anchors.append(anchor)
+        let offset = anchor.flatMap { offsets[$0] } ?? 0
+        let page = Array(records.dropFirst(offset).prefix(limit))
+        let next = HKQueryAnchor(fromValue: offset + page.count)
+        offsets[next] = offset + page.count
+        return AnchoredChanges(records: page, deletedUUIDs: [], newAnchor: next)
     }
 }
 
