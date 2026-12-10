@@ -130,7 +130,7 @@ final class ProtectedAppHost: ObservableObject {
     private var foregroundSyncTasks: [UInt64: Task<Void, Never>] = [:]
     private var foregroundTaskToken: UInt64 = 0
     private let backgroundTasks: any BackgroundTaskControlling
-    private var activeBackgroundSyncCount = 0
+    @Published private var activeBackgroundSyncCount = 0
     private var idleCloseTask: Task<Void, Never>?
     private var idleCloseTaskID = UIBackgroundTaskIdentifier.invalid
     private var idleCloseGeneration: UInt64 = 0
@@ -272,15 +272,27 @@ final class ProtectedAppHost: ObservableObject {
 
     private func waitForPreparation(_ task: Task<Bool, Never>, generation: UInt64,
                                     cancelOnCancellation: Bool) async -> Bool {
-        await withTaskCancellationHandler {
-            await task.value
+        guard cancelOnCancellation else { return await task.value }
+        let wait = ProtectedPreparationWait()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                wait.install(continuation)
+                Task { @MainActor in wait.resolve(await task.value) }
+            }
         } onCancel: {
-            guard cancelOnCancellation else { return }
             Task { @MainActor [weak self] in
-                guard let self, !self.relayForegroundActive,
-                      self.taskGeneration == generation, self.prepareTask != nil else { return }
-                self.preparationGeneration &+= 1
-                task.cancel()
+                guard let self else { wait.resolve(false); return }
+                if self.relayForegroundActive {
+                    // The foreground keeps the shared preparation; the expired caller detaches.
+                    wait.resolve(false)
+                } else {
+                    if self.taskGeneration == generation, self.prepareTask != nil {
+                        self.preparationGeneration &+= 1
+                        task.cancel()
+                    }
+                    _ = await task.value // Includes closing unpublished prepared stores.
+                    wait.resolve(false)
+                }
             }
         }
     }
@@ -302,17 +314,42 @@ final class ProtectedAppHost: ObservableObject {
         guard protectedDataReady else {
             return (.init(status: .skippedLocked, hasResidualWork: true), Self.lockedSyncMessage)
         }
-        activeBackgroundSyncCount += 1
+        let enteredInForeground = relayForegroundActive
+        let initialActivationGeneration = foregroundActivationGeneration
+        var ownsEnvelope = false
         defer {
-            activeBackgroundSyncCount -= 1
-            if relayForegroundActive {
+            if ownsEnvelope { activeBackgroundSyncCount -= 1 }
+            if relayForegroundActive && (pendingForegroundSync || !enteredInForeground
+                || foregroundActivationGeneration != initialActivationGeneration) {
                 pendingForegroundSync = true
                 scheduleForegroundSyncIfNeeded()
             }
+            ensureIdleStoreClosureIfNeeded()
         }
-        cancelIdleStoreClosure()
-        let result = await performBackgroundSync(trigger: trigger)
-        // A concurrent rejected envelope must not close stores still owned by another operation.
+        let wasBusy = activeBackgroundSyncCount > 0 || model.isBusy
+        let busy = (outcome: BackgroundSyncOutcome(status: .skippedBusy, hasResidualWork: true),
+                    message: "HealthBridge 正在执行其他操作，请稍后查看同步状态")
+        if wasBusy {
+            if trigger == .shortcut || relayForegroundActive { return busy }
+            // Rejected observers do not own a slot or cancel the existing idle-close lease.
+            // Waiters must not count each other as running envelopes.
+            repeat {
+                await waitForBackgroundEnvelopes()
+                await waitForModelIdle()
+            } while !Task.isCancelled && (activeBackgroundSyncCount > 0 || model.isBusy)
+            if Task.isCancelled {
+                return (.init(status: .interrupted, hasResidualWork: true), "同步已中断，请在 HealthBridge 查看进度")
+            }
+            if relayForegroundActive { return busy }
+        }
+        activeBackgroundSyncCount += 1
+        ownsEnvelope = true
+        let result: (outcome: BackgroundSyncOutcome, message: String)
+        if wasBusy { result = busy }
+        else {
+            cancelIdleStoreClosure()
+            result = await performBackgroundSync(trigger: trigger)
+        }
         if !relayForegroundActive, activeBackgroundSyncCount == 1 {
             if Task.isCancelled, let preparation = prepareTask {
                 preparationGeneration &+= 1
@@ -320,6 +357,7 @@ final class ProtectedAppHost: ObservableObject {
                 _ = await preparation.value
             }
             for task in Array(foregroundSyncTasks.values) { await task.value }
+            if trigger != .shortcut { await waitForModelIdle() }
             if !relayForegroundActive, !model.isBusy { await model.closeProtectedStores() }
         }
         if !protectedDataReady {
@@ -421,12 +459,28 @@ final class ProtectedAppHost: ObservableObject {
         }
     }
 
+    private func ensureIdleStoreClosureIfNeeded() {
+        guard !relayForegroundActive, activeBackgroundSyncCount == 0, model.isBusy,
+              idleCloseTask == nil || idleCloseTask?.isCancelled == true else { return }
+        scheduleIdleStoreClosure()
+    }
+
+    private func waitForBackgroundEnvelopes() async {
+        let (events, sink) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let observer = $activeBackgroundSyncCount.sink { _ in sink.yield(()) }
+        defer { observer.cancel(); sink.finish() }
+        var iterator = events.makeAsyncIterator()
+        while activeBackgroundSyncCount > 0, !Task.isCancelled {
+            guard await iterator.next() != nil else { return }
+        }
+    }
+
     private func waitForModelIdle() async {
         let (events, sink) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let observer = model.objectWillChange.sink { _ in sink.yield(()) }
         defer { observer.cancel(); sink.finish() }
+        var iterator = events.makeAsyncIterator()
         while model.isBusy, !Task.isCancelled {
-            var iterator = events.makeAsyncIterator()
             guard await iterator.next() != nil else { return }
         }
     }
@@ -532,5 +586,23 @@ final class ProtectedAppHost: ObservableObject {
         model.useProtectedDataStopSignal(protectedDataStopSignal)
         model.setRelayForegroundActive(relayForegroundActive)
         model.startNetworkMonitoring()
+    }
+}
+
+@MainActor
+private final class ProtectedPreparationWait {
+    private var result: Bool?
+    private var continuation: CheckedContinuation<Bool, Never>?
+
+    func install(_ continuation: CheckedContinuation<Bool, Never>) {
+        if let result { continuation.resume(returning: result) }
+        else { self.continuation = continuation }
+    }
+
+    func resolve(_ result: Bool) {
+        guard self.result == nil else { return }
+        self.result = result
+        continuation?.resume(returning: result)
+        continuation = nil
     }
 }
