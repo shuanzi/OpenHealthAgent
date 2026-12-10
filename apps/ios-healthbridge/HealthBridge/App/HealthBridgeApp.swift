@@ -202,7 +202,7 @@ final class ProtectedAppHost: ObservableObject {
                 guard let self else { return }
                 self.scheduleForegroundSyncIfNeeded()
                 let closeGeneration = self.idleCloseGeneration
-                if !self.relayForegroundActive, self.activeBackgroundSyncCount == 0, !self.model.isBusy,
+                if !self.relayForegroundActive, self.activeBackgroundSyncCount == 0, !self.model.isProtectedStoreBusy,
                    !self.isFixture, self.idleCloseTask == nil, await self.model.hasOpenProtectedStores,
                    closeGeneration == self.idleCloseGeneration {
                     self.ensureIdleStoreClosureIfNeeded(alreadyClosed: false)
@@ -345,8 +345,8 @@ final class ProtectedAppHost: ObservableObject {
             // Waiters must not count each other as running envelopes.
             repeat {
                 await waitForBackgroundEnvelopes()
-                await waitForModelIdle()
-            } while !Task.isCancelled && !relayForegroundActive && (activeBackgroundSyncCount > 0 || model.isBusy)
+                await waitForProtectedStoreIdle()
+            } while !Task.isCancelled && !relayForegroundActive && (activeBackgroundSyncCount > 0 || model.isProtectedStoreBusy)
             if Task.isCancelled {
                 if !relayForegroundActive {
                     model.cancelActiveRelayWork()
@@ -357,8 +357,8 @@ final class ProtectedAppHost: ObservableObject {
                     // Cancellation ends the busy wait, never the protected-store barrier.
                     repeat {
                         await waitForBackgroundEnvelopes(ignoringCancellation: true)
-                        await waitForModelIdle(ignoringCancellation: true)
-                    } while !relayForegroundActive && (activeBackgroundSyncCount > 0 || model.isBusy)
+                        await waitForProtectedStoreIdle(ignoringCancellation: true)
+                    } while !relayForegroundActive && (activeBackgroundSyncCount > 0 || model.isProtectedStoreBusy)
                 }
                 if relayForegroundActive {
                     return (.init(status: .interrupted, hasResidualWork: true), "同步已中断，请在 HealthBridge 查看进度")
@@ -384,8 +384,8 @@ final class ProtectedAppHost: ObservableObject {
                 }
             }
             for task in Array(foregroundSyncTasks.values) { await task.value }
-            if trigger != .shortcut || Task.isCancelled { await waitForModelIdle(ignoringCancellation: true) }
-            if !relayForegroundActive, !model.isBusy {
+            if trigger != .shortcut || Task.isCancelled { await waitForProtectedStoreIdle(ignoringCancellation: true) }
+            if !relayForegroundActive, !model.isProtectedStoreBusy {
                 await model.closeProtectedStores()
                 didCloseProtectedStores = true
             }
@@ -483,8 +483,9 @@ final class ProtectedAppHost: ObservableObject {
                 _ = await preparation.value
             }
             for task in foregroundTasks { await task.value }
-            await self.waitForModelIdle()
-            guard !Task.isCancelled, !self.relayForegroundActive, self.activeBackgroundSyncCount == 0 else { return }
+            await self.waitForProtectedStoreIdle(includeResultOperation: true)
+            guard !Task.isCancelled, !self.relayForegroundActive, self.activeBackgroundSyncCount == 0,
+                  !self.model.isProtectedStoreBusy else { return }
             await self.model.closeProtectedStores()
         }
     }
@@ -512,9 +513,10 @@ final class ProtectedAppHost: ObservableObject {
         }
     }
 
-    private func waitForModelIdle(ignoringCancellation: Bool = false) async {
+    private func waitForProtectedStoreIdle(includeResultOperation: Bool = false,
+                                           ignoringCancellation: Bool = false) async {
         if ignoringCancellation {
-            await Task { @MainActor in await self.waitForModelIdle() }.value
+            await Task { @MainActor in await self.waitForProtectedStoreIdle(includeResultOperation: includeResultOperation) }.value
             return
         }
         let (events, sink) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -522,7 +524,8 @@ final class ProtectedAppHost: ObservableObject {
         let foreground = $relayForegroundActive.sink { _ in sink.yield(()) }
         defer { observer.cancel(); foreground.cancel(); sink.finish() }
         var iterator = events.makeAsyncIterator()
-        while model.isBusy, !relayForegroundActive, !Task.isCancelled {
+        while model.isProtectedStoreBusy || (includeResultOperation && model.resultOperationActive),
+              !relayForegroundActive, !Task.isCancelled {
             guard await iterator.next() != nil else { return }
         }
     }
