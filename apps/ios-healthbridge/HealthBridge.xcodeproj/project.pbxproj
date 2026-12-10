@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		D60000000000000000000001 /* BackgroundDeliveryCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = D60000000000000000000002 /* BackgroundDeliveryCoordinator.swift */; };
+		D60000000000000000000003 /* BackgroundDeliveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D60000000000000000000004 /* BackgroundDeliveryTests.swift */; };
 		F30000000000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F30000000000000000000002 /* Assets.xcassets */; };
 		F20000000000000000000001 /* SyncHealthDataIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000002 /* SyncHealthDataIntent.swift */; };
 		F20000000000000000000003 /* FamilyPairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000004 /* FamilyPairingView.swift */; };
@@ -79,6 +81,8 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		D60000000000000000000002 /* BackgroundDeliveryCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundDeliveryCoordinator.swift; sourceTree = "<group>"; };
+		D60000000000000000000004 /* BackgroundDeliveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundDeliveryTests.swift; sourceTree = "<group>"; };
 		F30000000000000000000002 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F20000000000000000000002 /* SyncHealthDataIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncHealthDataIntent.swift; sourceTree = "<group>"; };
 		F20000000000000000000004 /* FamilyPairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FamilyPairingView.swift; sourceTree = "<group>"; };
@@ -262,6 +266,7 @@
 		A10000000000000000000058 /* Sync */ = {
 			isa = PBXGroup;
 			children = (
+				D60000000000000000000002 /* BackgroundDeliveryCoordinator.swift */,
 				A10000000000000000000055 /* LocalServerURLValidator.swift */,
 				A10000000000000000000057 /* HMACSigner.swift */,
 				A1000000000000000000005A /* HealthServerClient.swift */,
@@ -275,6 +280,7 @@
 		A10000000000000000000015 /* HealthBridgeTests */ = {
 			isa = PBXGroup;
 			children = (
+				D60000000000000000000004 /* BackgroundDeliveryTests.swift */,
 				A10000000000000000000064 /* HealthAuthorizationManagerTests.swift */,
 				A1000000000000000000006A /* HealthKitReaderTests.swift */,
 				A1000000000000000000005E /* MockURLProtocol.swift */,
@@ -460,6 +466,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				D60000000000000000000001 /* BackgroundDeliveryCoordinator.swift in Sources */,
 				A1000000000000000000002F /* HealthBridgeApp.swift in Sources */,
 				F20000000000000000000001 /* SyncHealthDataIntent.swift in Sources */,
 				F20000000000000000000003 /* FamilyPairingView.swift in Sources */,
@@ -498,6 +505,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				D60000000000000000000003 /* BackgroundDeliveryTests.swift in Sources */,
 				A10000000000000000000063 /* HealthAuthorizationManagerTests.swift in Sources */,
 				A10000000000000000000069 /* HealthKitReaderTests.swift in Sources */,
 				A10000000000000000000003 /* AppShellTests.swift in Sources */,
