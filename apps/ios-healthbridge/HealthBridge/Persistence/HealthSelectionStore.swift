@@ -11,6 +11,7 @@ final class HealthSelectionStore: @unchecked Sendable {
         static let pendingRelayMode = "health.pendingRelayMode"
         static let familyOnboarding = "health.familyOnboarding"
         static let backgroundDeliveryEligible = "health.backgroundDeliveryEligible"
+        static let backgroundDeliveryDisablePending = "health.backgroundDeliveryDisablePending"
     }
 
     private let userDefaults: UserDefaults
@@ -25,12 +26,19 @@ final class HealthSelectionStore: @unchecked Sendable {
         savePendingRelayMode(nil)
         saveFamilyOnboarding(false)
         userDefaults.removeObject(forKey: Key.backgroundDeliveryEligible)
+        userDefaults.removeObject(forKey: Key.backgroundDeliveryDisablePending)
     }
 
     var backgroundDeliveryEligible: Bool { userDefaults.bool(forKey: Key.backgroundDeliveryEligible) }
 
     func setBackgroundDeliveryEligible(_ enabled: Bool) {
         userDefaults.set(enabled, forKey: Key.backgroundDeliveryEligible)
+    }
+
+    var backgroundDeliveryDisablePending: Bool { userDefaults.bool(forKey: Key.backgroundDeliveryDisablePending) }
+
+    func setBackgroundDeliveryDisablePending(_ pending: Bool) {
+        userDefaults.set(pending, forKey: Key.backgroundDeliveryDisablePending)
     }
 
     func pendingRelayMode() -> RelayDataMode? {

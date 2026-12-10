@@ -137,7 +137,7 @@ final class BackgroundDeliveryTests: XCTestCase {
         XCTAssertEqual(f.tasks.endedIDs.count, 1)
     }
 
-    func testRemovingHeartStopsItsQueriesAndDisablesUnselectedManagedSentinels() async {
+    func testRemovingHeartStopsAndDisablesOnlyRemovedSentinels() async {
         let f = makeFixture()
         f.coordinator.syncRegistrations(for: [.sleep, .heart], eligible: true)
         await waitForRegistrations(in: f)
@@ -149,8 +149,7 @@ final class BackgroundDeliveryTests: XCTestCase {
         let enabled = await f.health.registrations.enabledIdentifiers
         let operations = await f.health.registrations.operations
         XCTAssertEqual(enabled, identifiers(for: [.sleep]))
-        let unselected = identifiers(for: HealthDataGroup.coreGroups).subtracting(identifiers(for: [.sleep]))
-        XCTAssertEqual(Set(operations.suffix(unselected.count)), Set(unselected.map { "disable:\($0)" }))
+        XCTAssertEqual(Set(operations.suffix(heart.count)), Set(heart.map { "disable:\($0)" }))
         XCTAssertEqual(f.health.observers.executeCount(for: HKCategoryTypeIdentifier.sleepAnalysis.rawValue), 1)
         XCTAssertTrue(f.selection.backgroundDeliveryEligible)
     }
@@ -347,12 +346,14 @@ final class BackgroundDeliveryTests: XCTestCase {
         await f.health.registrations.setDisableAllFailure(true)
         await f.coordinator.disableAll()
         XCTAssertFalse(f.selection.backgroundDeliveryEligible)
+        XCTAssertTrue(f.selection.backgroundDeliveryDisablePending)
         XCTAssertTrue(f.health.observers.activeIdentifiers.isEmpty)
         await f.health.registrations.setDisableAllFailure(false)
         await f.coordinator.disableAll()
         let enabled = await f.health.registrations.enabledIdentifiers
         let operations = await f.health.registrations.operations
         XCTAssertTrue(enabled.isEmpty)
+        XCTAssertFalse(f.selection.backgroundDeliveryDisablePending)
         XCTAssertEqual(operations.filter { $0 == "disableAll" }.count, 2)
     }
 
@@ -602,6 +603,157 @@ final class BackgroundDeliveryTests: XCTestCase {
         XCTAssertEqual(disables.count, unselected.count)
         XCTAssertEqual(enabled, identifiers(for: [.sleep]))
         XCTAssertEqual(f.health.observers.activeIdentifiers, identifiers(for: [.sleep]))
+    }
+
+    func testCompletedAndInterruptedRunnerWaitForConcurrentPauseDeregistration() async {
+        let outcomes: [BackgroundSyncOutcome] = [
+            .init(status: .completed(hasNewData: true), hasResidualWork: false),
+            .init(status: .interrupted, hasResidualWork: true),
+        ]
+        for outcome in outcomes {
+            let events = BackgroundTestEvents()
+            let probe = BackgroundRunnerProbe(events: events)
+            let f = makeFixture(events: events, runner: { await probe.run($0) })
+            f.coordinator.syncRegistrations(for: [.sleep], eligible: true)
+            await waitForRegistrations(in: f)
+            let deregister = BackgroundTestGate()
+            await f.health.registrations.blockNextDisableAll(on: deregister)
+            let completed = XCTestExpectation(description: "completion after concurrent pause deregistration")
+            let premature = XCTestExpectation(description: "neither callback nor UIKit task may finish before deregistration")
+            premature.isInverted = true
+            f.tasks.onEnd = { if !events.values.contains("deregister_released") { premature.fulfill() } }
+            f.health.observers.send(identifier: HKCategoryTypeIdentifier.sleepAnalysis.rawValue) {
+                if !events.values.contains("deregister_released") { premature.fulfill() }
+                events.append("completion"); completed.fulfill()
+            }
+            await fulfillment(of: [probe.entered[0]], timeout: 2)
+            f.coordinator.requestDisableAll()
+            await fulfillment(of: [deregister.entered], timeout: 2)
+            await probe.finish(outcome)
+            await fulfillment(of: [premature], timeout: 0.03)
+            XCTAssertTrue(f.tasks.endedIDs.isEmpty)
+            XCTAssertFalse(events.values.contains("completion"))
+            XCTAssertEqual(probe.cancellationCount, 0)
+            XCTAssertTrue(f.selection.backgroundDeliveryDisablePending)
+            events.append("deregister_released")
+            await deregister.open()
+            await fulfillment(of: [completed, f.tasks.ended], timeout: 2)
+            XCTAssertFalse(f.selection.backgroundDeliveryDisablePending)
+            XCTAssertLessThan(events.values.firstIndex(of: "disableAll") ?? .max,
+                              events.values.firstIndex(of: "completion") ?? .min)
+            XCTAssertEqual(f.tasks.endedIDs.count, 1)
+            assertFinalizationFollowsRunner(events)
+        }
+    }
+
+    func testInterruptedDisableAllIsRecoveredOnColdLaunchAndCleanLaunchMakesNoHealthKitCalls() async throws {
+        let suite = "BackgroundDeliveryTests.relaunch.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let selectionA = HealthSelectionStore(userDefaults: defaults)
+        let events = BackgroundTestEvents()
+        let health = BackgroundHealthStoreMock(events: events)
+        let tasksA = BackgroundTestTasks(events: events)
+        let coordinatorA = BackgroundDeliveryCoordinator(healthStore: health, selectionStore: selectionA,
+            backgroundTasks: tasksA, runner: { _ in .init(status: .completed(hasNewData: false), hasResidualWork: false) })
+        let interrupted = BackgroundTestGate()
+        addTeardownBlock {
+            await interrupted.open()
+            await coordinatorA.waitForRegistrationUpdates()
+            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+        }
+
+        XCTAssertFalse(selectionA.backgroundDeliveryDisablePending)
+        coordinatorA.installLaunchObserversIfEligible()
+        await coordinatorA.waitForRegistrationUpdates()
+        let cleanOperations = await health.registrations.operations
+        XCTAssertTrue(cleanOperations.isEmpty)
+        XCTAssertTrue(health.observers.activeIdentifiers.isEmpty)
+
+        coordinatorA.syncRegistrations(for: HealthDataGroup.coreGroups, eligible: true)
+        await coordinatorA.waitForRegistrationUpdates()
+        await health.registrations.blockNextDisableAll(on: interrupted)
+        coordinatorA.requestDisableAll()
+        await fulfillment(of: [interrupted.entered], timeout: 2)
+        XCTAssertFalse(selectionA.backgroundDeliveryEligible)
+        XCTAssertTrue(HealthSelectionStore(userDefaults: defaults).backgroundDeliveryDisablePending)
+        let stillEnabled = await health.registrations.enabledIdentifiers
+        XCTAssertEqual(stillEnabled, identifiers(for: HealthDataGroup.coreGroups))
+        let queriesBeforeRelaunch = Dictionary(uniqueKeysWithValues:
+            identifiers(for: HealthDataGroup.coreGroups).map { ($0, health.observers.executeCount(for: $0)) })
+
+        // The old process's suspended API response is deliberately withheld. A new coordinator
+        // has empty in-memory state and shares only the persisted defaults and healthd mock.
+        let selectionB = HealthSelectionStore(userDefaults: defaults)
+        let coordinatorB = BackgroundDeliveryCoordinator(healthStore: health, selectionStore: selectionB,
+            backgroundTasks: BackgroundTestTasks(events: events),
+            runner: { _ in .init(status: .completed(hasNewData: false), hasResidualWork: false) })
+        coordinatorB.installLaunchObserversIfEligible()
+        await coordinatorB.waitForRegistrationUpdates()
+        let recoveredOperations = await health.registrations.operations
+        let recoveredEnabled = await health.registrations.enabledIdentifiers
+        XCTAssertEqual(recoveredOperations.filter { $0 == "disableAll" }.count, 1)
+        XCTAssertTrue(recoveredEnabled.isEmpty)
+        XCTAssertFalse(selectionB.backgroundDeliveryDisablePending)
+        XCTAssertFalse(selectionB.backgroundDeliveryEligible)
+        XCTAssertTrue(health.observers.activeIdentifiers.isEmpty)
+        for (identifier, count) in queriesBeforeRelaunch {
+            XCTAssertEqual(health.observers.executeCount(for: identifier), count)
+        }
+
+        let selectionC = HealthSelectionStore(userDefaults: defaults)
+        let coordinatorC = BackgroundDeliveryCoordinator(healthStore: health, selectionStore: selectionC,
+            backgroundTasks: BackgroundTestTasks(events: events),
+            runner: { _ in .init(status: .completed(hasNewData: false), hasResidualWork: false) })
+        coordinatorC.installLaunchObserversIfEligible()
+        await coordinatorC.waitForRegistrationUpdates()
+        let afterCleanRelaunch = await health.registrations.operations
+        XCTAssertEqual(afterCleanRelaunch, recoveredOperations)
+        for (identifier, count) in queriesBeforeRelaunch {
+            XCTAssertEqual(health.observers.executeCount(for: identifier), count)
+        }
+        await interrupted.open()
+        await coordinatorA.waitForRegistrationUpdates()
+        selectionC.setBackgroundDeliveryDisablePending(true)
+        selectionC.clear()
+        XCTAssertFalse(HealthSelectionStore(userDefaults: defaults).backgroundDeliveryDisablePending)
+        XCTAssertTrue(defaults.persistentDomain(forName: suite)?.isEmpty ?? true)
+    }
+
+    func testRepeatedSelectionRefreshSkipsConfirmedDisabledTypesAndReenabledHeartIsDisabledOnce() async {
+        let f = makeFixture()
+        f.coordinator.syncRegistrations(for: [.sleep], eligible: true)
+        await waitForRegistrations(in: f)
+        let initial = await f.health.registrations.operations
+        let initiallyUnselected = identifiers(for: HealthDataGroup.coreGroups).subtracting(identifiers(for: [.sleep]))
+        XCTAssertEqual(Set(initial.filter { $0.hasPrefix("disable:") }), Set(initiallyUnselected.map { "disable:\($0)" }))
+        XCTAssertEqual(initial.filter { $0.hasPrefix("enable:") }, ["enable:\(HKCategoryTypeIdentifier.sleepAnalysis.rawValue)"])
+
+        f.coordinator.syncRegistrations(for: [.sleep], eligible: true)
+        await waitForRegistrations(in: f)
+        let repeated = await f.health.registrations.operations
+        XCTAssertEqual(repeated, initial)
+
+        let heart = identifiers(for: [.heart])
+        f.coordinator.syncRegistrations(for: [.sleep, .heart], eligible: true)
+        await waitForRegistrations(in: f)
+        let withHeart = await f.health.registrations.operations
+        let additions = Array(withHeart.dropFirst(repeated.count))
+        XCTAssertEqual(Set(additions), Set(heart.map { "enable:\($0)" }))
+        XCTAssertEqual(additions.count, heart.count)
+
+        f.coordinator.syncRegistrations(for: [.sleep], eligible: true)
+        await waitForRegistrations(in: f)
+        let withoutHeart = await f.health.registrations.operations
+        let removals = Array(withoutHeart.dropFirst(withHeart.count))
+        XCTAssertEqual(Set(removals), Set(heart.map { "disable:\($0)" }))
+        XCTAssertEqual(removals.count, heart.count)
+        let enabled = await f.health.registrations.enabledIdentifiers
+        XCTAssertEqual(enabled, identifiers(for: [.sleep]))
+
+        f.coordinator.syncRegistrations(for: [.sleep], eligible: true)
+        await waitForRegistrations(in: f)
+        let final = await f.health.registrations.operations
+        XCTAssertEqual(final, withoutHeart)
     }
 
     private func makeFixture(events: BackgroundTestEvents = BackgroundTestEvents(),

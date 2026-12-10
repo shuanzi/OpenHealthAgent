@@ -66,6 +66,7 @@ final class BackgroundDeliveryCoordinator {
     nonisolated private let callbackInbox = BackgroundObserverInbox()
     private var observers: [String: Observer] = [:]
     private var deliveryRegistrations: [String: DeliveryRegistration] = [:]
+    private var confirmedDisabledIdentifiers: Set<String> = []
     private var registrationGeneration: UInt64 = 0
     private var registrationTask: Task<Void, Never>?
     private var state = State.idle
@@ -98,9 +99,12 @@ final class BackgroundDeliveryCoordinator {
     func installLaunchObserversIfEligible() {
         let core = selectionStore.selectedGroups().intersection(HealthDataGroup.coreGroups)
         let authorization = selectionStore.authorizationStates()
-        guard selectionStore.backgroundDeliveryEligible, !core.isEmpty,
-              core.allSatisfy({ authorization[$0] != .notRequested }) else { return }
-        syncRegistrations(for: core, eligible: true)
+        if selectionStore.backgroundDeliveryEligible, !core.isEmpty,
+           core.allSatisfy({ authorization[$0] != .notRequested }) {
+            syncRegistrations(for: core, eligible: true)
+        } else if selectionStore.backgroundDeliveryDisablePending {
+            requestDisableAll()
+        }
     }
 
     func syncRegistrations(for groups: Set<HealthDataGroup>, eligible: Bool) {
@@ -122,6 +126,7 @@ final class BackgroundDeliveryCoordinator {
             observers[identifier] = Observer(sentinel: sentinel, cancellation: cancellation)
         }
         selectionStore.setBackgroundDeliveryEligible(!target.isEmpty)
+        if !target.isEmpty { selectionStore.setBackgroundDeliveryDisablePending(false) }
         enqueueRegistrationUpdate(target: target, disableAll: false)
     }
 
@@ -153,6 +158,7 @@ final class BackgroundDeliveryCoordinator {
         for observer in observers.values { observer.cancellation.cancel() }
         observers.removeAll()
         selectionStore.setBackgroundDeliveryEligible(false)
+        selectionStore.setBackgroundDeliveryDisablePending(true)
         return enqueueRegistrationUpdate(target: [], disableAll: true)
     }
 
@@ -165,6 +171,7 @@ final class BackgroundDeliveryCoordinator {
             await previous?.value
             guard generation == registrationGeneration else { return }
             await updateRegistrations(target: target, disableAll: disableAll, generation: generation)
+            if generation == registrationGeneration { registrationTask = nil }
         }
         registrationTask = task
         return task
@@ -177,6 +184,9 @@ final class BackgroundDeliveryCoordinator {
             do {
                 try await healthStore.disableAllBackgroundDelivery()
                 deliveryRegistrations.removeAll()
+                confirmedDisabledIdentifiers.formUnion(
+                    HealthDataCatalog.backgroundSentinels(for: HealthDataGroup.coreGroups).map(\.sampleType.identifier))
+                if generation == registrationGeneration { selectionStore.setBackgroundDeliveryDisablePending(false) }
             } catch { logger.warning("background_delivery_disable_all_failed") }
             guard generation == registrationGeneration else { return }
             return
@@ -189,13 +199,15 @@ final class BackgroundDeliveryCoordinator {
             HealthDataCatalog.backgroundSentinels(for: HealthDataGroup.coreGroups)
                 .map { ($0.sampleType.identifier, $0.sampleType) })
         for (identifier, registration) in deliveryRegistrations { managedTypes[identifier] = registration.sampleType }
-        for identifier in managedTypes.keys.sorted() where !targetIDs.contains(identifier) {
+        for identifier in managedTypes.keys.sorted()
+        where !targetIDs.contains(identifier) && !confirmedDisabledIdentifiers.contains(identifier) {
             guard generation == registrationGeneration else { return }
             guard let sampleType = managedTypes[identifier] else { continue }
             deliveryRegistrations[identifier] = DeliveryRegistration(sampleType: sampleType, frequency: nil)
             do {
                 try await healthStore.disableBackgroundDelivery(for: sampleType)
                 deliveryRegistrations.removeValue(forKey: identifier)
+                confirmedDisabledIdentifiers.insert(identifier)
             } catch { logger.warning("background_delivery_disable_failed") }
             guard generation == registrationGeneration else { return }
         }
@@ -203,6 +215,7 @@ final class BackgroundDeliveryCoordinator {
             guard generation == registrationGeneration else { return }
             let identifier = sentinel.sampleType.identifier
             if deliveryRegistrations[identifier]?.frequency == sentinel.frequency { continue }
+            confirmedDisabledIdentifiers.remove(identifier)
             deliveryRegistrations[identifier] = DeliveryRegistration(sampleType: sentinel.sampleType, frequency: nil)
             do {
                 try await healthStore.enableBackgroundDelivery(for: sentinel.sampleType, frequency: sentinel.frequency)
@@ -254,12 +267,12 @@ final class BackgroundDeliveryCoordinator {
             state = .running
             let cycleRegistrationGeneration = registrationGeneration
             let outcome = await runner(.healthKitObserver)
-            if case .skippedIneligible(shouldDeregister: true) = outcome.status {
-                if cycleRegistrationGeneration == registrationGeneration { await disableAll() }
-                else if !selectionStore.backgroundDeliveryEligible {
-                    // Respect newer revocation without creating yet another registration generation.
-                    await waitForRegistrationUpdates()
-                }
+            if case .skippedIneligible(shouldDeregister: true) = outcome.status,
+               cycleRegistrationGeneration == registrationGeneration {
+                await disableAll()
+            } else if !selectionStore.backgroundDeliveryEligible {
+                // Every runner outcome respects a newer revocation already in flight.
+                await waitForRegistrationUpdates()
             }
             let finalOutcome = Task.isCancelled
                 ? BackgroundSyncOutcome(status: .interrupted, hasResidualWork: true) : outcome
