@@ -339,6 +339,26 @@ final class PhoneOutboxTests: XCTestCase {
         XCTAssertEqual(requests.count, 1)
     }
 
+    func testBalancedPassBorrowsUnusedPollSlotsAndRespectsDueTimeAndFIFO() async throws {
+        let f = try makeFixture()
+        let box = f.outbox()
+        try await box.activate(f.pairing, uploadKey: f.upload, now: now)
+        let old = uuid()
+        try await box.enqueue(batch: f.batch(old), checkpoint: nil, now: now - 90)
+        _ = try await box.synchronizePass(now: now - 90)
+        let uploads = (0..<7).map { _ in uuid() }
+        for id in uploads { try await box.enqueue(batch: f.batch(id), checkpoint: nil, now: now) }
+        try await box.enqueue(batch: f.batch(uuid()), checkpoint: nil, now: now + 30)
+        let steps = StepRecorder()
+        let pass = try await box.synchronizePass(maxRequests: 10, balanceUploads: true,
+            now: now, onStep: { steps.append($0) })
+        XCTAssertEqual(steps.values.map(\.batchID), [uploads[0], old] + Array(uploads.dropFirst()))
+        XCTAssertEqual(pass.requestsSent, 8)
+        XCTAssertEqual(pass.uploadsSent, 7)
+        XCTAssertEqual(pass.snapshot.pendingUpload, 1)
+        XCTAssertEqual(pass.snapshot.awaitingMac, 8)
+    }
+
     func testRequestBudgetClampsToOneAndLegacySynchronizeKeepsEight() async throws {
         let fixture = try makeFixture()
         let box = fixture.outbox()
@@ -543,9 +563,19 @@ final class PhoneOutboxTests: XCTestCase {
             }
             armed.value = true
             let steps = StepRecorder()
+            let accepted = LockedFlag()
+            let confirmed = LockedFlag()
             let result = try await box.synchronizePass(shouldContinue: { !paused.value }, now: now,
-                                                        onStep: { steps.append($0) })
+                onActivity: { activity in
+                    switch activity {
+                    case .request: break
+                    case .acceptedA1: accepted.value = true
+                    case .confirmedA2: confirmed.value = true
+                    }
+                }, onStep: { steps.append($0) })
             XCTAssertTrue(paused.value)
+            XCTAssertEqual(accepted.value, !localReceipt)
+            XCTAssertEqual(confirmed.value, localReceipt)
             XCTAssertEqual(steps.values.map(\.outcome), localReceipt ? [.settledLocalReceipt] : [])
             XCTAssertEqual(result.uploadsSent, localReceipt ? 0 : 1)
             XCTAssertEqual(result.a2ConfirmedCount, localReceipt ? 1 : 0)

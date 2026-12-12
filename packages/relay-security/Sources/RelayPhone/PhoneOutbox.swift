@@ -16,6 +16,11 @@ public struct PhoneOutboxSnapshot: Equatable, Sendable {
     public var unconfirmedCount: Int { pendingUpload + awaitingMac + needsAttention }
 }
 
+/// Attempted requests and durable acknowledgements, independent of cancellable UI snapshots.
+public enum PhoneOutboxActivity: Sendable {
+    case request(uploading: Bool), acceptedA1, confirmedA2
+}
+
 public enum PhoneOutboxStepOutcome: Equatable, Sendable {
     case uploadedA1, confirmedA2, polledAwaitingMac, quarantined, renewed, settledLocalReceipt
     case renewalLimitReached, deferredMissing
@@ -545,7 +550,9 @@ public actor PhoneOutbox {
     /// subsequent passes return its global deadline without making HTTP requests.
     /// onStep runs synchronously after durable state changes, without actor suspension.
     public func synchronizePass(
-        maxRequests: Int = 8, shouldContinue: @Sendable () -> Bool = { true }, now: Date = Date(),
+        maxRequests: Int = 8, balanceUploads: Bool = false,
+        shouldContinue: @Sendable () -> Bool = { true }, now: Date = Date(),
+        onActivity: (@Sendable (PhoneOutboxActivity) -> Void)? = nil,
         onStep: (@Sendable (PhoneOutboxStep) -> Void)? = nil
     ) async throws -> PhoneOutboxPassResult {
         try requireIdle()
@@ -565,17 +572,28 @@ public actor PhoneOutbox {
         var requestCount = 0
         var uploadCount = 0
         var confirmedCount = 0
-        // Old ready work runs before recently polled batches. A bounded pass
-        // cannot starve new uploads behind an offline Mac's older A1 records.
-        let ready = try entryIDs().compactMap { id -> (id: String, local: Int, next: Date, sequence: UInt64)? in
+        var ready = try entryIDs().compactMap { id -> (id: String, local: Int, next: Date, sequence: UInt64, upload: Bool)? in
             let pending = try entry(id)
             guard pending.checkpoint == nil else { return nil }
             if pending.verifiedReceipt != nil {
                 let order = id == saved.familyReceipts?.lastBatchID ? 0 : pending.sequence ?? 0
-                return (id, 0, .distantPast, order)
+                return (id, 0, .distantPast, order, false)
             }
-            return pending.attention == nil || pending.attention == .quarantined ? (id, 1, pending.nextAttemptAt, pending.sequence ?? 0) : nil
+            return pending.attention == nil || pending.attention == .quarantined
+                ? (id, 1, pending.nextAttemptAt, pending.sequence ?? 0, !pending.accepted) : nil
         }.sorted { ($0.local, $0.next, $0.sequence, $0.id) < ($1.local, $1.next, $1.sequence, $1.id) }
+        if balanceUploads {
+            // Only interleave due HTTP work. Keep verified local receipts first and future retries last.
+            let cutoff = currentTime()
+            let due = ready.drop(while: { $0.local == 0 }).prefix(while: { $0.next <= cutoff })
+            var uploads = due.lazy.filter { $0.upload }.makeIterator()
+            var polls = due.lazy.filter { !$0.upload }.makeIterator()
+            var index = due.startIndex
+            while index < due.endIndex {
+                if let upload = uploads.next() { ready[index] = upload; index += 1 }
+                if let poll = polls.next() { ready[index] = poll; index += 1 }
+            }
+        }
         for item in ready {
             try Task.checkCancellation()
             guard shouldContinue() else { break }
@@ -583,6 +601,7 @@ public actor PhoneOutbox {
             if pending.verifiedReceipt != nil {
                 if try finishAcknowledged(pending, control: &saved, now: now, shouldContinue: shouldContinue) {
                     confirmedCount += 1
+                    onActivity?(.confirmedA2)
                     try notifyStep(.settledLocalReceipt, batchID: item.id, onStep: onStep, shouldContinue: shouldContinue)
                 }
                 continue
@@ -601,6 +620,7 @@ public actor PhoneOutbox {
             if uploading {
                 uploadCount += 1
             }
+            onActivity?(.request(uploading: uploading))
             let response: PhoneHTTPResult
             do {
                 response = try await send(request)
@@ -628,7 +648,11 @@ public actor PhoneOutbox {
             let outcome = try apply(response, to: &pending, control: &saved, now: requestTime,
                                     shouldContinue: shouldContinue)
             if let outcome {
-                if outcome == .confirmedA2 { confirmedCount += 1 }
+                if outcome == .uploadedA1 { onActivity?(.acceptedA1) }
+                if outcome == .confirmedA2 {
+                    confirmedCount += 1
+                    onActivity?(.confirmedA2)
+                }
                 try notifyStep(outcome, batchID: pending.id, onStep: onStep, shouldContinue: shouldContinue)
             }
             if saved.pairing.family != nil, [200, 202].contains(response.status), shouldContinue() {

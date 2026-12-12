@@ -27,7 +27,7 @@
    - 每个 `HKObserverQuery` 回调的所有出口（正常、锁屏、暂停、配对失效、超时取消）必须**恰好调用一次 `completionHandler()`**，且严格在非前台态 `closeProtectedStores()` **之后**执行（规避 Apple 文档规定的“连续 3 次未回调即永久停发后台更新”，并防止挂起态持有 Class A SQLite 句柄引发 I/O 错误、`0xdead10cc` 或热日志残留）。
    - `HealthKitReader` 统一将 `HKError.errorDatabaseInaccessible` 映射为瞬态 `CancellationError`，不再持久化写入 `collectionFailure` / `relayLocalIssue` 红条错误。
    - 暂停同步、断开连接、删除本机数据、切换至 `synthetic`/直连模式，或后台信封内发现配对已失效时，必须显式调用 `disableAllBackgroundDelivery` 并停止活 `HKObserverQuery`，避免 `healthd` 持久注册持续空拉进程。
-   - 不在非 Class A 的 `UserDefaults` 中持久化后台唤醒时间日志（避免暴露睡眠作息）；iOS 侧仅记脱敏 `OSLog`，唤醒延迟与覆盖率以 Mac 仓库入库时间与样本时间差作为唯一实测事实源。
+   - 2026-12-12 机主要求排查后台额度和持久记录触发结果，补充原仅记脱敏 `OSLog` 的决定。允许在本机 Class A、排除备份的文件中保留最近 100 条脱敏同步记录。锁屏时仅在内存中暂存，解锁后补写，绝不以 `UserDefaults` 保存唤醒时间。删除本机数据时一并清除。实际入库仍以 Mac 账本为准。
 6. **两阶段落地与门禁变更边界。**
    - **Phase 1（优先实施与真机验证）**：仅在 `HealthBridge.entitlements` 新增 `com.apple.developer.healthkit.background-delivery = true`，**不修改 `Info.plist` 的 `UIBackgroundModes`，也不修改 `scripts/p5_acceptance.py` 的框架导入白名单**；同时保留并完善现有快捷指令引导（补充“打开常用 App 时”触发选项，作为用户上滑强杀 App 后的自动复活手段）。
    - **Phase 2（条件启用 `BGAppRefreshTask`）**：仅当 Phase 1 真机 3 晚过夜与锁屏测试证明“锁屏跳过、1 页预算残留或网络瞬断导致晨晚窗口漏数”时才启用，且仅在后台信封结束且确有残留工作时提交一次性补偿任务，不做周期轮询。启用 Phase 2 时再经授权把 `BackgroundTasks` 加入 `scripts/p5_acceptance.py` 白名单，并在 `Info.plist` 增加 `UIBackgroundModes: [fetch]` 与 `BGTaskSchedulerPermittedIdentifiers`。
