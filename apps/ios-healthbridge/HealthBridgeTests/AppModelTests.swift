@@ -7,6 +7,32 @@ import RelaySecurity
 
 final class AppModelTests: XCTestCase {
     @MainActor
+    func testBackgroundEligibilityUsesLocalPersonalPairingAndAllSelectedCoreAuthorization() {
+        for restriction in ["eligible", "unavailable", "direct", "synthetic", "unpaired", "paused", "removal", "authorization"] {
+            let state = SyncViewState(isPaired: restriction != "unpaired", isPaused: restriction == "paused",
+                authorizationStates: restriction == "authorization" ? [:] : [.sleep: .requested],
+                isRelay: restriction != "direct", relayDataMode: restriction == "synthetic" ? .synthetic : .personal)
+            let coordinator = SyncCoordinator(initialState: state, loadPairing: { nil }, loadSecret: { _ in nil },
+                collect: { _, _ in }, synchronizeRemote: { _, _, _ in throw CancellationError() }, localPendingCount: { 0 })
+            let model = AppModel(coordinator: coordinator, initialState: state, selectedGroups: [.sleep],
+                authorizationRequest: { _ in [:] }, selectionSave: { _ in }, pairingValidate: { _, _ in },
+                pairingCommit: { _, _ in }, retryFailedItems: {}, pendingRemoval: { restriction == "removal" },
+                isAvailable: restriction != "unavailable")
+            XCTAssertEqual(model.isBackgroundRelayEligible, restriction == "eligible", restriction)
+        }
+    }
+
+    @MainActor
+    func testBackgroundResidualWorkIncludesUploadsAndWatermarkButNotA2Alone() {
+        for (pending, uploads, awaiting, expected) in [(0, 0, 0, false), (399, 0, 399, false),
+            (400, 0, 400, true), (1, 1, 0, true)] {
+            let state = SyncViewState(localPendingCount: pending, relayPendingUpload: uploads, relayAwaitingMac: awaiting)
+            let model = makeModel(selectedGroups: [.sleep], recorder: AppModelRecorder(), initialState: state)
+            XCTAssertEqual(model.hasBackgroundResidualWork, expected)
+        }
+    }
+
+    @MainActor
     func testDirectPairingDoesNotOfferEnhancedAuthorizationAndKeepsCoreSyncAvailable() async {
         let recorder = AppModelRecorder()
         let model = makeModel(selectedGroups: [.sleep], recorder: recorder,

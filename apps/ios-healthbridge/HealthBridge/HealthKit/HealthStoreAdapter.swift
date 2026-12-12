@@ -75,6 +75,20 @@ protocol HealthAnchoredQueryCancelling: Sendable {
     func cancel()
 }
 
+protocol HealthObserverQueryCancelling: Sendable {
+    func cancel()
+}
+
+protocol HealthBackgroundDelivering: Sendable {
+    func executeObserver(
+        for sampleType: HKSampleType,
+        updateHandler: @escaping @Sendable (@escaping @Sendable () -> Void, (any Error)?) -> Void
+    ) -> any HealthObserverQueryCancelling
+    func enableBackgroundDelivery(for sampleType: HKSampleType, frequency: HKUpdateFrequency) async throws
+    func disableBackgroundDelivery(for sampleType: HKSampleType) async throws
+    func disableAllBackgroundDelivery() async throws
+}
+
 protocol HealthAnchoredQueryExecuting: Sendable {
     func execute(
         type: HKSampleType,
@@ -110,7 +124,7 @@ struct RFC3339TimestampFormatter {
     }
 }
 
-final class HealthStoreAdapter: HealthStorePageReading, @unchecked Sendable {
+final class HealthStoreAdapter: HealthStorePageReading, HealthBackgroundDelivering, @unchecked Sendable {
     static let pageLimit = 100
 
     private let healthStore: HKHealthStore
@@ -162,6 +176,31 @@ final class HealthStoreAdapter: HealthStorePageReading, @unchecked Sendable {
         readTypes: Set<HKObjectType>
     ) async throws {
         try await healthStore.requestAuthorization(toShare: [], read: readTypes)
+    }
+
+    func executeObserver(
+        for sampleType: HKSampleType,
+        updateHandler: @escaping @Sendable (@escaping @Sendable () -> Void, (any Error)?) -> Void
+    ) -> any HealthObserverQueryCancelling {
+        let query = HKObserverQuery(sampleType: sampleType, predicate: nil) { _, completion, error in
+            // HealthKit's completion is intended to be called after asynchronous processing.
+            nonisolated(unsafe) let completion = completion
+            updateHandler({ completion() }, error)
+        }
+        healthStore.execute(query)
+        return HealthKitQueryCancellation(healthStore: healthStore, query: query)
+    }
+
+    func enableBackgroundDelivery(for sampleType: HKSampleType, frequency: HKUpdateFrequency) async throws {
+        try await healthStore.enableBackgroundDelivery(for: sampleType, frequency: frequency)
+    }
+
+    func disableBackgroundDelivery(for sampleType: HKSampleType) async throws {
+        try await healthStore.disableBackgroundDelivery(for: sampleType)
+    }
+
+    func disableAllBackgroundDelivery() async throws {
+        try await healthStore.disableAllBackgroundDelivery()
     }
 
     func anchoredChanges(
@@ -346,14 +385,14 @@ private final class HealthKitAnchoredQueryExecutor: HealthAnchoredQueryExecuting
             completion(samples, deletedObjects, pageAnchor, error)
         }
         healthStore.execute(query)
-        return HealthKitAnchoredQueryCancellation(
+        return HealthKitQueryCancellation(
             healthStore: healthStore,
             query: query
         )
     }
 }
 
-private final class HealthKitAnchoredQueryCancellation: HealthAnchoredQueryCancelling, @unchecked Sendable {
+private final class HealthKitQueryCancellation: HealthAnchoredQueryCancelling, HealthObserverQueryCancelling, @unchecked Sendable {
     private let healthStore: HKHealthStore
     private let query: HKQuery
     private let lock = NSLock()

@@ -29,7 +29,32 @@ struct MetricDefinition {
     }
 }
 
+struct BackgroundSentinel: Hashable, Sendable {
+    let sampleType: HKSampleType
+    let frequency: HKUpdateFrequency
+}
+
 enum HealthDataCatalog {
+    static func backgroundSentinels(for groups: Set<HealthDataGroup>) -> [BackgroundSentinel] {
+        let sentinels = groups.flatMap { group -> [BackgroundSentinel] in
+            switch group {
+            case .sleep:
+                return [.init(sampleType: HKObjectType.categoryType(forIdentifier: .sleepAnalysis)!, frequency: .immediate)]
+            case .activity:
+                return [.init(sampleType: HKObjectType.workoutType(), frequency: .immediate),
+                        .init(sampleType: HKObjectType.quantityType(forIdentifier: .stepCount)!, frequency: .hourly)]
+            case .heart:
+                return [.init(sampleType: HKObjectType.quantityType(forIdentifier: .restingHeartRate)!, frequency: .hourly),
+                        .init(sampleType: HKObjectType.quantityType(forIdentifier: .heartRateVariabilitySDNN)!, frequency: .hourly)]
+            case .body:
+                return [.init(sampleType: HKObjectType.quantityType(forIdentifier: .bodyMass)!, frequency: .hourly)]
+            case .optionalEnhanced:
+                return []
+            }
+        }
+        return Set(sentinels).sorted { $0.sampleType.identifier < $1.sampleType.identifier }
+    }
+
     static func displayName(for identifier: String) -> String {
         if identifier == HKObjectType.workoutType().identifier { return "体能训练" }
         if identifier == HKCategoryTypeIdentifier.sleepAnalysis.rawValue { return "睡眠" }
