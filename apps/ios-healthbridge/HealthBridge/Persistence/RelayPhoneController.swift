@@ -730,6 +730,7 @@ final class RelayPhoneController {
     }
 
     func collectWithProgress(groups: Set<HealthDataGroup>, healthStore: any HealthStoreReading, now: Date,
+                             maxPagesPerType: Int? = nil,
                              onProgress: (@Sendable (RelayCollectionProgress) -> Void)? = nil,
                              shouldContinue: @Sendable () -> Bool = { true }) async throws -> RelayCollectionOutcome {
         try beginModeOperation()
@@ -745,7 +746,8 @@ final class RelayPhoneController {
         let reader = HealthKitReader(healthStore: healthStore, outboxStore: RelayHealthOutbox(outbox),
             stateStore: healthState, groups: readGroups, relayBatchPreflight: { batch in
                 try PhoneOutbox.validateBatchPayload(JSONEncoder().encode(batch), pairing: pairing)
-            }, sampleStartDate: try ensurePersonalCutoff(now: now), maxRelayPagesPerType: mode == .personal ? 10 : 1)
+            }, sampleStartDate: try ensurePersonalCutoff(now: now),
+            maxRelayPagesPerType: mode == .personal ? max(1, maxPagesPerType ?? 10) : 1)
         let outcome: RelayCollectionOutcome
         do {
             outcome = try await reader.collectRelayIncremental(deviceID: pairing.deviceID, now: now,

@@ -134,4 +134,24 @@ PYTHONPATH=services/health-server python3 -m uvicorn health_server.app:app \
 
 - **引导与双向扫码配对**：引导页新增“连接家庭健康仓库”，经只读 HealthKit 授权后进入 `UI/FamilyPairingView.swift`，通过 `oha-family-pair-v1` 扫描或粘贴 Mac 邀请码、在本地 Keychain 生成独立 Ed25519 设备私钥并展示设备回码二维码与 6 位配对短码；支持已撤销设备保留原 `device_id` 重新配对。
 - **家庭同步状态边界**：家庭模式继续保留受保护 Outbox、A1 云端收件与 Mac A2 确认释放计数，下线并隐藏 [0006](../../docs/decisions/0006-relay-phone-results.md) 的手机端业务结果回程展示。
-- **快捷指令自动化入口**：`Intents/SyncHealthDataIntent.swift` 提供「同步健康数据」`AppIntent` 与 `AppShortcutsProvider`，复用主同步锁、受保护数据可用性检查、Outbox 与退避逻辑，供系统快捷指令自动化（如闹钟停止或充电时）调用；锁屏或受保护数据不可用时直接返回真实受限提示，不使用付费专属后台推送或共享 Keychain 组。
+- **快捷指令自动化入口**：`Intents/SyncHealthDataIntent.swift` 提供「同步健康数据」`AppIntent` 与 `AppShortcutsProvider`，复用主同步锁、受保护数据可用性检查、Outbox 与退避逻辑，供系统快捷指令自动化（如闹钟停止、充电或打开常用 App 时）调用；锁屏或受保护数据不可用时直接返回真实受限提示，不使用付费专属后台推送或共享 Keychain 组。
+
+## 事件驱动后台自动同步 Phase 1（ADR 0012）
+
+[ADR 0012](../../docs/decisions/0012-ios-event-driven-background-sync-v1.md) 与 [设计方案](../../docs/ios_background_auto_sync_design.md) 在保持 Apple Personal Team 免费签名、HealthKit 严格只读与本机 Class A（`FileProtectionType.complete` / `WhenUnlocked`）保护基线不变的前提下，为 `personal`（含家庭与个人单人）密文中转模式引入事件驱动后台增量同步（`synthetic` 合成模式保持零 HealthKit 读取，`synthetic` 与冻结的 P5 本地直连模式在干净态 `.clean` 下严格保持零后台观察与后台投递调用；直连模式保留原有前台/手动读取，若此前退出 `personal` 时撤订被中断而残留 `.disablePending`，则仅在冷启动或状态同步时补调一次反注册至 `.clean` 后归零）：
+
+- **Entitlement 与零放宽边界**：Phase 1 仅在 `HealthBridge.entitlements` 增加 `com.apple.developer.healthkit.background-delivery = true`，不修改 `Info.plist` 与 `scripts/p5_acceptance.py` 框架白名单（`BGAppRefreshTask` 保留为 Phase 2 条件待定项）。
+- **哨兵订阅（SSOT）与冷启动挂载**：`HealthDataCatalog.backgroundSentinels(for:)` 按组静态定义 6 项代表哨兵（`sleepAnalysis` 与 `workoutType` 为 `.immediate`；`stepCount`、`restingHeartRate`、`heartRateVariabilitySDNN`、`bodyMass` 为 `.hourly`；`optionalEnhanced` 不单设哨兵）。`HealthBridgeAppDelegate` 在 `didFinishLaunchingWithOptions` 中按 `HealthSelectionStore` 单键原子状态（`clean` / `enabled` / `disablePending`）仅同步挂载 `HKObserverQuery`（不触碰 `.complete` 文件，也不在 Class A 权威资格复核前排队 `enableBackgroundDelivery`）；旧版已配对用户升级后在首次解锁初始化时自动完成注册。
+- **共用后台信封与关库屏障**：`ProtectedAppHost.runBackgroundSync(trigger:)` 统一承接快捷指令（保留外层家庭文案守卫）与 `BackgroundDeliveryCoordinator`（2 秒防抖合并 + 20 秒软截止与系统到期竞争），后台预算锁定每类型最多提交 1 页（≤100 条、超限沿用同锚点有界折半缩页）与单轮最多 8 请求、不等待当轮 A2。`HealthKitReader` 统一将锁屏 `HKError.errorDatabaseInaccessible` 转为瞬态 `CancellationError`（不写入 `relayLocalIssue` 红条）。非前台或锁屏出口、切后台闲置以及防抖/错误回调均经统一关库屏障等待受保护事件、未发布 `prepareTask` 与退场前台任务并关闭全部受保护 SQLite（关库期间阻止全部模式 `.networkRestored` 重入，`personal` 中转在非活动/后台态跳过自动网络恢复而冻结的 P5 本地直连在非关库期间保持原有行为），确认关库后再释放 `HKObserverQuery` `completionHandler` 与 `endBackgroundTask`；后台运行期用户切入解锁前台则不关库并自动触发前台完整同步（10 页 + 前台排空）。
+- **请求分配**：后台每轮优先发送一个到期上传，之后交替查旧回执和上传。两类都积压时各处理 4 个，任一类不足时让另一类使用剩余额度。全局限速、重试退避、锁屏或中断都可能让一轮提前结束。
+- **显式反注册与删除自愈**：暂停、断开、删除本机数据、改组待授权、切换 `synthetic`/直连模式或本机 Class A 失配（不含普通远端 401）均触发显式 `disableAllBackgroundDelivery` 与活查询停止；`HealthSelectionStore.clear()` 保留 `.disablePending` 直到 `healthd` 撤订真实成功，确保中断撤订跨重启自动补撤。实体真机 3 晚过夜及锁屏/竞态/反注册实测（L1–L5）状态见 [STATUS](../../docs/STATUS.md)。
+
+### 如何核实后台上传
+
+在个人或家庭中转模式中打开「设置 → 同步记录」，下拉可刷新。先看触发来源和开始时的前台状态。打开 App 可能触发新一轮前台同步，检查过夜情况时应查看更早的记录。开发时也可在设备已解锁时直接读 App 容器的 `Library/Application Support/HealthBridge/Diagnostics/sync.json`，无需启动 App。文件采用 Class A 保护并排除备份，最多保留 100 条，删除本机数据时清除。锁屏未写入的记录在解锁后补写，进程在此之前退出会丢失这些记录。
+
+- `source=healthkit_observer` 且 `startedInForeground=false` 表示由 HealthKit 观察者启动且开始时 App 不在前台。快捷指令为 `shortcut`，打开 App 为 `foreground`。
+- “锁屏跳过”表示尚未开始读取或处理请求。读取途中或请求发出后锁屏记为“已中断”，并保留已有计数。打开 App 或网络恢复后，若先查回执再重试读取，两段会合并为一条记录。
+- `requests` 是本次 HTTP 请求尝试总数，其中 `uploads` 是上传尝试数；两者之差是查询回执数。若两者均为零，结合 `status` 区分锁屏、忙碌、限流等情况。
+- `accepted` 统计新收到的中转 A1，`confirmed` 统计本轮确认的 Mac A2（包括历史批次与本地已验签后的清理）。两者不能相加推算本次新入库数。实际入库时间以 Mac 为准。
+- `pending`、`awaiting`、`attention` 分别为待传、等待 Mac 回执和需处理的批次数。没有可靠队列快照时省略。日志不含健康数据、标识或错误正文。

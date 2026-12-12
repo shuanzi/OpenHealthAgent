@@ -5,6 +5,7 @@ struct SettingsView: View {
     @ObservedObject var model: AppModel
     @State private var pairingPresented = false
     @State private var shortcutsPresented = false
+    @State private var journalPresented = false
     @State private var historicalConfirmation: HistoricalConfirmation?
 
     private enum HistoricalConfirmation {
@@ -66,6 +67,17 @@ struct SettingsView: View {
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("shortcuts-guide-settings")
                     }
+                    if model.isRelayMode, model.syncState.relayDataMode == .personal, model.syncJournal != nil {
+                        Button { journalPresented = true } label: {
+                            HStack {
+                                Text("同步记录")
+                                Spacer()
+                                Image(systemName: "chevron.right").accessibilityHidden(true)
+                            }.frame(minHeight: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("sync-journal-settings")
+                    }
                 }
                 if model.isRelayMode && model.syncState.relayDataMode == .personal && model.syncState.isPaired {
                     historicalBackfillSection
@@ -74,6 +86,9 @@ struct SettingsView: View {
             }.padding(20)
         }
         .sheet(isPresented: $pairingPresented) { NavigationStack { PairingView(model: model) } }
+        .sheet(isPresented: $journalPresented) {
+            if let journal = model.syncJournal { SyncJournalView(journal: journal) }
+        }
         .task { model.scheduleHistoricalAccessRestrictionRefresh() }
         .alert(historicalConfirmation?.title ?? "补同步历史数据？", isPresented: Binding(
             get: { historicalConfirmation != nil }, set: { if !$0 { historicalConfirmation = nil } }
@@ -196,6 +211,87 @@ struct SettingsView: View {
     }
 }
 
+private struct SyncJournalView: View {
+    let journal: SyncJournal
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @State private var entries: [SyncLogEntry] = []
+    @State private var readFailed = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    if readFailed {
+                        Text("暂时无法读取，请解锁后重试。")
+                    } else if entries.isEmpty {
+                        Text("暂无同步记录")
+                    }
+                    ForEach(entries, id: \.id) { item in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("\(item.source.label) · \(item.status.label)").font(.headline)
+                            Text("\(item.startedAt.formatted(date: .abbreviated, time: .standard)) · \(item.startedInForeground ? "前台" : "非前台") · \(item.elapsedMS) 毫秒")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Text("上传请求 \(item.uploads) · 查回执 \(item.requests - item.uploads)")
+                            Text("中转收件 \(item.accepted) · 确认入库 \(item.confirmed)")
+                            if let pending = item.pending, let awaiting = item.awaiting, let attention = item.attention {
+                                Text("待传 \(pending) · 待确认 \(awaiting) · 需处理 \(attention)").foregroundStyle(.secondary)
+                            }
+                        }.font(.subheadline).padding(.vertical, 4)
+                    }
+                } footer: {
+                    Text("仅保存在这台 iPhone 上，最多 100 条。确认入库按本次收到的 Mac 回执计数，可能来自以前的上传。")
+                }
+            }
+            .privacySensitive()
+            .navigationTitle("同步记录")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { dismiss() } } }
+            .refreshable { reload() }
+            .onChange(of: phase, initial: true) { _, _ in reload() }
+        }
+    }
+
+    private func reload() {
+        entries = []
+        readFailed = false
+        guard phase == .active, UIApplication.shared.isProtectedDataAvailable else { return }
+        do { entries = try journal.read().reversed() }
+        catch { readFailed = true }
+    }
+}
+
+private extension SyncLogEntry.Source {
+    var label: String {
+        switch self {
+        case .healthKitObserver: "健康数据更新"
+        case .shortcut: "快捷指令"
+        case .foreground: "打开 App"
+        case .manual: "手动同步"
+        case .networkRestored: "网络恢复"
+        case .receiptPoll: "查询回执"
+        case .retry: "重试读取"
+        case .backgroundAppRefresh: "后台刷新"
+        }
+    }
+}
+
+private extension SyncLogEntry.Status {
+    var label: String {
+        switch self {
+        case .completed: "本轮完成"
+        case .skippedLocked: "锁屏跳过"
+        case .skippedBusy: "已有任务运行"
+        case .skippedIneligible: "未满足同步条件"
+        case .interrupted: "已中断"
+        case .failed: "未成功"
+        case .paused: "已暂停"
+        case .rateLimited: "中转限流"
+        case .paced: "等待请求额度"
+        }
+    }
+}
+
 enum ShortcutsGuideStatus: String {
     case pending, configured, dismissed
 }
@@ -208,18 +304,20 @@ struct ShortcutsOnboardingCard: View {
     @State private var trigger: Trigger = .charger
 
     private enum Trigger: String, CaseIterable, Identifiable {
-        case charger, alarm
+        case charger, alarm, openApp
         var id: Self { self }
         var title: String {
             switch self {
             case .charger: "🔌 连接充电器时（推荐）"
             case .alarm: "⏰ 起床闹钟停止时"
+            case .openApp: "📱 打开常用 App 时（如微信，推荐避开锁屏）"
             }
         }
         var instruction: String {
             switch self {
             case .charger: "选「充电器」和「已连接」，设为「立即运行」。"
             case .alarm: "选「闹钟」和「停止时」，指定起床闹钟，设为「立即运行」。"
+            case .openApp: "选「App」和「打开时」，选微信等每天必开 App，设为「立即运行」。"
             }
         }
     }
@@ -229,7 +327,7 @@ struct ShortcutsOnboardingCard: View {
             Text("再花 30 秒，开启每天自动同步")
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
-            Text("设置一次后，每天无需手动打开 HealthBridge。手机锁定时若无法读取，请解锁后再同步。")
+            Text("设置一次后，每天无需手动打开 HealthBridge。手机锁定时若无法读取，请解锁后再同步。日常切回桌面即可，请勿上滑关闭 HealthBridge，以便系统自动同步。")
                 .font(.subheadline).foregroundStyle(BridgeStyle.secondary)
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(Trigger.allCases) { option in

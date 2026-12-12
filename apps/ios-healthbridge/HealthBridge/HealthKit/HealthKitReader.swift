@@ -374,6 +374,8 @@ actor HealthKitReader {
     ) async throws -> AnchoredChanges? {
         do {
             return try await run()
+        } catch let error as HKError where error.code == .errorDatabaseInaccessible {
+            throw CancellationError()
         } catch let error as HKError where HealthDataCatalog.optionalEnhancedReadTypes.contains(type) {
             switch error.code {
             case .errorAuthorizationDenied, .errorAuthorizationNotDetermined, .errorNoData:

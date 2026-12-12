@@ -9,6 +9,18 @@ entrypoints:
 - docs/STATUS.md
 - docs/maintenance.md
 documents:
+- path: docs/evidence/ios_bg_sync_p1_automation_2026_12_10.md
+  kind: evidence
+  scope: ios-background-sync-p1
+  source: docs/decisions/0012-ios-event-driven-background-sync-v1.md
+- path: docs/decisions/0012-ios-event-driven-background-sync-v1.md
+  kind: decision
+  scope: ios-background-sync-v1
+  source: docs/decisions/0009-family-single-db-and-personal-agent-v1.md
+- path: docs/ios_background_auto_sync_design.md
+  kind: design
+  scope: ios-background-sync-v1
+  source: docs/decisions/0012-ios-event-driven-background-sync-v1.md
 - path: docs/decisions/0011-agent-daily-schedule-wakeup-v1.md
   kind: decision
   scope: agent-daily-schedule-v1
