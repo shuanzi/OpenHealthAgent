@@ -114,6 +114,7 @@ private final class ProtectedDataEvents: @unchecked Sendable {
 @MainActor
 final class ProtectedAppHost: ObservableObject {
     static let shared: ProtectedAppHost = {
+        let journal = SyncJournal { try AppModel.productionRoot(nil) }
         let delivery = BackgroundDeliveryCoordinator(healthStore: HealthStoreAdapter(),
             selectionStore: HealthSelectionStore(),
             closeBarrier: { await ProtectedAppHost.shared.waitForBackgroundCloseBarrier() }, runner: { trigger in
@@ -121,7 +122,8 @@ final class ProtectedAppHost: ObservableObject {
             })
         return ProtectedAppHost(prepare: { signal in
             try await AppModel.prepareProductionStores(stopSignal: signal)
-        }, backgroundDelivery: delivery)
+        }, assemble: { try AppModel.assembleProduction(prepared: $0, journal: journal) },
+           backgroundDelivery: delivery, launchJournal: journal)
     }()
     static let lockedSyncMessage = "受保护数据暂不可用，请解锁手机后重试同步。"
     @Published private(set) var model: AppModel {
@@ -155,6 +157,9 @@ final class ProtectedAppHost: ObservableObject {
     private var foregroundTaskToken: UInt64 = 0
     private let backgroundTasks: any BackgroundTaskControlling
     private let backgroundDelivery: BackgroundDeliveryCoordinator?
+    private let launchJournal: SyncJournal?
+    private var journal: SyncJournal? { model.syncJournal ?? launchJournal }
+    private var observerLog: (entry: SyncLogEntry, generation: Int)?
     @Published private var activeBackgroundSyncCount = 0
     private var idleCloseTask: Task<Void, Never>?
     private var idleCloseTaskID = UIBackgroundTaskIdentifier.invalid
@@ -170,6 +175,7 @@ final class ProtectedAppHost: ObservableObject {
         self.backgroundTasks = backgroundTasks
         self.backgroundDelivery = backgroundDelivery
         prepareStores = nil
+        launchJournal = nil
         assemble = { try AppModel.assembleProduction(prepared: $0) }
         model = stateName.map(AppModel.uiTest(stateName:)) ?? build()
         observeProtection()
@@ -179,7 +185,8 @@ final class ProtectedAppHost: ObservableObject {
          assemble: @escaping @MainActor (PreparedProductionStores) throws -> AppModel = { try AppModel.assembleProduction(prepared: $0) },
          dataAvailable: @escaping @MainActor () -> Bool = { UIApplication.shared.isProtectedDataAvailable },
          backgroundTasks: any BackgroundTaskControlling = UIApplicationBackgroundTaskController(),
-         backgroundDelivery: BackgroundDeliveryCoordinator? = nil) {
+         backgroundDelivery: BackgroundDeliveryCoordinator? = nil, launchJournal: SyncJournal? = nil) {
+        self.launchJournal = launchJournal
         isFixture = false
         build = { .unavailable() }
         self.dataAvailable = dataAvailable
@@ -192,6 +199,17 @@ final class ProtectedAppHost: ObservableObject {
     }
 
     private func observeProtection() {
+        // One observer cycle spans debounce, the optional runner and the final close barrier.
+        backgroundDelivery?.onCycleStart = { [weak self] in
+            guard let self else { return }
+            self.observerLog = (.init(source: .healthKitObserver, startedInForeground: self.relayForegroundActive),
+                                self.journal?.generation ?? 0)
+        }
+        backgroundDelivery?.onCycleFinish = { [weak self] outcome in
+            guard let self, let log = self.observerLog else { return }
+            self.observerLog = nil
+            self.record(log.entry, generation: log.generation, outcome: outcome)
+        }
         observeModelActivity()
         if !isFixture {
             model.useProtectedDataStopSignal(protectedDataStopSignal)
@@ -352,7 +370,10 @@ final class ProtectedAppHost: ObservableObject {
     private var requiresClosedProtectedStores: Bool { !relayForegroundActive || !protectedDataReady }
 
     func runBackgroundSync(trigger: BackgroundSyncTrigger) async -> BackgroundSyncOutcome {
-        await backgroundSyncEnvelope(trigger: trigger).outcome
+        if trigger == .healthKitObserver, let observerLog {
+            return await executeBackgroundSync(trigger: trigger, entry: observerLog.entry).outcome
+        }
+        return await backgroundSyncEnvelope(trigger: trigger).outcome
     }
 
     func syncFromShortcut() async -> String {
@@ -430,7 +451,37 @@ final class ProtectedAppHost: ObservableObject {
         return false
     }
 
+    private func record(_ entry: SyncLogEntry, generation: Int, outcome: BackgroundSyncOutcome) {
+        guard let journal, journal.generation == generation, !model.removalActive, !model.requiresRemovalRetry else { return }
+        // A locked cold launch cannot read the protected model. Only a persisted personal
+        // subscription can provide evidence of the mode until preparation completes.
+        let personal = model.isAvailable ? model.isRelayMode && model.syncState.relayDataMode == .personal
+            : backgroundDelivery?.hasPersistedEligibility == true
+        guard personal else { return }
+        switch outcome.status {
+        case .completed:
+            break
+        case .skippedLocked where entry.startedCollection || entry.requests > 0 || entry.confirmed > 0:
+            entry.status = .interrupted
+        case .skippedIneligible where model.syncState.isPaused:
+            entry.status = .paused
+        default:
+            entry.status = .init(outcome.status)
+        }
+        entry.hasResidualWork = outcome.hasResidualWork
+        journal.append(entry, available: protectedDataReady)
+    }
+
     private func backgroundSyncEnvelope(trigger: BackgroundSyncTrigger) async
+        -> (outcome: BackgroundSyncOutcome, message: String) {
+        let entry = SyncLogEntry(source: .init(trigger), startedInForeground: relayForegroundActive)
+        let generation = journal?.generation ?? 0
+        let result = await executeBackgroundSync(trigger: trigger, entry: entry)
+        record(entry, generation: generation, outcome: result.outcome)
+        return result
+    }
+
+    private func executeBackgroundSync(trigger: BackgroundSyncTrigger, entry: SyncLogEntry) async
         -> (outcome: BackgroundSyncOutcome, message: String) {
         guard protectedDataReady else {
             await waitForBackgroundCloseBarrier()
@@ -473,7 +524,7 @@ final class ProtectedAppHost: ObservableObject {
         activeBackgroundSyncCount += 1
         ownsEnvelope = true
         cancelIdleStoreClosure()
-        let result = await performBackgroundSync(trigger: trigger)
+        let result = await performBackgroundSync(trigger: trigger, entry: entry)
         if requiresClosedProtectedStores {
             if Task.isCancelled {
                 await runUncancelledBackgroundCloseBarrier(allowingCurrentEnvelope: true)
@@ -489,7 +540,7 @@ final class ProtectedAppHost: ObservableObject {
         return result
     }
 
-    private func performBackgroundSync(trigger: BackgroundSyncTrigger) async
+    private func performBackgroundSync(trigger: BackgroundSyncTrigger, entry: SyncLogEntry) async
         -> (outcome: BackgroundSyncOutcome, message: String) {
         guard activeBackgroundSyncCount == 1 else {
             return (.init(status: .skippedBusy, hasResidualWork: true),
@@ -518,7 +569,7 @@ final class ProtectedAppHost: ObservableObject {
             return (.init(status: .skippedBusy, hasResidualWork: true),
                     "HealthBridge 正在执行其他操作，请稍后查看同步状态")
         }
-        let collection = await model.runBackgroundRelayPass()
+        let collection = await model.runBackgroundRelayPass(entry: entry)
         let status: BackgroundSyncOutcome.Status
         if Task.isCancelled { status = .interrupted }
         else if !protectedDataReady { status = .skippedLocked }
@@ -688,6 +739,7 @@ final class ProtectedAppHost: ObservableObject {
         protectedDataStopSignal.setPaused(!available)
         model.setRelayProtectedDataAvailable(available)
         guard available else { return }
+        journal?.flush()
         if prepareStores == nil { reopenProtectedStores() }
         scheduleForegroundSyncIfNeeded()
         model.scheduleResultCacheExpiry()

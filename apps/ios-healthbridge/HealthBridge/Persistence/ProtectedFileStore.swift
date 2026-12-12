@@ -109,7 +109,7 @@ struct ProtectedFileStore {
         guard Darwin.fsync(descriptor) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
 
-    func write(_ data: Data, to file: URL) throws {
+    func write(_ data: Data, to file: URL, permissions: Int? = nil) throws {
         try Self.ensureDirectory(file.deletingLastPathComponent())
         let stagedFile = file.deletingLastPathComponent().appendingPathComponent(
             ".\(file.lastPathComponent).\(UUID().uuidString).tmp"
@@ -117,6 +117,9 @@ struct ProtectedFileStore {
         defer { try? FileManager.default.removeItem(at: stagedFile) }
 
         try data.write(to: stagedFile, options: [.atomic, .completeFileProtection])
+        if let permissions {
+            try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: stagedFile.path)
+        }
         try securityApplier.applyCompleteProtection(to: stagedFile)
         try securityApplier.excludeFromBackup(stagedFile)
         try publisher.publish(stagedFile, to: file)

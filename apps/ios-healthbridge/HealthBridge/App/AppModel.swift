@@ -333,6 +333,7 @@ final class AppModel: ObservableObject {
     var isProtectedStoreBusy: Bool { syncOperationActive || removalActive || isClosingProtectedStores }
 
     var onBackgroundDeliveryStateChanged: ((Set<HealthDataGroup>, Bool) -> Void)?
+    private(set) var syncJournal: SyncJournal?
 
     func syncBackgroundDeliveryRegistration() {
         let personal = isRelayMode && syncState.relayDataMode == .personal
@@ -935,8 +936,8 @@ final class AppModel: ObservableObject {
         return nil
     }
 
-    func runBackgroundRelayPass() async -> HealthCollectionResult? {
-        await sync(trigger: .manual, allowMultiPassBackfill: false, maxPagesPerType: 1)
+    func runBackgroundRelayPass(entry: SyncLogEntry? = nil) async -> HealthCollectionResult? {
+        await sync(trigger: .manual, allowMultiPassBackfill: false, maxPagesPerType: 1, backgroundEntry: entry)
     }
 
     func syncFromShortcut() async -> String {
@@ -1078,14 +1079,14 @@ final class AppModel: ObservableObject {
 
     @discardableResult
     func sync(trigger: SyncTrigger, allowMultiPassBackfill: Bool = true,
-              maxPagesPerType: Int? = nil) async -> HealthCollectionResult? {
+              maxPagesPerType: Int? = nil, backgroundEntry: SyncLogEntry? = nil) async -> HealthCollectionResult? {
         #if DEBUG
         if trigger != .manual,
            queueObservation.map({ $0.blocksAutomaticUpload || $0.testsResults }) == true { return nil }
         #endif
         guard isAvailable, !pendingRemoval(), !isBusy, hasRequestedAllSelectedGroups else { return nil }
         if isRelayMode, trigger == .foreground, syncState.relayLocalIssue != nil {
-            await pollRelayReceipts()
+            await pollRelayReceipts(source: .foreground)
             return nil
         }
         syncOperationActive = true
@@ -1097,14 +1098,19 @@ final class AppModel: ObservableObject {
         }
         if isRelayMode {
             if trigger == .networkRestored, syncState.relayLocalIssue != nil {
-                await synchronizeRelay(collect: false, foregroundDrain: false)
-                // Repair local collection if due, sharing the already-consumed eight-request budget.
-                await retryRelayCollectionIfDue(now: nil, synchronizeRemote: false, foregroundDrain: false)
+                await pollAndRecoverRelay(now: nil, source: .networkRestored)
                 return nil
             }
+            let source: SyncLogEntry.Source
+            switch trigger {
+            case .foreground: source = .foreground
+            case .manual: source = allowMultiPassBackfill ? .manual : .shortcut
+            case .networkRestored: source = .networkRestored
+            }
             return await synchronizeRelay(allowBackfillRounds: trigger == .manual && allowMultiPassBackfill,
+                                          balanceUploads: !allowMultiPassBackfill,
                                           foregroundDrain: allowMultiPassBackfill && trigger != .networkRestored,
-                                          maxPagesPerType: maxPagesPerType)
+                                          maxPagesPerType: maxPagesPerType, source: source, sharedEntry: backgroundEntry)
         }
         syncState = await coordinator.sync(trigger: trigger)
         return nil
@@ -1329,7 +1335,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func refreshRelayState() async {
+    private func refreshRelayState(entry: SyncLogEntry? = nil) async {
         guard let relayController else { return }
         let wasEligible = isBackgroundRelayEligible
         refreshHistoricalBackfillState()
@@ -1337,6 +1343,9 @@ final class AppModel: ObservableObject {
         do {
             syncState.isPaired = try await relayController.outbox.activePairing() != nil
             let snapshot = try await relayController.outbox.snapshot()
+            entry?.pending = snapshot.pendingUpload
+            entry?.awaiting = snapshot.awaitingMac
+            entry?.attention = snapshot.needsAttention
             applyRelaySnapshot(snapshot)
         } catch { syncState.errorCategory = .unknown }
         if wasEligible != isBackgroundRelayEligible { syncBackgroundDeliveryRegistration() }
@@ -1566,24 +1575,37 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func synchronizeRelayPass(_ outbox: PhoneOutbox, maxRequests: Int,
-                                       foregroundDrain: Bool, now: Date) async throws -> PhoneOutboxPassResult {
-        let (events, sink) = AsyncStream<PhoneOutboxStep>.makeStream()
+    private enum RelayPassEvent: Sendable {
+        case activity(PhoneOutboxActivity)
+        case step(PhoneOutboxStep)
+    }
+
+    private func synchronizeRelayPass(_ outbox: PhoneOutbox, maxRequests: Int, balanceUploads: Bool,
+                                       foregroundDrain: Bool, now: Date, entry: SyncLogEntry) async throws -> PhoneOutboxPassResult {
+        let (events, sink) = AsyncStream<RelayPassEvent>.makeStream()
         let updates = Task { @MainActor in
-            for await step in events {
-                if step.outcome == .confirmedA2 || step.outcome == .settledLocalReceipt {
-                    reconcileSettledBatchIDs([step.batchID])
+            for await event in events {
+                switch event {
+                case .activity(.request(let upload)):
+                    entry.requests += 1
+                    if upload { entry.uploads += 1 }
+                case .activity(.acceptedA1): entry.accepted += 1
+                case .activity(.confirmedA2): entry.confirmed += 1
+                case .step(let step):
+                    if step.outcome == .confirmedA2 || step.outcome == .settledLocalReceipt {
+                        reconcileSettledBatchIDs([step.batchID])
+                    }
+                    applyRelaySnapshot(step.snapshot)
                 }
-                applyRelaySnapshot(step.snapshot)
             }
         }
         do {
             let work = Task { [coordinator, relayForegroundStopped, relayProtectionStopped] in
-                try await outbox.synchronizePass(maxRequests: maxRequests,
+                try await outbox.synchronizePass(maxRequests: maxRequests, balanceUploads: balanceUploads,
                 shouldContinue: { [coordinator, relayForegroundStopped, relayProtectionStopped] in
                     !coordinator.isPaused() && !relayProtectionStopped.isPaused()
                         && (!foregroundDrain || !relayForegroundStopped.isPaused())
-                }, now: now, onStep: { sink.yield($0) })
+                }, now: now, onActivity: { sink.yield(.activity($0)) }, onStep: { sink.yield(.step($0)) })
             }
             relayTransportTask = work
             defer { relayTransportTask = nil }
@@ -1620,7 +1642,7 @@ final class AppModel: ObservableObject {
         if let failure = controller?.collectionFailure { syncState.relayLocalIssue = failure.message }
     }
 
-    func pollRelayReceipts(now: Date? = nil) async {
+    func pollRelayReceipts(now: Date? = nil, source: SyncLogEntry.Source = .receiptPoll) async {
         #if DEBUG
         if queueObservation?.blocksAutomaticUpload == true { return }
         #endif
@@ -1628,11 +1650,21 @@ final class AppModel: ObservableObject {
               relayDataAvailable else { return }
         syncOperationActive = true
         defer { syncOperationActive = false }
-        await synchronizeRelay(collect: false, now: now, foregroundDrain: true)
+        await pollAndRecoverRelay(now: now, source: source)
+    }
+
+    // A single wake may first free queue capacity and then retry a previous read failure.
+    // Keep the original trigger and settle both phases into one record.
+    private func pollAndRecoverRelay(now: Date?, source: SyncLogEntry.Source) async {
+        let foregroundDrain = source != .networkRestored
+        let entry = SyncLogEntry(source: source, startedInForeground: !relayForegroundStopped.isPaused())
+        defer { appendRelayLog(entry) }
+        await synchronizeRelay(collect: false, now: now, foregroundDrain: foregroundDrain, sharedEntry: entry)
         guard !Task.isCancelled else { return }
-        // Read A2 first so capacity can be released before a bounded collection retry.
-        // A failed receipt request keeps its error for this pass; local recovery may still proceed.
-        await retryRelayCollectionIfDue(now: now, synchronizeRemote: syncState.errorCategory == nil)
+        // Network recovery already spent its single HTTP budget. A failed receipt request
+        // also keeps its error while local collection can still proceed.
+        await retryRelayCollectionIfDue(now: now, synchronizeRemote: foregroundDrain && syncState.errorCategory == nil,
+                                        foregroundDrain: foregroundDrain, sharedEntry: entry)
     }
 
     func retryRelayCollectionIfNeeded(now: Date? = nil) async {
@@ -1645,7 +1677,7 @@ final class AppModel: ObservableObject {
 
     // Called only while holding syncOperationActive, shared by unlock and receipt polling.
     private func retryRelayCollectionIfDue(now: Date?, synchronizeRemote: Bool = true,
-                                          foregroundDrain: Bool = true) async {
+                                          foregroundDrain: Bool = true, sharedEntry: SyncLogEntry? = nil) async {
         #if DEBUG
         if queueObservation?.blocksAutomaticUpload == true { return }
         #endif
@@ -1657,18 +1689,37 @@ final class AppModel: ObservableObject {
             // Reset the attempt time on an explicit wall-clock rollback rather than extending the wait.
             guard elapsed < 0 || elapsed >= Self.relayCollectionRetryInterval else { return }
         }
-        await synchronizeRelay(now: now, synchronizeRemote: synchronizeRemote, foregroundDrain: foregroundDrain)
+        await synchronizeRelay(now: now, synchronizeRemote: synchronizeRemote, foregroundDrain: foregroundDrain,
+                               source: .retry, sharedEntry: sharedEntry)
+    }
+
+    private func appendRelayLog(_ entry: SyncLogEntry) {
+        guard syncState.relayDataMode == .personal, entry.hasResidualWork != nil else { return }
+        if entry.source == .receiptPoll, !entry.startedCollection, entry.requests == 0, entry.confirmed == 0 { return }
+        syncJournal?.append(entry, available: relayDataAvailable)
     }
 
     @discardableResult
     private func synchronizeRelay(collect: Bool = true, now: Date? = nil, synchronizeRemote: Bool = true,
-                                  allowBackfillRounds: Bool = false, foregroundDrain: Bool = false,
-                                  maxPagesPerType: Int? = nil) async -> HealthCollectionResult? {
+                                  allowBackfillRounds: Bool = false, balanceUploads: Bool = false, foregroundDrain: Bool = false,
+                                  maxPagesPerType: Int? = nil, source: SyncLogEntry.Source = .manual,
+                                  sharedEntry: SyncLogEntry? = nil) async -> HealthCollectionResult? {
         guard let relayController, relayDataAvailable else { return nil }
         if synchronizeRemote { syncState.errorCategory = nil }
         await refreshRelayState()
         guard !syncState.isPaused, syncState.isPaired, relayDataAvailable else { return nil }
         guard !foregroundDrain || !relayForegroundStopped.isPaused() else { return nil }
+        let entry = sharedEntry ?? SyncLogEntry(source: source, startedInForeground: !relayForegroundStopped.isPaused())
+        if entry.status != .rateLimited && entry.status != .paced { entry.status = .completed }
+        defer {
+            if Task.isCancelled || !relayDataAvailable || (foregroundDrain && relayForegroundStopped.isPaused()) {
+                entry.status = .interrupted
+            } else if syncState.isPaused { entry.status = .paused }
+            else if syncState.errorCategory != nil || (collect && syncState.relayLocalIssue != nil) { entry.status = .failed }
+            else if collect && collectionInterrupted { entry.status = .interrupted }
+            entry.hasResidualWork = hasBackgroundResidualWork
+            if sharedEntry == nil { appendRelayLog(entry) }
+        }
         do { try await beginRelaySyncSession(collect: collect, outbox: relayController.outbox) }
         catch { syncState.errorCategory = .unknown; return nil }
         relayRunsInForeground = foregroundDrain
@@ -1686,6 +1737,11 @@ final class AppModel: ObservableObject {
         for _ in 0..<(backfillRounds ? 8 : 1) {
             guard !Task.isCancelled, !syncState.isPaused, !coordinator.isPaused(), relayDataAvailable,
                   !foregroundDrain || !relayForegroundStopped.isPaused() else { break }
+            // This round may change the queue before cancellation. Only its final snapshot
+            // can supply remaining counts, while attempts and acknowledgements accumulate.
+            entry.pending = nil
+            entry.awaiting = nil
+            entry.attention = nil
             // A personal collection can enqueue hundreds of pages. Leave room below the 1000-batch cap.
             // Even at the watermark, run the existing upload/receipt pass to release queue capacity.
             let canCollectBackfill = syncState.errorCategory == nil && syncState.relayLocalIssue == nil
@@ -1707,6 +1763,7 @@ final class AppModel: ObservableObject {
                     let store: any HealthStoreReading = syncState.relayDataMode == .personal
                         ? relayHealthStore : SyntheticRelayHealthStore()
                     isCollectingRelay = true
+                    entry.startedCollection = true
                     let outcome = try await collectRelayWithProgress(relayController, groups: selected,
                         healthStore: store, now: collectionNow, maxPagesPerType: maxPagesPerType)
                     isCollectingRelay = false
@@ -1752,8 +1809,8 @@ final class AppModel: ObservableObject {
             #if DEBUG
             if queueObservation?.blocksAutomaticUpload == true { return collection }
             #endif
-            guard synchronizeRemote else { await refreshRelayState(); return collection }
-            guard !syncState.isPaused, relayDataAvailable else { await refreshRelayState(); return collection }
+            guard synchronizeRemote else { await refreshRelayState(entry: entry); return collection }
+            guard !syncState.isPaused, relayDataAvailable else { await refreshRelayState(entry: entry); return collection }
             // The UI prevents removal/pairing during a pass. Pausing stops the next request.
             let drainStarted = ContinuousClock.now
             let drainDate = now ?? Date()
@@ -1766,9 +1823,12 @@ final class AppModel: ObservableObject {
                     guard !Task.isCancelled, !syncState.isPaused, !coordinator.isPaused(), relayDataAvailable,
                           !foregroundDrain || !relayForegroundStopped.isPaused() else { break }
                     let pass = try await synchronizeRelayPass(relayController.outbox,
-                        maxRequests: foregroundDrain ? 15 : 8, foregroundDrain: foregroundDrain, now: drainTime())
+                        maxRequests: foregroundDrain ? 15 : 8, balanceUploads: balanceUploads,
+                        foregroundDrain: foregroundDrain, now: drainTime(), entry: entry)
                     sessionProgress.rateLimitedUntil = pass.rateLimitedUntil
                     sessionProgress.pacedUploadUntil = pass.pacedUploadUntil
+                    if pass.rateLimitedUntil != nil { entry.status = .rateLimited }
+                    else if pass.pacedUploadUntil != nil { entry.status = .paced }
                     guard foregroundDrain, pass.hasMoreReadyWork,
                           pass.requestsSent > 0 || pass.a2ConfirmedCount > 0,
                           pass.rateLimitedUntil == nil, pass.pacedUploadUntil == nil else { break }
@@ -1779,12 +1839,13 @@ final class AppModel: ObservableObject {
                 } else if error as? PhoneOutboxError == .transportUnavailable,
                    let deadline = await relayController.outbox.rateLimitDeadline(now: drainTime()) {
                     sessionProgress.rateLimitedUntil = deadline
+                    entry.status = .rateLimited
                 } else {
                     syncState.errorCategory = .network
                 }
                 if await relayController.outbox.processingResultsAuthorizationDenied() { hideProcessingResults() }
             }
-            await refreshRelayState()
+            await refreshRelayState(entry: entry)
             guard backfillRounds, canCollectBackfill, historicalBackfillPending,
                   syncState.errorCategory == nil, syncState.relayLocalIssue == nil,
                   case .queriedSelectedTypes = collection else { break }
@@ -1840,7 +1901,7 @@ extension AppModel {
         }
     }
 
-    nonisolated private static func productionRoot(_ root: URL?) throws -> URL {
+    nonisolated static func productionRoot(_ root: URL?) throws -> URL {
         try root ?? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
             appropriateFor: nil, create: true).appendingPathComponent("HealthBridge", isDirectory: true)
     }
@@ -1872,10 +1933,11 @@ extension AppModel {
             let stateStore = try HealthStateStore(root: applicationSupport)
             return try assembleProduction(syntheticRelay: syntheticRelay, personalRelay: personalRelay,
                 outboxStore: outboxStore, stateStore: stateStore, healthStore: healthStore,
-                selectionStore: selectionStore, defaults: defaults, networkMonitor: networkMonitor)
+                selectionStore: selectionStore, defaults: defaults, journal: SyncJournal(root: { applicationSupport }),
+                networkMonitor: networkMonitor)
     }
 
-    static func assembleProduction(prepared: PreparedProductionStores,
+    static func assembleProduction(prepared: PreparedProductionStores, journal: SyncJournal? = nil,
         healthStore: any HealthStoreReading = HealthStoreAdapter(),
         selectionStore: HealthSelectionStore = HealthSelectionStore(), defaults: UserDefaults = .standard) throws -> AppModel {
         let synthetic = try RelayPhoneController(root: prepared.root, mode: .synthetic,
@@ -1884,14 +1946,16 @@ extension AppModel {
         let personal = try RelayPhoneController(root: prepared.root, mode: .personal,
             outbox: prepared.personalOutbox, healthState: prepared.personalState, otherOutbox: prepared.syntheticOutbox,
             preparedStartup: prepared.personalStartup)
+        let root = prepared.root
         return try assembleProduction(syntheticRelay: synthetic, personalRelay: personal,
             outboxStore: prepared.outbox, stateStore: prepared.directState, healthStore: healthStore,
-            selectionStore: selectionStore, defaults: defaults, preparedPairing: prepared.directPairing)
+            selectionStore: selectionStore, defaults: defaults, journal: journal ?? SyncJournal(root: { root }),
+            preparedPairing: prepared.directPairing)
     }
 
     private static func assembleProduction(syntheticRelay: RelayPhoneController, personalRelay: RelayPhoneController,
         outboxStore: FileOutboxStore, stateStore: HealthStateStore, healthStore: any HealthStoreReading,
-        selectionStore: HealthSelectionStore, defaults: UserDefaults,
+        selectionStore: HealthSelectionStore, defaults: UserDefaults, journal: SyncJournal,
         preparedPairing: PreparedDirectPairing? = nil, networkMonitor: NetworkMonitor = NetworkMonitor()) throws -> AppModel {
             let pairingStore = PairingStore(userDefaults: defaults)
             let secretStore = KeychainSecretStore()
@@ -1905,6 +1969,7 @@ extension AppModel {
                 try await stateStore.removeAll()
                 try await syntheticRelay.clear()
                 try await personalRelay.clear()
+                try await journal.clear()
                 selectionStore.clear()
             }
             let pauseState = SyncPauseState(paused: removal.isPaused)
@@ -2005,6 +2070,7 @@ extension AppModel {
                 savePendingRelayMode: { selectionStore.savePendingRelayMode($0) },
                 saveFamilyOnboarding: { selectionStore.saveFamilyOnboarding($0) }
             )
+            model.syncJournal = journal
             if personalRelay.hasIdentity {
                 model.restoreRelaySetup(mode: .personal, isPaired: personalRelay.isActive, usePreparedResponse: preparedPairing != nil)
             } else if syntheticRelay.hasIdentity {

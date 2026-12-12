@@ -179,7 +179,7 @@ struct BackgroundSyncOutcome: Sendable {
    - 复用既有 `AppModel.synchronizeRelay(...)`，传入显式后台参数：
      - `maxPagesPerType: 1`（每类型最多提交 1 页 = ≤ 100 条、≤ 512KB；若单页 100 条超限则沿用既有同锚点折半缩页 `100 → 50 → … → 1` 最多 7 次有界查询，提交该 1 页并标 `hasMorePages = true`，绝不读取或提交第 2 页；24 类极端上限 2400 条，内存峰值数 MB）；
      - `allowBackfillRounds: false`（严禁后台跑 8 轮历史回补）；
-     - `foregroundDrain: false`（复用现有单轮 `maxRequests: 8` 上传上限，耗时 1～4 秒）；
+     - `foregroundDrain: false`，后台观察者和快捷指令共享每轮最多 8 个 HTTP 请求。先完成本地已验签回执清理，再从已到期的任务中先上传、后查旧回执，交替执行。某一类用完后，另一类可用满余额。两类内部均保持原排序，退避、全局限速和取消规则不变。前台和网络恢复保持原顺序；
      - 若处于历史回补高水位（`localPendingCount >= 400`），沿用既有水位规则跳过新采集，只执行 8 次上传/A2 轮询以释放队列容量；
      - **绝不等待当轮 A2**：发完本轮新批次（达成 A1）并顺带轮询一轮历史未决批次的 A2 后即刻返回，本轮 A2 留待下次唤醒或前台顺带确认。
 5. **收尾与前台交接**：
@@ -220,7 +220,7 @@ struct BackgroundSyncOutcome: Sendable {
 
 ### 4.8 可观测性与隐私边界
 - **不新增 `UserDefaults` 唤醒时间日志**：`UserDefaults` 并非 Class A 加密存储，记录 `sleepAnalysis` 唤醒时间戳会直接暴露用户作息规律。
-- **脱敏诊断**：iOS 侧仅通过已在白名单内的 `OSLog`（`subsystem: "local.openhealthagent.HealthBridge", category: "BackgroundSync"`）输出纯状态码与计数（触发源、耗时毫秒、批次数、结果分类），绝不记录任何样本值、设备 ID、仓库 ID 或健康类型明细。
+- **脱敏诊断**：保留 `OSLog`，并按 [ADR 0012](decisions/0012-ios-event-driven-background-sync-v1.md) 使用独立 Class A 文件。只保存本轮起点、来源、是否从前台开始、耗时、结果分类和请求、队列计数。上传请求、A1 确认与 A2 核验分列，不以完成回调代替上传。无可靠队列快照时省略余量。锁屏缓存与磁盘各限 100 条，超出淘汰最旧记录；进程在补写前退出会丢失尚未落盘的记录。诊断写入失败仅告警，不阻塞后续同步。禁止健康内容、类型、设备、批次或仓库标识、凭据与错误原文。
 - **端到端延迟事实源**：直接利用 Mac 仓库已有的 `batches.received_at` 与样本 `end_time` 差值衡量后台唤醒实效，无需在 iOS 侧造第二份统计存储。
 
 ---

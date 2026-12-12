@@ -62,6 +62,9 @@ final class BackgroundDeliveryCoordinator {
     private let debounceDuration: Duration
     private let softDeadlineDuration: Duration
     private let runner: BackgroundSyncRunner
+    var onCycleStart: (@MainActor () -> Void)?
+    var onCycleFinish: (@MainActor (BackgroundSyncOutcome) -> Void)?
+    var hasPersistedEligibility: Bool { selectionStore.backgroundDeliveryEligible }
     nonisolated private let closeBarrier: (@Sendable () async -> Void)?
     nonisolated private let logger = Logger(subsystem: "local.openhealthagent.HealthBridge", category: "BackgroundSync")
     nonisolated private let callbackInbox = BackgroundObserverInbox()
@@ -258,6 +261,7 @@ final class BackgroundDeliveryCoordinator {
         let generation = runGeneration
         cancellationRequested = false
         let started = ContinuousClock.now
+        onCycleStart?()
         backgroundTaskID = backgroundTasks.beginBackgroundTask(withName: "HealthBridge.BackgroundSync") { [weak self] in
             Task { @MainActor [weak self] in self?.cancelRun(generation: generation) }
         }
@@ -313,6 +317,7 @@ final class BackgroundDeliveryCoordinator {
                            onlyErrors: Bool = false) {
         guard generation == runGeneration, state != .idle else { return }
         // The runner or injected barrier has completed protected-store cleanup or handoff.
+        onCycleFinish?(outcome)
         var needsSyncCycle = false
         draining: while true {
             switch callbackInbox.takeBatchOrFinishCycle(onlyErrors: onlyErrors) {

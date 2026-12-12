@@ -136,8 +136,12 @@ private final class HostSyncTimeline: @unchecked Sendable {
 @MainActor
 private final class HostLifecycleRunner {
     weak var host: ProtectedAppHost?
+    var beforeClose: (() async -> Void)?
     var afterRun: ((BackgroundSyncOutcome) async -> Void)?
-    func waitForCloseBarrier() async { await host?.waitForBackgroundCloseBarrier() }
+    func waitForCloseBarrier() async {
+        await beforeClose?()
+        await host?.waitForBackgroundCloseBarrier()
+    }
     func run(_ trigger: BackgroundSyncTrigger) async -> BackgroundSyncOutcome {
         guard let host else {
             XCTFail("lifecycle runner must be attached before any observer event")
@@ -195,6 +199,7 @@ final class RelayAppTests: XCTestCase {
             let root = f.root
             let keys = f.keys
             let personal = f.controller.mode == .personal
+            let journal = SyncJournal { root }
             var hooks = PhoneFiles.Hooks()
             hooks.simulateCompleteProtection = true
             let relay = f.relay
@@ -214,9 +219,10 @@ final class RelayAppTests: XCTestCase {
                     personalOutbox: personal ? outbox : base.personalOutbox,
                     syntheticStartup: base.syntheticStartup, personalStartup: base.personalStartup, directPairing: base.directPairing)
             }, assemble: { prepared in
-                self.trackedModel(try AppModel.assembleProduction(prepared: prepared, healthStore: source,
+                self.trackedModel(try AppModel.assembleProduction(prepared: prepared, journal: journal, healthStore: source,
                     selectionStore: selection, defaults: defaults))
-            }, dataAvailable: dataAvailable, backgroundTasks: HostBackgroundTasks(), backgroundDelivery: delivery)
+            }, dataAvailable: dataAvailable, backgroundTasks: HostBackgroundTasks(), backgroundDelivery: delivery,
+               launchJournal: journal)
         } else {
             let model = trackedModel(try AppModel.buildProduction(root: f.root,
                 syntheticRelay: f.controller.mode == .synthetic ? f.controller : nil,
@@ -264,6 +270,10 @@ final class RelayAppTests: XCTestCase {
         let after = await f.relay.requestCount
         XCTAssertEqual(source.queries, 1)
         XCTAssertEqual(after - before, 8)
+        let logs = try XCTUnwrap(fixture.host.model.syncJournal).read()
+        XCTAssertEqual(logs.count, 1)
+        XCTAssertEqual(logs.first?.source, .healthKitObserver)
+        XCTAssertEqual(logs.first?.accepted, 8)
         XCTAssertEqual(fixture.host.model.syncState.relayAwaitingMac, 8)
         XCTAssertEqual(fixture.host.model.syncState.relayCommittedCount, 0, "do not await this round's A2")
         XCTAssertEqual(timeline.values, ["storesClosed", "observerCompletion", "endBackgroundTask"])
@@ -290,9 +300,14 @@ final class RelayAppTests: XCTestCase {
             await fixture.delivery.waitForRegistrationUpdates()
             XCTAssertTrue(fixture.health.operations.allSatisfy { $0.hasPrefix("execute:") },
                 "cold launch may mount queries but must not change healthd registrations")
+            _ = await fixture.host.runBackgroundSync(trigger: .shortcut)
+            XCTAssertTrue(try SyncJournal(root: { f.root }).read().isEmpty)
             available = true
+            NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
             let prepared = await fixture.host.prepareProtectedStoresIfNeeded()
             XCTAssertTrue(prepared)
+            let logs = try XCTUnwrap(fixture.host.model.syncJournal).read()
+            XCTAssertEqual(logs.map(\.status), mirrored ? [.skippedLocked] : [])
             XCTAssertTrue(fixture.preparationStarted.isPaused())
             XCTAssertTrue(fixture.host.model.isBackgroundRelayEligible)
             XCTAssertEqual(fixture.host.model.isFamilyRelay, family)
@@ -376,6 +391,8 @@ final class RelayAppTests: XCTestCase {
                 XCTAssertTrue(prepared)
             }
             XCTAssertEqual(fixture.host.model.isRelayMode, synthetic)
+            _ = await fixture.host.syncFromShortcut()
+            XCTAssertTrue(try XCTUnwrap(fixture.host.model.syncJournal).read().isEmpty)
             fixture.host.model.setPaused(true)
             fixture.host.model.setPaused(false)
             await fixture.host.model.removeLocalData(.deleteLocal)
@@ -900,6 +917,264 @@ final class RelayAppTests: XCTestCase {
         withExtendedLifetime(observer) {}
     }
 
+    func testBackgroundSharesEightRequestsWithThirtySixDueReceipts() async throws {
+        for shortcut in [false, true] {
+            for pending in [1, 8] {
+                let f = try PersonalRelayFixture()
+                _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
+                try await f.controller.activateFamily()
+                let old = Date() - 120
+                try await seedRelayQueue(f, to: 36, now: old)
+                let initial = try await f.controller.outbox.synchronizePass(maxRequests: 36, now: old)
+                XCTAssertEqual(initial.snapshot.awaitingMac, 36)
+                // The HealthKit read adds one more upload in the actual background entry point.
+                try await seedRelayQueue(f, to: 36 + pending - 1)
+                let host = try await backgroundHost(f, source: PersonalHealthFake())
+                let before = await f.relay.requestCount
+                if shortcut {
+                    _ = await host.syncFromShortcut()
+                } else {
+                    _ = await host.runBackgroundSync(trigger: .healthKitObserver)
+                }
+                let methods = await f.relay.methods.dropFirst(before)
+                let expected = pending == 1 ? ["POST"] + Array(repeating: "GET", count: 7)
+                    : Array(repeating: ["POST", "GET"], count: 4).flatMap { $0 }
+                XCTAssertEqual(Array(methods), expected)
+                XCTAssertEqual(host.model.syncState.relayPendingUpload, pending == 1 ? 0 : 4)
+                let entry = try XCTUnwrap(SyncJournal(root: { f.root }).read().last)
+                XCTAssertEqual(entry.source, shortcut ? .shortcut : .healthKitObserver)
+                XCTAssertFalse(entry.startedInForeground)
+                XCTAssertEqual(entry.status, .completed)
+                XCTAssertEqual(entry.requests, 8)
+                XCTAssertEqual(entry.uploads, pending == 1 ? 1 : 4)
+                XCTAssertEqual(entry.accepted, entry.uploads)
+                XCTAssertEqual(entry.confirmed, 0)
+                XCTAssertEqual(entry.pending, pending == 1 ? 0 : 4)
+                XCTAssertEqual(entry.awaiting, 36 + entry.uploads)
+            }
+        }
+    }
+
+    func testSyncJournalCapturesObserverAtStartAndDropsDeletedCycles() async throws {
+        for deleting in [false, true] {
+            let f = try PersonalRelayFixture()
+            try await f.activate()
+            let fixture = try await deliveryFixture(f)
+            let journal = try XCTUnwrap(fixture.host.model.syncJournal)
+            let gate = RelayReadGate()
+            let entered = expectation(description: "observer closing")
+            let done = expectation(description: "observer released")
+            fixture.runner.beforeClose = { entered.fulfill(); await gate.wait() }
+            if deleting {
+                fixture.tasks.onBegin = { [weak tasks = fixture.tasks] _ in tasks?.expire() }
+            }
+            fixture.delivery.receiveObserverUpdate(completionHandler: { done.fulfill() },
+                error: deleting ? nil : PhoneOutboxError.storageUnavailable)
+            await fulfillment(of: [entered], timeout: 3)
+            if deleting {
+                await fixture.host.model.removeLocalData(.deleteLocal)
+                XCTAssertFalse(fixture.host.model.requiresRemovalRetry)
+            } else {
+                try await Task.sleep(for: .milliseconds(20))
+                fixture.host.setRelayForegroundActive(true)
+            }
+            await gate.open()
+            await fulfillment(of: [done], timeout: 3)
+            fixture.host.setRelayForegroundActive(false)
+            let entries = try journal.read()
+            if deleting {
+                XCTAssertTrue(entries.isEmpty)
+            } else {
+                let entry = try XCTUnwrap(entries.first { $0.source == .healthKitObserver })
+                XCTAssertEqual(entry.status, .failed)
+                XCTAssertFalse(entry.startedInForeground)
+                XCTAssertGreaterThanOrEqual(entry.elapsedMS, 15)
+            }
+        }
+    }
+
+    func testSyncJournalDistinguishesLockDuringRequestAndForegroundRecovery() async throws {
+        let f = try PersonalRelayFixture()
+        try await f.activate()
+        let source = PersonalHealthFake()
+        let lock = SyncPauseState()
+        let host = try await backgroundHost(f, source: source, dataAvailable: { !lock.isPaused() })
+        let journal = try XCTUnwrap(host.model.syncJournal)
+        await f.relay.observeRequests { lock.setPaused(true) }
+        _ = await host.runBackgroundSync(trigger: .healthKitObserver)
+        XCTAssertTrue(try journal.read().isEmpty)
+        lock.setPaused(false)
+        journal.flush()
+        let interrupted = try XCTUnwrap(journal.read().last)
+        XCTAssertEqual(interrupted.requests, 1)
+        XCTAssertEqual(interrupted.status, .interrupted)
+        await f.relay.observeRequests {}
+        source.queryError = PhoneOutboxError.storageUnavailable
+        _ = await host.runBackgroundSync(trigger: .healthKitObserver)
+        XCTAssertNotNil(host.model.syncState.relayLocalIssue)
+        try await seedRelayQueue(f, to: 2)
+        host.setRelayForegroundActive(true)
+        await host.model.syncOnForeground()
+        let recovery = try XCTUnwrap(journal.read().last)
+        XCTAssertEqual(recovery.source, .foreground)
+        XCTAssertGreaterThan(recovery.uploads, 0)
+        host.setRelayForegroundActive(false)
+    }
+
+    func testSyncJournalLockWhileReadingBeforeHTTPIsInterrupted() async throws {
+        let f = try PersonalRelayFixture()
+        _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
+        try await f.controller.activateFamily()
+        let source = PersonalHealthFake()
+        let lock = SyncPauseState()
+        source.beforeQuery = { lock.setPaused(true) }
+        source.queryError = CancellationError()
+        let host = try await backgroundHost(f, source: source, dataAvailable: { !lock.isPaused() })
+        _ = await host.syncFromShortcut()
+        let journal = try XCTUnwrap(host.model.syncJournal)
+        XCTAssertEqual(source.queries, 1)
+        XCTAssertTrue(try journal.read().isEmpty)
+        lock.setPaused(false)
+        journal.flush()
+        let entry = try XCTUnwrap(journal.read().last)
+        XCTAssertEqual(entry.source, .shortcut)
+        XCTAssertEqual(entry.requests, 0)
+        XCTAssertEqual(entry.status, .interrupted)
+    }
+
+    func testSyncJournalCombinesReceiptPassAndSuccessfulCollectionRecovery() async throws {
+        for foreground in [true, false] {
+            let f = try PersonalRelayFixture()
+            try await f.activate()
+            let source = PersonalHealthFake()
+            source.queryError = PhoneOutboxError.storageUnavailable
+            do {
+                _ = try await f.controller.collect(groups: [.sleep], healthStore: source, now: Date() - 120)
+                XCTFail("expected a persisted collection failure")
+            } catch { XCTAssertNotNil(f.controller.collectionFailure) }
+            source.queryError = nil
+            try await seedRelayQueue(f, to: 1)
+            let host = try await backgroundHost(f, source: source)
+            XCTAssertNotNil(host.model.syncState.relayLocalIssue)
+            host.model.setRelayForegroundActive(foreground)
+            if foreground { await host.model.syncOnForeground() }
+            else { await host.model.sync(trigger: .networkRestored) }
+            XCTAssertNil(host.model.syncState.relayLocalIssue)
+            let logs = try XCTUnwrap(host.model.syncJournal).read()
+            XCTAssertEqual(logs.count, 1)
+            let entry = try XCTUnwrap(logs.last)
+            XCTAssertEqual(entry.source, foreground ? .foreground : .networkRestored)
+            XCTAssertEqual(entry.status, .completed)
+            XCTAssertEqual(entry.requests, foreground ? 2 : 1)
+            XCTAssertEqual(entry.accepted, entry.requests)
+            XCTAssertEqual(entry.pending, foreground ? 0 : 1)
+            XCTAssertEqual(entry.awaiting, entry.accepted)
+        }
+    }
+
+    func testSyncJournalDropsEarlierQueueSnapshotOnCancellationAfterEnqueue() async throws {
+        let writes = RelayBatchWriteFailure()
+        let f = try PersonalRelayFixture(writeFailure: writes)
+        try await f.activate()
+        let source = PersonalHealthFake()
+        source.queryError = PhoneOutboxError.storageUnavailable
+        do {
+            _ = try await f.controller.collect(groups: [.sleep], healthStore: source, now: Date() - 120)
+            XCTFail("expected collection failure")
+        } catch { XCTAssertNotNil(f.controller.collectionFailure) }
+        source.queryError = nil
+        try await seedRelayQueue(f, to: 1)
+        let host = try await backgroundHost(f, source: source)
+        // First persist A1 for the old batch, then enqueue one page before cancellation.
+        writes.cancelTask(afterSuccessfulPublishes: 2)
+        let recovery = Task { await host.model.sync(trigger: .networkRestored) }
+        _ = await recovery.value
+        XCTAssertTrue(recovery.isCancelled)
+        let snapshot = try await f.controller.outbox.snapshot()
+        XCTAssertEqual(snapshot.pendingUpload, 1)
+        let logs = try XCTUnwrap(host.model.syncJournal).read()
+        XCTAssertEqual(logs.count, 1)
+        let entry = try XCTUnwrap(logs.last)
+        XCTAssertEqual(entry.status, .interrupted)
+        XCTAssertEqual(entry.requests, 1)
+        XCTAssertEqual(entry.accepted, 1)
+        XCTAssertNil(entry.pending)
+        XCTAssertNil(entry.awaiting)
+        XCTAssertNil(entry.attention)
+    }
+
+    func testSyncJournalLocksBuffersFlushesAndDeletesWithoutReplaying() async throws {
+        let f = try PersonalRelayFixture()
+        try await f.activate()
+        var available = false
+        let host = try await backgroundHost(f, source: PersonalHealthFake(), dataAvailable: { available })
+        let disk = SyncJournal(root: { f.root })
+        _ = await host.runBackgroundSync(trigger: .healthKitObserver)
+        XCTAssertTrue(try disk.read().isEmpty)
+        available = true
+        NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        await host.waitForBackgroundCloseBarrier()
+        let locked = try XCTUnwrap(disk.read().last)
+        XCTAssertEqual(locked.status, .skippedLocked)
+        XCTAssertEqual(locked.requests, 0)
+        XCTAssertNil(locked.pending)
+        let journal = try XCTUnwrap(host.model.syncJournal)
+        journal.append(.init(source: .shortcut, startedInForeground: false), available: false)
+        await host.model.removeLocalData(.deleteLocal)
+        XCTAssertFalse(host.model.requiresRemovalRetry)
+        journal.flush()
+        XCTAssertTrue(try disk.read().isEmpty)
+    }
+
+    func testSyncJournalRotationSecurityAndFieldAllowlist() throws {
+        let root = temporaryRoot()
+        var resolutions = 0
+        let journal = SyncJournal(root: { resolutions += 1; return root })
+        for index in 0..<105 {
+            let entry = SyncLogEntry(source: .healthKitObserver, startedInForeground: false)
+            entry.requests = index
+            journal.append(entry, available: false)
+        }
+        XCTAssertEqual(resolutions, 0)
+        journal.flush()
+        journal.append(.init(source: .shortcut, startedInForeground: false), available: true)
+        let disk = SyncJournal(root: { root })
+        let entries = try disk.read()
+        XCTAssertEqual(entries.count, 100)
+        XCTAssertEqual(entries.first?.requests, 6)
+        XCTAssertEqual(entries.last?.source, .shortcut)
+        let url = try disk.fileURL()
+        try ProtectedFileStore.verifySecurity(of: url, permissions: 0o600)
+        let rows = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
+        let allowed: Set<String> = ["startedAt", "source", "startedInForeground", "status", "elapsedMS",
+                                    "requests", "uploads", "accepted", "confirmed", "pending", "awaiting",
+                                    "attention", "hasResidualWork"]
+        for row in rows { XCTAssertTrue(Set(row.keys).isSubset(of: allowed)) }
+    }
+
+    func testSyncJournalCapturesPartialFailureAndFreshForegroundCounters() async throws {
+        let f = try PersonalRelayFixture()
+        try await f.activate()
+        let host = try await backgroundHost(f, source: PersonalHealthFake())
+        await f.relay.failNextUpload()
+        _ = await host.runBackgroundSync(trigger: .healthKitObserver)
+        let disk = SyncJournal(root: { f.root })
+        let failed = try XCTUnwrap(disk.read().last)
+        XCTAssertEqual(failed.status, .failed)
+        XCTAssertEqual(failed.requests, 1)
+        XCTAssertEqual(failed.uploads, 1)
+        XCTAssertEqual(failed.accepted, 0)
+        XCTAssertEqual(failed.pending, 1)
+        host.setRelayForegroundActive(true)
+        await host.model.syncOnForeground()
+        let fresh = try XCTUnwrap(disk.read().last)
+        XCTAssertEqual(fresh.source, .foreground)
+        XCTAssertTrue(fresh.startedInForeground)
+        XCTAssertEqual(fresh.requests, 0)
+        XCTAssertEqual(fresh.uploads, 0)
+        host.setRelayForegroundActive(false)
+    }
+
     func testBackgroundHostAndShortcutUseOnePageEightRequestsAndCloseAllStoresBeforeReturning() async throws {
         for shortcut in [false, true] {
             let f = try PersonalRelayFixture()
@@ -1218,9 +1493,63 @@ final class RelayAppTests: XCTestCase {
         await fulfillment(of: [entered], timeout: 3)
         let busy = await host.runBackgroundSync(trigger: .shortcut)
         XCTAssertEqual(busy, .init(status: .skippedBusy, hasResidualWork: true))
+        let entries = try XCTUnwrap(host.model.syncJournal).read()
+        XCTAssertEqual(entries.last?.source, .shortcut)
+        XCTAssertEqual(entries.last?.status, .skippedBusy)
+        XCTAssertEqual(entries.last?.requests, 0)
+        XCTAssertNil(entries.last?.pending)
         XCTAssertTrue(host.model.isBackgroundRelayEligible, "busy is never local ineligibility")
         await gate.open()
         _ = await first.value
+    }
+
+    func testSyncJournalRetainsAcknowledgedUploadOnInterruptedPollAndSeparatesA2() async throws {
+        let f = try PersonalRelayFixture()
+        try await f.activate()
+        let old = Date() - 120
+        try await seedRelayQueue(f, to: 1, now: old)
+        _ = try await f.controller.outbox.synchronizePass(now: old)
+        let host = try await backgroundHost(f, source: PersonalHealthFake())
+        let disk = SyncJournal(root: { f.root })
+        await f.relay.cancelNextPoll()
+        let outcome = await Task { await host.runBackgroundSync(trigger: .healthKitObserver) }.value
+        XCTAssertEqual(outcome.status, .interrupted)
+        let first = try XCTUnwrap(disk.read().last)
+        XCTAssertEqual(first.status, .interrupted)
+        XCTAssertEqual(first.requests, 2)
+        XCTAssertEqual(first.uploads, 1)
+        XCTAssertEqual(first.accepted, 1)
+        XCTAssertEqual(first.confirmed, 0)
+        try await f.relay.commit(pairing: XCTUnwrap(f.controller.draft), receiptKey: f.receipt)
+        _ = await host.runBackgroundSync(trigger: .healthKitObserver)
+        let second = try XCTUnwrap(disk.read().last)
+        XCTAssertEqual(second.confirmed, 1)
+        XCTAssertEqual(second.uploads, 0)
+        XCTAssertEqual(second.accepted, 0)
+        XCTAssertEqual(second.awaiting, 1)
+    }
+
+    func testSyncJournalDoesNotBlockSyncOnWriteFailureAndRecovers() async throws {
+        let f = try PersonalRelayFixture()
+        try await f.activate()
+        let host = try await backgroundHost(f, source: PersonalHealthFake())
+        let journal = try XCTUnwrap(host.model.syncJournal)
+        let directory = try journal.fileURL().deletingLastPathComponent()
+        try Data().write(to: directory)
+        let outcome = await host.runBackgroundSync(trigger: .healthKitObserver)
+        XCTAssertEqual(outcome.status, .completed(hasNewData: true))
+        try FileManager.default.removeItem(at: directory)
+        journal.flush()
+        let record = try XCTUnwrap(journal.read().last)
+        XCTAssertEqual(record.accepted, 1)
+        XCTAssertEqual(record.awaiting, 1)
+        await f.relay.limitNextRequest(retryAfter: 45)
+        try await seedRelayQueue(f, to: 2)
+        _ = await host.runBackgroundSync(trigger: .healthKitObserver)
+        let limited = try XCTUnwrap(journal.read().last)
+        XCTAssertEqual(limited.status, .rateLimited)
+        XCTAssertEqual(limited.uploads, 1)
+        XCTAssertEqual(limited.accepted, 0)
     }
 
     func testBackgroundHostBusyObserversWaitForShortcutOrNetworkWorkAndCloseBeforeReturning() async throws {
@@ -6778,6 +7107,7 @@ private final class FamilyMailboxTestRelay {
 }
 
 private actor PersonalRelayServer {
+    private(set) var methods: [String] = []
     private(set) var envelopes: [String: Data] = [:]
     private(set) var uploadedEnvelopes: [Data] = []
     private var receipts: [String: Data] = [:]
@@ -6788,7 +7118,7 @@ private actor PersonalRelayServer {
     private var shouldRejectUploads = false
     private var revokedUploadKeys: Set<String> = []
     private var requestObserver: (@Sendable () async -> Void)?
-    private(set) var requestCount = 0
+    var requestCount: Int { methods.count }
     private var nextRetryAfter: TimeInterval?
 
     func limitNextRequest(retryAfter: TimeInterval) { nextRetryAfter = retryAfter }
@@ -6812,7 +7142,7 @@ private actor PersonalRelayServer {
 
     func send(_ request: URLRequest) async throws -> PhoneHTTPResult {
         await requestObserver?()
-        requestCount += 1
+        methods.append(request.httpMethod ?? "")
         if let retryAfter = nextRetryAfter {
             nextRetryAfter = nil
             return PhoneHTTPResult(status: 429, body: Data(), retryAfter: retryAfter)
