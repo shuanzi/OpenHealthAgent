@@ -8,3 +8,29 @@ reports/
 # 本地 Python 验收生成物
 __pycache__/
 .pytest_cache/
+
+# 本机健康数据库及事务文件
+*.db
+*.sqlite
+*.sqlite3
+*.sqlcipher
+*.db-*
+*.sqlite-*
+*.sqlite3-*
+*.sqlcipher-*
+
+# 私钥、签名材料与本机配置
+*.key
+*.pem
+*.p8
+*.p12
+*.pfx
+*.mobileprovision
+*.provisionprofile
+*.xcconfig
+*.local.json
+*.local.yaml
+*.local.yml
+*.xcuserstate
+xcuserdata/
+.DS_Store
