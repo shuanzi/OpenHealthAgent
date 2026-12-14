@@ -3,6 +3,7 @@ version: 1
 status: docs/STATUS.md
 entrypoints:
 - README.md
+- README.en.md
 - AGENTS.md
 - ARCHITECTURE.md
 - docs/README.md
@@ -444,6 +445,10 @@ documents:
 - path: README.md
   kind: navigation
   scope: project
+- path: README.en.md
+  kind: navigation
+  scope: project
+  source: README.md
 - path: AGENTS.md
   kind: navigation
   scope: project

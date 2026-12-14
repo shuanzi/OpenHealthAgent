@@ -1,79 +1,93 @@
-# OpenHealthAgent
+<p align="center">
+  <img src="apps/brand/still-chamber/openhealth-mac.svg" width="96" alt="OpenHealth Mac">
+</p>
 
-本仓库实现 Apple Health 只读采集、本地健康仓库和受控健康报告，属于 wellness / self-management MVP，不做医疗诊断。
+<h1 align="center">OpenHealthAgent</h1>
 
-恢复开发先看 [当前状态与停点](docs/STATUS.md)，再按 [文档导航](docs/README.md) 阅读 [架构地图](ARCHITECTURE.md)、适用合同和工作包。P0–P6 的历史验收与发布限制见 [阶段索引](mvp_task_package/checklists/PHASE_ACCEPTANCE.md)及 [P6 release gate](docs/p6_release_gate_checklist.md)。
+<p align="center">
+  在自己的 Mac 上查看 Apple 健康趋势，按需授权 AI 助手做周复盘。
+</p>
 
-演进脉络：以 [STATUS](docs/STATUS.md) 为唯一动态进度入口；现主线在 [0005](docs/decisions/0005-railway-ciphertext-relay-mac.md) 密文中转与 [0007](docs/decisions/0007-personal-daily-v1-scope.md) 个人日常路线上，经 [0008](docs/decisions/0008-personal-daily-s2-mac-app-and-briefings.md)（本机只读桌面工作台 `OpenHealthMac`）升级至 [0009](docs/decisions/0009-family-single-db-and-personal-agent-v1.md)（家庭单 SQLCipher 库 `member_id` 隔离 + 常驻 Personal Agent 同源双模接入），再由 [0010](docs/decisions/0010-insights-longevity-and-markdown-memory-v1.md) 扩充洞察、长寿与 Markdown 记忆，[0011](docs/decisions/0011-agent-daily-schedule-wakeup-v1.md) 补充确定性定时唤醒；PR #62 周复盘与安全 Markdown、PR #63 iOS SQLite/异步启动的交付及边界见 [STATUS](docs/STATUS.md)；旧 [0001](docs/decisions/0001-railway-post-p6-scope.md)–[0002](docs/decisions/0002-railway-dual-entry-monolith.md) 全云与 D3 范围保留历史记录。
+<p align="center">
+  <strong>简体中文</strong> · <a href="README.en.md">English</a>
+</p>
 
-## 仓库入口
+[体验示例](#在-mac-上体验示例) · [接入自己的数据](#接入自己的数据) · [接入 AI 助手](#接入-ai-助手) · [开发文档](#开发文档)
 
-```text
-apps/brand/still-chamber/       双端品牌图标与发布脚本
-apps/ios-healthbridge/          P5 iOS HealthBridge App
-apps/macos-openhealth/          原生 SwiftUI 家庭与桌面工作台 OpenHealthMac
-services/health-server/         P1–P4 本地 health-server 与 OpenClaw / Relay / Agent API
-packages/openclaw-health/       P4 native OpenClaw plugin、agent、skill 与 worker
-packages/relay-security/        跨端密码学、RelayPhone 与 Mac 钥匙串 Broker
-packages/openhealth-agent-skill/ Personal Agent CLI、MCP stdio 桥与 Skill
-contracts/                      MVP 与后续阶段契约入口
-fixtures/                       MVP 验收 fixture 入口
-docs/                           文档地图、当前状态、设计与 P0–P6 / FM 验收证据
-scripts/p0_acceptance.py        P0 仓库与契约 smoke
-scripts/p1_acceptance.py        P1 core store 验收
-scripts/p2_acceptance.py        P2 ingest/outbox 验收
-scripts/p3_acceptance.py        P3 summary/context 验收
-scripts/p4_acceptance.py        P4 package-to-server 组合验收
-scripts/p6_e2e.py               P6 实际 HTTP/server/worker 隔离 E2E
-scripts/p6_diagnostics.py       P6 本地只读诊断 CLI
-scripts/p6_acceptance.py        P6 privacy/release gate 静态验收
+OpenHealthAgent 是面向个人和家庭的自托管健康工具。iPhone 上的 **HealthBridge** 只读取你授权的 Apple 健康数据。你可以在 **OpenHealthMac** 查看睡眠分期、训练记录和每日趋势，也可以通过 MCP 或 CLI 接入自己的 AI 助手。
+
+项目目前需要从源码构建。查看数据无需配置模型。仅用于日常健康管理，不提供诊断、用药建议或紧急判断。
+
+## 一份周复盘能看出什么
+
+> 这周比平时走得多吗？睡眠也变长了吗？
+
+下面摘自仓库自带的[合成周报](apps/macos-openhealth/scripts/serve_synthetic_fixture.py)。
+
+| 指标 | 本周 | 上周 | 前 4 周个人基线 |
+| --- | ---: | ---: | ---: |
+| 日均步数 | 7,420 步（7 天） | 6,910 步 | 6,850 步（26 天） |
+| 每晚平均睡眠 | 7.2 小时（6 晚） | 7.0 小时 | 7.0 小时（24 晚） |
+
+与前 4 周相比，本周日均多走 **570 步**，每晚平均多睡 **12 分钟**。有一晚没有记录，所以睡眠均值只算了六晚。Mac 上还能查看 12 周趋势，图中会区分实测零值和缺失数据。
+
+## 在 Mac 上体验示例
+
+准备 macOS 14 或更高版本、Swift 6 工具链和 Python 3。示例只在本机运行，无需 iPhone、健康数据授权、中转服务或模型密钥。
+
+在**第一个终端**下载源码并启动示例服务。保持服务运行。
+
+```bash
+git clone https://github.com/shuanzi/OpenHealthAgent.git
+cd OpenHealthAgent
+python3 apps/macos-openhealth/scripts/serve_synthetic_fixture.py --weekly-review
 ```
 
-## 契约与决策
+打开**第二个终端**，进入刚下载的 `OpenHealthAgent` 仓库根目录，启动 Mac 应用。
 
-- 产品决策：`source_decisions/product_plan_v0.7_confirmed.md`
-- 决策日志：`source_decisions/decision_log_v0.7_confirmed.md`
-- MVP 范围冻结：`mvp_task_package/01_mvp_scope_freeze.md`
-- 架构契约：`mvp_task_package/02_architecture_contract.md`
-- 阶段计划：`mvp_task_package/00_mvp_execution_plan.md`
-- P6 验收清单：`docs/p6_acceptance_checklist.md`
-- P6 本地运行与删除：`docs/p6_local_runbook.md`
-- P6 release gate：`docs/p6_release_gate_checklist.md`
-- 密文中转与手机回程决策：[0005](docs/decisions/0005-railway-ciphertext-relay-mac.md)、[0006](docs/decisions/0006-relay-phone-results.md)
-- 个人日常与家庭主线决策：[0007](docs/decisions/0007-personal-daily-v1-scope.md)、[0008](docs/decisions/0008-personal-daily-s2-mac-app-and-briefings.md)、[0009](docs/decisions/0009-family-single-db-and-personal-agent-v1.md)
-- 桌面与家庭契约：[本机桌面只读契约](contracts/local_desktop_read_v2.md)、[家庭仓库与 Personal Agent 契约](contracts/family_warehouse_and_agent_v1.md)
-- 洞察与定时协作：[0010](docs/decisions/0010-insights-longevity-and-markdown-memory-v1.md)、[0011](docs/decisions/0011-agent-daily-schedule-wakeup-v1.md)、[洞察、长寿与记忆契约](contracts/insights_longevity_and_memory_v1.md)、[定时协作契约](contracts/agent_daily_schedule_v1.md)、[本机 Markdown 记忆规范](docs/markdown_memory_spec_v1.md)
-- Personal Agent：[通用接入指南](packages/openhealth-agent-skill/README.md)
-- 家庭运维与中转评估：[家庭配置与 Agent 运行手册](docs/deployment/family_warehouse_and_agent_runbook.md)、[免费中转备选评估](docs/deployment/free_relay_options_2026.md)
-- Railway 全云部署方案（已认可，未实施）：[部署设计](docs/railway_deployment_plan.md)
-- Railway 详细技术文档：[技术设计与架构](docs/railway_technical_design.md)、[实现方案与验收矩阵](docs/railway_implementation_plan.md)
-- Railway 工作包与首轮确认事项：[RW0–RW6](mvp_task_package/post_p6/railway/README.md)
-- Mac mini 历史路线：[部署设计](docs/mac_docker_cloud_model_deployment_plan.md)、[MC0–MC5](mvp_task_package/post_p6/mac_mini_cloud/README.md)
+```bash
+OHA_DESKTOP_CONFIG="$PWD/apps/macos-openhealth/dist/synthetic-desktop-read.json" \
+  swift run --package-path apps/macos-openhealth OpenHealthMac
+```
 
-## 本地校验
+按 **⌘7** 打开「Agent 协作」，在「简报与记录」中选择「2026 年第 49 周健康复盘」。体验结束后退出应用，在第一个终端按 `Ctrl+C` 停止服务。
+
+## 接入自己的数据
+
+个人和家庭可以使用同一套流程。每位成员的手机单独配对，数据保存在 Mac 上同一个 SQLCipher 加密数据库中，按成员隔离。机主可以在 Mac 上切换成员、管理设备和撤销授权。
+
+1. **准备 Mac 和 HTTPS 中转服务。** 按[依赖与签名说明](docs/deployment/relay_mac_processor.md#依赖与签名)准备 Python 3.12、SQLCipher 和签名的钥匙串组件。按 [Mac 构建与配对指南](apps/macos-openhealth/README.md)启动应用，通过欢迎向导创建仓库，配置并验证[中转服务](docs/deployment/family_warehouse_and_agent_runbook.md)。
+2. **配对 iPhone。** 用 Xcode 在 iOS 17 或更高版本的真机上构建并安装 [HealthBridge](apps/ios-healthbridge/README.md#家庭健康仓库首次设置)。在 Mac「家庭与管控」中生成邀请，用手机选择读取范围并扫码，两端核对六位短码后确认。
+3. **确认首次入库。** 在 Mac「同步与审计」中查看入库记录。iOS 决定[后台同步](apps/ios-healthbridge/README.md#事件驱动后台自动同步-phase-1adr-0012)的唤醒时机，首次同步或补齐历史记录时建议让 HealthBridge 保持在前台。
+
+**数据在哪里解密？** iPhone 先加密再上传。中转服务暂存密文和必要的投递信息，不持有正文解密密钥。Mac 主动取回数据，在本地解密、入库并签发回执。手机验证回执后才移除待传批次，所以中转已收件时，Mac 仍可能尚未入库。[了解中转协议](contracts/post_p6_ciphertext_relay.md)
+
+## 接入 AI 助手
+
+在 Mac 上为指定成员签发凭据，按需选择指标和权限。按照 [Personal Agent 接入指南](packages/openhealth-agent-skill/README.md) 配置 MCP 或 CLI。使用 CLI 时，先设置 `PATH`、服务地址和凭据，再用下面三条命令核对权限、查看最近同步时间、读取上一个完整周的复盘数据。
+
+```bash
+openhealth-cli profile
+openhealth-cli freshness
+openhealth-cli weekly-review-context
+```
+
+- **可见范围**由成员凭据决定。助手通过 API 查询，不能直接读取数据库。原始样本访问默认关闭。接入外部助手前，请确认它会把获准读取的数据发送到哪里。
+- **简报与记忆**可以分别授权写入。开启[定时协作](contracts/agent_daily_schedule_v1.md)后，Mac 通过 Webhook 发送不含健康正文的事件，由外部助手查询数据、生成并归档简报。定时协作默认关闭。
+
+## 开发文档
+
+| 想了解的内容 | 入口 |
+| --- | --- |
+| 当前可用范围和待验证项 | [项目状态](docs/STATUS.md) · [文档导航](docs/README.md) · [历史 MVP 发布限制](docs/p6_release_gate_checklist.md) |
+| 数据流与权限 | [架构地图](ARCHITECTURE.md) · [家庭与 Agent 契约](contracts/family_warehouse_and_agent_v1.md) · [周复盘与记忆](contracts/insights_longevity_and_memory_v1.md) |
+| 源码与测试 | [iOS](apps/ios-healthbridge/README.md#自动化验证) · [macOS](apps/macos-openhealth/README.md#构建与测试) · [health-server](services/health-server/) · [RelaySecurity](packages/relay-security/README.md) · [OpenClaw 插件](packages/openclaw-health/README.md) |
+
+在 Python 3.12 虚拟环境中运行文档检查。
 
 ```bash
 python3 -m pip install -r requirements-dev.txt
 make docs-check
-make test
-make p6-check
 ```
 
-`make test` 编排文档检查、全部合同/fixture mirrors、P0–P6 acceptance、`make health-server-check` 服务端/RW3 回归、OpenClaw package tests/syntax/package dry-run、iOS 检查及 P6；OpenClaw 在隔离临时 HOME 中以固定版本执行 plugin `install --link` 与 `inspect --runtime`。`make p6-check` 单独运行 P6 E2E、诊断、安全回归、隐私和 release gate 检查。这是命令覆盖说明，不是本轮全量执行结果。
-
-当前 `ios-healthbridge-check` 绑定历史 iOS 17.2 / iPhone 15 Pro 模拟器，现代 Xcode 需按 [iOS README](apps/ios-healthbridge/README.md#自动化验证) 覆写 `-destination`；`scripts/p5_acceptance.py` 已按 ADR 0009/0010 批准范围对齐并通过静态验收，保留冻结 13 核心量值目录与全部只读、安全和依赖底线，另核对可选增强目录及文件级 Relay 导入例外。家庭 Python 套件需安装加密依赖；Mac 与 Relay Swift 套件未纳入 `make test`，须按 [Mac README](apps/macos-openhealth/README.md#构建与测试) 与 [Relay README](packages/relay-security/README.md) 分别执行 `swift test --package-path apps/macos-openhealth`、`swift test --package-path packages/relay-security`，Mac 真实后端用例还需指定装有加密依赖的 Python 环境。
-
-普通开发依赖不安装 SQLCipher；`health-server-check` 显式排除仅依赖真实加密驱动的 `test_rw4_storage.py`，不依赖驱动的配置拒绝测试仍在普通套件内。RW4 的必需加密验收由 `make rw4-storage-tests` 在固定 Linux 验证镜像中执行，包含全部 server/RW3 测试；缺少驱动会失败，不会自动跳过。入口与限制见 [RW4 runbook](docs/deployment/rw4_local_security.md)。
-
-P4 组合验收包含两条互补证据：
-
-- `npm --prefix packages/openclaw-health run test:openclaw-runtime` 使用 OpenClaw `2026.6.11` 验证 native entry 实际加载、四个 optional tools，以及 typed `before_agent_start`、`before_tool_call`、`reply_payload_sending`、`session_end` 四个 hooks。最终输出无已验证 artifact、output audit 被拒绝/失败/超时均 cancel；成功 artifact 只 one-shot 发布一次。
-- `python3 scripts/p4_acceptance.py` 使用可执行 mock plugin host 调用真实 tool factories/hook，再把 package 产出的 report、ack 和 audit payload 送入 FastAPI TestClient，验证 package-to-server 字段合同和故障语义；该脚本不会把 mock host 误称为 live Gateway。
-
-OpenClaw 隔离 profile 安装、专用 agent 配置、本地模型及 workspace prompt 步骤见 `packages/openclaw-health/README.md`。runtime 验证通过不代表用户机器上的 agent 配置、本地模型和 workspace 已安装；部署后仍应执行文档中的 profile-scoped `config validate`、runtime inspect 与 plugin inventory 检查。
-
-P6 的 `scripts/p6_e2e.py` 使用模拟 iOS 的真实 HMAC HTTP wire format、实际 uvicorn health-server 和实际 OpenClaw worker，覆盖 offline recovery、重复 batch、delete/summary rebuild、partial authorization、Today Brief、ack/audit 与高风险拒绝。它不冒充本轮真机测试；2026-07-13 的 P5 真机证据只作历史参考，当前构建仍需人工复核。
-
-## MVP 边界
-
-P0–P6 保持 v0.7 confirmed 决策与 MVP boundaries：本地优先、OpenClaw 只读且不直接读 DB/raw samples、只使用专用 `health-assistant` 与自研 `local-health-warehouse` skill、默认本地模型、不做云端 SaaS、Event Bus、多用户、备份 / 恢复、医疗诊断、用药建议、紧急判断、自动分享或自动通知第三方，也不作商业化或公开发布承诺。
+更多检查见 [Makefile](Makefile)。`make test` 需要 Node.js，在安装了 Xcode 的 Mac 上默认使用 iPhone 15 Pro / iOS 17.2 模拟器。Mac 和 RelaySecurity 的 Swift 测试需单独运行，真实加密存储测试还需安装 SQLCipher 依赖。
