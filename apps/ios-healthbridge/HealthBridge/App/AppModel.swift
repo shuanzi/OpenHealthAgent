@@ -334,6 +334,9 @@ final class AppModel: ObservableObject {
 
     var onBackgroundDeliveryStateChanged: ((Set<HealthDataGroup>, Bool) -> Void)?
     private(set) var syncJournal: SyncJournal?
+    private(set) var activeRelaySource: SyncLogEntry.Source?
+    var onRelayDrained: ((_ readSelectedTypes: Bool) -> Void)?
+    var onRelayBacklog: (() -> Void)?
 
     func syncBackgroundDeliveryRegistration() {
         let personal = isRelayMode && syncState.relayDataMode == .personal
@@ -350,7 +353,7 @@ final class AppModel: ObservableObject {
     }
 
     var hasBackgroundResidualWork: Bool {
-        collectionPending || historicalBackfillPending || syncState.relayPendingUpload > 0
+        collectionInterrupted || collectionPending || historicalBackfillPending || syncState.relayPendingUpload > 0
             || syncState.localPendingCount >= 400
     }
 
@@ -1697,6 +1700,9 @@ final class AppModel: ObservableObject {
         guard syncState.relayDataMode == .personal, entry.hasResidualWork != nil else { return }
         if entry.source == .receiptPoll, !entry.startedCollection, entry.requests == 0, entry.confirmed == 0 { return }
         syncJournal?.append(entry, available: relayDataAvailable)
+        if entry.startedCollection, isBackgroundRelayEligible, hasBackgroundResidualWork {
+            onRelayBacklog?()
+        }
     }
 
     @discardableResult
@@ -1705,11 +1711,14 @@ final class AppModel: ObservableObject {
                                   maxPagesPerType: Int? = nil, source: SyncLogEntry.Source = .manual,
                                   sharedEntry: SyncLogEntry? = nil) async -> HealthCollectionResult? {
         guard let relayController, relayDataAvailable else { return nil }
+        activeRelaySource = sharedEntry?.source ?? source
+        defer { activeRelaySource = nil }
         if synchronizeRemote { syncState.errorCategory = nil }
         await refreshRelayState()
         guard !syncState.isPaused, syncState.isPaired, relayDataAvailable else { return nil }
         guard !foregroundDrain || !relayForegroundStopped.isPaused() else { return nil }
         let entry = sharedEntry ?? SyncLogEntry(source: source, startedInForeground: !relayForegroundStopped.isPaused())
+        var collectedSelectedTypes = false
         if entry.status != .rateLimited && entry.status != .paced { entry.status = .completed }
         defer {
             if Task.isCancelled || !relayDataAvailable || (foregroundDrain && relayForegroundStopped.isPaused()) {
@@ -1718,6 +1727,13 @@ final class AppModel: ObservableObject {
             else if syncState.errorCategory != nil || (collect && syncState.relayLocalIssue != nil) { entry.status = .failed }
             else if collect && collectionInterrupted { entry.status = .interrupted }
             entry.hasResidualWork = hasBackgroundResidualWork
+            // Polling can finish a previous upload without reading HealthKit. Receipt-only
+            // checks give no evidence that an interrupted or locked read was completed.
+            if collectedSelectedTypes || (!collect && entry.accepted > 0),
+               entry.status == .completed, entry.hasResidualWork == false,
+               syncState.relayLocalIssue == nil, isBackgroundRelayEligible {
+                onRelayDrained?(collectedSelectedTypes)
+            }
             if sharedEntry == nil { appendRelayLog(entry) }
         }
         do { try await beginRelaySyncSession(collect: collect, outbox: relayController.outbox) }
@@ -1773,6 +1789,7 @@ final class AppModel: ObservableObject {
                     try Task.checkCancellation()
                     collection = outcome.result
                     if case .queriedSelectedTypes(let newData) = outcome.result {
+                        collectedSelectedTypes = true
                         hasNewData = hasNewData || newData
                         collection = .queriedSelectedTypes(hasNewData: hasNewData)
                         syncState.relayLocalIssue = nil

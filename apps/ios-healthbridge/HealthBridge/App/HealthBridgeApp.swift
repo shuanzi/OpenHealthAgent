@@ -7,6 +7,7 @@ final class HealthBridgeAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         if !ProcessInfo.processInfo.arguments.contains("--ui-test-state") {
+            OneShotRefresh.install(on: ProtectedAppHost.shared)
             ProtectedAppHost.shared.installLaunchBackgroundObservers()
         }
         return true
@@ -129,6 +130,8 @@ final class ProtectedAppHost: ObservableObject {
     @Published private(set) var model: AppModel {
         didSet {
             oldValue.onBackgroundDeliveryStateChanged = nil
+            oldValue.onRelayDrained = nil
+            oldValue.onRelayBacklog = nil
             observeModelActivity()
         }
     }
@@ -160,6 +163,9 @@ final class ProtectedAppHost: ObservableObject {
     private let launchJournal: SyncJournal?
     private var journal: SyncJournal? { model.syncJournal ?? launchJournal }
     private var observerLog: (entry: SyncLogEntry, generation: Int)?
+    var refresh: OneShotRefresh?
+    private var backgroundSource: SyncLogEntry.Source?
+    private var hasSeenForeground = false
     @Published private var activeBackgroundSyncCount = 0
     private var idleCloseTask: Task<Void, Never>?
     private var idleCloseTaskID = UIBackgroundTaskIdentifier.invalid
@@ -198,17 +204,42 @@ final class ProtectedAppHost: ObservableObject {
         observeProtection()
     }
 
+    private func diagnosticEntry(_ source: SyncLogEntry.Source) -> SyncLogEntry {
+        let entry = SyncLogEntry(source: source, startedInForeground: relayForegroundActive)
+        entry.foregroundSeen = hasSeenForeground
+        entry.protectedDataAvailable = protectedDataReady
+        entry.lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+        entry.refreshAvailable = UIApplication.shared.backgroundRefreshStatus == .available
+        switch UIApplication.shared.applicationState {
+        case .active: entry.appState = .active
+        case .inactive: entry.appState = .inactive
+        case .background: entry.appState = .background
+        @unknown default: entry.appState = .unknown
+        }
+        return entry
+    }
+
     private func observeProtection() {
+        backgroundDelivery?.onRevocation = { [weak self] in self?.refresh?.cancel() }
+        backgroundDelivery?.onRegistration = { [weak self] registered, failures, errors in
+            guard let self, self.model.isBackgroundRelayEligible else { return }
+            let entry = self.diagnosticEntry(.registration)
+            entry.registered = registered
+            entry.registrationFailures = failures
+            entry.registrationErrors = errors
+            entry.status = failures == 0 ? .completed : .failed
+            self.journal?.append(entry, available: self.protectedDataReady)
+        }
         // One observer cycle spans debounce, the optional runner and the final close barrier.
         backgroundDelivery?.onCycleStart = { [weak self] in
             guard let self else { return }
-            self.observerLog = (.init(source: .healthKitObserver, startedInForeground: self.relayForegroundActive),
-                                self.journal?.generation ?? 0)
+            self.observerLog = (self.diagnosticEntry(.healthKitObserver), self.journal?.generation ?? 0)
         }
-        backgroundDelivery?.onCycleFinish = { [weak self] outcome in
+        backgroundDelivery?.onCycleFinish = { [weak self] outcome, callbacks, sawLockedError in
             guard let self, let log = self.observerLog else { return }
             self.observerLog = nil
-            self.record(log.entry, generation: log.generation, outcome: outcome)
+            log.entry.observerCallbacks = callbacks
+            self.record(log.entry, generation: log.generation, outcome: outcome, sawLockedError: sawLockedError)
         }
         observeModelActivity()
         if !isFixture {
@@ -245,6 +276,12 @@ final class ProtectedAppHost: ObservableObject {
 
     private func observeModelActivity() {
         if !isFixture, let backgroundDelivery {
+            model.onRelayDrained = { [weak self] readSelectedTypes in
+                guard let self, let delivery = self.backgroundDelivery else { return }
+                if readSelectedTypes { delivery.unlockRecoveryPending = false }
+                if !delivery.unlockRecoveryPending { self.refresh?.cancel() }
+            }
+            model.onRelayBacklog = { [weak self] in self?.requestRefresh() }
             model.onBackgroundDeliveryStateChanged = { [weak backgroundDelivery] groups, eligible in
                 backgroundDelivery?.syncRegistrations(for: groups, eligible: eligible)
             }
@@ -266,6 +303,12 @@ final class ProtectedAppHost: ObservableObject {
 
     func installLaunchBackgroundObservers() {
         backgroundDelivery?.installLaunchObserversIfEligible()
+        guard backgroundDelivery?.hasPersistedEligibility == true else { return }
+        let entry = diagnosticEntry(.processLaunch)
+        entry.refreshRegistered = refresh != nil
+        entry.status = .completed
+        // didFinishLaunching must not open the protected store. Flush after preparation or unlock.
+        journal?.append(entry, available: false)
     }
 
     func prepareProtectedStoresIfNeeded(cancelPreparationOnCancellation: Bool = false) async -> Bool {
@@ -316,6 +359,7 @@ final class ProtectedAppHost: ObservableObject {
                     readyModel.useProtectedDataStopSignal(signal)
                     readyModel.setRelayForegroundActive(self.relayForegroundActive)
                     self.model = readyModel
+                    if readyModel.isBackgroundRelayEligible { self.journal?.flush() }
                     readyModel.startNetworkMonitoring()
                     return true
                 } catch {
@@ -374,6 +418,38 @@ final class ProtectedAppHost: ObservableObject {
             return await executeBackgroundSync(trigger: trigger, entry: observerLog.entry).outcome
         }
         return await backgroundSyncEnvelope(trigger: trigger).outcome
+    }
+
+    private func requestRefresh(firstLockedShortcut: Bool = false) {
+        guard let refresh, backgroundDelivery?.hasPersistedEligibility == true,
+              !model.isAvailable || model.isBackgroundRelayEligible else { return }
+        let generation = journal?.generation
+        let entry = diagnosticEntry(.refreshRequest)
+        // A repeat of the same shortcut may find its own request already queued.
+        var onExisting: (@MainActor () -> Void)?
+        if firstLockedShortcut {
+            onExisting = { [weak self] in self?.backgroundDelivery?.preserveExistingRefresh() }
+        }
+        refresh.request(onExisting: onExisting) { [weak self] submitted in
+            guard let self, self.journal?.generation == generation,
+                  self.backgroundDelivery?.hasPersistedEligibility == true else { return }
+            entry.status = submitted ? .completed : .failed
+            self.journal?.append(entry, available: self.protectedDataReady)
+        }
+    }
+
+    // The scheduler owns this execution window. Its expiration cancels this same worker.
+    func startRefresh(completion: @escaping @MainActor (Bool) -> Void) -> Task<Void, Never> {
+        Task { @MainActor in
+            guard self.backgroundDelivery?.hasPersistedEligibility == true else {
+                await self.waitForBackgroundCloseBarrier()
+                completion(true)
+                return
+            }
+            let result = await self.runBackgroundSync(trigger: .backgroundAppRefresh)
+            if case .completed = result.status { completion(!Task.isCancelled) }
+            else { completion(false) }
+        }
     }
 
     func syncFromShortcut() async -> String {
@@ -451,13 +527,25 @@ final class ProtectedAppHost: ObservableObject {
         return false
     }
 
-    private func record(_ entry: SyncLogEntry, generation: Int, outcome: BackgroundSyncOutcome) {
+    private func record(_ entry: SyncLogEntry, generation: Int, outcome: BackgroundSyncOutcome,
+                        sawLockedError: Bool = false) {
         guard let journal, journal.generation == generation, !model.removalActive, !model.requiresRemovalRetry else { return }
         // A locked cold launch cannot read the protected model. Only a persisted personal
         // subscription can provide evidence of the mode until preparation completes.
         let personal = model.isAvailable ? model.isRelayMode && model.syncState.relayDataMode == .personal
             : backgroundDelivery?.hasPersistedEligibility == true
         guard personal else { return }
+        let blockedShortcut = entry.source == .shortcut && model.isAvailable && !model.isFamilyRelay
+        let firstLockedShortcut = entry.source == .shortcut && backgroundDelivery?.unlockRecoveryPending == false
+        let locked = outcome.status == .skippedLocked || sawLockedError
+        if locked {
+            if entry.source == .shortcut {
+                if !blockedShortcut { backgroundDelivery?.deferLockedShortcut() }
+            } else if entry.source == .healthKitObserver || backgroundDelivery?.shortcutRecoveryOnly != true
+                        || (entry.source == .backgroundAppRefresh && backgroundDelivery?.hasIndependentRefresh == true) {
+                backgroundDelivery?.unlockRecoveryPending = true
+            }
+        }
         switch outcome.status {
         case .completed:
             break
@@ -468,13 +556,27 @@ final class ProtectedAppHost: ObservableObject {
         default:
             entry.status = .init(outcome.status)
         }
-        entry.hasResidualWork = outcome.hasResidualWork
+        let residual = outcome.hasResidualWork || sawLockedError
+        entry.hasResidualWork = residual
         journal.append(entry, available: protectedDataReady)
+        // A refresh consumes its single opportunity. Busy callbacks alone never create work.
+        if residual, !blockedShortcut, entry.source != .backgroundAppRefresh,
+           outcome.status != .skippedBusy || sawLockedError,
+           backgroundDelivery?.unlockRecoveryPending == true || model.hasBackgroundResidualWork {
+            requestRefresh(firstLockedShortcut: firstLockedShortcut)
+        }
+        // Unlock may have arrived while the rejected invocation was closing stores.
+        if locked, !blockedShortcut,
+           entry.source == .healthKitObserver || entry.source == .shortcut,
+           backgroundDelivery?.unlockRecoveryPending == true,
+           protectedDataReady, !relayForegroundActive {
+            scheduleUnlockRetryIfNeeded(epoch: protectionEvents.snapshot().epoch)
+        }
     }
 
     private func backgroundSyncEnvelope(trigger: BackgroundSyncTrigger) async
         -> (outcome: BackgroundSyncOutcome, message: String) {
-        let entry = SyncLogEntry(source: .init(trigger), startedInForeground: relayForegroundActive)
+        let entry = diagnosticEntry(.init(trigger))
         let generation = journal?.generation ?? 0
         let result = await executeBackgroundSync(trigger: trigger, entry: entry)
         record(entry, generation: generation, outcome: result.outcome)
@@ -492,7 +594,10 @@ final class ProtectedAppHost: ObservableObject {
         var ownsEnvelope = false
         var didCloseProtectedStores = false
         defer {
-            if ownsEnvelope { activeBackgroundSyncCount -= 1 }
+            if ownsEnvelope {
+                backgroundSource = nil
+                activeBackgroundSyncCount -= 1
+            }
             if relayForegroundActive && (pendingForegroundSync || !enteredInForeground
                 || foregroundActivationGeneration != initialActivationGeneration) {
                 pendingForegroundSync = true
@@ -504,6 +609,7 @@ final class ProtectedAppHost: ObservableObject {
         let busy = (outcome: BackgroundSyncOutcome(status: .skippedBusy, hasResidualWork: true),
                     message: "HealthBridge 正在执行其他操作，请稍后查看同步状态")
         if wasBusy {
+            entry.busySource = backgroundSource ?? model.activeRelaySource
             if trigger == .shortcut || (relayForegroundActive && protectedDataReady) { return busy }
             // Rejected observers do not own a slot or cancel the existing idle-close lease.
             // Waiters must not count each other as running envelopes.
@@ -521,6 +627,7 @@ final class ProtectedAppHost: ObservableObject {
             }
             return busy
         }
+        backgroundSource = entry.source
         activeBackgroundSyncCount += 1
         ownsEnvelope = true
         cancelIdleStoreClosure()
@@ -556,7 +663,27 @@ final class ProtectedAppHost: ObservableObject {
         guard ready, model.isAvailable else {
             return (.init(status: .failed, hasResidualWork: true), "受保护的本机存储暂不可用，请稍后重试")
         }
+        // A locked cold start knows only the subscription. Recheck the shortcut's family
+        // scope before either recovery path reads HealthKit, without revoking solo observers.
+        if trigger == .unlockRecovery || trigger == .backgroundAppRefresh,
+           let delivery = backgroundDelivery, delivery.shortcutRecoveryOnly, !model.isFamilyRelay {
+            // Resolve the scheduler handoff before deciding whose request would be revoked.
+            await refresh?.settle()
+            guard !Task.isCancelled, protectedDataReady else {
+                return (.init(status: .interrupted, hasResidualWork: true), "同步已中断，请在 HealthBridge 查看进度")
+            }
+            if delivery.shortcutRecoveryOnly {
+                let independent = delivery.hasIndependentRefresh
+                delivery.unlockRecoveryPending = false
+                if !independent { refresh?.cancel() }
+                if trigger == .unlockRecovery || !independent {
+                    return (.init(status: .skippedIneligible(shouldDeregister: false), hasResidualWork: false),
+                            "请先在 HealthBridge 完成家庭配对")
+                }
+            }
+        }
         // Keep the family-only wording at the shortcut entrance, outside observer eligibility.
+        if model.isBusy { entry.busySource = model.activeRelaySource }
         if trigger == .shortcut, let message = model.shortcutSyncBlockMessage {
             let status: BackgroundSyncOutcome.Status = model.isBusy ? .skippedBusy : .skippedIneligible(shouldDeregister: true)
             return (.init(status: status, hasResidualWork: true), message)
@@ -586,6 +713,14 @@ final class ProtectedAppHost: ObservableObject {
         if newPhase == .active { scheduleForegroundSyncIfNeeded() }
         else { model.hideProcessingResults() }
         if newPhase == .background, activeBackgroundSyncCount == 0, !isFixture { scheduleIdleStoreClosure() }
+        if newPhase == .background, hasSeenForeground, model.isBackgroundRelayEligible,
+           let backgroundDelivery, backgroundDelivery.hasPersistedEligibility {
+            let entry = diagnosticEntry(.sceneBackground)
+            entry.status = .completed
+            entry.mountedObservers = backgroundDelivery.mountedObserverCount
+            entry.registered = backgroundDelivery.confirmedObserverCount
+            journal?.append(entry, available: protectedDataReady)
+        }
     }
 
     private func cancelIdleStoreClosure() {
@@ -678,8 +813,12 @@ final class ProtectedAppHost: ObservableObject {
     }
 
     func setRelayForegroundActive(_ active: Bool) {
-        if active { cancelIdleStoreClosure() }
-        if !active { unlockRetryTask?.cancel(); unlockRetryTask = nil }
+        if active {
+            hasSeenForeground = true
+            cancelIdleStoreClosure()
+            backgroundDelivery?.retryFailedRegistrations()
+        }
+        if !active, relayForegroundActive { unlockRetryTask?.cancel(); unlockRetryTask = nil }
         relayForegroundActive = active
         model.setRelayForegroundActive(active)
         guard !isFixture else { return }
@@ -745,7 +884,42 @@ final class ProtectedAppHost: ObservableObject {
         model.scheduleResultCacheExpiry()
         scheduleUnlockRetryIfNeeded(epoch: epoch)
     }
+    #if DEBUG
+    func waitForUnlockRecovery() async {
+        await waitForProtectionEvents()
+        await unlockRetryTask?.value
+    }
+    #endif
+
     private func scheduleUnlockRetryIfNeeded(epoch: UInt64) {
+        if !relayForegroundActive, backgroundDelivery?.unlockRecoveryPending == true {
+            guard unlockRetryTask == nil, activeBackgroundSyncCount == 0 else { return }
+            unlockRetryToken &+= 1
+            let token = unlockRetryToken
+            unlockRetryTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer { if self.unlockRetryToken == token { self.unlockRetryTask = nil } }
+                await self.waitForProtectionEvents()
+                guard !Task.isCancelled, self.protectedDataReady, self.protectionEvents.snapshot().epoch == epoch,
+                      !self.relayForegroundActive, self.backgroundDelivery?.unlockRecoveryPending == true else { return }
+                let identifier = self.backgroundTasks.beginBackgroundTask(withName: "HealthBridge.UnlockRecovery") { [weak self] in
+                    Task { @MainActor in
+                        if self?.unlockRetryToken == token { self?.unlockRetryTask?.cancel() }
+                    }
+                }
+                guard identifier != .invalid else { return }
+                let deadline = Task { @MainActor in
+                    do { try await Task.sleep(for: .seconds(20)) } catch { return }
+                    if self.unlockRetryToken == token { self.unlockRetryTask?.cancel() }
+                }
+                defer {
+                    deadline.cancel()
+                    self.backgroundTasks.endBackgroundTask(identifier)
+                }
+                _ = await self.runBackgroundSync(trigger: .unlockRecovery)
+            }
+            return
+        }
         unlockRetryTask?.cancel()
         unlockRetryTask = nil
         guard model.isAvailable else { return }

@@ -8,12 +8,16 @@ final class SyncLogEntry: Codable, Identifiable {
         case healthKitObserver = "healthkit_observer", shortcut, foreground, manual
         case networkRestored = "network_restored", receiptPoll = "receipt_poll", retry
         case backgroundAppRefresh = "background_app_refresh"
+        case refreshRequest = "refresh_request"
+        case sceneBackground = "scene_background"
+        case registration, processLaunch = "process_launch", unlockRecovery = "unlock_recovery"
 
         init(_ trigger: BackgroundSyncTrigger) {
             switch trigger {
             case .healthKitObserver: self = .healthKitObserver
             case .shortcut: self = .shortcut
             case .backgroundAppRefresh: self = .backgroundAppRefresh
+            case .unlockRecovery: self = .unlockRecovery
             }
         }
     }
@@ -35,6 +39,13 @@ final class SyncLogEntry: Codable, Identifiable {
         }
     }
 
+    enum RegistrationError: String, Codable, Comparable {
+        case authorization, locked, unavailable, other
+        static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+    }
+
+    enum AppState: String, Codable { case active, inactive, background, unknown }
+
     let startedAt: Date
     let source: Source
     let startedInForeground: Bool
@@ -48,12 +59,26 @@ final class SyncLogEntry: Codable, Identifiable {
     var awaiting: Int?
     var attention: Int?
     var hasResidualWork: Bool?
+    var refreshRegistered: Bool?
+    var registered: Int?
+    var registrationFailures: Int?
+    var registrationErrors: [RegistrationError]?
+    var observerCallbacks: Int?
+    var busySource: Source?
+    var appState: AppState?
+    var foregroundSeen: Bool?
+    var mountedObservers: Int?
+    var lowPowerMode: Bool?
+    var refreshAvailable: Bool?
+    var protectedDataAvailable: Bool?
     // Transient progress for distinguishing an interrupted read from a locked launch.
     var startedCollection = false
 
     private enum CodingKeys: String, CodingKey {
         case startedAt, source, startedInForeground, status, elapsedMS, requests, uploads
         case accepted, confirmed, pending, awaiting, attention, hasResidualWork
+        case mountedObservers, lowPowerMode, refreshAvailable, protectedDataAvailable
+        case refreshRegistered, registered, registrationFailures, registrationErrors, observerCallbacks, busySource, appState, foregroundSeen
     }
 
     init(source: Source, startedInForeground: Bool) {
