@@ -1,6 +1,6 @@
 # iOS HealthBridge 事件驱动后台自动同步设计方案
 
-> **文档状态：Phase 1 已批准设计基线（对应 [ADR 0012](decisions/0012-ios-event-driven-background-sync-v1.md)）**。线上协议（`oha-relay-v1`）、Mac 调度契约与 P5 历史验收边界均保持不变；代码实现与真机验收状态统一以 [STATUS](STATUS.md) 为唯一事实源。
+> **文档状态：Phase 1 与一次性补传已批准（对应 [ADR 0012](decisions/0012-ios-event-driven-background-sync-v1.md)）**。线上协议（`oha-relay-v1`）、Mac 调度契约与 P5 历史验收边界均保持不变；代码实现与真机验收状态统一以 [STATUS](STATUS.md) 为唯一事实源。
 
 ## 1. 背景、目标与非目标
 
@@ -53,7 +53,7 @@
 flowchart TD
     HKD["iOS healthd (系统常驻监听)"] -->|样本变化且允许唤醒| OBS["HKObserverQuery (哨兵集合)"]
     SC["iOS 快捷指令 AppIntent"] -->|openAppWhenRun = false| ENV
-    BG["Phase 2 条件启用: BGAppRefreshTask"] -->|仅残留补偿| ENV
+    BG["Phase 2 一次性 BGAppRefreshTask"] -->|仅残留补偿| ENV
 
     OBS -->|收集 completionHandler + 2s 防抖合并| COORD["BackgroundDeliveryCoordinator (规划新增)"]
     COORD --> ENV["ProtectedAppHost.runBackgroundSync(trigger:)"]
@@ -106,7 +106,7 @@ struct BackgroundSentinel: Hashable, Sendable {
 | :--- | :--- | :--- | :--- |
 | `.sleep` | `HKCategoryType(.sleepAnalysis)` | `.immediate` | 每日自然触发仅 1～2 次；缩短早晨睡眠出炉到入库的延迟 |
 | `.activity` | `HKObjectType.workoutType()` | `.immediate` | 单次训练结束即时入库，几乎零额外功耗 |
-| `.activity` | `HKQuantityType(.stepCount)` | `.hourly` | **核心心跳**：锁屏期间被消费的夜间事件，靠用户解锁后首个 `.hourly` 步数更新稳定补齐；系统底层对步数本身也封顶为 `.hourly` |
+| `.activity` | `HKQuantityType(.stepCount)` | `.hourly` | **核心心跳**：锁屏期间被消费的夜间事件，在解锁补传未执行时，可随下一次步数通知补齐；系统底层对步数本身也封顶为 `.hourly` |
 | `.heart` | `HKQuantityType(.restingHeartRate)` | `.hourly` | 支撑 ADR 0011 晨间 `has_recovery_today` 资格；不额外订阅高噪声的 `heartRate` 以免全天无谓唤醒 |
 | `.heart` | `HKQuantityType(.heartRateVariabilitySDNN)` | `.hourly` | 与静息心率互补支撑晨间恢复资格 |
 | `.body` | `HKQuantityType(.bodyMass)` | `.hourly` | 保证即使用户仅勾选身体指标组也能触发自动同步 |
@@ -123,6 +123,13 @@ iOS 要求：当 App 因 HealthKit 后台更新从 `Not Running` 状态被冷启
   - **旧版已配对用户升级首次解锁初始化**：旧版升级后 `UserDefaults` 镜像默认为 `false` 且 `healthd` 无历史注册；首次打开 App 完成 `prepareProtectedStoresIfNeeded()` 解锁初始化并组装 `AppModel` 时，须立即按上述公式计算镜像并执行首次注册。
   - **改组待授权 → 授权后恢复**：用户新增尚未请求授权的核心组时，镜像置 `false` 并停止/撤订观察者；完成新组授权请求后重新满足公式，自动置 `true` 并恢复注册。
 - **过时自愈（不设过度一致性校验）**：`didFinishLaunching` 仅当 `backgroundDeliveryEligible == true` 且 `selectedGroups().intersection(.coreGroups)` 全部已请求授权时同步挂载哨兵 `HKObserverQuery`；若镜像滞后于本机 Class A 真实状态，进入后台信封后会在常规资格检查中拦截，并顺带调用反注册与修正镜像为 `false`。
+
+#### 系统注册确认与解锁补传
+
+- 本地订阅资格只用于冷启动挂载。每轮实际调用系统启用接口后，记录当前目标中已成功的数量、失败数量及固定错误分类。部分失败时保留已成功的订阅，下次前台激活只重试未成功的项目。切换选组或撤销会替换之前的重试目标。
+- 观察者遇到锁屏或直接回报 `HKError.errorDatabaseInaccessible` 时，订阅状态切换为 `enabledPendingUnlock`。锁屏快捷指令使用 `enabledPendingShortcut`，与观察者共用一次性系统补传和解锁补传。已知非家庭配对时不为快捷指令申请补传。冷启动无法读配对时先保留家庭限定，解锁后在两种补传入口复核真实配对。非家庭配对只清除此请求，保留观察者订阅。首次锁屏快捷指令若复用了已有系统申请，订阅状态记为 `enabledPendingShortcutWithExistingRefresh`，解锁时拒绝不符合家庭范围的快捷指令，保留独立的系统补传。若先收到快捷指令，随后前台确认是单人模式并产生积压，清除家庭限定，保留此次采集需要的补传。重复触发同一快捷指令不能扩大配对范围。
+- 观察者回调合并后，即使在防抖期间超时，也保留该轮数据库受保护信号。成功读取所选类型后，只处理读取开始前收到的锁屏信号，随后到达的信号仍待解锁。两种来源同时等待时按观察者资格补传。仅快捷指令待补时，再次锁屏不会扩大资格。状态不保存时间、健康类型、标识或健康内容。暂停、切换模式或清空选择时随资格一起撤销。正常完成所选类型读取且无余量后清除。
+- 进程收到受保护数据可用通知、仍在后台并有待补传标记时，申请短时执行机会，重新检查真实配对及权限，复用后台单轮预算、20 秒软截止和关库屏障。前台由原同步入口接管。系统没有给运行机会时等待后续唤醒，不能保证每次解锁都会启动 App。
 
 ### 4.3 2 秒防抖合并器与 Exact-Once `completionHandler` 收尾器
 Apple 官方 `HKObserverQueryCompletionHandler` 文档明确规定：若不调用 `completionHandler`，HealthKit 会退避重试，**连续 3 次未响应后将停止向该 App 发送后台更新**。
@@ -150,7 +157,7 @@ Apple 官方 `HKObserverQueryCompletionHandler` 文档明确规定：若不调�
 enum BackgroundSyncTrigger: Sendable {
     case shortcut
     case healthKitObserver
-    case backgroundAppRefresh // Phase 2 预留
+    case backgroundAppRefresh, unlockRecovery
 }
 
 struct BackgroundSyncOutcome: Sendable {
@@ -183,7 +190,7 @@ struct BackgroundSyncOutcome: Sendable {
      - 若处于历史回补高水位（`localPendingCount >= 400`），沿用既有水位规则跳过新采集，只执行 8 次上传/A2 轮询以释放队列容量；
      - **绝不等待当轮 A2**：发完本轮新批次（达成 A1）并顺带轮询一轮历史未决批次的 A2 后即刻返回，本轮 A2 留待下次唤醒或前台顺带确认。
 5. **收尾与前台交接**：
-   - 记下 `hasResidualWork`（若 `collectionPending || historicalBackfillPending || syncState.relayPendingUpload > 0 || syncState.localPendingCount >= 400` 则为 `true`）。
+   - 记下 `hasResidualWork`（若 `collectionInterrupted || collectionPending || historicalBackfillPending || syncState.relayPendingUpload > 0 || syncState.localPendingCount >= 400` 则为 `true`）。
    - **若此时 `self.relayForegroundActive == true`（后台跑一半用户打开了 App）**：
      - **不关闭受保护存储**；
      - 在释放 `syncOperationActive` 后，将 `pendingForegroundSync = true` 并调用 `scheduleForegroundSyncIfNeeded()`，令前台完整同步（10 页/类 + 前台匀速排空）无缝接管。
@@ -214,13 +221,13 @@ struct BackgroundSyncOutcome: Sendable {
 | 触发事件 | 代码入口 | 动作 |
 | :--- | :--- | :--- |
 | 用户暂停同步 | `AppModel.setPaused(true)` | 立即反注册；恢复 `setPaused(false)` 时若符合条件重新注册 |
-| 断开同步 / 删除本机数据 | `AppModel.removeLocalData(.disconnect / .deleteLocal)` | 立即反注册（及 Phase 2 取消全部 `BGTaskScheduler` 请求） |
+| 断开同步 / 删除本机数据 | `AppModel.removeLocalData(.disconnect / .deleteLocal)` | 立即反注册并取消该补传标识的系统请求 |
 | 切换至 `synthetic` 或直连模式 | `AppModel.startRelaySetup(mode: .synthetic)` / `startDirectSetup()` | 立即反注册，确保合成模式零 HealthKit 订阅 |
 | 后台信封内发现配对失效/撤销/暂停 | `ProtectedAppHost.runBackgroundSync` 返回 `.skippedIneligible(shouldDeregister: true)` | 自愈反注册，终止后续无意义唤醒 |
 
 ### 4.8 可观测性与隐私边界
 - **不新增 `UserDefaults` 唤醒时间日志**：`UserDefaults` 并非 Class A 加密存储，记录 `sleepAnalysis` 唤醒时间戳会直接暴露用户作息规律。
-- **脱敏诊断**：保留 `OSLog`，并按 [ADR 0012](decisions/0012-ios-event-driven-background-sync-v1.md) 使用独立 Class A 文件。只保存本轮起点、来源、是否从前台开始、耗时、结果分类和请求、队列计数。上传请求、A1 确认与 A2 核验分列，不以完成回调代替上传。无可靠队列快照时省略余量。锁屏缓存与磁盘各限 100 条，超出淘汰最旧记录；进程在补写前退出会丢失尚未落盘的记录。诊断写入失败仅告警，不阻塞后续同步。禁止健康内容、类型、设备、批次或仓库标识、凭据与错误原文。
+- **脱敏诊断**：保留 `OSLog`，并按 [ADR 0012](decisions/0012-ios-event-driven-background-sync-v1.md) 使用独立 Class A 文件。记录本轮起点、来源、前后台状态、耗时、结果分类、请求与队列计数。另记录进程启动、后台刷新处理器注册状态、进程是否进过前台、订阅成功与失败计数、固定错误分类、收尾时合并的通知数及能确认的占用来源。转入后台时以 `scene_background` 记录在监听的查询数和本进程确认注册数。启动、退后台及后台事件同时记录当时的受保护数据可用性、低电量模式、后台刷新可用性，仅供排查，不用于拦截同步。系统日志中 `background_observer_received` 表示新一轮通知已到达观察者，`background_sync_finished` 表示已释放该轮回调。进程尚未进入前台不能证明启动来自 HealthKit。上传请求、A1 确认与 A2 核验分列，不以完成回调代替上传。无可靠队列快照时省略余量。锁屏缓存与磁盘各限 100 条，超出淘汰最旧记录；进程在补写前退出会丢失尚未落盘的记录。诊断写入失败仅告警，不阻塞后续同步。禁止健康内容、类型、设备、批次或仓库标识、凭据与错误原文。
 - **端到端延迟事实源**：直接利用 Mac 仓库已有的 `batches.received_at` 与样本 `end_time` 差值衡量后台唤醒实效，无需在 iOS 侧造第二份统计存储。
 
 ---
@@ -248,12 +255,14 @@ struct BackgroundSyncOutcome: Sendable {
   3. [SettingsView.swift](../apps/ios-healthbridge/HealthBridge/UI/SettingsView.swift) 快捷指令引导补充“打开常用 App 时”触发选项及“请勿上滑关闭 App”简短提示。
 - **门禁影响**：**不修改 `Info.plist`、不修改 `scripts/p5_acceptance.py` 框架白名单**，P5 静态门禁零放宽。
 
-### Phase 2（条件启用）：`BGAppRefreshTask` 残留补偿
-- **启用前提（数据驱动门禁）**：仅当 Phase 1 真机 3 晚过夜 + 锁屏测试暴露出以下任一真实缺口时才立项开启：
-  1. 锁屏跳过某次夜间/晚间样本后，因长时间无步数更新导致晨间或晚间窗口内未能靠下一个 `.hourly` 哨兵补齐；
-  2. 后台单轮 1 页/8 请求预算产生 `hasMorePages` / 待传 Outbox 残留，且日常唤醒不足以在当日窗口前排空。
-- **最小实现约束**：仅当 `runBackgroundSync` 返回 `hasResidualWork == true` 时提交一次 `BGAppRefreshTaskRequest`（设置 `earliestBeginDate`，不设固定周期轮询）；任务入口直接复用同一个 `ProtectedAppHost.runBackgroundSync(trigger: .backgroundAppRefresh)`。
-- **届时门禁变更**：需经机主明确确认后，在 `Info.plist` 增加 `UIBackgroundModes: [fetch]` 与 `BGTaskSchedulerPermittedIdentifiers`，并将 `BackgroundTasks` 加入 [p5_acceptance.py](../scripts/p5_acceptance.py) 的 `ALLOWED_APPLE_IMPORTS` 白名单。
+### Phase 2 一次性后台补传
+
+2026-12-13 机主批准提前启用，三晚现场验收保留。详见 [ADR 0012](decisions/0012-ios-event-driven-background-sync-v1.md)。
+
+- 仅个人密文中转（含家庭配对）可申请。观察者因锁屏留下待补标记、后台单轮有残留，或前台采集结束时仍有积压，使用同一个系统任务标识。读取在本轮第一批入队前中断也属于待采集。没有积压、仅等当轮 A2、仅遇到占用时不申请。
+- `OneShotRefresh` 查询已有请求，有则保留原时间。新请求最早在 15 分钟后执行，实际时间由 iOS 决定。并发申请合并，成功提交或提交失败在“同步记录”中只记一次，均不计作上传。暂停、断开、删数、切换模式及采集排空时撤销。前台轮询完成最后一批上传时，若无待读取或待解锁工作也撤销。以最终队列快照判断是否排空，后续回执请求限流不影响撤销。仅上传不能清除待解锁标记。
+- App 启动时注册处理器。系统投递后重查资格，运行 `runBackgroundSync(trigger: .backgroundAppRefresh)`，沿用单轮预算及关库屏障。过期取消同一任务，完成后只回报一次，不由刷新任务自身继续申请。
+- 仅新增 `fetch` 和 `local.openhealthagent.HealthBridge.recovery`。P5 仅允许 [OneShotRefresh.swift](../apps/ios-healthbridge/HealthBridge/Sync/OneShotRefresh.swift) 导入 `BackgroundTasks`。
 
 ---
 
@@ -288,13 +297,13 @@ struct BackgroundSyncOutcome: Sendable {
    - 暂停 / 断开 / 删除本机数据 / 切换 `synthetic` → 触发 `disableAllBackgroundDelivery` 并停止全部活查询；
    - 后台模式分页严格上限每类最多提交 1 页（超限同锚点折半缩页后立即停止并标 `hasMorePages = true`，绝不提交第 2 页）、上传严格上限 8 请求、不进入 8 轮回补。
 
-### 8.2 真机高区分度实测（Phase 1 验收与 Phase 2 决策依据）
+### 8.2 真机高区分度实测（Phase 1 和一次性补传验收）
 `enableBackgroundDelivery` 在模拟器无效，必须在免费 Personal Team 签名的实体 iPhone 上完成以下 5 项实测：
 
 | 编号 | 实测场景 | 观察手段（事实源） | 通过标准 |
 | :--- | :--- | :--- | :--- |
 | **L1** | **真机过夜 3 晚 + 晚间活动/训练就绪**（佩戴 Apple Watch，App 退回桌面不打开前台、不强杀；含白天/傍晚步数与至少一次训练） | Mac SQLCipher 仓库查询批次入库时间与样本 `end_time` 差值 | 3 晚均在次日首次解锁后、`morning_end`（`10:30`）前自动满足 `has_sleep_today && has_recovery_today`；当日晚间在 `evening_end`（`22:00`）前存在最新活动/训练快照；日均唤醒次数正常、系统电池面板无异常耗电 |
-| **L2** | **锁屏冷启动唤醒 + 强杀后快捷指令自愈**（① 锁屏态产生新样本；② 用户上滑强杀 App 后触发「打开常用 App」快捷自动化） | 设备控制台脱敏 OSLog + UI 状态 + 解锁后 Mac 入库 | ① 锁屏唤醒正常回调 completion 且不产生 `relayLocalIssue` 红条，解锁后由下一轮 `.hourly` 哨兵补齐（**同步裁决是否启动 Phase 2**）；② 强杀后经快捷自动化可自动冷启动并恢复后续后台订阅 |
+| **L2** | **锁屏冷启动唤醒 + 强杀后快捷指令自愈**（① 锁屏态产生新样本；② 用户上滑强杀 App 后触发「打开常用 App」快捷自动化） | 设备控制台脱敏 OSLog + UI 状态 + 解锁后 Mac 入库 | ① 锁屏唤醒正常回调 completion 且不产生 `relayLocalIssue` 红条，解锁获得执行机会时补传，否则由后续哨兵补齐，分开记录申请、执行、上传和入库；② 强杀后经快捷自动化可自动冷启动并恢复后续后台订阅 |
 | **L3** | **前后台竞态与关库**（后台同步进行中打开 App，结束后再切回桌面并锁屏） | Xcode Organizer 崩溃日志 / 设备日志 + UI 同步进度 | 前台完整同步正常接管不被吞掉；锁屏及复开后零 `0xdead10cc`、零 SQLite I/O 错误 |
 | **L4** | **全路径反注册与正对照**（分别测暂停、断开、删除本机数据、切 `synthetic`、切直连；每组前后均设已注册正对照确认唤醒恢复） | 设备 OSLog | 正对照可稳定被 `healthd` 拉起；执行上述 5 类状态切换后写入新样本，App 不再被拉起；取消暂停/重配激活后恢复拉起 |
 | **L5** | **升级首启初始化、覆盖重装与 7 天过期感知**（① 旧版已配对升级后首次打开解锁；② 已注册版 Xcode 覆盖重装不打开 App；③ 模拟 7 天过期断更） | 覆盖安装后静默观察 + Mac 端告警 | ① 旧版升级首启自动完成镜像初始化与首次注册；② 已注册版覆盖重装不打开 App 仍可被后台拉起；③ 模拟断更后 Mac 端 `missing_data_reminder` 正常触发 |

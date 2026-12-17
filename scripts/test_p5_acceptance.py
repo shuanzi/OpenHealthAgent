@@ -1228,6 +1228,11 @@ def test_scanner_accepts_approved_post_p6_apple_imports(tmp_path: Path, module):
     assert scan_forbidden(tmp_path) == []
 
 
+def test_background_refresh_import_only_allowed_in_scheduler(tmp_path: Path):
+    write(tmp_path, "HealthBridge/Sync/OneShotRefresh.swift", "import BackgroundTasks\n")
+    assert scan_forbidden(tmp_path) == []
+
+
 @pytest.mark.parametrize("module", ["BackgroundTasks", "CoreLocation", "Contacts"])
 def test_scanner_rejects_unapproved_apple_imports(tmp_path: Path, module):
     write(tmp_path, "HealthBridge/Feature.swift", f"import {module}\n")

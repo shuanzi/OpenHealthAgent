@@ -889,7 +889,11 @@ def scan_forbidden(root: Path) -> list[str]:
                 relay_import = approved_relay and match.group(1) in APPROVED_RELAY_IMPORT_FILES.get(
                     path.relative_to(root).as_posix(), set()
                 )
-                if match.group(1) not in ALLOWED_APPLE_IMPORTS and not relay_import:
+                refresh_import = (
+                    match.group(1) == "BackgroundTasks"
+                    and path.relative_to(root).as_posix() == "HealthBridge/Sync/OneShotRefresh.swift"
+                )
+                if match.group(1) not in ALLOWED_APPLE_IMPORTS and not relay_import and not refresh_import:
                     findings.append(
                         _finding(
                             path,
