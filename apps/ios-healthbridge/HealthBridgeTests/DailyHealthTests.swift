@@ -206,6 +206,17 @@ extension DailyHealthTests {
         XCTAssertEqual(sleepRecords(spans, day: 1).metrics[.sleep]?.first?.value, 420)
     }
 
+    func testMidnightClockJumpDoesNotDoubleCountFollowingMorning() {
+        // Santiago starts September 6 at 01:00. Midnight the next day is 23 hours later.
+        let spans: [(HKCategoryValueSleepAnalysis, Int, Int)] = [(.asleepCore, 1320, 1350), (.asleepREM, 1350, 1410)]
+        let first = sleepRecords(spans, zone: "America/Santiago", month: 9, date: 6)
+        let second = sleepRecords(spans, day: 1, zone: "America/Santiago", month: 9, date: 6)
+        XCTAssertNil(first.metrics[.sleep]?.first?.value)
+        XCTAssertTrue(first.events.isEmpty)
+        XCTAssertEqual(second.metrics[.sleep]?.first?.value, 90)
+        XCTAssertEqual(second.sleepStages["核心"], 30)
+    }
+
     func testSleepSessionGapThresholdAndLocalMidnight() {
         let spans: [(HKCategoryValueSleepAnalysis, Int, Int)] = [(.asleepCore, -60, -30)]
         XCTAssertEqual(sleepRecords(spans + [(.asleepDeep, 60, 120)]).metrics[.sleep]?.first?.value, 90)

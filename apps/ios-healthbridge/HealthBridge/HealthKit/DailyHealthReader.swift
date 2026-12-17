@@ -39,8 +39,8 @@ protocol DailyHealthReading: Sendable {
 
 enum DailyHealthDates {
     static func interval(for date: Date, calendar: Calendar) -> DateInterval {
-        let start = calendar.startOfDay(for: date)
-        return DateInterval(start: start, end: calendar.date(byAdding: .day, value: 1, to: start)!)
+        // Adding a day to a 01:00 DST start can include the next day's first hour.
+        calendar.dateInterval(of: .day, for: date)!
     }
 
     static func mergedSeconds(_ intervals: [DateInterval]) -> Double {
@@ -200,9 +200,9 @@ final class DailyHealthKitReader: DailyHealthReading, @unchecked Sendable {
         }
         if groups.contains(.sleep), let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) {
             do {
-                let previousDay = calendar.date(byAdding: .day, value: -1, to: day.start)!
+                let previousDay = calendar.startOfDay(for: day.start.addingTimeInterval(-1))
                 // Both edges need context. Tonight's first stages can belong to tomorrow.
-                let followingDay = calendar.date(byAdding: .day, value: 1, to: day.end)!
+                let followingDay = DailyHealthDates.interval(for: day.end, calendar: calendar).end
                 let predicate = HKQuery.predicateForSamples(withStart: previousDay, end: followingDay, options: [])
                 let sleep = try await samples(type: type, predicate: predicate).compactMap { $0 as? HKCategorySample }
                 Self.addSleep(sleep, day: day, to: &result)

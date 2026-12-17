@@ -357,7 +357,14 @@ class SummaryRepository:
         return built_by_day
 
     def _dates_with_dependent_summaries(self, connection, member, dates):
-        changed = sorted(_parse_date(day) for day in dates)
+        # Ingest tracks days in the start offset. A clock change at midnight
+        # can produce a new wake day with no summary row to invalidate yet.
+        original_dates = set(dates)
+        refresh_dates = original_dates.copy()
+        for stamp, row in attributed_sleep_rows(connection, member, min(dates), max(dates)):
+            if row["original_date"] in original_dates:
+                refresh_dates.add(stamp)
+        changed = sorted(_parse_date(day) for day in refresh_dates)
         # Samples around midnight can belong to the preceding or following
         # night. Its tier can also affect the next day after the rolling baseline.
         # An evening stage can also move into the next morning before that 30-day dependency.
@@ -366,7 +373,6 @@ class SummaryRepository:
             'SELECT local_date FROM health_daily_summary WHERE member_id=? AND local_date BETWEEN ? AND ?',
             (member, first.isoformat(), last.isoformat()),
         )
-        refresh_dates = set(dates)
         for (key,) in existing:
             day = _parse_date(key)
             if bisect_left(changed, day - timedelta(days=31)) < bisect_right(changed, day + timedelta(days=1)):

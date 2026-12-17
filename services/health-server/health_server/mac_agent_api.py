@@ -535,13 +535,13 @@ class MacAgentAPI:
                            'AND metric_type=? AND is_deleted=0 AND local_date BETWEEN ? AND ?')
             args.extend((metric, start, end))
         queries.extend(('SELECT MAX(updated_at) updated_at FROM health_sleep_segments WHERE member_id=desktop_member() '
-                        'AND is_deleted=0 AND end_time_utc>=? AND end_time_utc<? AND local_date<=? '
+                        'AND is_deleted=0 AND end_time_utc>=? AND end_time_utc<? '
                         'AND desktop_sleep_date(id,local_date,metadata_json) BETWEEN ? AND ?',
                         'SELECT MAX(updated_at) FROM health_workouts WHERE member_id=desktop_member() '
                         'AND is_deleted=0 AND local_date BETWEEN ? AND ?'))
         sleep_lower = (date.fromisoformat(max(start, '0001-01-03')) - timedelta(days=2)).isoformat()
         sleep_upper = date.fromordinal(min(date.max.toordinal(), period.anchor_end.toordinal() + 2)).isoformat() + '~'
-        args.extend((sleep_lower, sleep_upper, end, start, end, start, end))
+        args.extend((sleep_lower, sleep_upper, start, end, start, end))
         latest = db.execute('SELECT MAX(updated_at) FROM (' + ' UNION ALL '.join(queries) + ')', args).fetchone()[0]
         result = compute_agent_weekly_context(period, daily, metrics=metrics, scopes=scopes, timezone=self.config.timezone,
             preferences=preferences, nights=nights, workouts=workouts, experiments=experiments, behavior_logs=logs,

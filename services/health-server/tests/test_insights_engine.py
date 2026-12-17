@@ -625,3 +625,34 @@ def test_sleep_gap_limit_overlap_nap_and_member_isolation(warehouse, tmp_path, g
         assert day(-1) not in nights
     else:
         assert nights[day(-1)].duration_h == .5
+
+
+def test_first_ingest_materializes_wake_day_across_midnight_offset_change(warehouse, tmp_path):
+    # Nuuk jumps from 22:59 to 00:00. In the start offset the sample ends on Saturday.
+    row = dict(external_uuid='nuuk', stage='core', operation='upsert',
+               start_time='2026-03-28T22:30:00-02:00', end_time='2026-03-29T00:30:00-01:00')
+    with connect(warehouse) as db:
+        db.execute('BEGIN IMMEDIATE')
+        store = IngestRepository(warehouse, publish_outbox=False)
+        result = store.ingest_batch(batch('nuuk', sleep=[row]), connection=db)
+        assert result.affected_dates == ['2026-03-28']
+        repo = SummaryRepository(warehouse, tmp_path, connection=db)
+        repo.refresh_ingest_windows(result.affected_dates, result.server_time)
+        daily = {d: json.loads(raw)['metrics'].get('sleep_duration_h')
+                 for d, raw in db.execute('SELECT local_date,summary_json FROM health_daily_summary')}
+        assert daily == {'2026-03-28': None, '2026-03-29': 1}
+        assert repo._sleep_nights(db, '2026-03-29', '2026-03-29')['2026-03-29'].duration_h == 1
+
+
+def test_first_ingest_materializes_previous_week_when_wake_offset_moves_west(warehouse, tmp_path):
+    row = dict(external_uuid='west', stage='deep', operation='upsert',
+               start_time='2026-11-09T00:00:00+08:00', end_time='2026-11-08T23:30:00+07:00')
+    with connect(warehouse) as db:
+        db.execute('BEGIN IMMEDIATE')
+        result = IngestRepository(warehouse, publish_outbox=False).ingest_batch(batch('west', sleep=[row]), connection=db)
+        assert result.affected_dates == ['2026-11-09']
+        SummaryRepository(warehouse, tmp_path, connection=db).refresh_ingest_windows(
+            result.affected_dates, result.server_time)
+        weekly = {w: json.loads(raw)['averages'].get('sleep_duration_h')
+                  for w, raw in db.execute('SELECT week_id,summary_json FROM health_weekly_summary')}
+        assert weekly == {'2026-W45': .5, '2026-W46': None}

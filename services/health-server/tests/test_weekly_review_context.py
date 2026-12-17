@@ -874,3 +874,22 @@ def test_http_mcp_cli_and_stdio_week_id_schema_are_identical(review):
         frame = dict(jsonrpc='2.0',id=1,method='tools/call',params={'name':'get_weekly_review_context','arguments':{'week_id':WEEK}})
         stdio = run_cli(['mcp','--stdio'],env=env,input=json.dumps(frame)+'\n',text=True,capture_output=True,timeout=10)
         assert stdio.returncode == 0 and json.loads(stdio.stdout)['result']['structuredContent'] == expected
+
+
+def test_late_monday_segment_moves_sunday_freshness_with_sleep(review):
+    with review.warehouse.transaction() as db:
+        # Both segments are UTC Sunday. The first one was recorded in UTC+8,
+        # already Monday there. The later wake was recorded in UTC+7 on Sunday.
+        for start, end, stamp, offset, updated in [
+            ('16:00', '16:15', '2026-11-09', '+08:00', '2026-11-10T01:00:00Z'),
+            ('16:15', '16:45', '2026-11-08', '+07:00', '2026-11-09T01:00:00Z'),
+        ]:
+            key = uid()
+            db.execute('INSERT INTO health_sleep_segments(id,member_id,external_uuid,stage,start_time_utc,end_time_utc,'
+                       'local_date,device_id,metadata_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                       (key, review.member, key, 'core', f'2026-11-08T{start}:00Z', f'2026-11-08T{end}:00Z',
+                        stamp, 'synthetic', json.dumps({'_mvp_timezone':offset, '_mvp_end_timezone':offset}),
+                        updated, updated))
+    result = context(review, week_id='2026-W45')
+    assert result['comparison']['sleep_duration_h']['current_week']['value'] == .75
+    assert result['freshness']['last_ingested_at'] == '2026-11-10T01:00:00Z'
