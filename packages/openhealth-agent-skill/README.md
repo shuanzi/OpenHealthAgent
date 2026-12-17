@@ -183,3 +183,13 @@ Hermes 先按外层 `event_type` 过滤，故必须订阅 `batch`；Skill 再按
 Hermes 对路由过滤返回 `HTTP 200 {"status":"ignored",...}`（例如漏订阅 batch），真正受理通常为 `202 {"status":"accepted",...}`，重复 ID 可为 `200 {"status":"duplicate",...}`。Dispatcher 对 2xx 有界读取最多 4096 字节响应体；完整可解析 JSON 对象的 `status=ignored` 必须记 `failed/http_status=200/reason=receiver_ignored`，不自动重试，也不能显示为已受理。修复 Hermes 订阅后，可在截止前、非静默时经显式试运行按 failed 重开同槽位。其余 2xx 按契约记 delivered，UI 文案为“接收端已受理（HTTP 2xx），等待归档”；run 为 archived 才能记“已归档”，渠道没有回执时不声称已送达。
 
 签名不兼容时先核对运行版本是否包含 PR #60 双签名与调度实现（周复盘上下文需 PR #62）、whsec_ 编码与机器时钟，不退回无验签。过 cutoff、进入静默或停用后不再重试骚扰；换密钥/目标需同步 Hermes 路由并重新做原生验签验收。
+
+### 本人运动后复盘
+
+独立订阅 `openhealth-workout`，只接收 `workout_ingested`。仅在本人明确要求后启用。微信接收人沿用同一成员已核准的个人渠道。保留 `openhealth-daily` 的事件列表、签名和定时绑定。
+
+1. 在 Mac 为该成员新增独立的签名 Webhook，初始停用，防抖 60 秒。Hermes 使用这条 Webhook 独有的 Standard Webhooks 秘密和 `generic` 验签。不要沿用简报密钥。
+2. 将[筛选脚本](hermes/openhealth_workout.py)部署到当前用户的 Hermes `scripts` 目录，路由 `script` 为 `openhealth_workout.py`，`prompt` 使用[运动复盘指令](hermes/openhealth_workout_prompt.md)全文。脚本适用于默认 profile、标准 Skill 目录、同一成员的本机 Agent 凭据和默认回环端口。启用前用该环境验证 profile、训练查询和授权目标。
+3. 首次启用时用 Hermes 的 Python 运行脚本并传入 `--initialize`，然后开启 Mac 通知。同目录私有 SQLite 文件保存首次启用时刻与按成员和训练开始时刻计算的去重摘要。更新时保留该文件。若需停用，先关闭 Mac 上这条运动通知，再停用对应 Hermes 订阅。
+
+只处理启用后结束且入库通知到达时距结束不超过 24 小时的有效训练。同一开始时刻的训练归为一次，同批多场合成一条。历史、删除及重复事件由脚本静默筛除，Hermes 返回 `ignored` 时 Mac 可记为接收端忽略。筛选器在唤醒模型前去重，模型或渠道失败时不自动重发。排查时分别核对筛选记录、Hermes 会话、成员 `monitoring_record` 归档及微信渠道结果。开关与归档不能证明微信已送达。
