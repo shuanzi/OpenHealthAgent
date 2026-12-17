@@ -129,6 +129,14 @@ platforms:
 
 原生监听位置与 `generic` 对 Standard Webhooks 的支持已按 [Hermes adapter 源码](https://github.com/NousResearch/hermes-agent/blob/main/gateway/platforms/webhook.py)核对。行号随版本移动，旧调研的 `webhook.py:174-201` 不是固定 API。部署时先读该安装的 `hermes webhook subscribe --help`，确认具备相同能力。
 
+### Hermes 定时归档的事件绑定
+
+为定时任务使用单独的 `openhealth-daily` 路由，按下文启用 Standard Webhooks 验签。使用本包的新版 CLI、Skill 与 [openhealth-trigger 插件](hermes/openhealth-trigger/__init__.py)。把 `hermes/openhealth-trigger/` 目录（含 [plugin.yaml](hermes/openhealth-trigger/plugin.yaml)）放入相应 Hermes profile 的 `plugins/`，在现有 `plugins.enabled` 列表中追加 `openhealth-trigger`，保留其他插件。MCP 服务名使用 `openhealth`。重载该 profile 的网关，并在隔离环境确认插件与 MCP 一起生效。其他路由和普通对话沿用原有逻辑。
+
+- Hermes 在本次投递的 `webhook:v2:` 会话标识中编码 profile、路由和已验签的 `webhook-id`。OpenHealth 发出的这个头与正文的 `event_id` 一致。插件只从当前任务的 `bound_session_env` 读取，不从进程环境、对话文本或最近一条任务推断。需使用支持这些接口及 `pre_tool_call` 参数替换的同进程 Hermes 版本。
+- 在该路由的 `mcp__openhealth__write_member_record` 调用中，`@webhook` 是插件在本地解析的占位符。插件会填入原 ID，即使模型漏填或抄错也使用本次投递值。周一合并时两个调用绑定同一 ID。服务端仍按 Token、日期、槽位和键核对。不要在该路由混入与定时归档无关的任务。
+- 占位符未被解析时，stdio MCP 在发出请求前返回 `schedule_trigger_unbound`。若服务端拒绝关联，CLI 与 stdio MCP 只保留已知的 `schedule_trigger_mismatch` 错误码，其他未知冲突仍为 `conflict`。这些情况均不应删除关联或重新派发。显式恢复时从原始验签事件取值，并先核对原记录是否已存在。
+
 ### 一次性签名秘密与原生订阅
 
 在 OpenHealthMac 的目标成员管理中创建/轮换一个已启用、HMAC 签名开启的 Webhook，记录一次性 `standard_webhook_secret="whsec_" + standard_base64(K)`。它与原 `secret_hmac_b64` / 新别名 `signing_secret` 是同一 32 字节密钥的不同编码，不重新生成 Hermes 自己的随机秘密，不把 base64url 文本直接拼到 whsec_ 后。
@@ -148,7 +156,7 @@ hermes webhook subscribe openhealth-daily \
 
 不要将真实命令和秘密复制到仓库、报告、模型提示词或日志；一次性管理响应与订阅存储均按凭据管理。订阅命令的事件用逗号分隔，`--deliver` 是平台名，目标 ID 单独传；依据 [Hermes webhook CLI](https://github.com/NousResearch/hermes-agent/blob/main/hermes_cli/webhook.py)。订阅更新会替换路由配置，修改时完整保留 secret、skills、events、prompt 和目标。
 
-Hermes 先按外层 `event_type` 过滤，故必须订阅 `batch`；Skill 再按 `event_types` 展开两项业务。OpenHealthMac 自身的 Webhook 原子事件勾选五项 due（或所启用槽位所需子集），**不勾选 batch**，它不是 OHA 原子事件。若此路由也接收原入库通知，再显式加入原三项事件并遵守 Skill 的每日去重，不让它们另外生成同日简报。
+Hermes 先按外层 `event_type` 过滤，故必须订阅 `batch`；Skill 再按 `event_types` 展开两项业务。OpenHealthMac 自身的 Webhook 原子事件勾选五项 due（或所启用槽位所需子集），**不勾选 batch**，它不是 OHA 原子事件。启用自动绑定时，请将原入库通知放在其他路由。未使用自动绑定的混合路由仍需显式加入原三项事件，并遵守 Skill 的每日去重，不让它们另外生成同日简报。
 
 ### OpenHealthMac 出站白名单与调度配置
 

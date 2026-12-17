@@ -23,7 +23,7 @@ HTTP_ERRORS = {400: 'invalid_request', 401: 'unauthorized', 403: 'forbidden', 40
                409: 'conflict', 422: 'invalid_request', 429: 'rate_limited', 503: 'local_storage_unavailable'}
 DETAIL_ERRORS = {
     400: {'invalid_memory_input', 'invalid_entry_length', 'memory_budget_exceeded'},
-    409: {'memory_etag_conflict'},
+    409: {'memory_etag_conflict', 'schedule_trigger_mismatch'},
     422: {'memory_format_corrupted'},
     503: {'response_too_large'},
 }
@@ -351,6 +351,10 @@ def call_tool(client, tool, args):
             allowed = [allowed]
         if type(value) not in {types[kind] for kind in allowed}:
             return tool_result({'error': 'invalid_request'}, True)
+
+    # A missing Hermes hook must never silently turn a scheduled write into ordinary chat.
+    if tool.name == 'write_member_record' and args.get('payload_json', {}).get('trigger_event_id') == '@webhook':
+        return tool_result({'error': 'schedule_trigger_unbound'}, True)
 
     try:
         path, body = request_parts(tool, args)
