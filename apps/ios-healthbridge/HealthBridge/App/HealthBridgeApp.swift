@@ -712,7 +712,9 @@ final class ProtectedAppHost: ObservableObject {
         else if model.syncState.errorCategory != nil || model.syncState.relayLocalIssue != nil { status = .failed }
         else if collection == nil, model.collectionInterrupted { status = .interrupted }
         else { status = .completed(hasNewData: collection == .queriedSelectedTypes(hasNewData: true)) }
-        if case .completed = status, case .queriedSelectedTypes = collection, let priorCallbacks {
+        // A later A2 failure changes the transport result, not which lock events
+        // the completed HealthKit read covered. Keep any callbacks received since.
+        if case .queriedSelectedTypes = collection, let priorCallbacks {
             backgroundDelivery?.acknowledgeLockErrors(inFirst: priorCallbacks)
         }
         let residual = model.hasBackgroundResidualWork || status == .interrupted || status == .skippedLocked || status == .failed

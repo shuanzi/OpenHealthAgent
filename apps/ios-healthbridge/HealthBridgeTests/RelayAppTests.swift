@@ -303,6 +303,44 @@ final class RelayAppTests: XCTestCase {
         XCTAssertFalse(pending, "only A2 GETs remain")
     }
 
+    func testDeliveryReadCoversEarlierLockEvenWhenOldReceiptFails() async throws {
+        let f = try PersonalRelayFixture()
+        try await f.activate()
+        let source = PersonalHealthFake()
+        let v = try await deliveryFixture(f, source: source)
+        let scheduler = RefreshProbe()
+        v.host.refresh = OneShotRefresh(scheduler: scheduler)
+        await v.delivery.waitForRegistrationUpdates()
+        await v.host.waitForBackgroundCloseBarrier()
+        let earlier = Date() - 120
+        try await f.controller.collect(groups: [.sleep], healthStore: source, now: earlier)
+        _ = try await f.controller.outbox.synchronize(now: earlier)
+        let prior = try await f.controller.outbox.snapshot()
+        XCTAssertEqual(prior.awaitingMac, 1)
+        XCTAssertEqual(prior.pendingUpload, 0)
+        let reads = source.queries
+        await f.relay.failNextPoll()
+        let done = expectation(description: "both notifications acknowledged")
+        done.expectedFulfillmentCount = 2
+        v.health.send { done.fulfill() }
+        v.health.send(error: NSError(domain: HKErrorDomain, code: HKError.errorDatabaseInaccessible.rawValue)) { done.fulfill() }
+        await fulfillment(of: [done], timeout: 5)
+        await v.host.waitForUnlockRecovery()
+        await v.host.refresh?.settle()
+        let entries = try XCTUnwrap(v.host.model.syncJournal).read()
+        let observer = try XCTUnwrap(entries.last { $0.source == .healthKitObserver })
+        XCTAssertEqual(observer.status, .failed)
+        XCTAssertEqual(observer.observerCallbacks, 2)
+        XCTAssertEqual(observer.pending, 0)
+        XCTAssertEqual(v.host.model.syncState.errorCategory, .network)
+        XCTAssertFalse(v.host.model.hasBackgroundResidualWork)
+        XCTAssertFalse(v.selection.unlockRecoveryPending)
+        XCTAssertFalse(entries.contains { $0.source == .unlockRecovery })
+        XCTAssertEqual(source.queries, reads + 1)
+        let requests = await scheduler.requests
+        XCTAssertEqual(requests, 0)
+    }
+
     func testReviewSuccessfulObserverReadCoversOnlyEarlierLockErrors() async throws {
         for late in [false, true] {
             let f = try PersonalRelayFixture()
