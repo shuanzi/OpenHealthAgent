@@ -172,6 +172,9 @@ def accumulate_webhooks(db, member, result, now):
         kind = metric.partition(':')[0]
         if kind in ('sleep', 'workout'):
             events.setdefault(f'{kind}_ingested', set()).update(dates)
+    if 'sleep_ingested' in events:
+        events['sleep_ingested'].update(result.sleep_wake_dates)
+        events['daily_sync_updated'].update(result.sleep_wake_dates)
     for hook, allowed, debounce in db.execute(
         'SELECT webhook_id,event_types_json,debounce_sec FROM member_webhooks WHERE member_id=? AND enabled=1', (member,),
     ).fetchall():

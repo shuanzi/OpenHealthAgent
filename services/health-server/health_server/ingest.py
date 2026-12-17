@@ -7,6 +7,7 @@ import math
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set
 
@@ -174,6 +175,7 @@ class IngestResult:
     server_time: str
     changed_metrics: tuple = ()
     dates_by_metric: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    sleep_wake_dates: tuple[str, ...] = ()
 
     def as_response(self) -> Dict[str, Any]:
         return {
@@ -344,8 +346,9 @@ class IngestRepository:
 
             affected_dates_set: Set[str] = set()
             dates_by_metric: dict[str, set[str]] = {}
+            previous_sleep = {}
             for items, upsert in ((samples,self._upsert_sample),(workouts,self._upsert_workout),
-                                  (sleep_segments,self._upsert_sleep_segment)):
+                                  (sleep_segments,partial(self._upsert_sleep_segment, previous_sleep=previous_sleep))):
                 for item in items:
                     dates = set()
                     metric = upsert(
@@ -373,6 +376,12 @@ class IngestRepository:
                         min(days), max(days), server_time, changed_dates=dates_by_metric,
                     )
 
+            sleep_wake_dates = ()
+            if previous_sleep and not self.publish_outbox:
+                from .summary import changed_sleep_dates
+                sleep_dates = {d for k, days in dates_by_metric.items() if k.startswith("sleep:") for d in days}
+                sleep_wake_dates = tuple(sorted(changed_sleep_dates(
+                    connection, self._member(connection), sleep_dates, previous_sleep)))
             affected_dates = sorted(affected_dates_set)
             connection.execute(
                 """
@@ -411,6 +420,7 @@ class IngestRepository:
             server_time=server_time,
             changed_metrics=tuple(sorted(dates_by_metric)),
             dates_by_metric={metric: tuple(sorted(dates)) for metric, dates in dates_by_metric.items()},
+            sleep_wake_dates=sleep_wake_dates,
         )
 
     def sync_status(self, device_id: str) -> Dict[str, Any]:
@@ -735,6 +745,7 @@ class IngestRepository:
         self,
         connection,
         item: Dict[str, Any],
+        previous_sleep: dict,
         batch_id: str,
         device_id: str,
         incoming_sent_at: datetime,
@@ -818,7 +829,14 @@ class IngestRepository:
                 """,
                 values + (self._member(connection), row_id,),
             )
-            return metric if self.publish_outbox or previous[3:] != values[:-2] else None
+            changed = previous[3:] != values[:-2]
+            if changed:
+                # Preserve only the first pre-batch image for webhook attribution.
+                prior = None if existing_is_deleted else (*previous[4:8], previous[-1], row_id)
+                previous_sleep.setdefault(row_id, prior)
+            return metric if self.publish_outbox or changed else None
+        row_id = str(uuid.uuid4())
+        previous_sleep[row_id] = None
         connection.execute(
             """
             INSERT INTO health_sleep_segments(
@@ -829,7 +847,7 @@ class IngestRepository:
             )
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (self._member(connection), str(uuid.uuid4())) + values[:10] + (batch_id, batch_id, now, now),
+            (self._member(connection), row_id) + values[:10] + (batch_id, batch_id, now, now),
         )
         return metric
 

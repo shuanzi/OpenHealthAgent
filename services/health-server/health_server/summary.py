@@ -5,6 +5,7 @@ from collections import defaultdict
 from contextlib import nullcontext
 import hashlib
 import json
+import re
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -27,7 +28,9 @@ from .insights_engine import (
     evaluate_baseline_observation,
     evaluate_vitals_cluster,
     night_sample_window,
+    sleep_clusters,
     summarize_sleep_night,
+    _merge_intervals,
 )
 
 
@@ -152,7 +155,7 @@ class SummaryRepository:
                     computed[day]=self._daily_snapshot(self.connection,day)
             return [computed[day] for day in days]
 
-        for week in sorted({_iso_week_id(_parse_date(d)) for d in dates}):
+        for week in _affected_weeks(dates, computed):
             self.rebuild_weekly_summary(week,now=now,daily_snapshot=snapshot)
         for metric, start, end in self.connection.execute(
             'SELECT metric_type,window_start_date,window_end_date FROM health_baseline WHERE member_id=?',
@@ -189,28 +192,10 @@ class SummaryRepository:
         return dict(zip(fields, row)) if row else {}
 
     def _sleep_nights(self, connection, start_date, end_date):
-        # Query by end time so long records beginning before the range can
-        # still be assigned by the existing affected-dates attribution rule.
-        end_day = _parse_date(end_date)
-        earliest_end = (_parse_date(start_date) - timedelta(days=1)).isoformat()
-        latest_end = date.fromordinal(min(date.max.toordinal(), end_day.toordinal() + 2)).isoformat() + '~'
         groups = defaultdict(list)
-        rows = connection.execute(
-            """
-            SELECT stage, start_time_utc, end_time_utc, local_date, metadata_json
-            FROM health_sleep_segments
-            WHERE member_id=? AND is_deleted=0 AND end_time_utc>=? AND end_time_utc<? AND local_date<=?
-              AND stage IN ('asleep','core','deep','rem','awake','in_bed')
-            """,
-            (self._member(connection), earliest_end, latest_end, end_date),
-        )
-        for stage, start, end, local_date, raw_metadata in rows:
-            metadata = _sleep_metadata(raw_metadata)
-            day = _sleep_summary_date(local_date, metadata)
+        for day, row in attributed_sleep_rows(connection, self._member(connection), start_date, end_date):
             if start_date <= day <= end_date:
-                groups[day].append({"stage": stage, "start_time_utc": start, "end_time_utc": end,
-                                    "timezone_offset": metadata.get("_mvp_timezone"),
-                                    "end_timezone_offset": metadata.get("_mvp_end_timezone")})
+                groups[day].append(row)
         return {day: summarize_sleep_night(segments) for day, segments in groups.items()}
 
     def get_insight_observations(self, start_date: str, end_date: str):
@@ -372,18 +357,25 @@ class SummaryRepository:
         return built_by_day
 
     def _dates_with_dependent_summaries(self, connection, member, dates):
-        changed = sorted(_parse_date(day) for day in dates)
+        # Ingest tracks days in the start offset. A clock change at midnight
+        # can produce a new wake day with no summary row to invalidate yet.
+        original_dates = set(dates)
+        refresh_dates = original_dates.copy()
+        for stamp, row in attributed_sleep_rows(connection, member, min(dates), max(dates)):
+            if row["original_date"] in original_dates:
+                refresh_dates.add(stamp)
+        changed = sorted(_parse_date(day) for day in refresh_dates)
         # Samples around midnight can belong to the preceding or following
         # night. Its tier can also affect the next day after the rolling baseline.
-        first, last = changed[0] - timedelta(days=1), changed[-1] + timedelta(days=30)
+        # An evening stage can also move into the next morning before that 30-day dependency.
+        first, last = changed[0] - timedelta(days=1), changed[-1] + timedelta(days=31)
         existing = connection.execute(
             'SELECT local_date FROM health_daily_summary WHERE member_id=? AND local_date BETWEEN ? AND ?',
             (member, first.isoformat(), last.isoformat()),
         )
-        refresh_dates = set(dates)
         for (key,) in existing:
             day = _parse_date(key)
-            if bisect_left(changed, day - timedelta(days=30)) < bisect_right(changed, day + timedelta(days=1)):
+            if bisect_left(changed, day - timedelta(days=31)) < bisect_right(changed, day + timedelta(days=1)):
                 refresh_dates.add(key)
         return sorted(refresh_dates)
 
@@ -653,7 +645,7 @@ class SummaryRepository:
         affected_daily_summaries = [rebuilt[day] for day in unique_dates]
         affected_weekly_summaries = [
             self.rebuild_weekly_summary(week_id, now=generated_at)
-            for week_id in sorted({_iso_week_id(_parse_date(value)) for value in unique_dates})
+            for week_id in _affected_weeks(unique_dates, rebuilt)
         ]
         context = self.build_context(
             days=context_days,
@@ -829,15 +821,7 @@ class SummaryRepository:
                 ).fetchone()
                 if row and row[0]:
                     dates.append(row[0])
-            sleep_rows = connection.execute(
-                """
-                SELECT local_date, metadata_json
-                FROM health_sleep_segments
-                WHERE member_id = ? AND is_deleted = 0
-                """,
-                (self._member(connection),),
-            ).fetchall()
-        dates.extend(_sleep_summary_date(row[0], row[1]) for row in sleep_rows)
+            dates.extend(day for day, _ in attributed_sleep_rows(connection, self._member(connection)))
         return max(dates) if dates else None
 
     def _write_inbox_files(
@@ -911,6 +895,15 @@ def _date_range(start_date: str, end_date: str) -> List[str]:
     return [_date_to_text(start + timedelta(days=offset)) for offset in range(days)]
 
 
+def _affected_weeks(dates, rebuilt):
+    # A late segment or deletion can transfer sleep across Sunday/Monday.
+    # Only refresh adjacent weeks when their dependent day was materialized.
+    days = {_parse_date(stamp) for stamp in dates}
+    neighbors = {d + timedelta(days=delta) for d in days for delta in (-1, 1)}
+    days.update(d for d in neighbors if d.isoformat() in rebuilt)
+    return sorted({_iso_week_id(d) for d in days})
+
+
 def _week_start(week_id: str) -> date:
     year_text, week_text = week_id.split("-W", 1)
     return date.fromisocalendar(int(year_text), int(week_text), 1)
@@ -923,6 +916,12 @@ def _iso_week_id(value: date) -> str:
 
 def _parse_datetime(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def optional_offset(value):
+    if isinstance(value, str) and re.fullmatch(r'Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9]', value):
+        return value
+    return None
 
 
 def _sleep_metadata(metadata_json):
@@ -941,6 +940,79 @@ def _sleep_summary_date(local_date: str, metadata_json: str | dict) -> str:
         if dates:
             return max(dates)
     return local_date
+
+
+def _sleep_rows(db, member, start_date=None, end_date=None):
+    """Fetch a member's sleep context before callers apply local date filters.
+
+    A day on either side plus UTC offset slack keeps both adjacent nights in
+    view. Use the live member/end index, including for sparse historical weeks.
+    """
+    bounds, args = [], [member]
+    if start_date:
+        bounds.append("end_time_utc>=?")
+        args.append(date.fromordinal(max(1, _parse_date(start_date).toordinal() - 2)).isoformat())
+    if end_date:
+        bounds.append("end_time_utc<?")
+        args.append(date.fromordinal(min(date.max.toordinal(), _parse_date(end_date).toordinal() + 3)).isoformat() + "~")
+    return db.execute(
+        "SELECT stage, start_time_utc, end_time_utc, local_date, metadata_json, id "
+        "FROM health_sleep_segments WHERE member_id=? AND is_deleted=0" +
+        "".join(" AND " + clause for clause in bounds), args,
+    )
+
+
+def attributed_sleep_rows(db, member, start_date=None, end_date=None):
+    """Assign each segment to its session's wake day, including adjacent context."""
+    return _attribute_sleep(_sleep_rows(db, member, start_date, end_date))
+
+
+def changed_sleep_dates(db, member, dates, previous):
+    """Compare the same window before and after the batch, including moved neighbors."""
+    current = {row[-1]: row for row in _sleep_rows(db, member, min(dates), max(dates))}
+    original = current.copy()
+    for key, old in previous.items():
+        if old is None:
+            original.pop(key, None)
+        else:
+            original[key] = old
+    before = {row["id"]: day for day, row in _attribute_sleep(original.values())}
+    after = {row["id"]: day for day, row in _attribute_sleep(current.values())}
+    return {day for key in before.keys() | after.keys()
+            if key in previous or before.get(key) != after.get(key)
+            for day in (before.get(key), after.get(key)) if day}
+
+
+def _attribute_sleep(rows):
+    segments = []
+    wake_dates = {}
+    for stage, start, end, stored, raw, identifier in rows:
+        metadata = _sleep_metadata(raw)
+        begin, finish = _parse_datetime(start), _parse_datetime(end)
+        original = _sleep_summary_date(stored, metadata)
+        offset = optional_offset(metadata.get("_mvp_end_timezone"))
+        stamp = original
+        if offset:
+            zone = datetime.fromisoformat("2000-01-01T00:00:00" + offset).tzinfo
+            stamp = finish.astimezone(zone).date().isoformat()
+        if stage in TRUE_SLEEP_STAGES and begin < finish:
+            wake_dates[finish] = max(stamp, wake_dates.get(finish, stamp))
+        segments.append(dict(id=identifier, stage=stage, start_time_utc=begin, end_time_utc=finish,
+                             timezone_offset=optional_offset(metadata.get("_mvp_timezone")), end_timezone_offset=offset,
+                             original_date=original, end_date=stamp))
+
+    spans = _merge_intervals((s["start_time_utc"], s["end_time_utc"]) for s in segments
+                             if s["stage"] in TRUE_SLEEP_STAGES)
+    sessions = [(group[0][0], group[-1][1]) for group in sleep_clusters(spans)]
+    starts = [start for start, _ in sessions]
+    for row in segments:
+        begin, finish = row["start_time_utc"], row["end_time_utc"]
+        # Awake/in-bed observations follow an overlapping session but never join two.
+        index = bisect_left(starts, finish) - 1
+        stamp = row["end_date"]
+        if index >= 0 and begin < finish and begin < sessions[index][1] and row["stage"] != "unknown":
+            stamp = wake_dates[sessions[index][1]]
+        yield stamp, row
 
 
 def _merged_interval_seconds(intervals: Sequence[tuple[datetime, datetime]]) -> float:

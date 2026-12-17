@@ -651,6 +651,52 @@ def test_webhook_edits_apply_to_pending_and_frozen_retry(family,changes,expected
             assert frozen_body['affected_dates'] == [day] and json.loads(mapping) == {event: [day]} and attempts == 1
 
 
+def test_sleep_webhook_tracks_shifted_wake_days_without_changing_receipt_dates(family):
+    warehouse, _, client, admin, _, times = family
+    member = make_member(client, admin)
+    with warehouse.transaction() as db:
+        pairing, device = attach(db, warehouse.config, warehouse.keys, member)
+
+    def send(key, start, end, operation='upsert', workout=False):
+        batch = fact_batch(pairing.device_id, 10)
+        batch.update(samples=[], sent_at='2026-11-14T08:00:00Z', sleep_segments=[
+            dict(external_uuid=key, stage='core', start_time=start, end_time=end, operation=operation)])
+        if not workout:
+            batch['workouts'] = []
+        return warehouse.accept(seal_batch(batch, pairing, device))
+
+    sunday, monday = '2026-11-08', '2026-11-09'
+    send('morning', monday+'T00:10:00Z', monday+'T07:00:00Z')
+    response = client.post('/local/v2/webhooks', headers=admin, json=dict(
+        member_id=member, label='hook', target_url='https://example.test/hook', debounce_sec=1,
+        event_types=['daily_sync_updated', 'sleep_ingested', 'workout_ingested']))
+    assert response.status_code == 201
+    dispatcher = WebhookDispatcher(warehouse)
+
+    def verify(commit, raw, affected, workout=False):
+        with warehouse.read_snapshot() as db:
+            assert json.loads(db.execute('SELECT dates FROM rm3_jobs WHERE commit_id=?', (commit,)).fetchone()[0]) == raw
+            event_dates = json.loads(db.execute('SELECT event_dates_json FROM member_webhook_outbox').fetchone()[0])
+            assert event_dates['sleep_ingested'] == affected
+            assert event_dates['daily_sync_updated'] == sorted(set(affected + raw))
+            assert event_dates.get('workout_ingested') == ([DAY] if workout else None)
+        times[0] += 2
+        snapshot, _ = dispatcher.next_delivery()
+        assert json.loads(snapshot[3])['affected_dates'] == sorted(set(affected + raw))
+        dispatcher.finish(*snapshot[:3], snapshot[4], 200, False)
+
+    evening = ('evening', sunday+'T23:00:00Z', sunday+'T23:30:00Z')
+    verify(send(*evening, workout=True), [sunday, DAY], [sunday, monday], workout=True)
+    # A separate nap on Sunday does not change the session that ends on Monday.
+    verify(send('nap', sunday+'T13:00:00Z', sunday+'T13:30:00Z'), [sunday], [sunday])
+    verify(send(*evening, operation='delete'), [sunday], [sunday, monday])
+    # Adding the morning last also moves an existing evening off its original day.
+    verify(send('prefix', '2026-11-10T23:00:00Z', '2026-11-10T23:30:00Z'),
+           ['2026-11-10'], ['2026-11-10'])
+    verify(send('suffix', '2026-11-11T00:10:00Z', '2026-11-11T07:00:00Z'),
+           ['2026-11-11'], ['2026-11-10', '2026-11-11'])
+
+
 def test_webhook_debounce_signature_retry_and_restart(family):
     warehouse, _, _, admin, desktop, times = family
     received = []

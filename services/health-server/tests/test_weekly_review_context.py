@@ -633,7 +633,7 @@ def test_historical_sleep_queries_have_both_index_bounds_and_constant_vm_work(re
                    (identifier,review.member,identifier,'core','2026-12-07T03:00:00+00:00',
                     '2026-12-07T11:30:00+00:00','2026-12-06','synthetic',
                     '{"_mvp_affected_dates":["2026-12-06"],"_mvp_timezone":"-12:00","_mvp_end_timezone":"-12:00"}',NOW,NOW))
-    from health_server.mac_agent_api import sleep_date
+    from health_server.mac_desktop_read import register_sleep_dates
     queries = []
     snapshot = review.warehouse.read_snapshot
     @contextmanager
@@ -655,7 +655,8 @@ def test_historical_sleep_queries_have_both_index_bounds_and_constant_vm_work(re
         measured = {}
         with snapshot() as db:
             db.create_function('desktop_member',0,lambda:review.member,deterministic=True)
-            db.create_function('desktop_sleep_date',2,sleep_date,deterministic=True)
+            register_sleep_dates(db, review.member, (REPORT_END - timedelta(days=119)).isoformat(),
+                                 REPORT_END.isoformat())
             for domain, sql in sql_by_domain.items():
                 plan = [row[3] for row in db.execute('EXPLAIN QUERY PLAN '+sql)]
                 assert any('health_sleep_segments_member_end' in detail
@@ -873,3 +874,22 @@ def test_http_mcp_cli_and_stdio_week_id_schema_are_identical(review):
         frame = dict(jsonrpc='2.0',id=1,method='tools/call',params={'name':'get_weekly_review_context','arguments':{'week_id':WEEK}})
         stdio = run_cli(['mcp','--stdio'],env=env,input=json.dumps(frame)+'\n',text=True,capture_output=True,timeout=10)
         assert stdio.returncode == 0 and json.loads(stdio.stdout)['result']['structuredContent'] == expected
+
+
+def test_late_monday_segment_moves_sunday_freshness_with_sleep(review):
+    with review.warehouse.transaction() as db:
+        # Both segments are UTC Sunday. The first one was recorded in UTC+8,
+        # already Monday there. The later wake was recorded in UTC+7 on Sunday.
+        for start, end, stamp, offset, updated in [
+            ('16:00', '16:15', '2026-11-09', '+08:00', '2026-11-10T01:00:00Z'),
+            ('16:15', '16:45', '2026-11-08', '+07:00', '2026-11-09T01:00:00Z'),
+        ]:
+            key = uid()
+            db.execute('INSERT INTO health_sleep_segments(id,member_id,external_uuid,stage,start_time_utc,end_time_utc,'
+                       'local_date,device_id,metadata_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                       (key, review.member, key, 'core', f'2026-11-08T{start}:00Z', f'2026-11-08T{end}:00Z',
+                        stamp, 'synthetic', json.dumps({'_mvp_timezone':offset, '_mvp_end_timezone':offset}),
+                        updated, updated))
+    result = context(review, week_id='2026-W45')
+    assert result['comparison']['sleep_duration_h']['current_week']['value'] == .75
+    assert result['freshness']['last_ingested_at'] == '2026-11-10T01:00:00Z'

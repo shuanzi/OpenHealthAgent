@@ -160,3 +160,85 @@ final class DailyHealthTests: XCTestCase {
         XCTAssertTrue(narrowed.day(date)?.trends.isEmpty == true)
     }
 }
+
+extension DailyHealthTests {
+    private func sleepRecords(_ spans: [(HKCategoryValueSleepAnalysis, Int, Int)], day: Int = 0,
+                              zone: String = "Asia/Shanghai", month: Int = 12, date: Int = 17) -> DailyLocalRecords {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: zone)!
+        let zero = calendar.date(from: DateComponents(year: 2026, month: month, day: date))!
+        let selected = calendar.date(byAdding: .day, value: day, to: zero)!
+        let samples = spans.map { stage, start, end in
+            HKCategorySample(type: HKCategoryType(.sleepAnalysis), value: stage.rawValue,
+                             start: zero.addingTimeInterval(Double(start) * 60),
+                             end: zero.addingTimeInterval(Double(end) * 60))
+        }
+        var result = DailyLocalRecords(date: selected, readAt: selected)
+        DailyHealthKitReader.addSleep(samples, day: DailyHealthDates.interval(for: selected, calendar: calendar), to: &result)
+        return result
+    }
+
+    func testSleepStagesBelongToWakeDayRegardlessOfSplit() {
+        for split in [-30, 0, 15] {
+            let spans: [(HKCategoryValueSleepAnalysis, Int, Int)] = [(.asleepDeep, split, 420), (.asleepCore, -60, split)]
+            let night = sleepRecords(spans)
+            XCTAssertEqual(night.metrics[.sleep]?.first?.value, 480)
+            XCTAssertEqual(night.sleepStages["核心"], Double(60 + split))
+            XCTAssertEqual(night.events.first?.date, night.date.addingTimeInterval(-3600))
+            XCTAssertEqual(night.events.last?.date, night.date.addingTimeInterval(7 * 3600))
+            let previous = sleepRecords(spans, day: -1)
+            XCTAssertNil(previous.metrics[.sleep]?.first?.value)
+            XCTAssertTrue(previous.sleepStages.isEmpty && previous.events.isEmpty)
+        }
+    }
+
+    func testSleepGapOverlapNapAndNextNightStayDistinct() {
+        var spans: [(HKCategoryValueSleepAnalysis, Int, Int)] = [
+            (.inBed, -80, 850), (.asleepCore, -60, -35), (.awake, -35, -15), (.asleepDeep, -15, 420),
+            (.asleepCore, 800, 830), (.asleepCore, 1380, 1410), (.asleepREM, 1410, 1800)]
+        let night = sleepRecords(spans)
+        XCTAssertEqual(night.metrics[.sleep]?.first?.value, 490)
+        XCTAssertEqual(night.sleepStages["清醒"], 20)
+        XCTAssertEqual(night.events.map { $0.date.timeIntervalSince(night.date) / 60 }, [-60, 420, 800, 830])
+        XCTAssertEqual(Set(night.events.map(\.id)).count, 4)
+        spans.append((.asleepUnspecified, -60, 420))
+        XCTAssertEqual(sleepRecords(spans).metrics[.sleep]?.first?.value, 510)
+        XCTAssertEqual(sleepRecords(spans, day: 1).metrics[.sleep]?.first?.value, 420)
+    }
+
+    func testMidnightClockJumpDoesNotDoubleCountFollowingMorning() {
+        // Santiago starts September 6 at 01:00. Midnight the next day is 23 hours later.
+        let spans: [(HKCategoryValueSleepAnalysis, Int, Int)] = [(.asleepCore, 1320, 1350), (.asleepREM, 1350, 1410)]
+        let first = sleepRecords(spans, zone: "America/Santiago", month: 9, date: 6)
+        let second = sleepRecords(spans, day: 1, zone: "America/Santiago", month: 9, date: 6)
+        XCTAssertNil(first.metrics[.sleep]?.first?.value)
+        XCTAssertTrue(first.events.isEmpty)
+        XCTAssertEqual(second.metrics[.sleep]?.first?.value, 90)
+        XCTAssertEqual(second.sleepStages["核心"], 30)
+    }
+
+    func testSleepSessionUsesUploadedSecondPrecisionAtGapThreshold() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let zero = calendar.date(from: DateComponents(year: 2026, month: 12, day: 17))!
+        let samples = [(-3599.9, -1799.9), (3600.9, 25200.9)].map { start, end in
+            HKCategorySample(type: HKCategoryType(.sleepAnalysis),
+                             value: HKCategoryValueSleepAnalysis.asleepCore.rawValue,
+                             start: zero.addingTimeInterval(start), end: zero.addingTimeInterval(end))
+        }
+        var result = DailyLocalRecords(date: zero, readAt: zero)
+        DailyHealthKitReader.addSleep(samples, day: DailyHealthDates.interval(for: zero, calendar: calendar), to: &result)
+        XCTAssertEqual(result.metrics[.sleep]?.first?.value, 390)
+        XCTAssertEqual(result.events.map(\.date), [zero.addingTimeInterval(-3600), zero.addingTimeInterval(25200)])
+    }
+
+    func testSleepSessionGapThresholdAndLocalMidnight() {
+        let spans: [(HKCategoryValueSleepAnalysis, Int, Int)] = [(.asleepCore, -60, -30)]
+        XCTAssertEqual(sleepRecords(spans + [(.asleepDeep, 60, 120)]).metrics[.sleep]?.first?.value, 90)
+        XCTAssertEqual(sleepRecords(spans + [(.asleepDeep, 61, 120)]).metrics[.sleep]?.first?.value, 59)
+        XCTAssertEqual(sleepRecords([(.asleepCore, -60, 0)]).metrics[.sleep]?.first?.value, 60)
+        let spring = sleepRecords([(.asleepCore, -60, -10), (.asleepREM, -10, 360), (.asleepCore, 1320, 1380)],
+                                  zone: "America/Los_Angeles", month: 3, date: 8)
+        XCTAssertEqual(spring.metrics[.sleep]?.first?.value, 420)
+    }
+}

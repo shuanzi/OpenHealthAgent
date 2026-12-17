@@ -1135,3 +1135,27 @@ def test_independent_warehouses_issue_same_target_atomically_exclusive(desktop,t
     assert output.read_bytes()==published
     stages=list(tmp_path.glob('.desktop-read-*'))
     assert len(stages)==1 and json.loads(stages[0].read_text())['token']!=value['token']
+
+
+def test_cross_midnight_stages_and_nap_match_desktop_days(desktop):
+    _, _, _, client, _, _, _, _, source = desktop
+    batch = data_batch(source)
+    template = batch['sleep_segments'][0]
+    midnight = datetime.fromisoformat('2026-11-08T00:00:00+08:00')
+    batch.update(samples=[], workouts=[], sleep_segments=[
+        template | dict(external_uuid=uid(), stage=stage, start_time=(midnight+timedelta(minutes=a)).isoformat(),
+                        end_time=(midnight+timedelta(minutes=b)).isoformat())
+        for stage, a, b in [('core', -60, -35), ('awake', -35, -15), ('deep', -15, 420),
+                            ('in_bed', -65, 425), ('asleep', 800, 830), ('core', 1380, 1410), ('rem', 1410, 1800)]])
+    ingest(desktop, batch)
+    day = get(client, 'sleep/segments', params={'date':'2026-11-08'}).json()
+    assert day['available_dates'] == ['2026-11-09', '2026-11-08']
+    assert {row['attributed_local_date'] for row in day['segments']} == {'2026-11-08'}
+    assert len(day['segments']) == 5
+    assert day['summary']['asleep_total_minutes'] == 490
+    assert day['summary']['awake_minutes'] == 20
+    assert day['summary']['stage_minutes']['core'] == 25
+    assert get(client,'sleep/segments',params={'date':'2026-11-07'}).json()['segments'] == []
+    days = get(client, 'days').json()['items']
+    assert [(row['local_date'], row['sleep_hours']) for row in days] == [
+        ('2026-11-09', 7), ('2026-11-08', 490/60)]

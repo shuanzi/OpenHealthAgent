@@ -270,7 +270,7 @@ JSON 共有规则沿用桌面 v2 的 `snake_case`、UTC 时间、明确可空字
 
 ### 本地防抖 Webhook
 
-默认禁用。机主为单一成员配置随机 `webhook_id`、目标与事件允许列表，`debounce_sec` 默认 60 秒，允许 1–3600。有效事实或墓碑变化命中睡眠、训练时分别产生 `sleep_ingested`、`workout_ingested`，有健康事实变化的可靠入库另产生 `daily_sync_updated`。回滚、重复批次及 Agent 归档不触发。
+默认禁用。机主为单一成员配置随机 `webhook_id`、目标与事件允许列表，`debounce_sec` 默认 60 秒，允许 1–3600。有效事实或墓碑变化命中睡眠、训练时分别产生 `sleep_ingested`、`workout_ingested`，有健康事实变化的可靠入库另产生 `daily_sync_updated`。回滚、重复批次及 Agent 归档不触发。睡眠分期新增、更正或删除时，`sleep_ingested` 与 `daily_sync_updated` 的日期还包含按[睡眠归属规则](/contracts/local_desktop_read_v2.md)受影响的原、新醒来日。训练事件和原始批次的日期不随睡眠归属改变。
 
 [ADR 0011](/docs/decisions/0011-agent-daily-schedule-wakeup-v1.md)补充确定性任务唤醒，原子事件允许集新增 `morning_outlook_due`、`evening_review_due`、`weekly_review_due`、`morning_sync_reminder_due`、`evening_sync_reminder_due` 五项。总计八项原子事件；`batch` 仍仅是多类型外层标记。定时唤醒只使用签名目标、固定 120 秒收敛及每日槽位，不与普通入库事件混批、不再叠加下述普通事件防抖。配置、时间窗、双签名和四个桌面接口以[定时协作契约](/contracts/agent_daily_schedule_v1.md)为准。
 

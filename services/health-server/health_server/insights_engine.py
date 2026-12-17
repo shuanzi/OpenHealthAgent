@@ -75,6 +75,16 @@ def _merge_intervals(intervals):
     return merged
 
 
+def sleep_clusters(asleep):
+    """Group sorted, disjoint actual sleep intervals without counting gaps."""
+    clusters = []
+    for start, end in asleep:
+        if not clusters or start - clusters[-1][-1][1] > timedelta(minutes=90):
+            clusters.append([])
+        clusters[-1].append((start, end))
+    return clusters
+
+
 def _minutes(intervals) -> float:
     return sum((end - start).total_seconds() for start, end in intervals) / 60.0
 
@@ -88,6 +98,7 @@ def _clock_minute(stamp, offset):
 class SleepNight:
     duration_h: float | None = None
     main_window: tuple[datetime, datetime] | None = None
+    latest_end: datetime | None = None
     onset_clock_min: float | None = None
     wake_clock_min: float | None = None
     efficiency_pct: float | None = None
@@ -116,14 +127,11 @@ def summarize_sleep_night(sleep_segments: Iterable[Row]) -> SleepNight:
             wake_offsets.setdefault(end, set()).add(row.get("end_timezone_offset") or offset)
 
     asleep = _merge_intervals(span for stage in TRUE_SLEEP_STAGES for span in by_stage.get(stage, ()))
+    latest_end = max((end for spans in by_stage.values() for _, end in spans), default=None)
     if not asleep:
-        return SleepNight()
+        return SleepNight(latest_end=latest_end)
 
-    clusters = []
-    for start, end in asleep:
-        if not clusters or start - clusters[-1][-1][1] > timedelta(minutes=90):
-            clusters.append([])
-        clusters[-1].append((start, end))
+    clusters = sleep_clusters(asleep)
     main = max(clusters, key=_minutes)
     start, end = main[0][0], main[-1][1]
     asleep_minutes = _minutes(asleep)
@@ -147,6 +155,7 @@ def summarize_sleep_night(sleep_segments: Iterable[Row]) -> SleepNight:
     return SleepNight(
         duration_h=asleep_minutes / 60,
         main_window=(start, end),
+        latest_end=latest_end,
         onset_clock_min=clock(start, onset_offsets),
         wake_clock_min=clock(end, wake_offsets),
         efficiency_pct=100 * asleep_minutes / in_bed_minutes,

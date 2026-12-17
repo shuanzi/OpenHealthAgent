@@ -7,7 +7,6 @@ from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone as utc_timezone
 from pathlib import Path
-import json
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -21,7 +20,7 @@ from .insights_engine import (
 from .mac_desktop_read import LONGEVITY_METRICS, SAMPLE_METRIC_MAP, normalized_expr
 from .mac_family_admin import preferences_view
 from .relay_crypto import MAX_SAFE_INTEGER, ProtocolError, canonical, valid_uuid
-from .summary import INSIGHTS_SUMMARY_VERSION, SummaryRepository, _sleep_summary_date
+from .summary import INSIGHTS_SUMMARY_VERSION, SummaryRepository
 
 
 CORE_GROUPS = frozenset(('activity', 'body', 'heart', 'sleep'))
@@ -268,18 +267,10 @@ def build_projections(db, member_id, device_id, as_of_date, timezone, scope, now
         workouts, loads, aerobic, training, cutoffs = {}, {}, {}, {}, {}
     for stamp, minutes in aerobic.items():
         observed.setdefault(stamp, {})['aerobic_zone_minutes'] = minutes
-    if 'sleep' in groups:
-        # The last nap can end after the main sleep window. Reuse the summary
-        # attribution and include every visible sleep segment in input cutoff.
-        for stored, metadata, end in db.execute(
-                'SELECT local_date,metadata_json,MAX(end_time_utc) FROM health_sleep_segments '
-                'WHERE member_id=? AND is_deleted=0 AND local_date<=? '
-                'AND end_time_utc>=? AND end_time_utc<? GROUP BY local_date,metadata_json',
-                (member_id, as_of_date, (start - timedelta(days=1)).isoformat(),
-                 (anchor + timedelta(days=2)).isoformat() + '~')):
-            stamp = _sleep_summary_date(stored, json.loads(metadata))
-            if start.isoformat() <= stamp <= as_of_date:
-                cutoffs[stamp] = max(cutoffs.get(stamp, 0), _timestamp(end))
+    # Include naps and use the very same day attribution as readiness.
+    for stamp, night in nights.items():
+        if night.latest_end is not None:
+            cutoffs[stamp] = max(cutoffs.get(stamp, 0), _timestamp(night.latest_end))
     allowed_metrics = metrics + (['hrv_ms', 'resting_heart_rate_bpm', 'heart_rate_bpm'] if 'heart' in groups else [])
     if allowed_metrics:
         for stamp, end in db.execute('SELECT local_date,MAX(end_time_utc) FROM health_samples '

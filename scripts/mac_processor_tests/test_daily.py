@@ -249,3 +249,76 @@ def test_relay_version_conflict_stops_same_ciphertext_retry(daily):
         assert state == 'conflict'
         assert json.loads(raw)['publish_error'] == 'version_conflict'
     assert admin.dispatch(token, 'revoke', dict(grant_id=offer['grant_id']))[0] == 202
+
+
+def test_upgrade_repairs_published_history_without_new_samples(daily, monkeypatch):
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    from health_server import summary
+    from health_server.relay_daily_crypto import open_daily
+
+    w, clock, _, device, _, member, _ = daily
+    _, _, offer, recipient = activate(daily)
+    client = PublishClient()
+    client.fail = False
+    today = datetime.fromtimestamp(clock[0], ZoneInfo(w.config.timezone)).date()
+    first, second = [str(today - timedelta(days=n)) for n in (2, 1)]
+    with w.transaction() as db:
+        for stage, begin, finish in [('core', first+'T23:00:00Z', first+'T23:30:00Z'),
+                                     ('deep', first+'T23:30:00Z', second+'T07:00:00Z')]:
+            raw = json.dumps({'_mvp_affected_dates': [begin[:10], finish[:10]], '_mvp_timezone': 'Z'})
+            db.execute('INSERT INTO health_sleep_segments '
+                       '(member_id,id,external_uuid,stage,start_time_utc,end_time_utc,local_date,'
+                       'device_id,metadata_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                       (member, uid(), uid(), stage, begin, finish, begin[:10], device.device_id, raw, finish, finish))
+        original = db.execute('SELECT * FROM health_sleep_segments ORDER BY id').fetchall()
+
+    def published_hours():
+        delivery = json.loads(client.bodies[-1])
+        current, history = delivery['current'], delivery['history']
+        assert current['header']['history_ref']['sha256'] == hashlib.sha256(canonical(history)).hexdigest()
+        fields = ('warehouse_id', 'device_id', 'pairing_epoch', 'grant_id', 'daily_signing_key_id',
+                  'daily_recipient_key_id', 'policy_version')
+        binding = {key: current['header'][key] for key in fields}
+        payload = open_daily(canonical(history), binding, unb64(offer['daily_signing_public']), recipient, 'history', clock[0])
+        return [next(x['value'] for x in row['readiness']['factors'] if x['key'] == 'sleep')
+                for row in payload['days'][-2:]]
+
+    # Write a real, still-valid encrypted history using the old segment-by-segment attribution.
+    with monkeypatch.context() as old:
+        attributed = summary.attributed_sleep_rows
+
+        def legacy(*args):
+            for _, row in attributed(*args):
+                yield row['original_date'], row
+
+        old.setattr(summary, 'attributed_sleep_rows', legacy)
+        with w.transaction() as db:
+            summary.SummaryRepository(w.db_path, w.config.root, member_id=member, connection=db).refresh_ingest_windows(
+                [first, second], 'then')
+        assert MacDailyPublisher(w, client).cycle() == 0
+        assert published_hours() == [.5, 7.5]
+    clock[0] += 10
+    with w.transaction() as db:
+        db.execute("DELETE FROM schema_version WHERE version='sleep_wake_day_v1'")
+    upgraded = MacWarehouse(w.config, w.keys, clock=w.clock)
+    publisher = MacDailyPublisher(upgraded, client)
+    with monkeypatch.context() as failed:
+        def key_lost(*args):
+            raise KeyUnavailable()
+        failed.setattr('health_server.mac_daily.mark_dirty', key_lost)
+        assert publisher.cycle() > 0
+    with upgraded.read_snapshot() as db:
+        assert db.execute("SELECT 1 FROM schema_version WHERE version='sleep_wake_day_v1'").fetchone() is None
+        assert db.execute("SELECT DISTINCT generated_at FROM health_daily_summary").fetchall() == [('then',)]
+    assert len(client.bodies) == 1
+    assert publisher.cycle() == 0
+    assert published_hours() == [None, 8]
+    with upgraded.read_snapshot() as db:
+        assert db.execute('SELECT * FROM health_sleep_segments ORDER BY id').fetchall() == original
+        assert not db.execute('SELECT * FROM rm3_batches').fetchall()
+        values = db.execute('SELECT summary_json FROM health_daily_summary WHERE member_id=? '
+                            'AND local_date IN (?,?) ORDER BY local_date', (member, first, second)).fetchall()
+        assert [json.loads(v)['metrics'].get('sleep_duration_h') for v, in values] == [None, 8]
+    assert MacDailyPublisher(upgraded, client).cycle() == 5
+    assert len(client.bodies) == 2
