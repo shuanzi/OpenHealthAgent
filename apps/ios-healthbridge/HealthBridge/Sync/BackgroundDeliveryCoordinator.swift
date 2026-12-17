@@ -86,6 +86,10 @@ final class BackgroundDeliveryCoordinator {
     private var observers: [String: Observer] = [:]
     private var deliveryRegistrations: [String: DeliveryRegistration] = [:]
     var mountedObserverCount: Int { observers.count }
+    var pendingCallbackCount: Int { callbackInbox.count }
+    func acknowledgeLockErrors(inFirst count: Int) {
+        callbackInbox.acknowledgeLockErrors(inFirst: count)
+    }
     var confirmedObserverCount: Int {
         observers.filter { id, observer in deliveryRegistrations[id]?.frequency == observer.sentinel.frequency }.count
     }
@@ -425,6 +429,18 @@ private final class BackgroundObserverInbox: @unchecked Sendable {
             if isCycleActive { return .queued }
             isCycleActive = true
             return .startCycle(onlyErrors: hasError)
+        }
+    }
+
+    var count: Int { lock.withLock { pendingCompletions.count } }
+
+    // Completions stay queued until the close barrier. A successful read covers only
+    // lock errors already queued before it started, never callbacks arriving later.
+    func acknowledgeLockErrors(inFirst count: Int) {
+        lock.withLock {
+            for index in pendingCompletions.indices.prefix(count) {
+                pendingCompletions[index].databaseLocked = false
+            }
         }
     }
 

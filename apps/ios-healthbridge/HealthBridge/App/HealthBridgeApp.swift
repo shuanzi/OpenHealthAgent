@@ -278,7 +278,9 @@ final class ProtectedAppHost: ObservableObject {
         if !isFixture, let backgroundDelivery {
             model.onRelayDrained = { [weak self] readSelectedTypes in
                 guard let self, let delivery = self.backgroundDelivery else { return }
-                if readSelectedTypes { delivery.unlockRecoveryPending = false }
+                if readSelectedTypes || (delivery.shortcutRecoveryOnly && !self.model.isFamilyRelay) {
+                    delivery.unlockRecoveryPending = false
+                }
                 if !delivery.unlockRecoveryPending { self.refresh?.cancel() }
             }
             model.onRelayBacklog = { [weak self] in self?.requestRefresh() }
@@ -421,8 +423,13 @@ final class ProtectedAppHost: ObservableObject {
     }
 
     private func requestRefresh(firstLockedShortcut: Bool = false) {
-        guard let refresh, backgroundDelivery?.hasPersistedEligibility == true,
+        guard let refresh, let delivery = backgroundDelivery, delivery.hasPersistedEligibility,
               !model.isAvailable || model.isBackgroundRelayEligible else { return }
+        // A foreground pass may establish real solo work after a locked shortcut.
+        // Discard just the now-ineligible shortcut and reuse the system request.
+        if model.isAvailable, !model.isFamilyRelay, delivery.shortcutRecoveryOnly, model.hasBackgroundResidualWork {
+            delivery.unlockRecoveryPending = false
+        }
         let generation = journal?.generation
         let entry = diagnosticEntry(.refreshRequest)
         // A repeat of the same shortcut may find its own request already queued.
@@ -696,6 +703,7 @@ final class ProtectedAppHost: ObservableObject {
             return (.init(status: .skippedBusy, hasResidualWork: true),
                     "HealthBridge 正在执行其他操作，请稍后查看同步状态")
         }
+        let priorCallbacks = trigger == .healthKitObserver ? backgroundDelivery?.pendingCallbackCount : nil
         let collection = await model.runBackgroundRelayPass(entry: entry)
         let status: BackgroundSyncOutcome.Status
         if Task.isCancelled { status = .interrupted }
@@ -704,6 +712,9 @@ final class ProtectedAppHost: ObservableObject {
         else if model.syncState.errorCategory != nil || model.syncState.relayLocalIssue != nil { status = .failed }
         else if collection == nil, model.collectionInterrupted { status = .interrupted }
         else { status = .completed(hasNewData: collection == .queriedSelectedTypes(hasNewData: true)) }
+        if case .completed = status, case .queriedSelectedTypes = collection, let priorCallbacks {
+            backgroundDelivery?.acknowledgeLockErrors(inFirst: priorCallbacks)
+        }
         let residual = model.hasBackgroundResidualWork || status == .interrupted || status == .skippedLocked || status == .failed
         return (.init(status: status, hasResidualWork: residual), model.shortcutSyncMessage(collection: collection))
     }

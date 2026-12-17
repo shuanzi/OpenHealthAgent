@@ -1727,10 +1727,11 @@ final class AppModel: ObservableObject {
             else if syncState.errorCategory != nil || (collect && syncState.relayLocalIssue != nil) { entry.status = .failed }
             else if collect && collectionInterrupted { entry.status = .interrupted }
             entry.hasResidualWork = hasBackgroundResidualWork
-            // Polling can finish a previous upload without reading HealthKit. Receipt-only
-            // checks give no evidence that an interrupted or locked read was completed.
+            // A2 requests can hit the shared quota after the last successful upload.
+            // Require the final queue snapshot, not a successful receipt poll. Uploads
+            // alone give no evidence that a locked read was completed.
             if collectedSelectedTypes || (!collect && entry.accepted > 0),
-               entry.status == .completed, entry.hasResidualWork == false,
+               entry.pending == 0, entry.hasResidualWork == false, entry.status != .interrupted,
                syncState.relayLocalIssue == nil, isBackgroundRelayEligible {
                 onRelayDrained?(collectedSelectedTypes)
             }

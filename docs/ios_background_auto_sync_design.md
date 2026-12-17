@@ -127,8 +127,8 @@ iOS 要求：当 App 因 HealthKit 后台更新从 `Not Running` 状态被冷启
 #### 系统注册确认与解锁补传
 
 - 本地订阅资格只用于冷启动挂载。每轮实际调用系统启用接口后，记录当前目标中已成功的数量、失败数量及固定错误分类。部分失败时保留已成功的订阅，下次前台激活只重试未成功的项目。切换选组或撤销会替换之前的重试目标。
-- 观察者遇到锁屏或直接回报 `HKError.errorDatabaseInaccessible` 时，订阅状态切换为 `enabledPendingUnlock`。锁屏快捷指令使用 `enabledPendingShortcut`，与观察者共用一次性系统补传和解锁补传。已知非家庭配对时不为快捷指令申请补传。冷启动无法读配对时先保留家庭限定，解锁后在两种补传入口复核真实配对。非家庭配对只清除此请求，保留观察者订阅。首次锁屏快捷指令若复用了已有系统申请，订阅状态记为 `enabledPendingShortcutWithExistingRefresh`，解锁时拒绝不符合家庭范围的快捷指令，保留独立的系统补传。重复触发同一快捷指令不能扩大配对范围。
-- 观察者回调合并后，即使在防抖期间超时，也保留该轮数据库受保护信号。两种来源同时等待时按观察者资格补传。仅快捷指令待补时，再次锁屏不会扩大资格。状态不保存时间、健康类型、标识或健康内容。暂停、切换模式或清空选择时随资格一起撤销。正常完成所选类型读取且无余量后清除。
+- 观察者遇到锁屏或直接回报 `HKError.errorDatabaseInaccessible` 时，订阅状态切换为 `enabledPendingUnlock`。锁屏快捷指令使用 `enabledPendingShortcut`，与观察者共用一次性系统补传和解锁补传。已知非家庭配对时不为快捷指令申请补传。冷启动无法读配对时先保留家庭限定，解锁后在两种补传入口复核真实配对。非家庭配对只清除此请求，保留观察者订阅。首次锁屏快捷指令若复用了已有系统申请，订阅状态记为 `enabledPendingShortcutWithExistingRefresh`，解锁时拒绝不符合家庭范围的快捷指令，保留独立的系统补传。若先收到快捷指令，随后前台确认是单人模式并产生积压，清除家庭限定，保留此次采集需要的补传。重复触发同一快捷指令不能扩大配对范围。
+- 观察者回调合并后，即使在防抖期间超时，也保留该轮数据库受保护信号。成功读取所选类型后，只处理读取开始前收到的锁屏信号，随后到达的信号仍待解锁。两种来源同时等待时按观察者资格补传。仅快捷指令待补时，再次锁屏不会扩大资格。状态不保存时间、健康类型、标识或健康内容。暂停、切换模式或清空选择时随资格一起撤销。正常完成所选类型读取且无余量后清除。
 - 进程收到受保护数据可用通知、仍在后台并有待补传标记时，申请短时执行机会，重新检查真实配对及权限，复用后台单轮预算、20 秒软截止和关库屏障。前台由原同步入口接管。系统没有给运行机会时等待后续唤醒，不能保证每次解锁都会启动 App。
 
 ### 4.3 2 秒防抖合并器与 Exact-Once `completionHandler` 收尾器
@@ -190,7 +190,7 @@ struct BackgroundSyncOutcome: Sendable {
      - 若处于历史回补高水位（`localPendingCount >= 400`），沿用既有水位规则跳过新采集，只执行 8 次上传/A2 轮询以释放队列容量；
      - **绝不等待当轮 A2**：发完本轮新批次（达成 A1）并顺带轮询一轮历史未决批次的 A2 后即刻返回，本轮 A2 留待下次唤醒或前台顺带确认。
 5. **收尾与前台交接**：
-   - 记下 `hasResidualWork`（若 `collectionPending || historicalBackfillPending || syncState.relayPendingUpload > 0 || syncState.localPendingCount >= 400` 则为 `true`）。
+   - 记下 `hasResidualWork`（若 `collectionInterrupted || collectionPending || historicalBackfillPending || syncState.relayPendingUpload > 0 || syncState.localPendingCount >= 400` 则为 `true`）。
    - **若此时 `self.relayForegroundActive == true`（后台跑一半用户打开了 App）**：
      - **不关闭受保护存储**；
      - 在释放 `syncOperationActive` 后，将 `pendingForegroundSync = true` 并调用 `scheduleForegroundSyncIfNeeded()`，令前台完整同步（10 页/类 + 前台匀速排空）无缝接管。
@@ -260,7 +260,7 @@ struct BackgroundSyncOutcome: Sendable {
 2026-12-13 机主批准提前启用，三晚现场验收保留。详见 [ADR 0012](decisions/0012-ios-event-driven-background-sync-v1.md)。
 
 - 仅个人密文中转（含家庭配对）可申请。观察者因锁屏留下待补标记、后台单轮有残留，或前台采集结束时仍有积压，使用同一个系统任务标识。读取在本轮第一批入队前中断也属于待采集。没有积压、仅等当轮 A2、仅遇到占用时不申请。
-- `OneShotRefresh` 查询已有请求，有则保留原时间。新请求最早在 15 分钟后执行，实际时间由 iOS 决定。并发申请合并，成功提交或提交失败在“同步记录”中只记一次，均不计作上传。暂停、断开、删数、切换模式及采集排空时撤销。前台轮询完成最后一批上传时，若无待读取或待解锁工作也撤销。仅上传不能清除待解锁标记。
+- `OneShotRefresh` 查询已有请求，有则保留原时间。新请求最早在 15 分钟后执行，实际时间由 iOS 决定。并发申请合并，成功提交或提交失败在“同步记录”中只记一次，均不计作上传。暂停、断开、删数、切换模式及采集排空时撤销。前台轮询完成最后一批上传时，若无待读取或待解锁工作也撤销。以最终队列快照判断是否排空，后续回执请求限流不影响撤销。仅上传不能清除待解锁标记。
 - App 启动时注册处理器。系统投递后重查资格，运行 `runBackgroundSync(trigger: .backgroundAppRefresh)`，沿用单轮预算及关库屏障。过期取消同一任务，完成后只回报一次，不由刷新任务自身继续申请。
 - 仅新增 `fetch` 和 `local.openhealthagent.HealthBridge.recovery`。P5 仅允许 [OneShotRefresh.swift](../apps/ios-healthbridge/HealthBridge/Sync/OneShotRefresh.swift) 导入 `BackgroundTasks`。
 
