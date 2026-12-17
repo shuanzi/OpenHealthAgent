@@ -3,7 +3,7 @@ import Foundation
 public enum DesktopAdminError: Error, Equatable, LocalizedError, Sendable {
     case configurationMissing, configurationInvalid, originMismatch
     case unauthorized, forbidden, conflict, invalidInput, invalidDeviceResponse, notFound, unsupportedEndpoint
-    case runtimeOffline, pausedKey, serviceUnavailable, invalidResponse
+    case runtimeOffline, pausedKey, serviceUnavailable, invalidResponse, combinedPairingUnavailable
     case memoryEtagConflict(currentEtag: String?)
     case memoryFormatCorrupted
 
@@ -28,6 +28,7 @@ public enum DesktopAdminError: Error, Equatable, LocalizedError, Sendable {
         case .invalidDeviceResponse: "回码格式无效或与当前邀请不符。请重新复制手机回码。"
         case .notFound: "本机服务未找到此管理资源。请刷新。"
         case .unsupportedEndpoint: "当前本机后台服务版本较旧，尚未支持此操作。请升级并重启本机服务。"
+        case .combinedPairingUnavailable: "本机服务未能创建含本人分析的连接邀请。请升级并重启本机服务，或关闭分析选项后选择仅同步。"
         case .runtimeOffline: "无法连接到本机管理服务。"
         case .pausedKey: "本机加密仓库访问已暂停。"
         case .serviceUnavailable: "本机管理请求暂时无法完成。请稍后重试。"
@@ -96,7 +97,7 @@ public enum DesktopAdminAction: Sendable {
     case createMember(slug: String, displayName: String)
     case renameMember(memberId: String, displayName: String)
     case deleteMember(memberId: String, confirmSlug: String)
-    case invite(memberId: String, deviceDisplayName: String, deviceId: String? = nil)
+    case invite(memberId: String, deviceDisplayName: String, deviceId: String? = nil, dailyScope: DailyAccessScope? = nil)
     case enroll(memberId: String, deviceResponse: FamilyDeviceResponse, confirmationCode: String, mailboxId: String? = nil)
     case revokeDevice(deviceId: String, pairingEpoch: String)
     case retryPairing(deviceId: String, pairingEpoch: String)
@@ -115,6 +116,7 @@ public enum DesktopAdminAction: Sendable {
     case saveAgentSchedule(memberId: String, config: AgentScheduleConfig)
     case runAgentSchedule(memberId: String, slot: AgentScheduleSlot)
     case deleteWebhook(webhookId: String)
+    case daily(operation: DailyAccessOperation, body: [String: JSONValue])
 
     fileprivate func requestParts() throws -> (path: String, body: [String: JSONValue], success: Set<Int>) {
         func requireID(_ value: String) throws {
@@ -122,6 +124,8 @@ public enum DesktopAdminAction: Sendable {
         }
 
         switch self {
+        case let .daily(operation, body):
+            return ("daily/\(operation.rawValue)", body, operation == .offers ? [201] : [200, 202])
         case let .createMember(slug, name):
             guard FamilyMember.isValidSlug(slug) else { throw DesktopAdminError.invalidInput }
             return ("members", ["slug": .string(slug), "display_name": .string(name)], [201])
@@ -131,12 +135,16 @@ public enum DesktopAdminAction: Sendable {
         case let .deleteMember(member, slug):
             try requireID(member)
             return ("members/\(member)/delete", ["confirm_slug": .string(slug)], [202, 204])
-        case let .invite(member, name, device):
+        case let .invite(member, name, device, dailyScope):
             try requireID(member)
             var body: [String: JSONValue] = ["member_id": .string(member), "device_display_name": .string(name)]
             if let device {
                 try requireID(device)
                 body["device_id"] = .string(device)
+            }
+            if let dailyScope {
+                guard dailyScope.isValid else { throw DesktopAdminError.invalidInput }
+                body["daily_scope"] = dailyScope.value
             }
             return ("pairings/invitations", body, [201])
         case let .enroll(member, response, code, mailbox):
@@ -316,12 +324,18 @@ public struct DesktopAdminClient: Sendable {
         try await send(AgentScheduleRunResponse.self, .runAgentSchedule(memberId: memberID, slot: slot))
     }
 
-    public func createPairingInvitation(memberId: String, deviceDisplayName: String, deviceId: String? = nil)
+    public func createPairingInvitation(memberId: String, deviceDisplayName: String, deviceId: String? = nil,
+                                        dailyScope: DailyAccessScope? = nil)
         async throws -> FamilyPairingInvitationResponse {
-        let action = DesktopAdminAction.invite(memberId: memberId, deviceDisplayName: deviceDisplayName, deviceId: deviceId)
+        let action = DesktopAdminAction.invite(memberId: memberId, deviceDisplayName: deviceDisplayName, deviceId: deviceId,
+                                               dailyScope: dailyScope)
         let result: FamilyPairingInvitationResponse
         do { result = try await send(FamilyPairingInvitationResponse.self, action) }
+        catch DesktopAdminError.invalidInput where dailyScope != nil {
+            throw DesktopAdminError.combinedPairingUnavailable
+        }
         catch DesktopAdminError.notFound, DesktopAdminError.unsupportedEndpoint {
+            guard dailyScope == nil else { throw DesktopAdminError.combinedPairingUnavailable }
             let parts = try action.requestParts()
             let request = try makeRequest(path: "pairings/enroll", body: parts.body)
             let (data, _) = try await perform(request, success: parts.success)
@@ -330,6 +344,9 @@ public struct DesktopAdminClient: Sendable {
         guard result.invite.memberId == memberId, deviceId == nil || result.invite.deviceId == deviceId else {
             throw DesktopAdminError.invalidResponse
         }
+        if let dailyScope {
+            guard result.invite.dailyOffer?.scope == dailyScope else { throw DesktopAdminError.combinedPairingUnavailable }
+        } else if result.invite.dailyOffer != nil { throw DesktopAdminError.invalidResponse }
         return result
     }
 

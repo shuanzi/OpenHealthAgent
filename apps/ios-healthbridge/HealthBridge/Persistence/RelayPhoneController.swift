@@ -156,6 +156,7 @@ final class RelayPhoneController {
     private let keys: any PhoneKeyAccess
     private let draftURL: URL
     private let familyResponseURL: URL
+    private let familyDailyDirectory: URL
     private let familyMailboxClient: any RelayFamilyMailboxClient
     private let otherDraftURL: URL
     private let otherOutbox: PhoneOutbox
@@ -174,6 +175,8 @@ final class RelayPhoneController {
     private var anchorResetPending = false
     private(set) var draft: PhonePairing?
     private(set) var isActive: Bool
+    private(set) var dailySetupIssue: String?
+    private static let dailySetupRetryMessage = "本人分析接收尚未就绪，请解锁后在「Mac 分析授权」重试。健康同步可继续。"
     private var persistedOwner: PhonePairing?
     private let files: ProtectedFileStore
     var hasIdentity: Bool { draft != nil }
@@ -201,6 +204,7 @@ final class RelayPhoneController {
         self.otherOutbox = otherOutbox ?? PhoneOutbox(root: otherRoot.appendingPathComponent("relay-outbox"), keys: keys)
         draftURL = modeRoot.appendingPathComponent("relay-setup.json")
         familyResponseURL = modeRoot.appendingPathComponent("family-response.json")
+        familyDailyDirectory = modeRoot.appendingPathComponent("family-daily")
         familyMailboxClient = mailboxClient ?? PhoneFamilyMailboxClient(draftDirectory: modeRoot, resourceTimeout: 3)
         metadataURL = modeRoot.appendingPathComponent("personal-sync-metadata.json")
         self.healthState = try healthState ?? HealthStateStore(root: modeRoot.appendingPathComponent("relay-checkpoints"))
@@ -461,7 +465,7 @@ final class RelayPhoneController {
         return try enrollment()
     }
 
-    func prepareFamily(invitation text: String) async throws -> PhoneFamilyResponse {
+    func prepareFamily(invitation text: String, dailyScope: DailyScope? = nil) async throws -> PhoneFamilyResponse {
         try beginModeOperation()
         defer { endModeOperation() }
         guard mode == .personal else { throw PhoneOutboxError.invalidPairing }
@@ -500,7 +504,14 @@ final class RelayPhoneController {
                                          signingPublic: generated.publicKey.rawRepresentation)
             try await outbox.requireFamilyDraft(pairing)
             try checkWarehouseMode(pairing.warehouseID)
-            if let previousDraft { try await removeFamilyDraft(previousDraft, retaining: owner) }
+            if let previousDraft {
+                try await removeFamilyDraft(previousDraft, retaining: owner)
+            } else if let owner, owner.family != nil {
+                // A disconnect can persist before its candidate cleanup. Validate
+                // the new binding first, then clear only that inactive owner's
+                // interrupted analysis handoff before publishing a new draft.
+                try await outbox.discardFamilyDailyDraft(owner, directory: familyDailyDirectory)
+            }
             try bindWarehouse(pairing.warehouseID)
             // Journal the identities first so interrupted setup can be cleared safely.
             try files.write(JSONEncoder().encode(pairing), to: draftURL)
@@ -519,7 +530,15 @@ final class RelayPhoneController {
         if let response = try storedFamilyResponse(for: pairing) { return response }
         // CryptoKit can randomize the proof. Publish the exact response before
         // showing it so a restart keeps the same code and Mac enrollment digest.
-        let response = try PhoneFamilyResponse(pairing: pairing, privateKey: signingKey)
+        let dailyResponse: DailyConfirmation?
+        if let dailyScope {
+            dailyResponse = try await outbox.prepareFamilyDailyDraft(pairing, scope: dailyScope,
+                directory: familyDailyDirectory, now: now())
+        } else {
+            try await outbox.discardFamilyDailyDraft(pairing, directory: familyDailyDirectory)
+            dailyResponse = nil
+        }
+        let response = try PhoneFamilyResponse(pairing: pairing, privateKey: signingKey, dailyResponse: dailyResponse)
         try files.write(Data(response.json.utf8), to: familyResponseURL)
         return response
     }
@@ -538,6 +557,7 @@ final class RelayPhoneController {
         guard pairing.deviceSigningKeyID != owner?.deviceSigningKeyID,
               pairing.uploadKeyID != owner?.uploadKeyID else { throw PhoneOutboxError.ownerMismatch }
         try await familyMailboxClient.discardMailboxSubmission(for: pairing)
+        try await outbox.discardFamilyDailyDraft(pairing, directory: familyDailyDirectory)
         try keys.delete(warehouseID: pairing.warehouseID, purpose: .upload, keyID: pairing.uploadKeyID)
         try keys.delete(warehouseID: pairing.warehouseID, purpose: .deviceSignature, keyID: pairing.deviceSigningKeyID)
         if FileManager.default.fileExists(atPath: familyResponseURL.path) {
@@ -560,17 +580,24 @@ final class RelayPhoneController {
         guard try Curve25519.Signing.PrivateKey(rawRepresentation: signing).publicKey.rawRepresentation == draft.devicePublic else {
             throw PhoneOutboxError.credentialUnavailable
         }
-        return try storedFamilyResponse(for: draft, url: url)
+        return try storedFamilyResponse(for: draft, url: url, keys: keys)
     }
 
     private func storedFamilyResponse(for pairing: PhonePairing) throws -> PhoneFamilyResponse? {
-        try Self.storedFamilyResponse(for: pairing, url: familyResponseURL)
+        try Self.storedFamilyResponse(for: pairing, url: familyResponseURL, keys: keys)
     }
 
-    nonisolated private static func storedFamilyResponse(for pairing: PhonePairing, url: URL) throws -> PhoneFamilyResponse? {
+    nonisolated private static func storedFamilyResponse(for pairing: PhonePairing, url: URL, keys: any PhoneKeyAccess) throws -> PhoneFamilyResponse? {
         do {
             let data = try Data(contentsOf: url)
-            return try PhoneFamilyResponse(pairing: pairing, persistedJSON: data)
+            let response = try PhoneFamilyResponse(pairing: pairing, persistedJSON: data)
+            if pairing.family?.protocolVersion != nil,
+               let encoded = try CanonicalJSON.object(data)["daily_response"] as? String, !encoded.isEmpty {
+                let daily = PhoneFamilyDailyDraft(directory: url.deletingLastPathComponent().appendingPathComponent("family-daily"), keys: keys)
+                guard let saved = try daily.confirmation(pairing: pairing),
+                      Data(saved.json.utf8) == (try RelayEnvelope.unbase64(encoded)) else { throw PhoneOutboxError.credentialUnavailable }
+            }
+            return response
         } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
             return nil
         }
@@ -611,9 +638,36 @@ final class RelayPhoneController {
         try await outbox.activateFamily(draft, now: now())
         persistedOwner = draft
         isActive = true
+        do { try await resumeFamilyDailyAccess() }
+        catch {
+            // The pairing is durable. Surface analysis recovery independently and
+            // retain the candidate for the next foreground daily-page attempt.
+            dailySetupIssue = Self.dailySetupRetryMessage
+        }
         // Activation is already durable. A failed file deletion can be retried on reopen or reset.
         try? await familyMailboxClient.discardMailboxSubmission(for: draft)
         try? FileManager.default.removeItem(at: familyResponseURL)
+    }
+
+    func resumeFamilyDailyAccess() async throws {
+        guard isActive else { return }
+        do {
+            try await outbox.resumeFamilyDailyDraft(directory: familyDailyDirectory)
+            dailySetupIssue = nil
+        } catch PhoneOutboxError.busy {
+            // Uploads and an in-flight daily request keep priority. Defer this
+            // local handoff; callers can still read the authenticated cache.
+            return
+        } catch {
+            dailySetupIssue = Self.dailySetupRetryMessage
+            throw error
+        }
+    }
+
+    func removeDailyAccess() async throws {
+        try await outbox.removeDailyAccess()
+        if let draft { try await outbox.discardFamilyDailyDraft(draft, directory: familyDailyDirectory) }
+        dailySetupIssue = nil
     }
 
     func discardActivatedMailboxSubmission() async {
@@ -671,7 +725,9 @@ final class RelayPhoneController {
         try beginModeOperation()
         defer { endModeOperation() }
         try await outbox.disconnect()
+        if let draft { try await outbox.discardFamilyDailyDraft(draft, directory: familyDailyDirectory) }
         isActive = false
+        dailySetupIssue = nil
     }
 
     func clear() async throws {
@@ -681,6 +737,7 @@ final class RelayPhoneController {
         if let persistedOwner, persistedOwner != draft {
             try await familyMailboxClient.discardMailboxSubmission(for: persistedOwner)
         }
+        if let draft { try await outbox.discardFamilyDailyDraft(draft, directory: familyDailyDirectory) }
         try await outbox.deleteLocalData { [healthState] in try await healthState.removeAll() }
         if let draft {
             try keys.delete(warehouseID: draft.warehouseID, purpose: .upload, keyID: draft.uploadKeyID)
@@ -722,6 +779,7 @@ final class RelayPhoneController {
         draft = nil
         persistedOwner = nil
         isActive = false
+        dailySetupIssue = nil
     }
 
     @discardableResult

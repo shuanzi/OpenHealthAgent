@@ -910,6 +910,7 @@ class MacAgentAPI:
         row = db.execute(f'SELECT {columns} FROM member_agent_records '
                          'WHERE member_id=? AND record_type=? AND local_date=? AND record_key=?', lookup).fetchone()
         now = stamp(self.warehouse.clock())
+        record_changed = row is None
         if row is None:
             row = (uid(), kind, when, key, *values, now, now)
             db.execute(f'INSERT INTO member_agent_records({columns},member_id,created_by_token_id) '
@@ -919,6 +920,7 @@ class MacAgentAPI:
             outcome = 200
             previous = (*row[4:6], canonical(json.loads(row[6])).decode('utf-8'), row[7])
             if previous != values:
+                record_changed = True
                 old = datetime.fromisoformat(iso(row[9]).replace('Z', '+00:00'))
                 current = datetime.fromisoformat(now.replace('Z', '+00:00'))
                 if current <= old:
@@ -934,4 +936,7 @@ class MacAgentAPI:
                        (row[0], now, business_reason(trigger), member, trigger['schedule_slot'], when, payload['trigger_event_id']))
             audit(db, 'agent.schedule.archived', self.warehouse.clock(), personal=True, member=member,
                   resource='agent-schedule')
+        if record_changed:
+            from .mac_daily import mark_dirty
+            mark_dirty(db, member, int(self.warehouse.clock()))
         return outcome, response

@@ -3,6 +3,24 @@ import CryptoKit
 import Foundation
 import RelaySecurity
 
+/// Routing only. Each destination still verifies its full invitation before use.
+public enum PhoneMacInvitationKind: Sendable, Equatable {
+    case family, daily
+
+    public static func identify(_ text: String) throws -> Self {
+        let raw = Data(text.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
+        let object = try CanonicalJSON.object(raw, limit: 8192)
+        switch object["protocol"] as? String {
+        case "oha-daily-offer-v1": return .daily
+        case "oha-family-pair-mailbox-v1": return .family
+        case "oha-family-pair-v1", "oha-family-pair-v2":
+            guard object["kind"] as? String == "invite" else { throw PhoneOutboxError.invalidPairing }
+            return .family
+        default: throw PhoneOutboxError.invalidPairing
+        }
+    }
+}
+
 public struct PhoneFamilyInvite: Sendable {
     private static let protocolName = "oha-family-pair-v1"
     private static let identifiers = [
@@ -15,6 +33,7 @@ public struct PhoneFamilyInvite: Sendable {
 
     public let warehouseID: String
     public let uploadSecret: Data
+    public let dailyScope: DailyScope?
     public var mailbox: PhoneFamilyMailbox? { binding.mailbox }
     let binding: PhoneFamilyBinding
     private let origin: URL
@@ -50,8 +69,10 @@ public struct PhoneFamilyInvite: Sendable {
             raw = scanned
             mailbox = nil
         }
-        guard Set(object.keys) == Self.fields,
-              object["protocol"] as? String == Self.protocolName, object["kind"] as? String == "invite",
+        let version = object["protocol"] as? String
+        let combined = version == "oha-family-pair-v2"
+        guard Set(object.keys) == (combined ? Self.fields.union(["daily_offer"]) : Self.fields),
+              version == Self.protocolName || combined, object["kind"] as? String == "invite",
               let seconds = object["expires_at"] as? NSNumber,
               CFGetTypeID(seconds) != CFBooleanGetTypeID(),
               seconds.doubleValue == Double(seconds.int64Value),
@@ -87,19 +108,40 @@ public struct PhoneFamilyInvite: Sendable {
         recipientKeyID = recipientKey
         receiptKeyID = receiptKey
         self.allowLoopbackHTTP = allowLoopbackHTTP
+        let offerText: String?
+        if combined {
+            guard let compact = object["daily_offer"] as? [String: Any],
+                  Set(compact.keys) == ["grant_id", "daily_signing_key_id", "daily_signing_public", "scope"],
+                  let scope = compact["scope"] as? [String: Any] else { throw PhoneOutboxError.invalidPairing }
+            var offer = compact
+            offer["protocol"] = "oha-daily-offer-v1"
+            for name in ["expires_at", "relay_origin", "warehouse_id", "member_id", "device_id", "pairing_epoch"] {
+                offer[name] = object[name]
+            }
+            offerText = String(decoding: try CanonicalJSON.encode(offer), as: UTF8.self)
+            dailyScope = try JSONDecoder().decode(DailyScope.self, from: CanonicalJSON.encode(scope))
+            guard dailyScope?.valid == true, Set(scope.keys) == Set(dailyScope!.wire.keys) else {
+                throw PhoneOutboxError.invalidPairing
+            }
+        } else { offerText = nil; dailyScope = nil }
         binding = PhoneFamilyBinding(inviteID: inviteID, memberID: memberID,
-            inviteSHA256: PhoneRelayHTTP.digest(raw), expiresAt: expiresAt, mailbox: mailbox)
+            inviteSHA256: PhoneRelayHTTP.digest(raw), expiresAt: expiresAt, mailbox: mailbox,
+            protocolVersion: combined ? version : nil, dailyOffer: offerText)
         uploadSecret = try RelayEnvelope.unbase64(object["upload_secret"], length: 32)
         recipientPublic = try RelayEnvelope.unbase64(object["recipient_public"], length: 32)
         receiptPublic = try RelayEnvelope.unbase64(object["receipt_public"], length: 32)
     }
 
     public func pairing(signingKeyID: String, signingPublic: Data) throws -> PhonePairing {
-        try PhonePairing(origin: origin, warehouseID: warehouseID, deviceID: deviceID, epoch: epoch,
+        let pairing = try PhonePairing(origin: origin, warehouseID: warehouseID, deviceID: deviceID, epoch: epoch,
             recipientKeyID: recipientKeyID, deviceSigningKeyID: signingKeyID, receiptKeyID: receiptKeyID,
             uploadPrincipalID: uploadPrincipalID, uploadKeyID: uploadKeyID, recipientPublic: recipientPublic,
             devicePublic: signingPublic, receiptPublic: receiptPublic, family: binding,
             allowLoopbackHTTP: allowLoopbackHTTP)
+        if let offer = binding.dailyOffer {
+            _ = try DailyOffer(offer, pairing: pairing, now: binding.expiresAt.addingTimeInterval(-1))
+        }
+        return pairing
     }
 }
 
@@ -109,6 +151,15 @@ public struct PhoneFamilyBinding: Codable, Equatable, Sendable {
     public let inviteSHA256: String
     public let expiresAt: Date
     public let mailbox: PhoneFamilyMailbox?
+    public let protocolVersion: String?
+    public let dailyOffer: String?
+
+    init(inviteID: String, memberID: String, inviteSHA256: String, expiresAt: Date,
+         mailbox: PhoneFamilyMailbox?, protocolVersion: String? = nil, dailyOffer: String? = nil) {
+        self.inviteID = inviteID; self.memberID = memberID; self.inviteSHA256 = inviteSHA256
+        self.expiresAt = expiresAt; self.mailbox = mailbox
+        self.protocolVersion = protocolVersion; self.dailyOffer = dailyOffer
+    }
 
     func validate() throws {
         guard RelayEnvelope.validUUID(inviteID), RelayEnvelope.validUUID(memberID),
@@ -117,22 +168,29 @@ public struct PhoneFamilyBinding: Codable, Equatable, Sendable {
               (1...9_007_199_254_740_991).contains(expiresAt.timeIntervalSince1970) else {
             throw PhoneOutboxError.invalidPairing
         }
+        guard (protocolVersion == nil && dailyOffer == nil) ||
+              (protocolVersion == "oha-family-pair-v2" && dailyOffer != nil) else {
+            throw PhoneOutboxError.invalidPairing
+        }
         try mailbox?.validate()
     }
 }
 
 public struct PhoneFamilyResponse: Equatable, Sendable {
-    private static let domain = Data("OHA-FAMILY-DEVICE-v1\n".utf8)
     public let json: String
     public let confirmationCode: String
 
-    public init(pairing: PhonePairing, privateKey: Data) throws {
+    public init(pairing: PhonePairing, privateKey: Data, dailyResponse: DailyConfirmation? = nil) throws {
         let key = try Curve25519.Signing.PrivateKey(rawRepresentation: privateKey)
         guard key.publicKey.rawRepresentation == pairing.devicePublic else {
             throw PhoneOutboxError.credentialUnavailable
         }
         var object = try Self.fields(for: pairing)
-        let proof = try key.signature(for: Self.domain + CanonicalJSON.encode(object))
+        if pairing.family?.protocolVersion != nil {
+            if let dailyResponse { try Self.validateDaily(dailyResponse, pairing: pairing) }
+            object["daily_response"] = dailyResponse.map { RelayEnvelope.base64(Data($0.json.utf8)) } ?? ""
+        } else if dailyResponse != nil { throw PhoneOutboxError.invalidPairing }
+        let proof = try key.signature(for: Self.domain(for: pairing) + CanonicalJSON.encode(object))
         object["proof"] = RelayEnvelope.base64(proof)
         self.init(canonical: try CanonicalJSON.encode(object))
     }
@@ -142,9 +200,21 @@ public struct PhoneFamilyResponse: Equatable, Sendable {
         let raw = try CanonicalJSON.object(persistedJSON, limit: 8192)
         guard var object = raw as? [String: String] else { throw PhoneOutboxError.invalidPairing }
         let proof = try RelayEnvelope.unbase64(object.removeValue(forKey: "proof"), length: 64)
-        guard try object == Self.fields(for: pairing) else { throw PhoneOutboxError.invalidPairing }
+        if pairing.family?.protocolVersion != nil {
+            guard let encoded = object.removeValue(forKey: "daily_response") else { throw PhoneOutboxError.invalidPairing }
+            if !encoded.isEmpty {
+                let data = try RelayEnvelope.unbase64(encoded)
+                try Self.validateDaily(DailyConfirmation(json: String(decoding: data, as: UTF8.self)), pairing: pairing)
+            }
+            var expected = try Self.fields(for: pairing)
+            expected["daily_response"] = encoded
+            object["daily_response"] = encoded
+            guard object == expected else { throw PhoneOutboxError.invalidPairing }
+        } else {
+            guard try object == Self.fields(for: pairing) else { throw PhoneOutboxError.invalidPairing }
+        }
         let publicKey = try Curve25519.Signing.PublicKey(rawRepresentation: pairing.devicePublic)
-        guard try publicKey.isValidSignature(proof, for: Self.domain + CanonicalJSON.encode(object)) else {
+        guard try publicKey.isValidSignature(proof, for: Self.domain(for: pairing) + CanonicalJSON.encode(object)) else {
             throw PhoneOutboxError.invalidPairing
         }
         self.init(canonical: persistedJSON)
@@ -153,11 +223,39 @@ public struct PhoneFamilyResponse: Equatable, Sendable {
     private static func fields(for pairing: PhonePairing) throws -> [String: String] {
         guard let invite = pairing.family else { throw PhoneOutboxError.invalidPairing }
         return [
-            "protocol": "oha-family-pair-v1", "kind": "device_response", "invite_id": invite.inviteID,
+            "protocol": invite.protocolVersion ?? "oha-family-pair-v1", "kind": "device_response", "invite_id": invite.inviteID,
             "invite_sha256": invite.inviteSHA256, "device_id": pairing.deviceID, "pairing_epoch": pairing.epoch,
             "device_signing_key_id": pairing.deviceSigningKeyID,
             "device_signing_public": RelayEnvelope.base64(pairing.devicePublic)
         ]
+    }
+
+    private static func domain(for pairing: PhonePairing) -> Data {
+        Data((pairing.family?.protocolVersion == nil ? "OHA-FAMILY-DEVICE-v1\n" : "OHA-FAMILY-DEVICE-v2\n").utf8)
+    }
+
+    static func validateDaily(_ response: DailyConfirmation, pairing: PhonePairing) throws {
+        guard let text = pairing.family?.dailyOffer else { throw PhoneOutboxError.invalidPairing }
+        // Once signed, an interrupted response remains restorable after invite expiry.
+        let expires = pairing.family!.expiresAt
+        let offer = try DailyOffer(text, pairing: pairing, now: expires.addingTimeInterval(-1))
+        var obj = try CanonicalJSON.object(Data(response.json.utf8), limit: 8192)
+        guard Set(obj.keys) == ["protocol", "grant_id", "offer_sha256", "device_id", "pairing_epoch",
+            "device_signing_key_id", "daily_recipient_key_id", "daily_recipient_public", "scope", "proof"],
+              obj["protocol"] as? String == "oha-daily-response-v1", obj["grant_id"] as? String == offer.grant,
+              obj["offer_sha256"] as? String == offer.digest, obj["device_id"] as? String == pairing.deviceID,
+              obj["pairing_epoch"] as? String == pairing.epoch,
+              obj["device_signing_key_id"] as? String == pairing.deviceSigningKeyID,
+              let rid = obj["daily_recipient_key_id"] as? String, RelayEnvelope.validUUID(rid),
+              let wire = obj["scope"] as? [String: Any] else { throw PhoneOutboxError.invalidPairing }
+        let scope = try JSONDecoder().decode(DailyScope.self, from: CanonicalJSON.encode(wire))
+        guard Set(wire.keys) == Set(scope.wire.keys), scope.allowed(by: offer.scope) else { throw PhoneOutboxError.invalidPairing }
+        _ = try RelayEnvelope.unbase64(obj["daily_recipient_public"], length: 32)
+        let proof = try RelayEnvelope.unbase64(obj.removeValue(forKey: "proof"), length: 64)
+        let key = try Curve25519.Signing.PublicKey(rawRepresentation: pairing.devicePublic)
+        guard try key.isValidSignature(proof, for: Data("OHA-DAILY-DEVICE-v1\n".utf8) + CanonicalJSON.encode(obj)) else {
+            throw PhoneOutboxError.invalidPairing
+        }
     }
 
     private init(canonical encoded: Data) {

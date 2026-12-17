@@ -1,0 +1,6 @@
+name: openhealth-trigger
+version: 1.0.0
+description: 将当前 OpenHealth 定时 Webhook 的已验签事件 ID 绑定到归档请求。
+kind: standalone
+provides_hooks:
+  - pre_tool_call

@@ -5,7 +5,9 @@ enum HealthSelectionStoreError: Error, Equatable {
 }
 
 enum BackgroundDeliveryPersistenceState: String, Equatable, Sendable {
-    case clean, enabled, disablePending
+    case clean, enabled, enabledPendingUnlock, enabledPendingShortcut, disablePending
+    // Only the unlock retry belongs to the shortcut. The system request predates it.
+    case enabledPendingShortcutWithExistingRefresh
 }
 
 final class HealthSelectionStore: @unchecked Sendable {
@@ -47,7 +49,28 @@ final class HealthSelectionStore: @unchecked Sendable {
             .flatMap(BackgroundDeliveryPersistenceState.init(rawValue:)) ?? .clean
     }
 
-    var backgroundDeliveryEligible: Bool { backgroundDeliveryState == .enabled }
+    // This is the intent to receive events, not proof of registration with healthd.
+    // One state transition revokes both subscription and retry. No sample or time in defaults.
+    var backgroundDeliveryEligible: Bool {
+        switch backgroundDeliveryState {
+        case .enabled, .enabledPendingUnlock, .enabledPendingShortcut, .enabledPendingShortcutWithExistingRefresh: true
+        case .clean, .disablePending: false
+        }
+    }
+    var unlockRecoveryPending: Bool {
+        switch backgroundDeliveryState {
+        case .enabledPendingUnlock, .enabledPendingShortcut, .enabledPendingShortcutWithExistingRefresh: true
+        case .clean, .enabled, .disablePending: false
+        }
+    }
+    func setUnlockRecoveryPending(_ pending: Bool, shortcutOnly: Bool = false) {
+        guard backgroundDeliveryEligible else { return }
+        // An observer can widen a shortcut-only retry, never the reverse.
+        if shortcutOnly && unlockRecoveryPending { return }
+        let next: BackgroundDeliveryPersistenceState = pending
+            ? (shortcutOnly ? .enabledPendingShortcut : .enabledPendingUnlock) : .enabled
+        if next != backgroundDeliveryState { setBackgroundDeliveryState(next) }
+    }
     var backgroundDeliveryDisablePending: Bool { backgroundDeliveryState == .disablePending }
 
     func setBackgroundDeliveryState(_ state: BackgroundDeliveryPersistenceState) {

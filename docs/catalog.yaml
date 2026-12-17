@@ -10,6 +10,22 @@ entrypoints:
 - docs/STATUS.md
 - docs/maintenance.md
 documents:
+- path: docs/evidence/healthbridge_daily_local_2026_12_15.md
+  kind: evidence
+  scope: daily-display-v1
+  source: docs/decisions/0013-healthbridge-daily.md
+- path: docs/decisions/0013-healthbridge-daily.md
+  kind: decision
+  scope: daily-display-v1
+  source: docs/decisions/0009-family-single-db-and-personal-agent-v1.md
+- path: contracts/daily_display_v1.md
+  kind: contract
+  scope: daily-display-v1
+  source: docs/decisions/0013-healthbridge-daily.md
+- path: mvp_task_package/contracts/daily_display_v1.md
+  kind: mirror
+  scope: daily-display-v1
+  source: contracts/daily_display_v1.md
 - path: docs/evidence/ios_bg_sync_p1_automation_2026_12_10.md
   kind: evidence
   scope: ios-background-sync-p1
@@ -645,6 +661,10 @@ mirror_roots:
 - source: fixtures
   target: mvp_task_package/fixtures
 mirrors:
+- source: contracts/daily_display_v1.md
+  target: mvp_task_package/contracts/daily_display_v1.md
+- source: fixtures/daily_display_v1.json
+  target: mvp_task_package/fixtures/daily_display_v1.json
 - source: contracts/agent_daily_schedule_v1.md
   target: mvp_task_package/contracts/agent_daily_schedule_v1.md
 - source: contracts/insights_longevity_and_memory_v1.md

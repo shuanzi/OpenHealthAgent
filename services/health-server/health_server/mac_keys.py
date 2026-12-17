@@ -31,7 +31,7 @@ class KeyUnavailable(Exception):
         return self.status == ITEM_NOT_FOUND
 
 
-PURPOSES = {'warehouse', 'recipient', 'receipt', 'consumer', 'worker', 'result_signing', 'admin'}
+PURPOSES = {'warehouse', 'recipient', 'receipt', 'consumer', 'worker', 'result_signing', 'daily_signing', 'admin'}
 STATUS = re.compile(rb'keychain unavailable status=(-?\d+)\n')
 
 
@@ -165,8 +165,12 @@ class NativeKeys:
     def sign_result(self,key_id,payload):
         return self._sign('result_signing',key_id,payload)
 
+    def sign_daily(self,key_id,payload):
+        return self._sign('daily_signing',key_id,payload)
+
     def _sign(self,purpose,key_id,payload):
-        if not isinstance(payload,bytes) or not 0<len(payload)<=8192:
+        limit=704*1024 if purpose=='daily_signing' else 8192
+        if not isinstance(payload,bytes) or not 0<len(payload)<=limit:
             raise KeyUnavailable()
         return self._call('sign',purpose,key_id,payload=b64(payload))
 
@@ -281,7 +285,7 @@ class FileKeys:
     def public(self,purpose,key_id):
         if purpose=='recipient':
             kind=x25519.X25519PrivateKey
-        elif purpose in ('receipt','admin','result_signing'):
+        elif purpose in ('receipt','admin','result_signing','daily_signing'):
             kind=ed25519.Ed25519PrivateKey
         else:
             raise KeyUnavailable()
@@ -289,6 +293,9 @@ class FileKeys:
 
     def sign_admin(self,key_id,payload):
         return ed25519.Ed25519PrivateKey.from_private_bytes(self.load('admin',key_id)).sign(payload)
+
+    def sign_daily(self,key_id,payload):
+        return ed25519.Ed25519PrivateKey.from_private_bytes(self.load('daily_signing',key_id)).sign(payload)
 
     def close(self):
         pass

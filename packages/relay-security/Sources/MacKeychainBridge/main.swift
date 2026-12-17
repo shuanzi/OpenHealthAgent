@@ -16,7 +16,7 @@ func run(_ data: Data, arguments: [String]) throws -> Data {
     case "create":
         let key:Data
         if purpose == .recipient { key=Curve25519.KeyAgreement.PrivateKey().rawRepresentation }
-        else if purpose == .receipt || purpose == .resultSigning || purpose == .admin { key=Curve25519.Signing.PrivateKey().rawRepresentation }
+        else if purpose == .receipt || purpose == .resultSigning || purpose == .dailySigning || purpose == .admin { key=Curve25519.Signing.PrivateKey().rawRepresentation }
         else { key=SymmetricKey(size:.bits256).withUnsafeBytes { Data($0) } }
         try store.saveNew(key,purpose:purpose,keyID:keyID)
         response["created"]=true
@@ -26,7 +26,7 @@ func run(_ data: Data, arguments: [String]) throws -> Data {
         let key=try store.load(purpose:purpose,keyID:keyID)
         if purpose == .recipient {
             response["public"]=RelayEnvelope.base64(try Curve25519.KeyAgreement.PrivateKey(rawRepresentation:key).publicKey.rawRepresentation)
-        } else if purpose == .receipt || purpose == .resultSigning || purpose == .admin {
+        } else if purpose == .receipt || purpose == .resultSigning || purpose == .dailySigning || purpose == .admin {
             response["public"]=RelayEnvelope.base64(try Curve25519.Signing.PrivateKey(rawRepresentation:key).publicKey.rawRepresentation)
         } else { throw RelayError.invalidProtocol }
     case "sign":
@@ -61,7 +61,7 @@ if arguments.count == 2 && ["--personal-keychain-broker", "--synthetic-keychain-
 }
 
 do {
-    let data = FileHandle.standardInput.readData(ofLength:12289)
+    let data = FileHandle.standardInput.readData(ofLength:1_048_577)
     FileHandle.standardOutput.write(try run(data, arguments: arguments))
 } catch RelayError.unavailableKeychain(let status) {
     FileHandle.standardError.write(Data("keychain unavailable status=\(status)\n".utf8))

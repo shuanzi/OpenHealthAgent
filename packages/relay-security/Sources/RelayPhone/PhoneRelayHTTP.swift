@@ -54,7 +54,7 @@ struct PhoneRelayHTTP: Sendable {
 
     static func request(
         pairing: PhonePairing, uploadKey: Data, envelopeID: String, envelope: Data?,
-        now: Date, nonce: String = UUID().uuidString.lowercased(), readResult: Bool = false
+        now: Date, nonce: String = UUID().uuidString.lowercased(), readResult: Bool = false, dailySlot: String? = nil
     ) throws -> URLRequest {
         let time = now.timeIntervalSince1970
         guard uploadKey.count == 32, RelayEnvelope.validUUID(envelopeID),
@@ -65,11 +65,17 @@ struct PhoneRelayHTTP: Sendable {
         }
         let method = envelope == nil ? "GET" : "POST"
         let path = "/relay/v1/envelopes" + (envelope == nil ? "/" + envelopeID : "") + (readResult ? "/result" : "")
-        parts.path = path
+        let requestPath: String
+        if let dailySlot {
+            guard pairing.family != nil, !readResult, envelope == nil,
+                  ["current","history"].contains(dailySlot) else { throw PhoneOutboxError.invalidPairing }
+            requestPath = "/relay/v1/daily/" + dailySlot
+        } else { requestPath = path }
+        parts.path = requestPath
         guard let url = parts.url else { throw PhoneOutboxError.invalidPairing }
         let timestamp = String(Int64(time))
         let message = [
-            "OHA-RELAY-HTTP-v1", method, path, pairing.uploadPrincipalID, pairing.uploadKeyID,
+            "OHA-RELAY-HTTP-v1", method, requestPath, pairing.uploadPrincipalID, pairing.uploadKeyID,
             timestamp, nonce, digest(envelope ?? Data())
         ].joined(separator: "\n")
         let signature = HMAC<SHA256>.authenticationCode(

@@ -7,8 +7,13 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		E10000000000000000000007 /* DailyHealthTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000008 /* DailyHealthTests.swift */; };
+		E10000000000000000000005 /* DailyHealthView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000006 /* DailyHealthView.swift */; };
+		E10000000000000000000003 /* DailyModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000004 /* DailyModels.swift */; };
+		E10000000000000000000001 /* DailyHealthReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000002 /* DailyHealthReader.swift */; };
 		D60000000000000000000001 /* BackgroundDeliveryCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = D60000000000000000000002 /* BackgroundDeliveryCoordinator.swift */; };
 		D60000000000000000000005 /* SyncJournal.swift in Sources */ = {isa = PBXBuildFile; fileRef = D60000000000000000000006 /* SyncJournal.swift */; };
+		D60000000000000000000007 /* OneShotRefresh.swift in Sources */ = {isa = PBXBuildFile; fileRef = D60000000000000000000008 /* OneShotRefresh.swift */; };
 		D60000000000000000000003 /* BackgroundDeliveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D60000000000000000000004 /* BackgroundDeliveryTests.swift */; };
 		F30000000000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F30000000000000000000002 /* Assets.xcassets */; };
 		F20000000000000000000001 /* SyncHealthDataIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000002 /* SyncHealthDataIntent.swift */; };
@@ -82,8 +87,13 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		E10000000000000000000008 /* DailyHealthTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DailyHealthTests.swift; sourceTree = "<group>"; };
+		E10000000000000000000006 /* DailyHealthView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DailyHealthView.swift; sourceTree = "<group>"; };
+		E10000000000000000000004 /* DailyModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DailyModels.swift; sourceTree = "<group>"; };
+		E10000000000000000000002 /* DailyHealthReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DailyHealthReader.swift; sourceTree = "<group>"; };
 		D60000000000000000000002 /* BackgroundDeliveryCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundDeliveryCoordinator.swift; sourceTree = "<group>"; };
 		D60000000000000000000006 /* SyncJournal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncJournal.swift; sourceTree = "<group>"; };
+		D60000000000000000000008 /* OneShotRefresh.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OneShotRefresh.swift; sourceTree = "<group>"; };
 		D60000000000000000000004 /* BackgroundDeliveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundDeliveryTests.swift; sourceTree = "<group>"; };
 		F30000000000000000000002 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F20000000000000000000002 /* SyncHealthDataIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncHealthDataIntent.swift; sourceTree = "<group>"; };
@@ -225,6 +235,8 @@
 				A1000000000000000000007A /* SyncStatusView.swift */,
 				B10000000000000000000006 /* SettingsView.swift */,
 				B10000000000000000000004 /* HealthDataView.swift */,
+				E10000000000000000000006 /* DailyHealthView.swift */,
+				E10000000000000000000004 /* DailyModels.swift */,
 				B10000000000000000000002 /* BridgeStyle.swift */,
 			);
 			path = UI;
@@ -260,6 +272,7 @@
 				A1000000000000000000003E /* HealthPayloadMapper.swift */,
 				A10000000000000000000066 /* HealthAuthorizationManager.swift */,
 				A10000000000000000000068 /* HealthStoreAdapter.swift */,
+				E10000000000000000000002 /* DailyHealthReader.swift */,
 				A1000000000000000000006C /* HealthKitReader.swift */,
 			);
 			path = HealthKit;
@@ -270,6 +283,7 @@
 			children = (
 				D60000000000000000000002 /* BackgroundDeliveryCoordinator.swift */,
 				D60000000000000000000006 /* SyncJournal.swift */,
+				D60000000000000000000008 /* OneShotRefresh.swift */,
 				A10000000000000000000055 /* LocalServerURLValidator.swift */,
 				A10000000000000000000057 /* HMACSigner.swift */,
 				A1000000000000000000005A /* HealthServerClient.swift */,
@@ -290,6 +304,7 @@
 				A10000000000000000000060 /* HealthServerClientTests.swift */,
 				A10000000000000000000062 /* OutboxUploaderTests.swift */,
 				A10000000000000000000004 /* AppShellTests.swift */,
+				E10000000000000000000008 /* DailyHealthTests.swift */,
 				A10000000000000000000036 /* HealthDataCatalogTests.swift */,
 				A10000000000000000000038 /* HealthPayloadMapperTests.swift */,
 				A10000000000000000000042 /* FileOutboxStoreTests.swift */,
@@ -471,6 +486,7 @@
 			files = (
 				D60000000000000000000001 /* BackgroundDeliveryCoordinator.swift in Sources */,
 				D60000000000000000000005 /* SyncJournal.swift in Sources */,
+				D60000000000000000000007 /* OneShotRefresh.swift in Sources */,
 				A1000000000000000000002F /* HealthBridgeApp.swift in Sources */,
 				F20000000000000000000001 /* SyncHealthDataIntent.swift in Sources */,
 				F20000000000000000000003 /* FamilyPairingView.swift in Sources */,
@@ -480,6 +496,7 @@
 				A1000000000000000000003D /* HealthPayloadMapper.swift in Sources */,
 				A10000000000000000000065 /* HealthAuthorizationManager.swift in Sources */,
 				A10000000000000000000067 /* HealthStoreAdapter.swift in Sources */,
+				E10000000000000000000001 /* DailyHealthReader.swift in Sources */,
 				A1000000000000000000006B /* HealthKitReader.swift in Sources */,
 				A10000000000000000000045 /* SyncModels.swift in Sources */,
 				A10000000000000000000047 /* ProtectedFileStore.swift in Sources */,
@@ -499,6 +516,8 @@
 				A10000000000000000000079 /* SyncStatusView.swift in Sources */,
 				B10000000000000000000005 /* SettingsView.swift in Sources */,
 				B10000000000000000000003 /* HealthDataView.swift in Sources */,
+				E10000000000000000000005 /* DailyHealthView.swift in Sources */,
+				E10000000000000000000003 /* DailyModels.swift in Sources */,
 				B10000000000000000000001 /* BridgeStyle.swift in Sources */,
 				A1000000000000000000007D /* HealthSelectionStore.swift in Sources */,
 				C10000000000000000000001 /* RelayPhoneController.swift in Sources */,
@@ -513,6 +532,7 @@
 				A10000000000000000000063 /* HealthAuthorizationManagerTests.swift in Sources */,
 				A10000000000000000000069 /* HealthKitReaderTests.swift in Sources */,
 				A10000000000000000000003 /* AppShellTests.swift in Sources */,
+				E10000000000000000000007 /* DailyHealthTests.swift in Sources */,
 				A10000000000000000000035 /* HealthDataCatalogTests.swift in Sources */,
 				A10000000000000000000037 /* HealthPayloadMapperTests.swift in Sources */,
 				A10000000000000000000041 /* FileOutboxStoreTests.swift in Sources */,

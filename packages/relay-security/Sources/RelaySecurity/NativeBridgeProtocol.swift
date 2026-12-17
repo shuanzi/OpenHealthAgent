@@ -31,7 +31,7 @@ public struct NativeBridgeRequest {
     public init(arguments:[String], data:Data) throws {
         guard arguments.count==2,
               ["--synthetic-keychain-bridge","--personal-keychain-bridge"].contains(arguments[1]),
-              data.count<=12288,
+              data.count<=1_048_576,
               let obj=try JSONSerialization.jsonObject(with:data) as? [String:Any] else { throw RelayError.invalidProtocol }
         let personal=arguments[1]=="--personal-keychain-bridge"
         let mode=personal ? "personal" : "synthetic"
@@ -42,15 +42,25 @@ public struct NativeBridgeRequest {
               let warehouse=obj["warehouse_id"] as? String,RelayEnvelope.validUUID(warehouse),
               let key=obj["key_id"] as? String,RelayEnvelope.validUUID(key),
               let name=obj["purpose"] as? String,let purpose=RelayKeyPurpose(rawValue:name),
-              [.warehouse,.recipient,.receipt,.consumer,.worker,.resultSigning,.admin].contains(purpose),
-              !(action=="load" && purpose == .resultSigning),
-              !(action=="public" && ![.recipient,.receipt,.resultSigning,.admin].contains(purpose)) else { throw RelayError.invalidProtocol }
+              [.warehouse,.recipient,.receipt,.consumer,.worker,.resultSigning,.dailySigning,.admin].contains(purpose),
+              purpose == .dailySigning || data.count <= 12288,
+              !(action=="load" && [.resultSigning,.dailySigning].contains(purpose)),
+              !(action=="public" && ![.recipient,.receipt,.resultSigning,.dailySigning,.admin].contains(purpose)) else { throw RelayError.invalidProtocol }
         if action=="sign" {
-            guard purpose == .resultSigning || purpose == .admin else { throw RelayError.invalidProtocol }
+            guard [.resultSigning,.dailySigning,.admin].contains(purpose) else { throw RelayError.invalidProtocol }
             let payload=try RelayEnvelope.unbase64(obj["payload"])
-            guard payload.count<=8192 else { throw RelayError.invalidProtocol }
+            guard payload.count <= (purpose == .dailySigning ? 704 * 1024 : 8192) else { throw RelayError.invalidProtocol }
             if purpose == .admin {
                 try Self.validateAdminPayload(payload, warehouse: warehouse, key: key)
+            } else if purpose == .dailySigning {
+                let domain = Data("OHA-DAILY-ENVELOPE-v1\n".utf8)
+                guard payload.starts(with: domain) else { throw RelayError.invalidProtocol }
+                let body = try CanonicalJSON.object(Data(payload.dropFirst(domain.count)), limit: 704 * 1024)
+                guard Set(body.keys) == Set(["header", "enc", "ciphertext"]),
+                      let header = body["header"] as? [String: Any],
+                      header["protocol"] as? String == "oha-daily-v1",
+                      header["daily_signing_key_id"] as? String == key,
+                      header["warehouse_id"] as? String == warehouse else { throw RelayError.invalidProtocol }
             } else {
                 let domain = Data("OHA-RELAY-RESULT-ENVELOPE-v1\n".utf8)
                 guard payload.starts(with: domain) else { throw RelayError.invalidProtocol }
@@ -71,6 +81,27 @@ public struct NativeBridgeRequest {
         if payload.starts(with: relayDomain) {
             let body = try CanonicalJSON.object(Data(payload.dropFirst(relayDomain.count)), limit: 8192)
             try validateRelayCommand(body, warehouse: warehouse, key: key)
+            return
+        }
+
+        let dailyDomain = Data("OHA-DAILY-ADMIN-v1\n".utf8)
+        if payload.starts(with: dailyDomain) {
+            let body = try CanonicalJSON.object(Data(payload.dropFirst(dailyDomain.count)), limit: 8192)
+            var ids: Set<String> = ["request_id", "nonce", "warehouse_id", "device_id", "pairing_epoch", "grant_id"]
+            var fields: Set<String> = ["protocol", "action", "issued_at", "policy_version"]
+            guard body["protocol"] as? String == "oha-daily-admin-v1",
+                  body["warehouse_id"] as? String == warehouse,
+                  let action = body["action"] as? String, ["enable", "restrict", "revoke"].contains(action),
+                  validInteger(body["issued_at"]), validInteger(body["policy_version"]),
+                  (body["policy_version"] as? NSNumber)?.int64Value ?? 0 > 0 else { throw RelayError.invalidProtocol }
+            if action == "enable" {
+                ids.formUnion(["daily_signing_key_id", "daily_recipient_key_id"])
+                fields.insert("daily_signing_public")
+                try SigningPublicKeyPolicy.validate(RelayEnvelope.unbase64(body["daily_signing_public"], length: 32))
+            }
+            guard Set(body.keys) == ids.union(fields), ids.allSatisfy({ validUUID(body[$0]) }) else {
+                throw RelayError.invalidProtocol
+            }
             return
         }
 

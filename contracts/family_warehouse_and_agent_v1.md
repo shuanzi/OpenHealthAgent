@@ -1,6 +1,6 @@
 # 家庭仓库与 Personal Agent 协议 v1
 
-本契约适用 `relay-mac-family-personal`，落实 [ADR 0009](/docs/decisions/0009-family-single-db-and-personal-agent-v1.md)。以下条款扩展[本机桌面 v2](/contracts/local_desktop_read_v2.md)与[密文中转 v1](/contracts/post_p6_ciphertext_relay.md)在家庭配置下的行为。A1/A2、信封密码学与传输重试沿用中转协议。家庭手机停用 `0006` 的结果公钥、发布和拉取能力并保留同步状态，历史配置按原合同运行。
+本契约适用 `relay-mac-family-personal`，落实 [ADR 0009](/docs/decisions/0009-family-single-db-and-personal-agent-v1.md)。以下条款扩展[本机桌面 v2](/contracts/local_desktop_read_v2.md)与[密文中转 v1](/contracts/post_p6_ciphertext_relay.md)在家庭配置下的行为。A1/A2、信封密码学与传输重试沿用中转协议。家庭手机停用 `0006` 的结果公钥、发布和拉取能力并保留同步状态，历史配置按原合同运行。另行开通的本人只读分析遵循[每日健康协议](/contracts/daily_display_v1.md)，使用独立密钥和路由。
 
 ## FM1 单仓库、桌面与运行时
 
@@ -159,9 +159,17 @@ Relay 启动时可选钉住同一仓库的 `admin_key_id`（UUID）和 `admin_pu
 
 iOS 家庭配置只显示采集、待上传、A1/A2 和同步错误，移除结果回程入口及查询。`AppIntents`「同步健康数据」走相同同步锁、保护数据检查、Outbox 和退避逻辑，返回已完成、待同步或暂不可用等状态。不得要求后台推送或共享 Keychain 组等免费签名无法使用的能力。真机验收记录快捷指令触发、拒绝授权及受保护数据不可用时的真实结果。
 
+### oha-family-pair-v2 一次扫码连接
+
+- 新设备或已撤销后重新配对时，Mac 本地邀请请求可携带 `daily_scope`。省略时生成上述 v1，保留只同步和旧版入口。提供时生成 v2，值必须是[每日健康协议](/contracts/daily_display_v1.md)的有效范围。仅当全部五组可见且不隐藏评分时才可开启简报。此约束也适用于手机收窄后的范围。
+- 邀请和回码的 `protocol` 均为 `oha-family-pair-v2`，禁止混用版本。邀请沿用 v1 的其他字段，增加 `daily_offer` 对象，精确包含 `grant_id,daily_signing_key_id,daily_signing_public,scope`。加上 `protocol="oha-daily-offer-v1"` 及外部邀请中相同的 `expires_at,relay_origin,warehouse_id,member_id,device_id,pairing_epoch` 重建完整分析邀请。
+- 手机先展示范围供本人选择。回码沿用 v1 的其他字段，增加必填字符串 `daily_response`。明确选择仅同步时为空串，同意时为完整 `oha-daily-response-v1` 的 JCS 字节经无填充 base64url 编码。分析证明绑定重建的完整分析邀请。家庭 `invite_sha256` 覆盖含 `daily_offer` 的完整内层邀请。家庭证明签名输入为 `UTF8("OHA-FAMILY-DEVICE-v2\n") || JCS(response_without_proof)`。一次六位短码核对、信箱摘要、激活签名均覆盖完整已签回码，沿用 v1 算法。
+- Mac 先验证家庭回码，再用该设备公钥验证嵌套证明、受限范围与独立接收密钥。机主确认后，与消费邀请同事务保存同意记录。仅当同一成员、设备和代次的配对激活时才持久排队开通分析，确认后重试沿用原授权，不再按邀请期限拒绝。提前撤销使待开通作废。仅同步不建授权。分析登记与发布失败独立重试，不阻塞家庭激活、同步和 A2。已配对设备仍可独立授权、收窄或撤销。
+- 在线使用下一节的信箱，Relay 无需解读新字段。不可用时可在受信任的本地通道导入同一份完整回码。旧客户端遇到未知版本须拒绝，机主可另选只同步邀请。
+
 ### oha-family-pair-mailbox-v1 在线配对信箱
 
-在线邀请的 JCS 外层精确包含 `protocol="oha-family-pair-mailbox-v1"`、`invite` 与 `mailbox`。内层 `invite` 仍为上节定义的 16 字段邀请。回码的 8 字段、内层邀请摘要、设备签名及六位短码原样沿用。信箱对象精确包含 `mailbox_id`、`mailbox_secret`、`admin_key_id`、`admin_public_key`。ID 采用小写 UUID，secret 和公钥为 32 字节无填充 base64url。手机也接受裸邀请。
+在线邀请的 JCS 外层精确包含 `protocol="oha-family-pair-mailbox-v1"`、`invite` 与 `mailbox`。内层 `invite` 和回码按对应的 v1 或 v2 定义，邀请摘要、设备签名及六位短码采用相应版本的完整内容。信箱对象精确包含 `mailbox_id`、`mailbox_secret`、`admin_key_id`、`admin_public_key`。ID 采用小写 UUID，secret 和公钥为 32 字节无填充 base64url。手机也接受裸邀请。
 
 - 以解码的 `mailbox_secret` 为 IKM、`UTF8(mailbox_id)` 为 salt，通过 HKDF-SHA256 派生两把 32 字节密钥。info 分别为 `OHA-MAILBOX-SUBMIT-v1`（submit token）与 `OHA-MAILBOX-AEAD-v1`（AEAD 密钥）。
 - ChaCha20-Poly1305 使用 12 字节随机 nonce 加密 `JCS(device_response)`。AAD 为精确字段 `{expires_at,invite_id,mailbox_id,pairing_epoch,protocol,warehouse_id}` 的 JCS。protocol 为外层协议。线上 `sealed_response` 是 `nonce || ciphertext || 16-byte tag` 的无填充 base64url，总解码长度为 29–2048 字节。重复投递复用同一密文。

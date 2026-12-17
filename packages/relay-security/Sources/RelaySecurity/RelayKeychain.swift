@@ -7,6 +7,8 @@ public enum RelayKeyPurpose: String, CaseIterable {
     case resultRecipient = "result_recipient"
     case admin
     case resultSigning = "result_signing"
+    case dailySigning = "daily_signing"
+    case dailyRecipient = "daily_recipient"
 }
 
 // The data-protection implementation requires an appropriately signed host on Mac.

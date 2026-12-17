@@ -1,0 +1,116 @@
+{
+  "files": [
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/App/AppModel.swift",
+      "sha256": "b6e8a494881c2840744ab62942ab8472b32ec4bc781ae8d1d3a9c937d288e40c"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/Persistence/RelayPhoneController.swift",
+      "sha256": "6d18b6f1ef5260da349c12b03b8680fa36e593952de5ed3f4238e2b0d090e8b1"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/UI/FamilyPairingView.swift",
+      "sha256": "2d7275c45b32fd83cc2b6b01e010e4058345680df429d94a53c3e793aecb193f"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/UI/PairingView.swift",
+      "sha256": "fd6966be561c94d8180ffcd2358ddf1cec0165f1282ea2e2b621a640e46c62ba"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridge/UI/SettingsView.swift",
+      "sha256": "5f0092217b4e3ab5cf104ccd9ec6e8b3b7f5abc4abc7f97f388b8c4378ef2823"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeTests/DailyHealthTests.swift",
+      "sha256": "f90d628362fac585d8198b400af7f2b1b7049405c2434a32d5f9154b8d35c547"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeTests/RelayAppTests.swift",
+      "sha256": "1b85278547fc6a982507e8e2c7c932d9218c1c3b74c24f4c4f4e2e2b6f313bc7"
+    },
+    {
+      "path": "apps/ios-healthbridge/HealthBridgeUITests/HealthBridgeUITests.swift",
+      "sha256": "81263acfa609b7ad138f6d8372d7307cd7183900625e9fae13f555e889c8672a"
+    },
+    {
+      "path": "apps/ios-healthbridge/README.md",
+      "sha256": "e0d227d0a3437375e5ca2fda9056dcd59397a5a1c3863b6ff69f5d8675c958ee"
+    },
+    {
+      "path": "apps/macos-openhealth/README.md",
+      "sha256": "5a42ca6291e132fd0b2e09f13b26ec90161a890e4c1dbdaa637c02e86ad05493"
+    },
+    {
+      "path": "apps/macos-openhealth/Sources/OpenHealthMac/DailyAccessSheet.swift",
+      "sha256": "acae3881dd3ef63fca631de4781ff4dc444c0ac4a0e2911a502f293110cbab67"
+    },
+    {
+      "path": "apps/macos-openhealth/Sources/OpenHealthMac/FamilyControlView.swift",
+      "sha256": "5000cdec6925de0fa1004e592b688fafd200f97bf64d68438234f8e3a284ddc0"
+    },
+    {
+      "path": "apps/macos-openhealth/Sources/OpenHealthMacCore/DailyAccessModels.swift",
+      "sha256": "2e4c240c21b45da7ca8b5c3ba26e55b57075fa14579e221eb6bd0c268cbd6ee1"
+    },
+    {
+      "path": "apps/macos-openhealth/Sources/OpenHealthMacCore/DesktopAdminClient.swift",
+      "sha256": "1cf954ff7afd22654a2cddff861f12e378209f31373a55d2c6d5b1b4d8106a19"
+    },
+    {
+      "path": "apps/macos-openhealth/Sources/OpenHealthMacCore/FamilyPairingSession.swift",
+      "sha256": "67910f7629792828bc4c61219dd51be6153e814e9b7d98df6fa7b8363be1f451"
+    },
+    {
+      "path": "apps/macos-openhealth/Sources/OpenHealthMacCore/FamilyWireModels.swift",
+      "sha256": "90a9bad4595fb8ca952e88fc67f6a20ef7915eec5b48630cb0dc55ea279ed30f"
+    },
+    {
+      "path": "apps/macos-openhealth/Tests/OpenHealthMacTests/CombinedPairingTests.swift",
+      "sha256": "ea98b3f5778871703d18ca0b00dba98320ebecb270723f5b7c5655875b470bd4"
+    },
+    {
+      "path": "apps/macos-openhealth/Tests/OpenHealthMacTests/Fixtures/combined-pair-v2.json",
+      "sha256": "217944153ba83cdfb18d20f0c03a8afb46924ae279594fb2f67f078fa6073b03"
+    },
+    {
+      "path": "contracts/daily_display_v1.md",
+      "sha256": "90f18892ea5f8d9ce7fc04f386535381b145f8dd1a9dbcc134e88fb7de2b5a29"
+    },
+    {
+      "path": "contracts/family_warehouse_and_agent_v1.md",
+      "sha256": "ea812765c61fab7514c4341cfccee1a35f706a5f825cf6ef914ada13d7927419"
+    },
+    {
+      "path": "packages/relay-security/Sources/RelayPhone/PhoneDailyStore.swift",
+      "sha256": "4f5c7ec3f26f2c4257267ea718485bf35904bb80f6b0ba8de13353de1947a1bb"
+    },
+    {
+      "path": "packages/relay-security/Sources/RelayPhone/PhoneFamilyDailyDraft.swift",
+      "sha256": "87398f78dc8bded801c6c4bccc23c11129480f8996c663b802087b9e09c30436"
+    },
+    {
+      "path": "packages/relay-security/Sources/RelayPhone/PhoneFamilyPairing.swift",
+      "sha256": "2a2570dbc994dfaf82ebf4b50fe2ebb1f59d65428f5a3c1d457d911e13b4f1e4"
+    },
+    {
+      "path": "packages/relay-security/Sources/RelayPhone/PhoneOutbox.swift",
+      "sha256": "4ba58f5ff0b0c77a8ae6006c514ee8b43444f03d15db22a7617eb390b0d4e1f6"
+    },
+    {
+      "path": "packages/relay-security/Tests/RelayPhoneTests/FamilyOneScanTests.swift",
+      "sha256": "57493e24c2d62f066acc3f7438690c1b1512146ea1cf8e928fde3e28288a807b"
+    },
+    {
+      "path": "services/health-server/health_server/mac_daily.py",
+      "sha256": "917a9c74797e58ff1675deb587f32c2e5d60c2aa68aa7bcf1b36aa648e219a8a"
+    },
+    {
+      "path": "services/health-server/health_server/mac_family_admin.py",
+      "sha256": "666c1dc4734b7378db052c48bd0c4119700e4196094a547a27eea3633e00e69c"
+    },
+    {
+      "path": "services/health-server/tests/test_combined_pairing.py",
+      "sha256": "31ece097eacf380655f8de2b99de877bc589a2e0fbf6a170f973a6b6bafbab02"
+    }
+  ]
+}

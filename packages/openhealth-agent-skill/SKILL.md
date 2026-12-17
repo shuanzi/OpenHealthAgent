@@ -41,7 +41,7 @@ Mac 定时唤醒按[每日/周协作契约](/contracts/agent_daily_schedule_v1.m
 2. **先核对范围。** `get_member_profile` → `get_sync_freshness`，核对 profile 的仓库时区与事件日期。晨昏主查询取 `get_daily_brief_context(date=D)`；周复盘主查询按第4项取一次周上下文，合并任务另取当天晨间上下文。freshness 可能由历史回补更新，recent_sleep 可能来自旧日，不能当今日恢复数据。只查询 Token 授权范围。
 3. **读取记忆再解释。** 主查询后，有 `memory:read` 且需要个人语境时调用 `get_member_memory` 读取画像和未过期活跃上下文。无 scope 或 `422 memory_format_corrupted` 时仅说明记忆不可用，用其余已授权数据继续，绝不索要/转发受损原文或整篇修复。记忆写权限不是生成简报的前置条件。
 4. **按任务补证据。** 晨间按需 `get_sleep_details(date=D)`、`get_metric_trend`、`list_workouts`；晚间核对 D 的活动/训练快照。周一合并、独立及手动周复盘均优先一次调用 `get_weekly_review_context`（`GET /agent/v1/weekly-review-context`，`read:l1`；CLI `weekly-review-context [--week-id YYYY-Www]`），取回三列对比、12 周序列、慢漂移、坚持事实、长寿与活跃实验，按需再用 `get_member_memory`。禁止为拼周报连续发起 8–10 次零散工具调用。周上下文的活动指标为有效日日均，区别于 `get_metric_trend(grain="week")` 的活动周累计。定时事件和恢复必须显式传事件周，规则见下文；仅非定时事件的日常手动复盘可省略 `week_id`，默认仓库时区处理日之前的上个完整 ISO 周，不随最新入库日漂移。手动指定进行中周时标明 `is_partial` 与 `elapsed_days`，未来日不计缺测。`get_metric_samples` 只在确需且获 L3 时用，不为简报强拉明细。
-5. **恢复、归档、一次触达。** 用 `list_member_records` 核对目标键，再 `write_member_record`，在 `payload_json.trigger_event_id` 写本次 UUID。同键重试沿用日期与内容。只有相关归档都成功后，向机主已经授权的个人渠道发一条最终消息；渠道不确定是否已送达时不盲目再推。归档成功/HTTP 2xx 都不是渠道送达证明。
+5. **恢复、归档、一次触达。** 用 `list_member_records` 核对目标键，再调用 `write_member_record`。在 Hermes 的 `openhealth-daily` 定时会话，使用当前会话的 OpenHealth MCP 工具，填写 `payload_json.trigger_event_id="@webhook"`。由 `openhealth-trigger` 自动绑定原事件，不要手抄 UUID、让子会话代写或用终端命令绕过绑定。其他接入方式按原契约从验签元数据直接传入真实事件 ID。同键重试沿用日期与内容。只有相关归档都成功后，向机主已经授权的个人渠道发一条最终消息；渠道不确定是否已送达时不盲目再推。归档成功/HTTP 2xx 都不是渠道送达证明。
 
 `morning_outlook_due` / `evening_review_due` 对应下表晨晚归档。`morning_sync_reminder_due` / `evening_sync_reminder_due` 只做一次简短同步提醒，仍归档对应晨晚键、注明缺项与提醒意图；不编造简报，数据稍晚到达也不另发一条。若数据部分可用，输出短报并明确覆盖；实测零值有效，不能当缺项。校准中、无长寿结论或实验未达 5/5 都可简短说明，不硬等全部数据。
 
@@ -57,7 +57,7 @@ Mac 定时唤醒按[每日/周协作契约](/contracts/agent_daily_schedule_v1.m
 
 **周一合并规则：** 收到唯一 `event_type=batch,event_types=[morning_outlook_due,weekly_review_due]` 时，一次生成晨间展望和上周复盘，以同一 `trigger_event_id` 分别写两份归档，只发一条合并消息。两份 `local_date` 均为事件本周一，周键取前一天所属 ISO 周；例如 `2027-01-04` 的键为 `weekly_review_2026_W53`。`affected_dates` 只有本周一，不代表复盘仅覆盖这一天。若 batch 中晨间项为 `morning_sync_reminder_due`，合并为同步提醒 + 上周复盘，同样两份归档、一条消息。晨间关闭时单独收到 `weekly_review_due`，只归档/触达周复盘。恢复时只补缺的归档，不因双记录重复骚扰。
 
-`trigger_event_id` 只关联匹配的成员/槽位/日期/键；遇 `409 schedule_trigger_mismatch` 停止关联写入并核对旧任务是否已被显式重开，不删 UUID 逃避校验。不带该字段的普通对话归档继续沿用原契约。试运行同样是真实名额，不另造测试日期、改键或创建第二份消息。
+归档成功后核对返回的 `payload_json.trigger_event_id` 和验签事件一致。遇 `schedule_trigger_unbound`，检查 Hermes 当前会话和插件是否生效。遇 `409 schedule_trigger_mismatch`，核对原事件、成员、日期、槽位与键。两种情况均停止本次写入和正式触达，不用成员 ID、旧错误消息或最新槽位猜事件，不删字段重试。不带该字段的普通对话归档继续沿用原契约。试运行同样是真实名额，不另造测试日期、改键或创建第二份消息。
 
 - **反废话**。先讲一两项会改变今天行动的观察，带必要的基线与证据强度。数据缺失、波动小或同步未更新时简短说明，避免复述整屏步数或时长。
 - **反催练**。偏离、睡眠债或自述疲惫时提供休整或温和替代，尊重成员已有约束与选择。使用实测状态和生活语境提建议，避免补进度、刷目标或连续催促。

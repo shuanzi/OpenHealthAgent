@@ -237,6 +237,8 @@ public struct FamilyPairingInvitation: Decodable, Sendable, CustomDebugStringCon
     public let deviceId: String
     private let inviteId: String
     let pairingEpoch: String
+    private let protocolName: String
+    public let dailyOffer: DailyOfferResponse?
 
     public var debugDescription: String { "FamilyPairingInvitation(配对凭据已隐藏)" }
     public var customMirror: Mirror { Mirror(self, children: ["invite": "已隐藏"]) }
@@ -246,8 +248,9 @@ public struct FamilyPairingInvitation: Decodable, Sendable, CustomDebugStringCon
         let ids = ["invite_id", "warehouse_id", "member_id", "pairing_epoch", "device_id",
                    "upload_principal_id", "upload_key_id", "recipient_key_id", "receipt_key_id"]
         let keys = ["upload_secret", "recipient_public", "receipt_public"]
-        guard Set(fields.keys) == Set(ids + keys + ["protocol", "kind", "expires_at", "relay_origin"]),
-              fields["protocol"] == .string("oha-family-pair-v1"), fields["kind"] == .string("invite"),
+        let combined = fields["protocol"] == .string("oha-family-pair-v2")
+        guard Set(fields.keys) == Set(ids + keys + ["protocol", "kind", "expires_at", "relay_origin"] + (combined ? ["daily_offer"] : [])),
+              combined || fields["protocol"] == .string("oha-family-pair-v1"), fields["kind"] == .string("invite"),
               case .integer(let expires)? = fields["expires_at"], expires > 0,
               case .string(let origin)? = fields["relay_origin"], Self.validRelayOrigin(origin),
               ids.allSatisfy({ key in
@@ -269,6 +272,22 @@ public struct FamilyPairingInvitation: Decodable, Sendable, CustomDebugStringCon
         inviteId = invite
         deviceId = device
         pairingEpoch = epoch
+        protocolName = combined ? "oha-family-pair-v2" : "oha-family-pair-v1"
+        if combined {
+            guard case .object(let compact)? = fields["daily_offer"],
+                  Set(compact.keys) == ["grant_id", "daily_signing_key_id", "daily_signing_public", "scope"],
+                  case .string(let grant)? = compact["grant_id"], FamilyIdentifier.isUUID(grant),
+                  case .string(let signing)? = compact["daily_signing_key_id"], FamilyIdentifier.isUUID(signing),
+                  case .string(let publicKey)? = compact["daily_signing_public"], PairingJSON.isBase64URL(publicKey, size: 32),
+                  let scope = compact["scope"], (try? DailyAccessScope.parse(scope)) != nil
+            else { throw DesktopAdminError.invalidResponse }
+            var offer = compact
+            for key in ["expires_at", "relay_origin", "warehouse_id", "member_id", "device_id", "pairing_epoch"] {
+                offer[key] = fields[key]
+            }
+            offer["protocol"] = .string("oha-daily-offer-v1")
+            dailyOffer = DailyOfferResponse(offer: offer)
+        } else { dailyOffer = nil }
     }
 
     static func validRelayOrigin(_ origin: String) -> Bool {
@@ -305,11 +324,12 @@ public struct FamilyPairingInvitation: Decodable, Sendable, CustomDebugStringCon
 
     public func deviceResponse(from text: String) throws -> FamilyDeviceResponse {
         let data = Data(text.utf8)
+        let combined = dailyOffer != nil
         guard data.count <= 4096,
               let fields = try? JSONDecoder().decode([String: String].self, from: data),
-              Set(fields.keys) == ["protocol", "kind", "invite_id", "invite_sha256", "device_id", "pairing_epoch",
-                                   "device_signing_key_id", "device_signing_public", "proof"],
-              fields["protocol"] == "oha-family-pair-v1", fields["kind"] == "device_response",
+              Set(fields.keys) == Set(["protocol", "kind", "invite_id", "invite_sha256", "device_id", "pairing_epoch",
+                                      "device_signing_key_id", "device_signing_public", "proof"] + (combined ? ["daily_response"] : [])),
+              fields["protocol"] == protocolName, fields["kind"] == "device_response",
               fields["invite_id"] == inviteId, fields["device_id"] == deviceId,
               fields["pairing_epoch"] == pairingEpoch,
               let signingId = fields["device_signing_key_id"], FamilyIdentifier.isUUID(signingId),
@@ -319,15 +339,51 @@ public struct FamilyPairingInvitation: Decodable, Sendable, CustomDebugStringCon
         let digest = SHA256.hash(data: try qrData()).map { String(format: "%02x", $0) }.joined()
         guard fields["invite_sha256"] == digest else { throw DesktopAdminError.invalidDeviceResponse }
         let object = fields.mapValues(JSONValue.string)
+        var dailyScope: DailyAccessScope?
+        if combined {
+            let key = try Curve25519.Signing.PublicKey(rawRepresentation: PairingJSON.decodeBase64URL(publicKey)!)
+            guard key.isValidSignature(PairingJSON.decodeBase64URL(proof)!, for:
+                Data("OHA-FAMILY-DEVICE-v2\n".utf8) + (try PairingJSON.canonical(object.filter { $0.key != "proof" }))),
+                  let encoded = fields["daily_response"]
+            else { throw DesktopAdminError.invalidDeviceResponse }
+            if !encoded.isEmpty {
+                dailyScope = try verifiedDailyScope(encoded, signingId: signingId, publicKey: key)
+            }
+        }
         let responseDigest = SHA256.hash(data: try PairingJSON.canonical(object))
         let leadingBytes = responseDigest.prefix(8).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
-        return FamilyDeviceResponse(fields: object, confirmationCode: String(format: "%06llu", leadingBytes % 1_000_000))
+        return FamilyDeviceResponse(fields: object, confirmationCode: String(format: "%06llu", leadingBytes % 1_000_000), dailyScope: dailyScope)
+    }
+
+    private func verifiedDailyScope(_ encoded: String, signingId: String, publicKey: Curve25519.Signing.PublicKey) throws -> DailyAccessScope {
+        guard let offer = dailyOffer, let offeredScope = offer.scope,
+              let data = PairingJSON.decodeBase64URL(encoded), data.count <= 2048,
+              let response = try? JSONDecoder().decode([String: JSONValue].self, from: data),
+              Set(response.keys) == ["protocol", "grant_id", "offer_sha256", "device_id", "pairing_epoch",
+                                     "device_signing_key_id", "daily_recipient_key_id", "daily_recipient_public", "scope", "proof"],
+              data == (try PairingJSON.canonical(response)),
+              response["protocol"] == .string("oha-daily-response-v1"), response["grant_id"] == offer.offer["grant_id"],
+              response["device_id"] == .string(deviceId), response["pairing_epoch"] == .string(pairingEpoch),
+              response["device_signing_key_id"] == .string(signingId),
+              response["offer_sha256"] == .string(SHA256.hash(data: try offer.canonical()).map { String(format: "%02x", $0) }.joined()),
+              case .string(let recipientId)? = response["daily_recipient_key_id"], FamilyIdentifier.isUUID(recipientId),
+              case .string(let recipient)? = response["daily_recipient_public"], PairingJSON.isBase64URL(recipient, size: 32),
+              let value = response["scope"], let scope = try? DailyAccessScope.parse(value), scope.isSubset(of: offeredScope),
+              case .string(let proof)? = response["proof"], PairingJSON.isBase64URL(proof, size: 64),
+              publicKey.isValidSignature(PairingJSON.decodeBase64URL(proof)!, for:
+                Data("OHA-DAILY-DEVICE-v1\n".utf8) + (try PairingJSON.canonical(response.filter { $0.key != "proof" })))
+        else { throw DesktopAdminError.invalidDeviceResponse }
+        return scope
     }
 }
 
 public struct FamilyDeviceResponse: Sendable, CustomDebugStringConvertible, CustomReflectable {
     let fields: [String: JSONValue]
     public let confirmationCode: String
+    public let dailyScope: DailyAccessScope?
+    public var consentSummary: String {
+        dailyScope.map { "同步并查看本人分析：\($0.summary)" } ?? "仅同步健康数据，不开通手机分析访问。"
+    }
 
     public static func isValidCode(_ value: String) -> Bool { value.wholeMatch(of: /[0-9]{6}/) != nil }
     public var debugDescription: String { "FamilyDeviceResponse(回码已隐藏)" }
@@ -336,26 +392,45 @@ public struct FamilyDeviceResponse: Sendable, CustomDebugStringConvertible, Cust
 
 private enum PairingJSON {
     static func canonical(_ fields: [String: JSONValue]) throws -> Data {
-        // Pairing keys are fixed ASCII strings. Values are ASCII strings or integer Unix seconds.
-        // Sort keys by code unit, then use JSONEncoder only to encode individual literals.
+        try canonical(.object(fields))
+    }
+
+    private static func canonical(_ value: JSONValue) throws -> Data {
+        // Protocol keys and string values are ASCII; nested scope objects also need JCS ordering.
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
+        if case .array(let values) = value {
+            var data = Data("[".utf8)
+            for (index, element) in values.enumerated() {
+                if index > 0 { data.append(0x2c) }
+                data.append(try canonical(element))
+            }
+            data.append(0x5d)
+            return data
+        }
+        guard case .object(let fields) = value else { return try encoder.encode(value) }
         var data = Data("{".utf8)
         for (index, key) in fields.keys.sorted().enumerated() {
             if index > 0 { data.append(0x2c) }
             data.append(try encoder.encode(key))
             data.append(0x3a)
-            if let value = fields[key] { data.append(try encoder.encode(value)) }
+            if let value = fields[key] { data.append(try canonical(value)) }
         }
         data.append(0x7d)
         return data
     }
 
     static func isBase64URL(_ value: String, size: Int) -> Bool {
+        decodeBase64URL(value)?.count == size
+    }
+
+    static func decodeBase64URL(_ value: String) -> Data? {
         let base64 = value.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         let padding = String(repeating: "=", count: (4 - base64.utf8.count % 4) % 4)
-        guard let data = Data(base64Encoded: base64 + padding), data.count == size else { return false }
-        return value == data.base64EncodedString().replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        guard let data = Data(base64Encoded: base64 + padding),
+              value == data.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        else { return nil }
+        return data
     }
 }

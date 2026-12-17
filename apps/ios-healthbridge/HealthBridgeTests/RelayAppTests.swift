@@ -51,6 +51,23 @@ private enum RelayFixtureLifecycle {
     static var stores: [HealthStateStore] = []
 }
 
+private actor RefreshProbe: RefreshScheduling {
+    private(set) var requests = 0
+    private(set) var cancellations = 0
+    private(set) var pending = false
+    var fail = false
+    func setFailure(_ value: Bool) { fail = value }
+    func scheduleIfNeeded() async throws -> Bool {
+        guard !pending else { return false }
+        requests += 1
+        if fail { throw PhoneOutboxError.storageUnavailable }
+        pending = true
+        return true
+    }
+    func cancel() async { pending = false; cancellations += 1 }
+    func consume() { pending = false }
+}
+
 @MainActor
 private final class HostBackgroundTasks: BackgroundTaskControlling {
     var names: [String] = []
@@ -76,6 +93,8 @@ private final class HostObserverHealthStore: HealthBackgroundDelivering, @unchec
     private var enabled: Set<String> = []
     private var calls: [String] = []
     private var failDisableAll = false
+    private var failEnable = false
+    func setEnableFailure(_ value: Bool) { lock.withLock { failEnable = value } }
     var operations: [String] { lock.withLock { calls } }
     var activeIdentifiers: Set<String> { lock.withLock { Set(updates.keys) } }
     var enabledIdentifiers: Set<String> { lock.withLock { enabled } }
@@ -95,6 +114,10 @@ private final class HostObserverHealthStore: HealthBackgroundDelivering, @unchec
         }
     }
     func enableBackgroundDelivery(for sampleType: HKSampleType, frequency: HKUpdateFrequency) async throws {
+        if lock.withLock({ failEnable }) {
+            throw NSError(domain: HKErrorDomain, code: HKError.errorAuthorizationDenied.rawValue,
+                          userInfo: [NSLocalizedDescriptionKey: "private-sample"])
+        }
         lock.withLock { calls.append("enable:\(sampleType.identifier)"); enabled.insert(sampleType.identifier) }
     }
     func disableBackgroundDelivery(for sampleType: HKSampleType) async throws {
@@ -246,6 +269,696 @@ final class RelayAppTests: XCTestCase {
             defaults: defaults, tasks: tasks, runner: runner, preparationStarted: preparationStarted)
     }
 
+    func testReviewPacedReceiptsDoNotKeepUploadRefreshAlive() async throws {
+        let clock = RelayUploadTestClock()
+        let f = try PersonalRelayFixture(monotonicNow: { clock.now })
+        _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
+        try await f.controller.activateFamily()
+        try await seedRelayQueue(f, to: 70)
+        let v = try await deliveryFixture(f)
+        let scheduler = RefreshProbe()
+        v.host.refresh = OneShotRefresh(scheduler: scheduler)
+        await v.delivery.waitForRegistrationUpdates()
+        await v.host.waitForBackgroundCloseBarrier()
+        await f.relay.limitNextRequest(retryAfter: 12)
+        v.host.setRelayForegroundActive(true)
+        await v.host.model.sync(trigger: .foreground)
+        await v.host.refresh?.settle()
+        let now = Date()
+        clock.advance(by: 65)
+        await v.host.model.pollRelayReceipts(now: now + 65)
+        let initial = await scheduler.pending
+        XCTAssertTrue(initial)
+        XCTAssertGreaterThan(v.host.model.syncState.relayPendingUpload, 0)
+        clock.advance(by: 65)
+        await v.host.model.pollRelayReceipts(now: now + 130)
+        await v.host.refresh?.settle()
+        let last = try XCTUnwrap(v.host.model.syncJournal?.read().last)
+        XCTAssertEqual(last.status, .paced)
+        XCTAssertGreaterThan(last.accepted, 0)
+        XCTAssertEqual(last.pending, 0)
+        XCTAssertGreaterThan(v.host.model.syncState.relayAwaitingMac, 0)
+        XCTAssertFalse(v.host.model.hasBackgroundResidualWork)
+        let pending = await scheduler.pending
+        XCTAssertFalse(pending, "only A2 GETs remain")
+    }
+
+    func testDeliveryReadCoversEarlierLockEvenWhenOldReceiptFails() async throws {
+        let f = try PersonalRelayFixture()
+        try await f.activate()
+        let source = PersonalHealthFake()
+        let v = try await deliveryFixture(f, source: source)
+        let scheduler = RefreshProbe()
+        v.host.refresh = OneShotRefresh(scheduler: scheduler)
+        await v.delivery.waitForRegistrationUpdates()
+        await v.host.waitForBackgroundCloseBarrier()
+        let earlier = Date() - 120
+        try await f.controller.collect(groups: [.sleep], healthStore: source, now: earlier)
+        _ = try await f.controller.outbox.synchronize(now: earlier)
+        let prior = try await f.controller.outbox.snapshot()
+        XCTAssertEqual(prior.awaitingMac, 1)
+        XCTAssertEqual(prior.pendingUpload, 0)
+        let reads = source.queries
+        await f.relay.failNextPoll()
+        let done = expectation(description: "both notifications acknowledged")
+        done.expectedFulfillmentCount = 2
+        v.health.send { done.fulfill() }
+        v.health.send(error: NSError(domain: HKErrorDomain, code: HKError.errorDatabaseInaccessible.rawValue)) { done.fulfill() }
+        await fulfillment(of: [done], timeout: 5)
+        await v.host.waitForUnlockRecovery()
+        await v.host.refresh?.settle()
+        let entries = try XCTUnwrap(v.host.model.syncJournal).read()
+        let observer = try XCTUnwrap(entries.last { $0.source == .healthKitObserver })
+        XCTAssertEqual(observer.status, .failed)
+        XCTAssertEqual(observer.observerCallbacks, 2)
+        XCTAssertEqual(observer.pending, 0)
+        XCTAssertEqual(v.host.model.syncState.errorCategory, .network)
+        XCTAssertFalse(v.host.model.hasBackgroundResidualWork)
+        XCTAssertFalse(v.selection.unlockRecoveryPending)
+        XCTAssertFalse(entries.contains { $0.source == .unlockRecovery })
+        XCTAssertEqual(source.queries, reads + 1)
+        let requests = await scheduler.requests
+        XCTAssertEqual(requests, 0)
+    }
+
+    func testReviewSuccessfulObserverReadCoversOnlyEarlierLockErrors() async throws {
+        for late in [false, true] {
+            let f = try PersonalRelayFixture()
+            try await f.activate()
+            var available = true
+            let source = PersonalHealthFake()
+            let v = try await deliveryFixture(f, source: source, dataAvailable: { available })
+            let scheduler = RefreshProbe()
+            v.host.refresh = OneShotRefresh(scheduler: scheduler)
+            await v.delivery.waitForRegistrationUpdates()
+            let done = expectation(description: "normal and locked notification completed")
+            done.expectedFulfillmentCount = 2
+            let locked = NSError(domain: HKErrorDomain, code: HKError.errorDatabaseInaccessible.rawValue)
+            if late {
+                v.runner.afterRun = { [health = v.health] _ in
+                    available = false
+                    health.send(error: locked) { done.fulfill() }
+                }
+            }
+            v.health.send { done.fulfill() }
+            if !late { v.health.send(error: locked) { done.fulfill() } }
+            await fulfillment(of: [done], timeout: 5)
+            await v.host.waitForUnlockRecovery()
+            await v.host.refresh?.settle()
+            let pending = await scheduler.pending
+            let requests = await scheduler.requests
+            XCTAssertEqual(v.selection.unlockRecoveryPending, late)
+            XCTAssertEqual(pending, late)
+            XCTAssertEqual(requests, late ? 1 : 0)
+            XCTAssertEqual(source.queries, 1)
+        }
+    }
+
+    func testReviewSoloBacklogAfterLockedShortcutMayUseRefresh() async throws {
+        let f = try PersonalRelayFixture()
+        try await f.activate()
+        var available = false
+        let source = PersonalHealthFake()
+        let v = try await deliveryFixture(f, source: source, cold: true, dataAvailable: { available })
+        v.selection.setBackgroundDeliveryState(.enabled)
+        v.host.installLaunchBackgroundObservers()
+        let scheduler = RefreshProbe()
+        v.host.refresh = OneShotRefresh(scheduler: scheduler)
+        _ = await v.host.syncFromShortcut()
+        await v.host.refresh?.settle()
+        XCTAssertTrue(v.selection.unlockRecoveryPending)
+        XCTAssertEqual(source.queries, 0)
+        available = true
+        let prepared = await v.host.prepareProtectedStoresIfNeeded()
+        XCTAssertTrue(prepared)
+        await v.host.waitForBackgroundCloseBarrier()
+        await f.relay.limitNextRequest(retryAfter: 60)
+        v.host.setRelayForegroundActive(true)
+        await v.host.model.sync(trigger: .foreground)
+        v.host.setRelayForegroundActive(false)
+        await v.host.waitForBackgroundCloseBarrier()
+        await v.host.refresh?.settle()
+        XCTAssertGreaterThan(v.host.model.syncState.relayPendingUpload, 0)
+        let pending = await scheduler.pending
+        XCTAssertTrue(pending)
+        let before = source.queries
+        await scheduler.consume()
+        let result = await v.host.runBackgroundSync(trigger: .backgroundAppRefresh)
+        XCTAssertNotEqual(result.status, .skippedIneligible(shouldDeregister: false))
+        XCTAssertEqual(source.queries, before + 1)
+        let requests = await scheduler.requests
+        XCTAssertEqual(requests, 1)
+    }
+
+    func testReviewForegroundPollShouldCancelPendingRefresh() async throws {
+        let clock = RelayUploadTestClock()
+        let f = try PersonalRelayFixture(monotonicNow: { clock.now })
+        try await f.activate()
+        try await seedRelayQueue(f, to: 2)
+        let v = try await deliveryFixture(f)
+        let scheduler = RefreshProbe()
+        v.host.refresh = OneShotRefresh(scheduler: scheduler)
+        await v.delivery.waitForRegistrationUpdates()
+        await v.host.waitForBackgroundCloseBarrier()
+        v.host.setRelayForegroundActive(true)
+        await f.relay.limitNextRequest(retryAfter: 12)
+        await v.host.model.sync(trigger: .foreground)
+        await v.host.refresh?.settle()
+        let before = await scheduler.pending
+        let backlog = v.host.model.syncState.relayPendingUpload
+        XCTAssertTrue(before)
+        XCTAssertGreaterThan(backlog, 0)
+        clock.advance(by: 65)
+        await v.host.model.foregroundPollWake(now: Date() + 65)
+        await v.host.refresh?.settle()
+        let after = await scheduler.pending
+        XCTAssertEqual(v.host.model.syncState.relayPendingUpload, 0)
+        XCTAssertFalse(v.host.model.hasBackgroundResidualWork)
+        XCTAssertFalse(v.selection.unlockRecoveryPending)
+        XCTAssertFalse(after, "foreground polling emptied the queue, but scheduled refresh survives")
+    }
+
+    func testReviewInterruptedEmptySecondPass() async throws {
+        let f = try PersonalRelayFixture()
+        try await f.activate()
+        let source = PersonalHealthFake()
+        let v = try await deliveryFixture(f, source: source)
+        let scheduler = RefreshProbe()
+        v.host.refresh = OneShotRefresh(scheduler: scheduler)
+        await v.delivery.waitForRegistrationUpdates()
+        await v.host.waitForBackgroundCloseBarrier()
+        v.host.setRelayForegroundActive(true)
+        await v.host.model.sync(trigger: .foreground)
+        await v.host.refresh?.settle()
+        let wasPending = await scheduler.pending
+        XCTAssertFalse(wasPending)
+        XCTAssertFalse(v.host.model.hasBackgroundResidualWork)
+        source.beforeQuery = { [weak host = v.host] in host?.setRelayForegroundActive(false) }
+        let work = Task { await v.host.model.sync(trigger: .foreground) }
+        _ = await work.value
+        await v.host.refresh?.settle()
+        XCTAssertTrue(work.isCancelled)
+        XCTAssertTrue(v.host.model.collectionInterrupted)
+        let scheduled = await scheduler.pending
+        XCTAssertTrue(scheduled, "interrupted a new read before the first batch, no recovery request")
+        source.beforeQuery = nil
+        await v.host.waitForBackgroundCloseBarrier()
+    }
+
+    func testReviewMixedNotificationsExpiredBeforeReading() async throws {
+        let f = try PersonalRelayFixture()
+        try await f.activate()
+        let source = PersonalHealthFake()
+        let v = try await deliveryFixture(f, source: source, dataAvailable: { false })
+        await v.delivery.waitForRegistrationUpdates()
+        let done = expectation(description: "mixed callbacks both finished")
+        done.expectedFulfillmentCount = 2
+        v.tasks.onBegin = { [weak tasks = v.tasks] _ in tasks?.expire() }
+        v.health.send { done.fulfill() }
+        v.health.send(error: NSError(domain: HKErrorDomain, code: HKError.errorDatabaseInaccessible.rawValue)) { done.fulfill() }
+        await fulfillment(of: [done], timeout: 5)
+        XCTAssertEqual(source.queries, 0)
+        XCTAssertTrue(v.selection.unlockRecoveryPending, "coalesced locked callback lost on expiration")
+    }
+
+    func testReviewLockedShortcutMustPreserveExistingSoloBacklog() async throws {
+        let f = try PersonalRelayFixture()
+        try await f.activate()
+        try await seedRelayQueue(f, to: 2)
+        var available = false
+        let v = try await deliveryFixture(f, cold: true, dataAvailable: { available })
+        v.selection.setBackgroundDeliveryState(.enabled)
+        v.host.installLaunchBackgroundObservers()
+        let scheduler = RefreshProbe()
+        let initial = try await scheduler.scheduleIfNeeded()
+        XCTAssertTrue(initial)
+        v.host.refresh = OneShotRefresh(scheduler: scheduler)
+        _ = await v.host.syncFromShortcut()
+        await v.host.refresh?.settle()
+        XCTAssertTrue(v.selection.unlockRecoveryPending)
+        available = true
+        let result = await v.host.runBackgroundSync(trigger: .unlockRecovery)
+        await v.host.refresh?.settle()
+        XCTAssertEqual(result.status, .skippedIneligible(shouldDeregister: false))
+        let after = await scheduler.pending
+        let left = try await f.controller.outbox.snapshot().pendingUpload
+        XCTAssertEqual(left, 2)
+        XCTAssertFalse(v.selection.unlockRecoveryPending)
+        XCTAssertTrue(after, "shortcut canceled the pre-existing observer request")
+    }
+
+    func testReviewOverlappingReportsOnce() async throws {
+        let started = expectation(description: "scheduler began")
+        let gate = RelayReadGate()
+        let scheduler = ReviewDoubleRequest(started, gate)
+        let refresh = OneShotRefresh(scheduler: scheduler)
+        var reported = [Bool]()
+        refresh.request { reported.append($0) }
+        await fulfillment(of: [started], timeout: 5)
+        refresh.request { reported.append($0) }
+        await gate.open()
+        await refresh.settle()
+        let pending = await scheduler.pending
+        XCTAssertTrue(pending)
+        XCTAssertEqual(reported, [true], "one accepted submission should yield one diagnostic")
+    }
+
+    func testDeliveryForegroundPollPreservesLockedReadAfterLastUpload() async throws {
+        let f = try PersonalRelayFixture()
+        try await f.activate()
+        let v = try await deliveryFixture(f)
+        let scheduler = RefreshProbe()
+        v.host.refresh = OneShotRefresh(scheduler: scheduler)
+        await v.delivery.waitForRegistrationUpdates()
+        await v.host.waitForBackgroundCloseBarrier()
+        v.host.setRelayForegroundActive(true)
+        await v.host.model.sync(trigger: .foreground)
+        await v.host.refresh?.settle()
+        try await seedRelayQueue(f, to: 2)
+        let uploads = try await f.controller.outbox.snapshot().pendingUpload
+        XCTAssertGreaterThan(uploads, 0)
+        v.delivery.unlockRecoveryPending = true
+        _ = try await scheduler.scheduleIfNeeded()
+        await v.host.model.pollRelayReceipts()
+        await v.host.refresh?.settle()
+        let pending = await scheduler.pending
+        XCTAssertEqual(v.host.model.syncState.relayPendingUpload, 0)
+        XCTAssertTrue(v.selection.unlockRecoveryPending)
+        XCTAssertTrue(pending)
+    }
+
+    func testDeliveryPreexistingSoloRefreshCanRunBeforeShortcutUnlock() async throws {
+        let f = try PersonalRelayFixture()
+        try await f.activate()
+        try await seedRelayQueue(f, to: 2)
+        let source = PersonalHealthFake()
+        var available = false
+        let v = try await deliveryFixture(f, source: source, cold: true, dataAvailable: { available })
+        v.selection.setBackgroundDeliveryState(.enabled)
+        v.host.installLaunchBackgroundObservers()
+        let scheduler = RefreshProbe()
+        _ = try await scheduler.scheduleIfNeeded()
+        v.host.refresh = OneShotRefresh(scheduler: scheduler)
+        _ = await v.host.syncFromShortcut()
+        await v.host.refresh?.settle()
+        XCTAssertEqual(source.queries, 0)
+        await scheduler.consume()
+        available = true
+        await v.host.startRefresh { success in XCTAssertTrue(success) }.value
+        XCTAssertEqual(source.queries, 1)
+        XCTAssertFalse(v.selection.unlockRecoveryPending)
+        let remaining = try await f.controller.outbox.snapshot().pendingUpload
+        XCTAssertEqual(remaining, 0)
+        let requests = await scheduler.requests
+        XCTAssertEqual(requests, 1)
+    }
+
+    func testDeliveryRevokedMixedLockCannotRearmOnExpiration() async throws {
+        let f = try PersonalRelayFixture()
+        try await f.activate()
+        let v = try await deliveryFixture(f, dataAvailable: { false })
+        await v.delivery.waitForRegistrationUpdates()
+        let done = expectation(description: "both revoked callbacks acknowledged")
+        done.expectedFulfillmentCount = 2
+        v.tasks.onBegin = { [weak host = v.host, weak tasks = v.tasks] _ in
+            host?.model.setPaused(true)
+            tasks?.expire()
+        }
+        v.health.send { done.fulfill() }
+        v.health.send(error: NSError(domain: HKErrorDomain, code: HKError.errorDatabaseInaccessible.rawValue)) { done.fulfill() }
+        await fulfillment(of: [done], timeout: 5)
+        await v.delivery.waitForRegistrationUpdates()
+        XCTAssertFalse(v.selection.backgroundDeliveryEligible)
+        XCTAssertFalse(v.selection.unlockRecoveryPending)
+    }
+
+    func testDeliveryRefreshCancellationSeparatesOverlappingRequests() async throws {
+        let started = expectation(description: "first submission started")
+        let gate = RelayReadGate()
+        let scheduler = ReviewDoubleRequest(started, gate)
+        let tasks = HostBackgroundTasks()
+        let refresh = OneShotRefresh(scheduler: scheduler, backgroundTasks: tasks)
+        var reports = [Bool]()
+        refresh.request { _ in XCTFail("cancelled receipt") }
+        await fulfillment(of: [started], timeout: 5)
+        refresh.cancel()
+        refresh.request { reports.append($0) }
+        await gate.open()
+        await refresh.settle()
+        let submissions = await scheduler.submissions
+        let pending = await scheduler.pending
+        XCTAssertEqual(submissions, 2)
+        XCTAssertTrue(pending)
+        XCTAssertEqual(reports, [true])
+        XCTAssertEqual(tasks.names.count, 1)
+        XCTAssertEqual(tasks.ended.count, 1)
+    }
+
+    func testDeliveryRefreshOnlyForBacklogAndNoRecurringRefresh() async throws {
+        let f = try PersonalRelayFixture()
+        try await f.activate()
+        try await seedRelayQueue(f, to: 24)
+        let v = try await deliveryFixture(f)
+        let scheduler = RefreshProbe()
+        v.host.refresh = OneShotRefresh(scheduler: scheduler)
+        await v.delivery.waitForRegistrationUpdates()
+        let first = await v.host.runBackgroundSync(trigger: .healthKitObserver)
+        XCTAssertTrue(first.hasResidualWork)
+        await v.host.refresh?.settle()
+        let scheduled = await scheduler.pending
+        XCTAssertTrue(scheduled)
+        let journal = try XCTUnwrap(v.host.model.syncJournal)
+        let submission = try XCTUnwrap(journal.read().last)
+        XCTAssertEqual(submission.source, .refreshRequest)
+        XCTAssertEqual(submission.status, .completed)
+        await scheduler.consume()
+        let before = await f.relay.requestCount
+        let finished = expectation(description: "refresh finishes after SQLite closes")
+        let worker = v.host.startRefresh { success in
+            XCTAssertTrue(success)
+            finished.fulfill()
+        }
+        await worker.value
+        await fulfillment(of: [finished], timeout: 3)
+        await v.host.refresh?.settle()
+        let after = await f.relay.requestCount
+        let requests = await scheduler.requests
+        XCTAssertEqual(after - before, 8)
+        XCTAssertEqual(requests, 1)
+        let pass = try XCTUnwrap(journal.read().last)
+        XCTAssertEqual(pass.source, .backgroundAppRefresh)
+        XCTAssertEqual(pass.hasResidualWork, true)
+        for store in v.host.model.protectedStores { let open = await store.isOpen; XCTAssertFalse(open) }
+    }
+
+    func testDeliveryRefreshLockDrainPauseAndSubmissionFailure() async throws {
+        let f = try PersonalRelayFixture()
+        try await f.activate()
+        var available = false
+        let v = try await deliveryFixture(f, dataAvailable: { available })
+        let scheduler = RefreshProbe()
+        v.host.refresh = OneShotRefresh(scheduler: scheduler)
+        await v.delivery.waitForRegistrationUpdates()
+        _ = await v.host.runBackgroundSync(trigger: .healthKitObserver)
+        await v.host.refresh?.settle()
+        _ = await v.host.runBackgroundSync(trigger: .healthKitObserver)
+        await v.host.refresh?.settle()
+        let submissions = await scheduler.requests
+        XCTAssertEqual(submissions, 1)
+        available = true
+        NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        await v.host.waitForUnlockRecovery()
+        await v.host.refresh?.settle()
+        let pending = await scheduler.pending
+        XCTAssertFalse(pending)
+        available = false
+        await scheduler.setFailure(true)
+        _ = await v.host.runBackgroundSync(trigger: .healthKitObserver)
+        await v.host.refresh?.settle()
+        available = true
+        let journal = try XCTUnwrap(v.host.model.syncJournal)
+        journal.flush()
+        XCTAssertEqual(try journal.read().last?.source, .refreshRequest)
+        XCTAssertEqual(try journal.read().last?.status, .failed)
+        await scheduler.setFailure(false)
+        available = false
+        _ = await v.host.runBackgroundSync(trigger: .healthKitObserver)
+        v.host.model.setPaused(true)
+        await v.host.refresh?.settle()
+        let afterPause = await scheduler.pending
+        XCTAssertFalse(afterPause)
+        let before = await f.relay.requestCount
+        await v.host.startRefresh { success in XCTAssertTrue(success) }.value
+        let after = await f.relay.requestCount
+        XCTAssertEqual(after, before)
+    }
+
+    func testDeliveryInterruptedForegroundSchedulesRefreshAndDrainWithdrawsIt() async throws {
+        let f = try PersonalRelayFixture()
+        try await f.activate()
+        try await seedRelayQueue(f, to: 2)
+        let source = PersonalHealthFake()
+        let v = try await deliveryFixture(f, source: source)
+        let scheduler = RefreshProbe()
+        v.host.refresh = OneShotRefresh(scheduler: scheduler)
+        await v.delivery.waitForRegistrationUpdates()
+        await v.host.waitForBackgroundCloseBarrier()
+        v.host.setRelayForegroundActive(true)
+        source.beforeQuery = { [weak host = v.host] in host?.setRelayForegroundActive(false) }
+        // Each foreground activation has its own task. The interrupted read cancels its caller.
+        let interrupted = Task { await v.host.model.sync(trigger: .foreground) }
+        _ = await interrupted.value
+        XCTAssertTrue(interrupted.isCancelled)
+        XCTAssertFalse(Task.isCancelled)
+        await v.host.refresh?.settle()
+        let scheduled = await scheduler.pending
+        XCTAssertTrue(scheduled)
+        let logs = try XCTUnwrap(v.host.model.syncJournal).read()
+        XCTAssertEqual(logs.first { $0.source == .foreground }?.status, .interrupted)
+        source.beforeQuery = nil
+        await v.host.waitForBackgroundCloseBarrier()
+        v.host.setRelayForegroundActive(true)
+        await v.host.model.sync(trigger: .foreground)
+        await v.host.refresh?.settle()
+        let pending = await scheduler.pending
+        XCTAssertFalse(pending)
+        XCTAssertEqual(v.host.model.syncState.relayPendingUpload, 0)
+    }
+
+    func testDeliveryRefreshExpirationReportsFailureOnceAfterClose() async throws {
+        let f = try PersonalRelayFixture()
+        try await f.activate()
+        let source = PersonalHealthFake()
+        let v = try await deliveryFixture(f, source: source)
+        let gate = RelayReadGate()
+        let entered = expectation(description: "refresh collecting")
+        source.beforeQuery = { entered.fulfill(); await gate.wait() }
+        let completed = expectation(description: "completion after cancellation")
+        completed.assertForOverFulfill = true
+        let worker = v.host.startRefresh { success in
+            XCTAssertFalse(success)
+            completed.fulfill()
+        }
+        await fulfillment(of: [entered], timeout: 4)
+        worker.cancel()
+        await gate.open()
+        await worker.value
+        await fulfillment(of: [completed], timeout: 3)
+        for store in v.host.model.protectedStores { let open = await store.isOpen; XCTAssertFalse(open) }
+    }
+
+    func testDeliveryRegistrationReportsFailureAndRetriesOnlyUnconfirmedOnActivation() async throws {
+        let f = try PersonalRelayFixture()
+        try await f.activate()
+        let v = try await deliveryFixture(f)
+        await v.delivery.waitForRegistrationUpdates()
+        let journal = try XCTUnwrap(v.host.model.syncJournal)
+        let first = try XCTUnwrap(journal.read().last)
+        XCTAssertEqual(first.source, .registration)
+        XCTAssertEqual(first.registered, 1)
+        XCTAssertEqual(first.registrationFailures, 0)
+        v.health.setEnableFailure(true)
+        v.delivery.syncRegistrations(for: [.sleep, .heart], eligible: true)
+        await v.delivery.waitForRegistrationUpdates()
+        let failed = try XCTUnwrap(journal.read().last)
+        XCTAssertEqual(failed.source, .registration)
+        XCTAssertEqual(failed.status, .failed)
+        XCTAssertEqual(failed.registered, 1)
+        XCTAssertEqual(failed.registrationFailures, 2)
+        XCTAssertEqual(failed.registrationErrors, [.authorization])
+        XCTAssertFalse(try String(contentsOf: journal.fileURL(), encoding: .utf8).contains("private-sample"))
+        v.health.setEnableFailure(false)
+        v.delivery.retryFailedRegistrations()
+        await v.delivery.waitForRegistrationUpdates()
+        let retry = try XCTUnwrap(journal.read().last)
+        XCTAssertEqual(retry.registered, 3)
+        XCTAssertEqual(retry.registrationFailures, 0)
+        XCTAssertEqual(v.health.operations.filter { $0.hasPrefix("enable:") }.count, 3)
+    }
+
+    func testDeliveryBackgroundSnapshotAndLockedObserverErrorRecovery() async throws {
+        let f = try PersonalRelayFixture()
+        try await f.activate()
+        let source = PersonalHealthFake()
+        var available = true
+        let v = try await deliveryFixture(f, source: source, dataAvailable: { available })
+        await v.delivery.waitForRegistrationUpdates()
+        let disk = SyncJournal(root: { f.root })
+        v.host.setRelayForegroundActive(true)
+        v.host.handleScenePhaseChanged(.inactive)
+        v.host.handleScenePhaseChanged(.background)
+        let snapshot = try XCTUnwrap(disk.read().last)
+        XCTAssertEqual(snapshot.source.rawValue, "scene_background")
+        let row = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot)) as? [String: Any])
+        XCTAssertEqual(row["mountedObservers"] as? Int, v.health.activeIdentifiers.count)
+        XCTAssertEqual(row["registered"] as? Int, v.health.enabledIdentifiers.count)
+        XCTAssertEqual(row["lowPowerMode"] as? Bool, ProcessInfo.processInfo.isLowPowerModeEnabled)
+        XCTAssertEqual(row["refreshAvailable"] as? Bool, UIApplication.shared.backgroundRefreshStatus == .available)
+        XCTAssertEqual(row["protectedDataAvailable"] as? Bool, true)
+        available = false
+        let done = expectation(description: "inaccessible observer acknowledged")
+        v.health.send(error: NSError(domain: HKErrorDomain, code: HKError.errorDatabaseInaccessible.rawValue,
+                                    userInfo: [NSLocalizedDescriptionKey: "private-error"])) { done.fulfill() }
+        await fulfillment(of: [done], timeout: 3)
+        XCTAssertTrue(v.selection.unlockRecoveryPending)
+        XCTAssertEqual(source.queries, 0)
+        XCTAssertEqual(try disk.read().last?.source.rawValue, "scene_background")
+        available = true
+        NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        await v.host.waitForUnlockRecovery()
+        let logs = try disk.read()
+        XCTAssertEqual(logs.first { $0.source == .healthKitObserver }?.status, .skippedLocked)
+        XCTAssertEqual(logs.filter { $0.source == .unlockRecovery }.map(\.accepted), [1])
+        XCTAssertFalse(try String(contentsOf: disk.fileURL(), encoding: .utf8).contains("private-error"))
+    }
+
+    func testDeliveryLockedShortcutSchedulesOnceAndRecoversFamilyOnly() async throws {
+        for (cold, family) in [(false, true), (true, true), (false, false), (true, false)] {
+            let f = try PersonalRelayFixture()
+            if family {
+                _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
+                try await f.controller.activateFamily()
+            } else { try await f.activate() }
+            var available = false
+            let source = PersonalHealthFake()
+            let v = try await deliveryFixture(f, source: source, cold: cold, dataAvailable: { available })
+            let scheduler = RefreshProbe()
+            v.host.refresh = OneShotRefresh(scheduler: scheduler)
+            if cold {
+                v.selection.setBackgroundDeliveryState(.enabled)
+                v.host.installLaunchBackgroundObservers()
+            }
+            await v.delivery.waitForRegistrationUpdates()
+            for _ in 0..<2 {
+                let message = await v.host.syncFromShortcut()
+                XCTAssertEqual(message, ProtectedAppHost.lockedSyncMessage)
+                await v.host.refresh?.settle()
+            }
+            let requests = await scheduler.requests
+            XCTAssertEqual(requests, family || cold ? 1 : 0)
+            XCTAssertEqual(HealthSelectionStore(userDefaults: v.defaults).unlockRecoveryPending, family || cold)
+            XCTAssertFalse(v.preparationStarted.isPaused())
+            XCTAssertEqual(source.queries, 0)
+            let disk = SyncJournal(root: { f.root })
+            XCTAssertTrue(try disk.read().isEmpty)
+            available = true
+            for _ in 0..<2 {
+                NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+                await v.host.waitForUnlockRecovery()
+            }
+            await v.host.refresh?.settle()
+            let pending = await scheduler.pending
+            XCTAssertFalse(pending)
+            XCTAssertEqual(source.queries, family ? 1 : 0)
+            XCTAssertEqual(v.selection.backgroundDeliveryState, .enabled)
+            let logs = try disk.read()
+            XCTAssertEqual(logs.filter { $0.source == .shortcut }.map(\.status), [.skippedLocked, .skippedLocked])
+            XCTAssertEqual(logs.filter { $0.source == .unlockRecovery && $0.status == .completed }.map(\.accepted), family ? [1] : [])
+        }
+    }
+
+    func testDeliveryColdShortcutCannotAuthorizeSoloRefreshOrMaskObserver() async throws {
+        for observer in [false, true] {
+            let f = try PersonalRelayFixture()
+            try await f.activate()
+            var available = false
+            let source = PersonalHealthFake()
+            let v = try await deliveryFixture(f, source: source, cold: true, dataAvailable: { available })
+            v.selection.setBackgroundDeliveryState(.enabled)
+            v.host.installLaunchBackgroundObservers()
+            _ = await v.host.syncFromShortcut()
+            XCTAssertTrue(v.selection.unlockRecoveryPending)
+            _ = await v.host.runBackgroundSync(trigger: .backgroundAppRefresh)
+            if observer {
+                _ = await v.host.runBackgroundSync(trigger: .healthKitObserver)
+                _ = await v.host.syncFromShortcut()
+            }
+            available = true
+            let result = await v.host.runBackgroundSync(trigger: .backgroundAppRefresh)
+            XCTAssertEqual(source.queries, observer ? 1 : 0)
+            if !observer { XCTAssertEqual(result.status, .skippedIneligible(shouldDeregister: false)) }
+            XCTAssertEqual(v.selection.backgroundDeliveryState, .enabled)
+        }
+    }
+
+    func testDeliveryLockedObserverRecoversOnceWhenUnlockedInBackground() async throws {
+        for cold in [false, true] {
+            let f = try PersonalRelayFixture()
+            try await f.activate()
+            var available = false
+            let source = PersonalHealthFake()
+            let v = try await deliveryFixture(f, source: source, cold: cold, dataAvailable: { available })
+            if cold {
+                v.selection.setBackgroundDeliveryState(.enabled)
+                v.host.installLaunchBackgroundObservers()
+            }
+            await v.delivery.waitForRegistrationUpdates()
+            let done = expectation(description: "locked observer completes")
+            v.health.send { done.fulfill() }
+            await fulfillment(of: [done], timeout: 5)
+            XCTAssertTrue(HealthSelectionStore(userDefaults: v.defaults).unlockRecoveryPending)
+            XCTAssertEqual(source.queries, 0)
+            let disk = SyncJournal(root: { f.root })
+            XCTAssertTrue(try disk.read().isEmpty)
+            available = true
+            NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+            await v.host.waitForUnlockRecovery()
+            let logs = try disk.read()
+            XCTAssertEqual(logs.filter { $0.source == .processLaunch }.count, cold ? 1 : 0)
+            XCTAssertEqual(logs.first { $0.source == .healthKitObserver }?.status, .skippedLocked)
+            XCTAssertEqual(logs.first { $0.source == .healthKitObserver }?.observerCallbacks, 1)
+            let recovery = try XCTUnwrap(logs.first { $0.source == .unlockRecovery })
+            XCTAssertEqual(recovery.status, .completed)
+            XCTAssertEqual(recovery.accepted, 1)
+            XCTAssertFalse(v.selection.unlockRecoveryPending)
+            for store in v.host.model.protectedStores { let open = await store.isOpen; XCTAssertFalse(open) }
+            NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+            await v.host.waitForUnlockRecovery()
+            XCTAssertEqual(source.queries, 1)
+        }
+    }
+
+    func testDeliveryUnlockWhileLockedCallbackIsFinishingStillRecovers() async throws {
+        let f = try PersonalRelayFixture()
+        try await f.activate()
+        var available = false
+        let source = PersonalHealthFake()
+        let v = try await deliveryFixture(f, source: source, dataAvailable: { available })
+        await v.delivery.waitForRegistrationUpdates()
+        v.runner.afterRun = { outcome in
+            XCTAssertEqual(outcome.status, .skippedLocked)
+            available = true
+            NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+            await v.host.waitForUnlockRecovery()
+        }
+        let done = expectation(description: "observer completes after unlock")
+        v.health.send { done.fulfill() }
+        await fulfillment(of: [done], timeout: 5)
+        await v.host.waitForUnlockRecovery()
+        XCTAssertEqual(source.queries, 1)
+        XCTAssertFalse(v.selection.unlockRecoveryPending)
+        let logs = try XCTUnwrap(v.host.model.syncJournal).read()
+        XCTAssertEqual(logs.filter { $0.source == .unlockRecovery }.map(\.accepted), [1])
+    }
+
+    func testDeliveryRevocationClearsLockedRecoveryBeforeUnlock() async throws {
+        let f = try PersonalRelayFixture()
+        try await f.activate()
+        var available = false
+        let source = PersonalHealthFake()
+        let v = try await deliveryFixture(f, source: source, dataAvailable: { available })
+        await v.delivery.waitForRegistrationUpdates()
+        _ = await v.host.runBackgroundSync(trigger: .healthKitObserver)
+        XCTAssertTrue(v.selection.unlockRecoveryPending)
+        v.host.model.setPaused(true)
+        await v.delivery.waitForRegistrationUpdates()
+        XCTAssertFalse(v.selection.unlockRecoveryPending)
+        available = true
+        NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        await v.host.waitForUnlockRecovery()
+        XCTAssertEqual(source.queries, 0)
+    }
+
     func testDeliveryLifecycleObserverUsesHostBudgetAndClosesBeforeCompletionAndTaskEnd() async throws {
         let f = try PersonalRelayFixture()
         _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
@@ -271,9 +984,9 @@ final class RelayAppTests: XCTestCase {
         XCTAssertEqual(source.queries, 1)
         XCTAssertEqual(after - before, 8)
         let logs = try XCTUnwrap(fixture.host.model.syncJournal).read()
-        XCTAssertEqual(logs.count, 1)
-        XCTAssertEqual(logs.first?.source, .healthKitObserver)
-        XCTAssertEqual(logs.first?.accepted, 8)
+        XCTAssertEqual(logs.map(\.source), [.registration, .healthKitObserver])
+        XCTAssertEqual(logs.last?.observerCallbacks, 1)
+        XCTAssertEqual(logs.last?.accepted, 8)
         XCTAssertEqual(fixture.host.model.syncState.relayAwaitingMac, 8)
         XCTAssertEqual(fixture.host.model.syncState.relayCommittedCount, 0, "do not await this round's A2")
         XCTAssertEqual(timeline.values, ["storesClosed", "observerCompletion", "endBackgroundTask"])
@@ -304,10 +1017,12 @@ final class RelayAppTests: XCTestCase {
             XCTAssertTrue(try SyncJournal(root: { f.root }).read().isEmpty)
             available = true
             NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+            await fixture.host.waitForUnlockRecovery()
             let prepared = await fixture.host.prepareProtectedStoresIfNeeded()
             XCTAssertTrue(prepared)
             let logs = try XCTUnwrap(fixture.host.model.syncJournal).read()
-            XCTAssertEqual(logs.map(\.status), mirrored ? [.skippedLocked] : [])
+            XCTAssertEqual(logs.filter { $0.source == .shortcut }.map(\.status), mirrored ? [.skippedLocked] : [])
+            XCTAssertEqual(logs.filter { $0.source == .processLaunch }.count, mirrored ? 1 : 0)
             XCTAssertTrue(fixture.preparationStarted.isPaused())
             XCTAssertTrue(fixture.host.model.isBackgroundRelayEligible)
             XCTAssertEqual(fixture.host.model.isFamilyRelay, family)
@@ -1609,6 +2324,11 @@ final class RelayAppTests: XCTestCase {
                 observer.cancel() // Also bounds cleanup if a failed assertion exposed a stuck waiter.
                 let outcome = await observer.value
                 XCTAssertEqual(outcome.status, cancelObservers ? .interrupted : .skippedBusy)
+            }
+            if !cancelObservers {
+                let log = try XCTUnwrap(host.model.syncJournal).read()
+                let observer = try XCTUnwrap(log.first { $0.source == .healthKitObserver })
+                XCTAssertEqual(observer.busySource, shortcut ? .shortcut : .networkRestored)
             }
             if !shortcut { await fulfillment(of: [closed], timeout: 3) }
             for store in host.model.protectedStores { let open = await store.isOpen; XCTAssertFalse(open) }
@@ -4998,6 +5718,125 @@ final class RelayAppTests: XCTestCase {
         XCTAssertFalse(f.controller.backfillRemaining)
     }
 
+    func testOneScanFamilyDraftPersistsAnalysisKeyAndFullResponseAcrossRestart() async throws {
+        let now = Date()
+        let f = try PersonalRelayFixture(now: now)
+        let invite = try f.combinedInvitation(expiresAt: now + 600)
+        let scope = DailyScope(groups: ["sleep", "heart"], days: 14, briefs: false, hideScores: true)
+        XCTAssertEqual(try PhoneMacInvitationKind.identify(invite), .family)
+        let response = try await f.controller.prepareFamily(invitation: invite, dailyScope: scope)
+        XCTAssertEqual(f.keys.count, 3)
+        XCTAssertFalse(f.controller.isActive)
+        let reopened = try f.reopen(now: now + 10)
+        XCTAssertEqual(try reopened.pendingFamilyResponse(), response)
+        let repeated = try await reopened.prepareFamily(invitation: invite, dailyScope: scope)
+        XCTAssertEqual(repeated, response)
+        try await reopened.activateFamily()
+        let enrollment = try await reopened.outbox.dailyEnrollment()
+        XCTAssertEqual(enrollment, .pendingFamily(scope))
+        XCTAssertEqual(f.keys.count, 3)
+        try await reopened.outbox.removeDailyAccess()
+        XCTAssertEqual(f.keys.count, 2)
+        let active = try await reopened.outbox.activePairing()
+        XCTAssertNotNil(active)
+    }
+
+    func testOneScanAnalysisTransferFailureDoesNotBlockActivationAndRetriesAfterRestart() async throws {
+        let f = try PersonalRelayFixture(beforePublishing: { path in
+            if path.deletingLastPathComponent().lastPathComponent == "relay-outbox.daily" {
+                throw PhoneOutboxError.storageUnavailable
+            }
+        })
+        let invite = try f.combinedInvitation(expiresAt: Date() + 600)
+        let scope = try XCTUnwrap(PhoneFamilyInvite(text: invite).dailyScope)
+        _ = try await f.controller.prepareFamily(invitation: invite, dailyScope: scope)
+        try await f.controller.activateFamily()
+        XCTAssertTrue(f.controller.isActive)
+        XCTAssertNotNil(f.controller.dailySetupIssue)
+        let active = try await f.controller.outbox.activePairing()
+        XCTAssertEqual(active, f.controller.draft)
+        XCTAssertEqual(f.keys.count, 3)
+        let reopened = try f.reopen(now: Date() + 10)
+        try await reopened.resumeFamilyDailyAccess()
+        XCTAssertNil(reopened.dailySetupIssue)
+        let enrollment = try await reopened.outbox.dailyEnrollment()
+        XCTAssertEqual(enrollment, .pendingFamily(scope))
+        try await reopened.removeDailyAccess()
+        XCTAssertEqual(f.keys.count, 2)
+    }
+
+    func testOneScanInterruptedDisconnectCanReopenRebindAndDiscardCandidate() async throws {
+        let f = try PersonalRelayFixture(beforePublishing: { path in
+            if path.deletingLastPathComponent().lastPathComponent == "relay-outbox.daily" {
+                throw PhoneOutboxError.storageUnavailable
+            }
+        })
+        let firstInvite = try f.combinedInvitation(expiresAt: Date() + 600)
+        let scope = try XCTUnwrap(PhoneFamilyInvite(text: firstInvite).dailyScope)
+        _ = try await f.controller.prepareFamily(invitation: firstInvite, dailyScope: scope)
+        try await f.controller.activateFamily()
+        let owner = try XCTUnwrap(f.controller.draft)
+        // Terminate between durable disconnect and controller-side candidate cleanup.
+        try await f.controller.outbox.disconnect()
+        let reopened = try f.reopen(now: Date() + 10)
+        XCTAssertFalse(reopened.isActive)
+        var next = try CanonicalJSON.object(Data(f.combinedInvitation(expiresAt: Date() + 600).utf8))
+        next["member_id"] = owner.family!.memberID
+        next["device_id"] = owner.deviceID
+        let text = String(decoding: try CanonicalJSON.encode(next), as: UTF8.self)
+        let response = try await reopened.prepareFamily(invitation: text, dailyScope: scope)
+        XCTAssertEqual(try reopened.pendingFamilyResponse(), response)
+        XCTAssertEqual(f.keys.count, 4)
+        try await reopened.discardFamilyDraft()
+        XCTAssertEqual(f.keys.count, 1, "only the retained inactive owner's signing key remains")
+        XCTAssertEqual(reopened.draft, owner)
+    }
+
+    func testOneScanDailyReadDuringUploadKeepsLocalStateInsteadOfOffline() async throws {
+        for combined in [false, true] {
+            let f = try PersonalRelayFixture()
+            let text = try combined ? f.combinedInvitation(expiresAt: Date() + 600) : f.familyInvitation(expiresAt: Date() + 600)
+            let scope = try PhoneFamilyInvite(text: text).dailyScope
+            _ = try await f.controller.prepareFamily(invitation: text, dailyScope: scope)
+            try await f.controller.activateFamily()
+            let source = PersonalHealthFake()
+            try await f.controller.collect(groups: [.sleep], healthStore: source, now: Date())
+            let model = relayIssueModel(f, source: source)
+            let entered = expectation(description: "upload is awaiting Relay")
+            let gate = RelayReadGate()
+            await f.relay.observeRequests { entered.fulfill(); await gate.wait() }
+            let upload = Task { try await f.controller.outbox.synchronize() }
+            await fulfillment(of: [entered], timeout: 3)
+            let view = await model.readDailyRemote(date: "2026-12-15", hideScores: false, refresh: false)
+            await gate.open()
+            _ = try await upload.value
+            XCTAssertEqual(view.state, combined ? "waiting" : "unavailable")
+            XCTAssertNil(f.controller.dailySetupIssue)
+        }
+    }
+
+    func testOneScanCancelAndActiveScanPreserveEstablishedPairing() async throws {
+        let f = try PersonalRelayFixture()
+        let invite = try f.combinedInvitation(expiresAt: Date() + 600)
+        let scope = try XCTUnwrap(PhoneFamilyInvite(text: invite).dailyScope)
+        _ = try await f.controller.prepareFamily(invitation: invite, dailyScope: scope)
+        try await f.controller.discardFamilyDraft()
+        XCTAssertEqual(f.keys.count, 0)
+        _ = try await f.controller.prepareFamily(invitation: invite, dailyScope: scope)
+        try await f.controller.activateFamily()
+        let owner = try await f.controller.outbox.activePairing()
+        let keyCount = f.keys.count
+        do {
+            _ = try await f.controller.prepareFamily(invitation: f.combinedInvitation(expiresAt: Date() + 600), dailyScope: scope)
+            XCTFail("active pairing was replaced")
+        } catch PhoneOutboxError.familyRebindRequiresDisconnect {}
+        let retained = try await f.controller.outbox.activePairing()
+        XCTAssertEqual(retained, owner)
+        XCTAssertEqual(f.keys.count, keyCount)
+        let stillEnrolled = try await f.controller.outbox.dailyEnrollment()
+        XCTAssertEqual(stillEnrolled, .pendingFamily(scope))
+    }
+
     func testFamilyMailboxResumesWithSameEncryptedResponseAndAutoUploadsAfterSignedConfirmation() async throws {
         let now = Date()
         let mailbox = FamilyMailboxTestRelay()
@@ -6993,6 +7832,16 @@ private final class PersonalRelayFixture {
         return String(decoding: try CanonicalJSON.encode(fields), as: UTF8.self)
     }
 
+    func combinedInvitation(expiresAt: Date) throws -> String {
+        var fields = try CanonicalJSON.object(Data(familyInvitation(expiresAt: expiresAt).utf8))
+        fields["protocol"] = "oha-family-pair-v2"
+        fields["daily_offer"] = ["grant_id": UUID().uuidString.lowercased(),
+            "daily_signing_key_id": UUID().uuidString.lowercased(),
+            "daily_signing_public": RelayEnvelope.base64(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation),
+            "scope": ["groups": ["activity", "body", "heart", "optionalEnhanced", "sleep"], "days": 60, "briefs": false, "hide_scores": false]] as [String: Any]
+        return String(decoding: try CanonicalJSON.encode(fields), as: UTF8.self)
+    }
+
     func reopen(now: Date, mailbox: FamilyMailboxTestRelay? = nil,
                 beforeRemoving: (@Sendable (URL) throws -> Void)? = nil) throws -> RelayPhoneController {
         let server = relay
@@ -7622,3 +8471,26 @@ final class RM5QueueObservationTests: XCTestCase {
     }
 }
 #endif
+
+private actor ReviewDoubleRequest: RefreshScheduling {
+    private let started: XCTestExpectation
+    private let gate: RelayReadGate
+    private(set) var pending = false
+    private(set) var submissions = 0
+
+    init(_ started: XCTestExpectation, _ gate: RelayReadGate) {
+        self.started = started
+        self.gate = gate
+    }
+    func scheduleIfNeeded() async throws -> Bool {
+        guard !pending else { return false }
+        submissions += 1
+        if submissions == 1 {
+            started.fulfill()
+            await gate.wait()
+        }
+        pending = true
+        return true
+    }
+    func cancel() async { pending = false }
+}

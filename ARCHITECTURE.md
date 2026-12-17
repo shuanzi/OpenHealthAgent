@@ -6,6 +6,10 @@ RW3 在本地合成网络启用[私网摘要路由](services/health-server/healt
 
 RW4 新增独立加密合成 profile：统一加密连接、持久防重放/撤销及受控仓库删除；该模式禁用 Inbox 健康正文，接收器只保存最小元数据。iOS 增加本机断开与清理入口。运行方式见 [RW4 runbook](docs/deployment/rw4_local_security.md)，本地结果和远端/真机限制见 [STATUS](docs/STATUS.md)。
 
+## 家庭模式的每日健康
+
+iOS 在前台按所选日期读取 HealthKit。Mac 从家庭库生成成员分析，按设备授权裁剪并加密，Relay 只保留当前和历史两份密文。iPhone 验签、解密后按本机选组展示。新连接可通过[一次扫码](contracts/family_warehouse_and_agent_v1.md#oha-family-pair-v2-一次扫码连接)一起核对同步和本人分析的选择。Mac 在配对生效后才排队开通分析，后者保持独立授权、接收密钥与重试，不阻塞 A1/A2。已有设备可继续单独授权。见 [ADR 0013](docs/decisions/0013-healthbridge-daily.md) 和[协议](contracts/daily_display_v1.md)。
+
 ## 已实现的数据流
 
 ```mermaid

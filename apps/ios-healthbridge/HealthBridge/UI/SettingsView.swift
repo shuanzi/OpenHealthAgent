@@ -4,6 +4,7 @@ import UIKit
 struct SettingsView: View {
     @ObservedObject var model: AppModel
     @State private var pairingPresented = false
+    @State private var macCodePresented = false
     @State private var shortcutsPresented = false
     @State private var journalPresented = false
     @State private var historicalConfirmation: HistoricalConfirmation?
@@ -49,6 +50,10 @@ struct SettingsView: View {
                     .buttonStyle(.plain)
                     .disabled(model.isBusy || model.requiresRemovalRetry)
                     .accessibilityIdentifier("update-pairing")
+                    if model.isRelayMode && model.syncState.relayDataMode == .personal {
+                        Button("扫描 Mac 连接或授权码", systemImage: "qrcode.viewfinder") { macCodePresented = true }
+                            .accessibilityIdentifier("mac-code-entry")
+                    }
                 }
                 VStack(alignment: .leading, spacing: 18) {
                     Text("数据与隐私").font(.headline).accessibilityAddTraits(.isHeader)
@@ -85,6 +90,7 @@ struct SettingsView: View {
                 BridgePrivacyControls(model: model)
             }.padding(20)
         }
+        .sheet(isPresented: $macCodePresented) { DailyAccessView(model: model) }
         .sheet(isPresented: $pairingPresented) { NavigationStack { PairingView(model: model) } }
         .sheet(isPresented: $journalPresented) {
             if let journal = model.syncJournal { SyncJournalView(journal: journal) }
@@ -232,8 +238,32 @@ private struct SyncJournalView: View {
                             Text("\(item.source.label) · \(item.status.label)").font(.headline)
                             Text("\(item.startedAt.formatted(date: .abbreviated, time: .standard)) · \(item.startedInForeground ? "前台" : "非前台") · \(item.elapsedMS) 毫秒")
                                 .font(.caption).foregroundStyle(.secondary)
-                            Text("上传请求 \(item.uploads) · 查回执 \(item.requests - item.uploads)")
-                            Text("中转收件 \(item.accepted) · 确认入库 \(item.confirmed)")
+                            if let mounted = item.mountedObservers, let registered = item.registered {
+                                Text("监听中 \(mounted) 项 · 本进程已注册 \(registered) 项")
+                            } else if let installed = item.refreshRegistered {
+                                Text(installed ? "后台刷新处理器已注册" : "后台刷新处理器注册失败")
+                            } else if item.source == .refreshRequest {
+                                Text(item.status == .completed ? "已交给系统择机执行" : "系统未接受申请")
+                            } else if let registered = item.registered, let failures = item.registrationFailures {
+                                Text("已注册 \(registered) · 失败 \(failures)")
+                                ForEach(item.registrationErrors ?? [], id: \.self) { error in
+                                    Text(error.label).foregroundStyle(.secondary)
+                                }
+                            } else if item.source != .processLaunch {
+                                if let count = item.observerCallbacks { Text("合并健康通知 \(count) 次") }
+                                if let owner = item.busySource { Text("正在执行：\(owner.label)") }
+                                Text("上传请求 \(item.uploads) · 查回执 \(item.requests - item.uploads)")
+                                Text("中转收件 \(item.accepted) · 确认入库 \(item.confirmed)")
+                            }
+                            if let state = item.appState, let seen = item.foregroundSeen {
+                                Text("\(state.label) · \(seen ? "进程已进过前台" : "进程尚未进过前台")")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            if let lowPower = item.lowPowerMode, let refresh = item.refreshAvailable,
+                               let unlocked = item.protectedDataAvailable {
+                                Text("\(lowPower ? "低电量模式开" : "低电量模式关") · \(refresh ? "后台刷新可用" : "后台刷新不可用") · \(unlocked ? "受保护数据可用" : "受保护数据不可用")")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                             if let pending = item.pending, let awaiting = item.awaiting, let attention = item.attention {
                                 Text("待传 \(pending) · 待确认 \(awaiting) · 需处理 \(attention)").foregroundStyle(.secondary)
                             }
@@ -271,7 +301,34 @@ private extension SyncLogEntry.Source {
         case .networkRestored: "网络恢复"
         case .receiptPoll: "查询回执"
         case .retry: "重试读取"
+        case .refreshRequest: "申请后台补传"
         case .backgroundAppRefresh: "后台刷新"
+        case .sceneBackground: "转入后台"
+        case .processLaunch: "进程启动"
+        case .registration: "后台订阅"
+        case .unlockRecovery: "解锁补传"
+        }
+    }
+}
+
+private extension SyncLogEntry.AppState {
+    var label: String {
+        switch self {
+        case .active: "应用活跃"
+        case .inactive: "应用非活跃"
+        case .background: "应用在后台"
+        case .unknown: "应用状态未知"
+        }
+    }
+}
+
+private extension SyncLogEntry.RegistrationError {
+    var label: String {
+        switch self {
+        case .authorization: "未获授权"
+        case .locked: "数据库受保护"
+        case .unavailable: "健康数据不可用"
+        case .other: "其他注册错误"
         }
     }
 }
