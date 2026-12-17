@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric import ed25519, x25519
 
+from .database import utc_now_iso
 from .mac_http import HTTPUnavailable, exchange
 from .mac_keys import KeyUnavailable
 from .mac_relay import RelayClient, RelayUnavailable
@@ -372,6 +373,30 @@ class MacDailyPublisher:
         self.failures = 0
         self.preparing = None
         self.idle_delay = 30
+        self.sleep_checked = False
+
+    def _refresh_sleep_history(self):
+        """Repair old projections once, outside app startup and the receipt path."""
+        from .summary import SummaryRepository, attributed_sleep_rows
+
+        w = self.warehouse
+        with w.transaction() as db:
+            now = utc_now_iso()
+            inserted = db.execute("INSERT OR IGNORE INTO schema_version(version, applied_at) "
+                                  "VALUES ('sleep_wake_day_v1', ?)", (now,))
+            if not inserted.rowcount:
+                return
+            # This marker, all dependent summaries and the publication input
+            # revision commit together. A rollback leaves the upgrade retryable.
+            for member, in db.execute("SELECT DISTINCT member_id FROM health_sleep_segments WHERE is_deleted=0"):
+                dates = set()
+                for day, row in attributed_sleep_rows(db, member):
+                    if day != row["original_date"]:
+                        dates.update((day, row["original_date"]))
+                if dates:
+                    repo = SummaryRepository(w.db_path, w.config.root, member_id=member, connection=db)
+                    repo.refresh_ingest_windows(sorted(dates), now)
+                    mark_dirty(db, member, w.clock())
 
     def _active(self, db, grant):
         member, device, epoch, state, version, data = _load(db, grant)
@@ -478,6 +503,9 @@ class MacDailyPublisher:
                 # an unposted receipt behind indefinitely, even after a newer A2.
                 if self.receipt_in_flight():
                     return 1
+                if not self.sleep_checked:
+                    self._refresh_sleep_history()
+                    self.sleep_checked = True
                 delivery = self._prepare()
                 if delivery is None:
                     self.failures = 0

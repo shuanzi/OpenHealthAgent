@@ -20,7 +20,7 @@ from .insights_engine import (
 from .mac_config import host_authority
 from .mac_desktop_read import (
     SAMPLE_METRIC_MAP, DesktopRequestError, DesktopTooLarge, MacDesktopRead, day, iso,
-    limit_value, normalized_expr, number, sleep_date, state, valid_record_key,
+    limit_value, normalized_expr, number, register_sleep_dates, state, valid_record_key,
 )
 from .mac_family_admin import EXPERIMENT_COLUMNS, member_memory_slug, member_today, stamp, uid
 from .mac_store import audit
@@ -365,7 +365,7 @@ class MacAgentAPI:
             return 400, action, JSONResponse({'error': ERRORS[400]}, 400)
 
         db.create_function('desktop_member', 0, lambda: credential[1], deterministic=True)
-        db.create_function('desktop_sleep_date', 2, sleep_date, deterministic=True)
+        register_sleep_dates(db, credential[1])
         db.create_function('agent_utc', 1, sql_utc, deterministic=True)
         db.create_function('agent_week_start', 1, week_start, deterministic=True)
         deadline = time.monotonic() + 5
@@ -526,6 +526,7 @@ class MacAgentAPI:
             _, _, aerobic = self.desktop.training_history(db, start, end, preferences,
                                                           rows=training_rows, window_samples=samples)
         logs = summaries.get_behavior_logs((period.anchor_end - timedelta(days=90)).isoformat(), end) if experiments else []
+        register_sleep_dates(db, summaries.member_id, start, end)
         # Freshness is scoped to visible facts as well as the response values;
         # a later batch containing only unauthorized samples cannot move it.
         queries, args = [], []
@@ -535,10 +536,10 @@ class MacAgentAPI:
             args.extend((metric, start, end))
         queries.extend(('SELECT MAX(updated_at) updated_at FROM health_sleep_segments WHERE member_id=desktop_member() '
                         'AND is_deleted=0 AND end_time_utc>=? AND end_time_utc<? AND local_date<=? '
-                        'AND desktop_sleep_date(local_date,metadata_json) BETWEEN ? AND ?',
+                        'AND desktop_sleep_date(id,local_date,metadata_json) BETWEEN ? AND ?',
                         'SELECT MAX(updated_at) FROM health_workouts WHERE member_id=desktop_member() '
                         'AND is_deleted=0 AND local_date BETWEEN ? AND ?'))
-        sleep_lower = (date.fromisoformat(max(start, '0001-01-02')) - timedelta(days=1)).isoformat()
+        sleep_lower = (date.fromisoformat(max(start, '0001-01-03')) - timedelta(days=2)).isoformat()
         sleep_upper = date.fromordinal(min(date.max.toordinal(), period.anchor_end.toordinal() + 2)).isoformat() + '~'
         args.extend((sleep_lower, sleep_upper, end, start, end, start, end))
         latest = db.execute('SELECT MAX(updated_at) FROM (' + ' UNION ALL '.join(queries) + ')', args).fetchone()[0]
@@ -705,9 +706,9 @@ class MacAgentAPI:
 
     @staticmethod
     def sleep_date(db, *, before=None):
-        clause = ' AND desktop_sleep_date(local_date,metadata_json)<=?' if before else ''
+        clause = ' AND desktop_sleep_date(id,local_date,metadata_json)<=?' if before else ''
         return db.execute(
-            'SELECT MAX(desktop_sleep_date(local_date,metadata_json)) FROM health_sleep_segments '
+            'SELECT MAX(desktop_sleep_date(id,local_date,metadata_json)) FROM health_sleep_segments '
             'WHERE member_id=desktop_member() AND is_deleted=0 AND agent_utc(end_time_utc)>agent_utc(start_time_utc)' + clause,
             (before,) if before else (),
         ).fetchone()[0]

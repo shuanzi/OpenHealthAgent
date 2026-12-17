@@ -326,3 +326,28 @@ def test_optional_vitals_are_removed_before_readiness_is_recomputed(data):
     assert full['days'][0]['readiness']['score'] < restricted['days'][0]['readiness']['score']
     # A newly computed core-only result retains its allowed preparation factors.
     assert len(restricted['days'][0]['readiness']['factors']) == 3
+
+
+@pytest.mark.parametrize('split', [-30, 0, 15])
+def test_complete_night_preserves_projection_and_adjacent_day(data, split):
+    populate(data, 35)
+    db, member, device = data
+    before, history = project(data)
+    yesterday = (ANCHOR - timedelta(days=1)).isoformat()
+    db.execute('DELETE FROM health_sleep_segments WHERE local_date=?', (yesterday,))
+    midnight = datetime.combine(ANCHOR, datetime.min.time(), tzinfo=timezone.utc)
+    for stage, left, right in [('core', -60, split), ('deep', split, 420)]:
+        begin, finish = [(midnight + timedelta(minutes=m)).isoformat() for m in (left, right)]
+        metadata = json.dumps({'_mvp_timezone': '+00:00', '_mvp_end_timezone': '+00:00',
+                               '_mvp_affected_dates': [begin[:10], finish[:10]]})
+        db.execute('INSERT INTO health_sleep_segments '
+                   '(member_id,id,external_uuid,stage,start_time_utc,end_time_utc,local_date,'
+                   'device_id,metadata_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                   (member, uid(), uid(), stage, begin, finish, begin[:10], device, metadata, finish, finish))
+    repo = SummaryRepository('.', '.', member_id=member, connection=db)
+    for day in [str(ANCHOR), yesterday]:
+        assert repo._sleep_nights(db, day, day)[day].duration_h == 8
+    current, updated = project(data)
+    assert current['days'][0]['readiness'] == before['days'][0]['readiness']
+    assert current['days'][0]['sleep'] == before['days'][0]['sleep']
+    assert updated['days'][-1] == history['days'][-1]

@@ -621,3 +621,38 @@ def test_cli_parser_omits_choices_for_boolean_optional_action_py314_compat(monke
     assert cli_mod.parser().parse_args(['memory', 'get', '--include-expired']).include_expired is True
     assert cli_mod.parser().parse_args(['memory', 'get', '--no-include-expired']).include_expired is False
     assert cli_mod.parser().parse_args(['memory', 'get']).include_expired is None
+
+
+def test_sunday_sleep_moves_between_weeks_on_late_monday_upload_and_delete(agent_family):
+    warehouse, _, client, member, _, writer, *_ = agent_family
+    with warehouse.transaction() as db:
+        pair, device = attach(db, warehouse.config, warehouse.keys, member)
+
+    def ingest(segment):
+        payload = fact_batch(pair.device_id, 30) | dict(samples=[], workouts=[], sleep_segments=[segment])
+        warehouse.accept(seal_batch(payload, pair, device))
+
+    def week_hours(week):
+        with warehouse.read_snapshot() as db:
+            raw, = db.execute("SELECT summary_json FROM health_weekly_summary WHERE member_id=? AND week_id=?",
+                              (member, week)).fetchone()
+            return json.loads(raw)["averages"].get("sleep_duration_h")
+
+    sunday, monday = '2026-11-08', '2026-11-09'
+    early = dict(external_uuid=uid(), stage='core', operation='upsert',
+                 start_time=sunday+'T23:00:00Z', end_time=sunday+'T23:30:00Z')
+    late = dict(external_uuid=uid(), stage='deep', operation='upsert',
+                start_time=monday+'T00:10:00Z', end_time=monday+'T07:00:00Z')
+    ingest(early)
+    assert week_hours('2026-W45') == .5
+    ingest(late)
+    night = get(client, writer, 'sleep', date=monday)
+    assert night['summary']['asleep_total_minutes'] == 440
+    assert [item['attributed_local_date'] for item in night['segments']] == [monday, monday]
+    assert get(client, writer, 'sleep', date=sunday)['segments'] == []
+    assert week_hours('2026-W45') is None
+    assert week_hours('2026-W46') == 7.33
+    ingest(late | {'operation': 'delete'})
+    assert week_hours('2026-W45') == .5
+    assert week_hours('2026-W46') is None
+    assert get(client, writer, 'sleep', date=sunday)['summary']['asleep_total_minutes'] == 30

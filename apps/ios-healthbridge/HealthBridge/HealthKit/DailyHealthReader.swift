@@ -201,28 +201,11 @@ final class DailyHealthKitReader: DailyHealthReading, @unchecked Sendable {
         if groups.contains(.sleep), let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) {
             do {
                 let previousDay = calendar.date(byAdding: .day, value: -1, to: day.start)!
-                let predicate = HKQuery.predicateForSamples(withStart: previousDay, end: day.end, options: [])
+                // Both edges need context. Tonight's first stages can belong to tomorrow.
+                let followingDay = calendar.date(byAdding: .day, value: 1, to: day.end)!
+                let predicate = HKQuery.predicateForSamples(withStart: previousDay, end: followingDay, options: [])
                 let sleep = try await samples(type: type, predicate: predicate).compactMap { $0 as? HKCategorySample }
-                    .filter { $0.endDate > day.start && $0.endDate <= day.end }
-                let asleep = sleep.filter { Self.isAsleep($0.value) }
-                let seconds = DailyHealthDates.mergedSeconds(asleep.map { DateInterval(start: $0.startDate, end: $0.endDate) })
-                result.metrics[.sleep] = [DailyMetric(id: "sleep_minutes", title: "实际睡眠", value: asleep.isEmpty ? nil : seconds / 60, unit: "分钟")]
-                let stages: [(Int, String)] = [(HKCategoryValueSleepAnalysis.asleepCore.rawValue, "核心"),
-                    (HKCategoryValueSleepAnalysis.asleepDeep.rawValue, "深睡"),
-                    (HKCategoryValueSleepAnalysis.asleepREM.rawValue, "快速眼动"),
-                    (HKCategoryValueSleepAnalysis.awake.rawValue, "清醒")]
-                for (value, name) in stages {
-                    let pieces = sleep.filter { $0.value == value }
-                    if !pieces.isEmpty { result.sleepStages[name] = DailyHealthDates.mergedSeconds(pieces.map { .init(start: $0.startDate, end: $0.endDate) }) / 60 }
-                }
-                let stagedMinutes = ["核心", "深睡", "快速眼动"].compactMap { result.sleepStages[$0] }.reduce(0, +)
-                let stagedIntervals = asleep.filter { $0.value != HKCategoryValueSleepAnalysis.asleepUnspecified.rawValue }
-                    .map { DateInterval(start: $0.startDate, end: $0.endDate) }
-                if stagedMinutes * 60 > DailyHealthDates.mergedSeconds(stagedIntervals) + 1 { result.sleepStages = [:] }
-                if let first = asleep.map(\.startDate).min(), let last = asleep.map(\.endDate).max() {
-                    result.events += [DailyEvent(id: "sleep-start", date: first, title: "入睡", detail: "可见睡眠开始", group: .sleep),
-                        DailyEvent(id: "sleep-end", date: last, title: "醒来", detail: "实际睡眠 \(Self.number(seconds / 60)) 分钟", group: .sleep)]
-                }
+                Self.addSleep(sleep, day: day, to: &result)
             } catch is CancellationError { throw CancellationError() }
             catch { result.failedGroups.insert(.sleep) }
         }
@@ -287,6 +270,59 @@ final class DailyHealthKitReader: DailyHealthReading, @unchecked Sendable {
                 state.start(continuation, query: query)
             }
         } onCancel: { state.cancel() }
+    }
+
+    private struct SleepSession {
+        let start: Date
+        var end: Date
+        var samples: [HKCategorySample]
+    }
+
+    static func addSleep(_ samples: [HKCategorySample], day: DateInterval, to result: inout DailyLocalRecords) {
+        // Use the same gap as the Mac's main sleep window. Awake and in-bed samples
+        // cannot join separate sessions or add minutes to the asleep union.
+        var sessions: [SleepSession] = []
+        for sample in samples.sorted(by: { $0.startDate < $1.startDate })
+            where isAsleep(sample.value) && sample.endDate > sample.startDate {
+            if let index = sessions.indices.last, sample.startDate.timeIntervalSince(sessions[index].end) <= 90 * 60 {
+                sessions[index].end = max(sessions[index].end, sample.endDate)
+                sessions[index].samples.append(sample)
+            } else {
+                sessions.append(SleepSession(start: sample.startDate, end: sample.endDate, samples: [sample]))
+            }
+        }
+        func belongs(_ wake: Date) -> Bool { day.start <= wake && wake < day.end }
+        let selected = sessions.filter { belongs($0.end) }
+        let asleep = selected.flatMap(\.samples)
+        let awake = samples.filter { sample in
+            guard sample.value == HKCategoryValueSleepAnalysis.awake.rawValue, sample.endDate > sample.startDate else { return false }
+            let session = sessions.last { $0.start < sample.endDate && sample.startDate < $0.end }
+            return belongs(session?.end ?? sample.endDate)
+        }
+        let sleep = asleep + awake
+        var seconds = 0.0
+        for (index, session) in selected.enumerated() {
+            let duration = DailyHealthDates.mergedSeconds(session.samples.map { .init(start: $0.startDate, end: $0.endDate) })
+            seconds += duration
+            result.events += [
+                DailyEvent(id: "sleep-start-\(index)", date: session.start, title: "入睡", detail: "可见睡眠开始", group: .sleep),
+                DailyEvent(id: "sleep-end-\(index)", date: session.end, title: "醒来",
+                           detail: "实际睡眠 \(number(duration / 60)) 分钟", group: .sleep)
+            ]
+        }
+        result.metrics[.sleep] = [DailyMetric(id: "sleep_minutes", title: "实际睡眠", value: asleep.isEmpty ? nil : seconds / 60, unit: "分钟")]
+        let stages: [(Int, String)] = [(HKCategoryValueSleepAnalysis.asleepCore.rawValue, "核心"),
+            (HKCategoryValueSleepAnalysis.asleepDeep.rawValue, "深睡"),
+            (HKCategoryValueSleepAnalysis.asleepREM.rawValue, "快速眼动"),
+            (HKCategoryValueSleepAnalysis.awake.rawValue, "清醒")]
+        for (value, name) in stages {
+            let pieces = sleep.filter { $0.value == value }
+            if !pieces.isEmpty { result.sleepStages[name] = DailyHealthDates.mergedSeconds(pieces.map { .init(start: $0.startDate, end: $0.endDate) }) / 60 }
+        }
+        let stagedMinutes = ["核心", "深睡", "快速眼动"].compactMap { result.sleepStages[$0] }.reduce(0, +)
+        let stagedIntervals = asleep.filter { $0.value != HKCategoryValueSleepAnalysis.asleepUnspecified.rawValue }
+            .map { DateInterval(start: $0.startDate, end: $0.endDate) }
+        if stagedMinutes * 60 > DailyHealthDates.mergedSeconds(stagedIntervals) + 1 { result.sleepStages = [:] }
     }
 
     static func isAsleep(_ value: Int) -> Bool {

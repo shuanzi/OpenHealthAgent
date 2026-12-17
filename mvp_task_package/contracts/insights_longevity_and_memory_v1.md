@@ -5,7 +5,7 @@
 ## 共用行为
 
 - `health-server` 在机主 Mac 上确定性计算、按成员重建。SQLCipher 存放生理事实、归档及实验日志，`oha-memory-md-v1` 文件独占个人记忆的可写来源。Relay 仅承载密文，家庭 iOS 保持采集与同步状态。
-- HTTP 响应使用 `snake_case`、`Cache-Control: no-store`。时间戳使用 UTC RFC 3339，日期为成员时区的 `YYYY-MM-DD`，睡眠查询沿用已存归属日。`logged_time_local`、建议入睡窗和 Markdown 自带时区的时间字段按其各自口径解释。
+- HTTP 响应使用 `snake_case`、`Cache-Control: no-store`。时间戳使用 UTC RFC 3339，日期为成员时区的 `YYYY-MM-DD`，睡眠查询按[桌面睡眠归属规则](/contracts/local_desktop_read_v2.md)在日期筛选前合并跨日分期。`logged_time_local`、建议入睡窗和 Markdown 自带时区的时间字段按其各自口径解释。
 - 派生响应带 `status`（`ready`、`calibrating`、`insufficient_data`）和 `coverage`（有效天数或样本数）。领域子状态可表示 `missing`、`insufficient_samples` 等更具体的结果。实测零计入覆盖，缺测以 `null` 表达。数据不足仅降级相关投影，其他有数据的投影仍可用。
 - Agent 的请求成员只由 Bearer Token 确定。HTTP、MCP、CLI 均拒绝 `member_id`、`device_id`、`warehouse_id` 等选择参数。派生值、因子和覆盖继承组成指标的允许列表，禁用项不得由复合输出泄露。L1 仅提供授权的聚合，L2 保护详细睡眠及训练投影，L3 明细仍受显式授权和原窄窗口约束。调用沿用 Host/Origin、TLS 和脱敏审计规则。
 

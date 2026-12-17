@@ -30,7 +30,10 @@ from .mac_family_admin import (
 )
 from .memory_store import MarkdownMemoryStore
 from .relay_crypto import b64, unb64
-from .summary import SummaryRepository, TRUE_SLEEP_STAGES, _merged_interval_seconds, _sleep_summary_date
+from .summary import (
+    SummaryRepository, TRUE_SLEEP_STAGES, _merged_interval_seconds, _sleep_summary_date,
+    attributed_sleep_rows, optional_offset,
+)
 from .weekly_review import (
     desktop_weekly_trends, read_weekly_observations, resolve_review_period,
 )
@@ -39,7 +42,7 @@ from .weekly_review import (
 VERSION = 'desktop_read_v2'
 STAGES = ('awake', 'rem', 'core', 'deep', 'asleep', 'in_bed', 'unknown')
 STAND_NOTE = '原始 min 行除以 60.0 为 h；ingest 已归一化为 h 的行保持原值，绝不二次除以 60。'
-ATTRIBUTION_NOTE = '沿用 summary.py：affected_dates 最大日期优先，否则使用入库本地日期；重叠真实睡眠区间合并。'
+ATTRIBUTION_NOTE = '按每次睡眠最终醒来的日期归属。相隔不超过 90 分钟的睡眠合为一次，间隔不计时，重叠时段只计一次。'
 DISCLAIMER = '仅供个人健康记录与自我管理，不构成医疗诊断、用药建议或紧急判断。'
 # metric, domain, display name, normalized unit, input unit, aggregation
 METRICS = (
@@ -194,10 +197,20 @@ def sleep_date(stored, raw):
         return stored
 
 
-def optional_offset(value):
-    if isinstance(value,str) and re.fullmatch(r'Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9]',value):
-        return value
-    return None
+def register_sleep_dates(db, member, start=None, end=None):
+    # Build only if the request actually touches sleep (after route/cursor
+    # validation), once per member and read snapshot. Deleted rows cannot join.
+    dates = None
+
+    def attributed_date(identifier, stored, raw):
+        nonlocal dates
+        if dates is None:
+            dates = {row["id"]: day for day, row in attributed_sleep_rows(db, member, start, end)}
+        if identifier in dates:
+            return dates[identifier]
+        return sleep_date(stored, raw)
+
+    db.create_function('desktop_sleep_date', 3, attributed_date, deterministic=True)
 
 
 def local_time(stamp, offset):
@@ -296,7 +309,7 @@ class MacDesktopRead:
         return db.execute('SELECT MAX(d) FROM (' +
                           'SELECT MAX(local_date) d FROM health_samples' + where +
                           ' UNION ALL SELECT MAX(local_date) FROM health_workouts' + where +
-                          ' UNION ALL SELECT MAX(desktop_sleep_date(local_date,metadata_json)) FROM health_sleep_segments' + where + ')').fetchone()[0]
+                          ' UNION ALL SELECT MAX(desktop_sleep_date(id,local_date,metadata_json)) FROM health_sleep_segments' + where + ')').fetchone()[0]
 
     def date_filter(self, params, column):
         """Omitted bounds stay unbounded; only an explicit closed range is capped."""
@@ -313,7 +326,7 @@ class MacDesktopRead:
     def observed_dates_sql(self):
         return ('SELECT local_date d FROM health_samples WHERE member_id=desktop_member() AND is_deleted=0 '
                 'UNION SELECT local_date FROM health_workouts WHERE member_id=desktop_member() AND is_deleted=0 '
-                'UNION SELECT desktop_sleep_date(local_date,metadata_json) FROM health_sleep_segments WHERE member_id=desktop_member() AND is_deleted=0')
+                'UNION SELECT desktop_sleep_date(id,local_date,metadata_json) FROM health_sleep_segments WHERE member_id=desktop_member() AND is_deleted=0')
 
     def _aggregates(self, db, metric, start, end):
         spec = SAMPLE_METRIC_MAP[metric]
@@ -347,17 +360,17 @@ class MacDesktopRead:
                                         min_value=number(minimum), max_value=number(maximum), sample_count=count)
         return result
 
-    def _sleep_rows(self, db, start, end, deleted=False, *, valid_only=False, with_dates=False):
+    def _sleep_rows(self, db, start, end, deleted=False, *, valid_only=False):
         # The caller validated explicit client ranges. Internal whole-history
         # pages may span years and remain bounded by the segment row ceiling.
         clauses, values = [], []
-        if start:clauses.append('desktop_sleep_date(s.local_date,s.metadata_json)>=?');values.append(start)
-        if end:clauses.append('desktop_sleep_date(s.local_date,s.metadata_json)<=?');values.append(end)
+        if start:clauses.append('desktop_sleep_date(s.id,s.local_date,s.metadata_json)>=?');values.append(start)
+        if end:clauses.append('desktop_sleep_date(s.id,s.local_date,s.metadata_json)<=?');values.append(end)
         if valid_only:
             clauses.append('agent_utc(s.end_time_utc)>agent_utc(s.start_time_utc)')
         rows = db.execute('SELECT s.id,s.stage,s.start_time_utc,s.end_time_utc,s.local_date,s.metadata_json,'
-                          "COALESCE(NULLIF(h.source_name,''),'未标注来源'),s.is_deleted " +
-                          (',desktop_sleep_date(s.local_date,s.metadata_json) ' if with_dates else '') +
+                          "COALESCE(NULLIF(h.source_name,''),'未标注来源'),s.is_deleted,"
+                          'desktop_sleep_date(s.id,s.local_date,s.metadata_json) '
                           'FROM health_sleep_segments s LEFT JOIN health_sources h ON h.id=s.source_id AND h.member_id=s.member_id '
                           'WHERE s.member_id=desktop_member() ' + ('AND ' + ' AND '.join(clauses) + ' ' if clauses else '') +
                           ('' if deleted else 'AND s.is_deleted=0 ') +
@@ -492,7 +505,7 @@ class MacDesktopRead:
                           "AND metric_type='hrv_ms' AND is_deleted=0 AND value IS NOT NULL LIMIT 1").fetchone():
             return {}
         cursor = db.execute(
-            "SELECT DISTINCT d FROM (SELECT desktop_sleep_date(local_date,metadata_json) d "
+            "SELECT DISTINCT d FROM (SELECT desktop_sleep_date(id,local_date,metadata_json) d "
             "FROM health_sleep_segments WHERE member_id=desktop_member() AND is_deleted=0 "
             "AND stage IN ('asleep','core','deep','rem')) WHERE 1=1"+clause+" ORDER BY d DESC", args,
         )
@@ -569,7 +582,7 @@ class MacDesktopRead:
         self.date_filter(params, 'local_date')
         start, end = params.get('from'), params.get('to')
         deleted = include_deleted(params)
-        dates = [row[0] for row in db.execute('SELECT DISTINCT desktop_sleep_date(local_date,metadata_json) d FROM health_sleep_segments '
+        dates = [row[0] for row in db.execute('SELECT DISTINCT desktop_sleep_date(id,local_date,metadata_json) d FROM health_sleep_segments '
                   + 'WHERE member_id=desktop_member() ' + ('' if deleted else 'AND is_deleted=0 ') + 'ORDER BY d DESC LIMIT 366')]
         truncated = len(dates) > 365
         dates = dates[:365]
@@ -600,7 +613,7 @@ class MacDesktopRead:
             finish = datetime.fromisoformat(row[3].replace('Z', '+00:00'))
             items.append(dict(row_cursor_id=self.reference('sleep', row[0]), stage=row[1], start_time_local=local_time(row[2], offset),
                               end_time_local=local_time(row[3], end_offset), start_time_utc=iso(row[2]), end_time_utc=iso(row[3]),
-                              duration_minutes=max(0, (finish - begin).total_seconds() / 60), attributed_local_date=sleep_date(row[4], row[5]),
+                              duration_minutes=max(0, (finish - begin).total_seconds() / 60), attributed_local_date=row[8],
                               source_name=row[6], is_deleted=bool(row[7])))
         return items
 
@@ -868,7 +881,7 @@ class MacDesktopRead:
             samples_by_date[stamp] = dict(zip(metrics, map(number, values[:-1])))
             offsets_by_date[stamp] = optional_offset(values[-1])
         sleep_by_date = {}
-        for row in self._sleep_rows(db, page_start, page_end, with_dates=True):
+        for row in self._sleep_rows(db, page_start, page_end):
             sleep_by_date.setdefault(row[8], []).append(row)
         workouts = dict(db.execute('SELECT local_date,COUNT(*) FROM health_workouts WHERE member_id=desktop_member() AND is_deleted=0 AND local_date BETWEEN ? AND ? '
                                    'GROUP BY local_date', (page_start, page_end)))
@@ -1057,15 +1070,6 @@ class MacDesktopRead:
         return dict(items=rows,**paging)
 
     def query(self, db, route, params):
-        # This callback and its memo belong to this request/connection, never
-        # to the shared reader object or a later database snapshot.
-        attributed = {}
-        def attributed_date(stored, raw):
-            key = (stored, raw)
-            if key not in attributed:
-                attributed[key] = sleep_date(stored, raw)
-            return attributed[key]
-        db.create_function('desktop_sleep_date',2,attributed_date,deterministic=True)
         if route.startswith('/local/v2/members/') and route.count('/') == 4:
             if params:
                 raise DesktopRequestError()
@@ -1079,6 +1083,7 @@ class MacDesktopRead:
             member=None
         selected=resolve_member(db,member)
         db.create_function('desktop_member',0,lambda: selected,deterministic=True)
+        register_sleep_dates(db, selected)
         if self.warehouse.config.family and route in ('/local/v2/agent-schedules','/local/v2/agent-schedules/preview'):
             from .mac_schedules import assess, settings_view
             if route.endswith('/preview'):
