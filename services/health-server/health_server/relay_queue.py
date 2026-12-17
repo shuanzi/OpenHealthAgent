@@ -46,6 +46,17 @@ CREATE INDEX queue_state ON envelopes(state,available_at,accepted_at);
 CREATE TABLE audit(id INTEGER PRIMARY KEY,action TEXT NOT NULL,principal_id TEXT,key_id TEXT,device_id TEXT,epoch TEXT,at INTEGER NOT NULL);
 '''
 
+DAILY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS daily_grants(
+    grant_id TEXT PRIMARY KEY, device_id TEXT NOT NULL, pairing_epoch TEXT NOT NULL,
+    policy_version INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0,
+    daily_signing_public BLOB, daily_signing_key_id TEXT, daily_recipient_key_id TEXT,
+    current_rev INTEGER NOT NULL DEFAULT 0, current_hash TEXT, current_exp INTEGER NOT NULL DEFAULT 0,
+    current_body BLOB, history_rev INTEGER NOT NULL DEFAULT 0, history_hash TEXT,
+    history_exp INTEGER NOT NULL DEFAULT 0, history_body BLOB
+)
+"""
+
 RESULT_SCHEMA = '''
 CREATE TABLE results(
     envelope_id TEXT PRIMARY KEY REFERENCES envelopes(id) ON DELETE CASCADE,
@@ -95,6 +106,11 @@ MAILBOX_ADMIN_FIELDS = {
 }
 
 
+def daily_initialized(db):
+    # The preceding family release requires an exact set of tables on launch.
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='daily_grants'").fetchone() is not None
+
+
 def mailbox_digest(value):
     if not isinstance(value,str) or not re.fullmatch('[0-9a-f]{64}',value):
         raise RelayError(400)
@@ -141,6 +157,8 @@ class RelayQueue:
                 expected_tables.update(ADMIN_TABLES)
             if config.family and MAILBOX_TABLE in tables:
                 expected_tables.add(MAILBOX_TABLE)
+            if config.family and 'daily_grants' in tables:
+                expected_tables.add('daily_grants')
             legacy_admin_schema=config.admin_key_id and tables==expected_tables-{ADMIN_REVOKED_EPOCHS}
             identity=db.execute('SELECT version,warehouse_id,volume_id FROM identity WHERE singleton=1').fetchone()
             if identity is None or tuple(identity)[1:]!=(config.warehouse_id,config.volume_id):
@@ -344,10 +362,10 @@ class RelayQueue:
         except UnicodeError:
             raise RelayError(401) from None
 
-    def _admin_command(self,headers,raw,action,fields,limit):
+    def _admin_command(self,headers,raw,action,fields,limit,*,protocol=RELAY_ADMIN_PROTOCOL,domain=RELAY_ADMIN_DOMAIN):
         cfg=self.config
         obj=decode_object(raw,limit)
-        if (set(obj)!=fields or obj['protocol']!=RELAY_ADMIN_PROTOCOL
+        if (set(obj)!=fields or obj['protocol']!=protocol
                 or obj['action']!=action or type(obj['issued_at']) is not int
                 or abs(int(self.clock())-obj['issued_at'])>300):
             raise RelayError(400)
@@ -359,7 +377,7 @@ class RelayQueue:
                 raise RelayError(401)
             signature=unb64(self._auth_header(headers,b'x-oha-admin-signature'),64)
             ed25519.Ed25519PublicKey.from_public_bytes(cfg.admin_public_key).verify(
-                signature,RELAY_ADMIN_DOMAIN+canonical(obj))
+                signature,domain+canonical(obj))
         except (ValueError,InvalidSignature):
             raise RelayError(401) from None
         return obj
@@ -557,6 +575,9 @@ class RelayQueue:
             return dict(status='responded')
 
     def _revoke_pairing(self,db,device,epoch):
+        if self.config.family and daily_initialized(db):
+            db.execute("""UPDATE daily_grants SET revoked=1,current_body=NULL,history_body=NULL
+                          WHERE device_id=? AND pairing_epoch=?""",(device,epoch))
         db.execute('UPDATE pairings SET revoked=1 WHERE device_id=? AND epoch=?',(device,epoch))
         keys=[(r[0],r[1]) for r in db.execute(
             "SELECT principal_id,key_id FROM credentials WHERE json_extract(CAST(binding AS TEXT),'$.device_id')=? "
@@ -584,6 +605,9 @@ class RelayQueue:
             db.execute('INSERT INTO audit(action,device_id,epoch,at) VALUES (?,?,?,?)',('device_revoked',device_id,epoch,int(self.clock())))
 
     def _sweep(self,db,now):
+        if self.config.family and daily_initialized(db):
+            db.execute('UPDATE daily_grants SET current_body=NULL WHERE current_body IS NOT NULL AND current_exp<=?',(now,))
+            db.execute('UPDATE daily_grants SET history_body=NULL WHERE history_body IS NOT NULL AND history_exp<=?',(now,))
         if self.config.family:
             db.execute('DELETE FROM pairing_mailboxes WHERE expires_at<=?',(now,))
         db.execute('DELETE FROM nonces WHERE accepted_at<?',(now-600,))

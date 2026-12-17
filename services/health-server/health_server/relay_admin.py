@@ -19,6 +19,7 @@ def main():
     sub=parser.add_subparsers(dest='action',required=True)
     sub.add_parser('init')
     sub.add_parser('upgrade-family')
+    sub.add_parser('rollback-daily')
     token=sub.add_parser('revoke-credential');token.add_argument('principal_id');token.add_argument('key_id')
     device=sub.add_parser('revoke-device');device.add_argument('device_id');device.add_argument('pairing_epoch')
     retry=sub.add_parser('retry-quarantined');retry.add_argument('envelope_id')
@@ -28,6 +29,12 @@ def main():
         raise RelayConfigError('relay administration mode mismatch')
     os.umask(0o077)
     if args.action=='init':RelayQueue.initialize(config)
+    elif args.action=='rollback-daily':
+        from .relay_daily import rollback
+        if not config.family:
+            raise RelayConfigError('family relay configuration required')
+        with runtime_lock(config.root):
+            rollback(RelayQueue(config))
     elif args.action=='upgrade-family':
         if not config.family:
             raise RelayConfigError('family relay configuration required')

@@ -4,6 +4,7 @@ import UIKit
 struct SettingsView: View {
     @ObservedObject var model: AppModel
     @State private var pairingPresented = false
+    @State private var macCodePresented = false
     @State private var shortcutsPresented = false
     @State private var journalPresented = false
     @State private var historicalConfirmation: HistoricalConfirmation?
@@ -49,6 +50,10 @@ struct SettingsView: View {
                     .buttonStyle(.plain)
                     .disabled(model.isBusy || model.requiresRemovalRetry)
                     .accessibilityIdentifier("update-pairing")
+                    if model.isRelayMode && model.syncState.relayDataMode == .personal {
+                        Button("扫描 Mac 连接或授权码", systemImage: "qrcode.viewfinder") { macCodePresented = true }
+                            .accessibilityIdentifier("mac-code-entry")
+                    }
                 }
                 VStack(alignment: .leading, spacing: 18) {
                     Text("数据与隐私").font(.headline).accessibilityAddTraits(.isHeader)
@@ -85,6 +90,7 @@ struct SettingsView: View {
                 BridgePrivacyControls(model: model)
             }.padding(20)
         }
+        .sheet(isPresented: $macCodePresented) { DailyAccessView(model: model) }
         .sheet(isPresented: $pairingPresented) { NavigationStack { PairingView(model: model) } }
         .sheet(isPresented: $journalPresented) {
             if let journal = model.syncJournal { SyncJournalView(journal: journal) }

@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import threading
@@ -31,6 +32,8 @@ from .summary import HEALTHKIT_BEHAVIOR_METRICS, SummaryRepository
 
 SLUG=re.compile(r'[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?')
 PAIR_PROTOCOL='oha-family-pair-v1'
+COMBINED_PROTOCOL='oha-family-pair-v2'
+COMBINED_DOMAIN=b'OHA-FAMILY-DEVICE-v2\n'
 DEVICE_DOMAIN=b'OHA-FAMILY-DEVICE-v1\n'
 DEVICE_FIELDS={'protocol','kind','invite_id','invite_sha256','device_id','pairing_epoch',
                'device_signing_key_id','device_signing_public','proof'}
@@ -40,7 +43,7 @@ SCOPES={'read:l1','read:l2','read:l3','records:read','records:write','memory:rea
 INSIGHTS_WRITE_ONLY = r'members/[^/]+/(?:preferences|agent-schedule(?:/run)?)|memory/(?:compact|proposals/[^/]+/resolve)|experiments/[^/]+'
 INSIGHTS_WRITE_ONLY_PATH = re.compile(r'/local/v2/(?:'+INSIGHTS_WRITE_ONLY+r')')
 ADMIN_PATH=re.compile(r'/local/v2/(?:members(?:/[^/]+/delete)?|pairings/(?:enroll|invitations|[^/]+/(?:revoke|retry))|relay/verify'
-                      r'|agent-tokens(?:/[^/]+/revoke)?|webhooks(?:/[^/]+/delete)?|experiments|'+INSIGHTS_WRITE_ONLY+r')')
+                      r'|daily/(?:offers|confirm|restrict|revoke|status)|agent-tokens(?:/[^/]+/revoke)?|webhooks(?:/[^/]+/delete)?|experiments|'+INSIGHTS_WRITE_ONLY+r')')
 EXPERIMENT_STATUSES = ('active', 'paused', 'completed', 'archived')
 EXPERIMENT_COLUMNS = ('experiment_id', 'tag_key', 'title', 'target_metric', 'status',
                       'started_date', 'ended_date', 'created_at', 'updated_at')
@@ -245,12 +248,16 @@ class MacFamilyAdmin:
         self.client=client or RelayAdminClient(warehouse)
         self.lock=threading.Lock()
         self.mailboxes={}
+        from .mac_daily import MacDailyAdmin
+        self.daily = MacDailyAdmin(warehouse)
 
     def _audit(self,db,action,member=None):
         audit(db,'family.'+action,self.warehouse.clock(),personal=True,member=member)
 
     def dispatch(self,token,path,body):
         parts=path.split('/')[3:]
+        if len(parts) == 2 and parts[0] == 'daily':
+            return self.daily.dispatch(token, parts[1], body)
         with self.lock:
             now=int(self.warehouse.clock())
             self._expire_mailboxes(now)
@@ -265,7 +272,7 @@ class MacFamilyAdmin:
             if (inviting or (parts==['pairings','enroll'] and 'device_response' not in body)) and 'device_id' in body:
                 with self.warehouse.read_snapshot() as db:
                     self.warehouse.authorize_desktop_admin(db,token)
-                    fields(body,{'member_id','device_display_name','device_id'})
+                    fields(body,{'member_id','device_display_name','device_id'},{'daily_scope'})
                     member=resolve_member(db,valid_uuid(body['member_id']))
                     device=valid_uuid(body['device_id'])
                     text(body['device_display_name'])
@@ -273,6 +280,7 @@ class MacFamilyAdmin:
                                        (member,device)).fetchone()
                 if revoked:
                     self._reconcile_ops(member,device=device,action='revoke')
+            unused_keys=[]
             with MemoryWriteTransaction() as memory_transaction, self.warehouse.transaction() as db:
                 self.warehouse.authorize_desktop_admin(db,token)
                 member=body.get('member_id')
@@ -297,11 +305,11 @@ class MacFamilyAdmin:
                     member=valid_uuid(parts[1])
                     result=self.stage_delete(db,member,body['confirm_slug'],now)
                 elif inviting:
-                    fields(body,{'member_id','device_display_name'},{'device_id'})
+                    fields(body,{'member_id','device_display_name'},{'device_id','daily_scope'})
                     member=resolve_member(db,valid_uuid(member))
-                    result=self.create_invite(db,member,body,now)
+                    result=self.create_invite(db,member,body,now,unused_keys)
                 elif parts==['pairings','enroll']:
-                    result=self.enroll(db,body,now)
+                    result=self.enroll(db,body,now,unused_keys)
                 elif parts[0]=='pairings':
                     fields(body,{'pairing_epoch'})
                     device,epoch=valid_uuid(parts[1]),valid_uuid(body['pairing_epoch'])
@@ -353,6 +361,12 @@ class MacFamilyAdmin:
                     result=204,None
                 action=parts[-1] if parts[-1] in ('delete','revoke','retry') else 'write'
                 self._audit(db,parts[0]+'.'+action,member)
+            # Never delete a signing key until the transaction consuming its invitation commits.
+            for key in unused_keys:
+                try:
+                    self.warehouse.keys.delete('daily_signing',key)
+                except (KeyUnavailable,OSError):
+                    logging.getLogger(__name__).warning('Could not remove unused daily invitation key')
             if inviting:
                 return 201,self.online_invite(result[1]['invite'])
             if result[0]!=202:
@@ -389,6 +403,8 @@ class MacFamilyAdmin:
                        f"VALUES ({','.join('?' for _ in range(len(columns) + 2))}) ON CONFLICT(member_id) DO UPDATE SET "
                        + ','.join(f'{key}=excluded.{key}' for key in (*columns, 'updated_at')),
                        (member, *values.values(), stamp(now)))
+            from .mac_daily import mark_dirty
+            mark_dirty(db,member,now)
         return values
 
     def manage_memory(self, db, member, parts, body, transaction):
@@ -509,17 +525,14 @@ class MacFamilyAdmin:
             code=201
         return code,members(db,member)[0]
 
-    def enroll(self,db,body,now):
+    def enroll(self,db,body,now,unused_keys):
         member=resolve_member(db,valid_uuid(body.get('member_id')))
         if 'device_response' not in body:
-            fields(body,{'member_id','device_display_name'},{'device_id'})
-            return self.create_invite(db,member,body,now)
+            fields(body,{'member_id','device_display_name'},{'device_id','daily_scope'})
+            return self.create_invite(db,member,body,now,unused_keys)
         fields(body,{'member_id','device_response','confirmation_code'},{'mailbox_id'})
         response=body['device_response']
-        if not isinstance(response,dict) or set(response)!=DEVICE_FIELDS:
-            raise AdminError(400)
-        if response['protocol']!=PAIR_PROTOCOL or response['kind']!='device_response':
-            raise AdminError(400)
+        self._response_domain(response)
         invite_id=valid_uuid(response['invite_id'])
         if body.get('mailbox_id') is not None:
             session=self.mailboxes.get(valid_uuid(body['mailbox_id']))
@@ -546,12 +559,14 @@ class MacFamilyAdmin:
         if expires<=now or raw is None:
             raise AdminError(409)
         stored=json.loads(raw);invite=stored['invite']
-        self._verify_response(invite,response)
+        pairing,consent=self._verify_response(invite,response,now)
         signing=response['device_signing_key_id']
         self._check_available_device(db,member,device,existing_only=False)
-        pairing=parse_pairing({k:invite[k] for k in ('warehouse_id','device_id','pairing_epoch','recipient_key_id',
-                              'recipient_public','receipt_key_id','receipt_public')}
-                              | {'device_signing_key_id':signing,'device_public':response['device_signing_public']})
+        if consent is not None:
+            from .mac_daily import stage_pairing
+            stage_pairing(db,consent)
+        elif 'daily_offer' in invite:
+            unused_keys.append(invite['daily_offer']['daily_signing_key_id'])
         db.execute('INSERT INTO rm3_pairings(member_id,device_id,epoch,body,revoked) VALUES (?,?,?,?,1)',
                    (member,device,epoch,canonical(pairing_mapping(pairing))))
         db.execute("INSERT INTO member_devices VALUES (?,?,?,?,'revoked',?,?) "
@@ -568,19 +583,35 @@ class MacFamilyAdmin:
         return 202,request
 
     @staticmethod
-    def _verify_response(invite,response):
-        if (set(response)!=DEVICE_FIELDS or response['protocol']!=PAIR_PROTOCOL
-                or response['kind']!='device_response'
-                or any(response[k]!=invite[k] for k in ('device_id','pairing_epoch','invite_id'))
+    def _response_domain(response):
+        if not isinstance(response,dict) or response.get('kind')!='device_response':
+            raise AdminError(400)
+        if response.get('protocol')==PAIR_PROTOCOL and set(response)==DEVICE_FIELDS:
+            return DEVICE_DOMAIN
+        if response.get('protocol')==COMBINED_PROTOCOL and set(response)==DEVICE_FIELDS|{'daily_response'}:
+            return COMBINED_DOMAIN
+        raise AdminError(400)
+
+    def _verify_response(self,invite,response,now):
+        domain=self._response_domain(response)
+        if (any(response[k]!=invite[k] for k in ('protocol','device_id','pairing_epoch','invite_id'))
                 or response['invite_sha256']!=hashlib.sha256(canonical(invite)).hexdigest()):
             raise AdminError(400)
-        valid_uuid(response['device_signing_key_id'])
+        signing=valid_uuid(response['device_signing_key_id'])
         public=unb64(response['device_signing_public'],32)
         try:
             ed25519.Ed25519PublicKey.from_public_bytes(public).verify(
-                unb64(response['proof'],64),DEVICE_DOMAIN+canonical({k:v for k,v in response.items() if k!='proof'}))
+                unb64(response['proof'],64),domain+canonical({k:v for k,v in response.items() if k!='proof'}))
         except InvalidSignature:
             raise AdminError(400) from None
+        pairing=parse_pairing({k:invite[k] for k in ('warehouse_id','device_id','pairing_epoch','recipient_key_id',
+                              'recipient_public','receipt_key_id','receipt_public')}
+                              | {'device_signing_key_id':signing,'device_public':response['device_signing_public']})
+        consent=None
+        if invite['protocol']==COMBINED_PROTOCOL:
+            from .mac_daily import pairing_consent
+            consent=pairing_consent(invite,response['daily_response'],pairing,now)
+        return pairing,consent
 
     def _expire_mailboxes(self,now):
         for mailbox in [key for key,value in self.mailboxes.items() if value.invite['expires_at']<=now]:
@@ -639,7 +670,7 @@ class MacFamilyAdmin:
                 raise ValueError()
             raw=open_response(result['sealed_response'],session.key,session.aad,result['response_sha256'])
             response=decode_canonical(raw,2048)
-            self._verify_response(invite,response)
+            self._verify_response(invite,response,int(self.warehouse.clock()))
             with self.warehouse.read_snapshot() as db:
                 row=db.execute('SELECT response_digest FROM rm3_pairing_invites WHERE invite_id=? AND member_id=?',
                                (invite['invite_id'],invite['member_id'])).fetchone()
@@ -729,7 +760,7 @@ class MacFamilyAdmin:
         ).fetchone():
             raise AdminError(409)
 
-    def create_invite(self,db,member,body,now):
+    def create_invite(self,db,member,body,now,unused_keys):
         name=text(body['device_display_name'])
         device=valid_uuid(body['device_id']) if 'device_id' in body else uid()
         self._check_available_device(db,member,device,existing_only='device_id' in body)
@@ -742,6 +773,17 @@ class MacFamilyAdmin:
             key_id=cfg.key_ids[purpose]
             invite[purpose+'_key_id']=key_id
             invite[purpose+'_public']=b64(w.keys.public(purpose,key_id))
+        if 'daily_scope' in body:
+            from .mac_daily import make_offer,validate_pairing_scope
+            validate_pairing_scope(body['daily_scope'])
+            offer=make_offer(w,member,device,invite['pairing_epoch'],invite['expires_at'],body['daily_scope'])
+            invite.update(protocol=COMBINED_PROTOCOL,daily_offer={k:offer[k] for k in (
+                'grant_id','daily_signing_key_id','daily_signing_public','scope')})
+        for (raw,) in db.execute('SELECT body FROM rm3_pairing_invites WHERE expires_at<=? '
+                                 'AND response_digest IS NULL AND body IS NOT NULL',(now,)):
+            expired=json.loads(raw)['invite']
+            if 'daily_offer' in expired:
+                unused_keys.append(expired['daily_offer']['daily_signing_key_id'])
         db.execute('UPDATE rm3_pairing_invites SET body=NULL WHERE expires_at<=? AND response_digest IS NULL',(now,))
         db.execute('INSERT INTO rm3_pairing_invites(invite_id,member_id,device_id,epoch,expires_at,body) VALUES (?,?,?,?,?,?)',
                    (invite['invite_id'],member,device,invite['pairing_epoch'],now+600,canonical({'invite':invite,'name':name})))
@@ -765,6 +807,8 @@ class MacFamilyAdmin:
                 return 200,dict(device_id=device,pairing_epoch=epoch,status='revoked')
             raise AdminError(404)
         member=row[0]
+        from .mac_daily import revoke_device
+        revoke_device(db,device,epoch,now)
         db.execute('UPDATE rm3_pairings SET revoked=1 WHERE member_id=? AND device_id=? AND epoch=?',(member,device,epoch))
         db.execute("UPDATE member_devices SET status='revoked',revoked_at=COALESCE(revoked_at,?) "
                    'WHERE member_id=? AND device_id=? AND pairing_epoch=?',(stamp(now),member,device,epoch))
@@ -881,6 +925,8 @@ class MacFamilyAdmin:
                     db.execute("INSERT INTO registered_devices(member_id,device_id,display_name,secret_ref,status,created_at) "
                                "VALUES (?,?,?,'relay-public','active',?) ON CONFLICT(member_id,device_id) DO UPDATE SET "
                                "display_name=excluded.display_name,status='active'",(member,device,current[0],stamp(w.clock())))
+                    from .mac_daily import activate_pairing
+                    activate_pairing(db,member,device,epoch,int(w.clock()))
             if action=='revoke' and status=='revoked':
                 db.execute("UPDATE registered_devices SET status='revoked' WHERE member_id=? AND device_id=? AND EXISTS "
                            '(SELECT 1 FROM member_devices d WHERE d.device_id=? AND d.member_id=? AND d.pairing_epoch=?)',
@@ -987,6 +1033,11 @@ class MacFamilyAdmin:
             except (MemoryError,OSError):
                 self._audit(db,'members.memory_archive_failed',member)
                 return 202,{'status':'pending'}
+            if db.execute("SELECT 1 FROM mac_daily_grants WHERE member_id=? AND state='revoking'",(member,)).fetchone():
+                return 202,{'status':'pending'}
+            db.execute('DELETE FROM mac_daily_ops WHERE grant_id IN (SELECT grant_id FROM mac_daily_grants WHERE member_id=?)',(member,))
+            db.execute('DELETE FROM mac_daily_grants WHERE member_id=?',(member,))
+            db.execute('DELETE FROM mac_daily_dirty WHERE member_id=?',(member,))
             if self.warehouse.has_historical_results:
                 db.execute('DELETE FROM rm3_result_deliveries WHERE commit_id IN (SELECT commit_id FROM rm3_batches WHERE member_id=?)',(member,))
             for table in ('rm3_jobs','rm3_receipts'):

@@ -4998,6 +4998,125 @@ final class RelayAppTests: XCTestCase {
         XCTAssertFalse(f.controller.backfillRemaining)
     }
 
+    func testOneScanFamilyDraftPersistsAnalysisKeyAndFullResponseAcrossRestart() async throws {
+        let now = Date()
+        let f = try PersonalRelayFixture(now: now)
+        let invite = try f.combinedInvitation(expiresAt: now + 600)
+        let scope = DailyScope(groups: ["sleep", "heart"], days: 14, briefs: false, hideScores: true)
+        XCTAssertEqual(try PhoneMacInvitationKind.identify(invite), .family)
+        let response = try await f.controller.prepareFamily(invitation: invite, dailyScope: scope)
+        XCTAssertEqual(f.keys.count, 3)
+        XCTAssertFalse(f.controller.isActive)
+        let reopened = try f.reopen(now: now + 10)
+        XCTAssertEqual(try reopened.pendingFamilyResponse(), response)
+        let repeated = try await reopened.prepareFamily(invitation: invite, dailyScope: scope)
+        XCTAssertEqual(repeated, response)
+        try await reopened.activateFamily()
+        let enrollment = try await reopened.outbox.dailyEnrollment()
+        XCTAssertEqual(enrollment, .pendingFamily(scope))
+        XCTAssertEqual(f.keys.count, 3)
+        try await reopened.outbox.removeDailyAccess()
+        XCTAssertEqual(f.keys.count, 2)
+        let active = try await reopened.outbox.activePairing()
+        XCTAssertNotNil(active)
+    }
+
+    func testOneScanAnalysisTransferFailureDoesNotBlockActivationAndRetriesAfterRestart() async throws {
+        let f = try PersonalRelayFixture(beforePublishing: { path in
+            if path.deletingLastPathComponent().lastPathComponent == "relay-outbox.daily" {
+                throw PhoneOutboxError.storageUnavailable
+            }
+        })
+        let invite = try f.combinedInvitation(expiresAt: Date() + 600)
+        let scope = try XCTUnwrap(PhoneFamilyInvite(text: invite).dailyScope)
+        _ = try await f.controller.prepareFamily(invitation: invite, dailyScope: scope)
+        try await f.controller.activateFamily()
+        XCTAssertTrue(f.controller.isActive)
+        XCTAssertNotNil(f.controller.dailySetupIssue)
+        let active = try await f.controller.outbox.activePairing()
+        XCTAssertEqual(active, f.controller.draft)
+        XCTAssertEqual(f.keys.count, 3)
+        let reopened = try f.reopen(now: Date() + 10)
+        try await reopened.resumeFamilyDailyAccess()
+        XCTAssertNil(reopened.dailySetupIssue)
+        let enrollment = try await reopened.outbox.dailyEnrollment()
+        XCTAssertEqual(enrollment, .pendingFamily(scope))
+        try await reopened.removeDailyAccess()
+        XCTAssertEqual(f.keys.count, 2)
+    }
+
+    func testOneScanInterruptedDisconnectCanReopenRebindAndDiscardCandidate() async throws {
+        let f = try PersonalRelayFixture(beforePublishing: { path in
+            if path.deletingLastPathComponent().lastPathComponent == "relay-outbox.daily" {
+                throw PhoneOutboxError.storageUnavailable
+            }
+        })
+        let firstInvite = try f.combinedInvitation(expiresAt: Date() + 600)
+        let scope = try XCTUnwrap(PhoneFamilyInvite(text: firstInvite).dailyScope)
+        _ = try await f.controller.prepareFamily(invitation: firstInvite, dailyScope: scope)
+        try await f.controller.activateFamily()
+        let owner = try XCTUnwrap(f.controller.draft)
+        // Terminate between durable disconnect and controller-side candidate cleanup.
+        try await f.controller.outbox.disconnect()
+        let reopened = try f.reopen(now: Date() + 10)
+        XCTAssertFalse(reopened.isActive)
+        var next = try CanonicalJSON.object(Data(f.combinedInvitation(expiresAt: Date() + 600).utf8))
+        next["member_id"] = owner.family!.memberID
+        next["device_id"] = owner.deviceID
+        let text = String(decoding: try CanonicalJSON.encode(next), as: UTF8.self)
+        let response = try await reopened.prepareFamily(invitation: text, dailyScope: scope)
+        XCTAssertEqual(try reopened.pendingFamilyResponse(), response)
+        XCTAssertEqual(f.keys.count, 4)
+        try await reopened.discardFamilyDraft()
+        XCTAssertEqual(f.keys.count, 1, "only the retained inactive owner's signing key remains")
+        XCTAssertEqual(reopened.draft, owner)
+    }
+
+    func testOneScanDailyReadDuringUploadKeepsLocalStateInsteadOfOffline() async throws {
+        for combined in [false, true] {
+            let f = try PersonalRelayFixture()
+            let text = try combined ? f.combinedInvitation(expiresAt: Date() + 600) : f.familyInvitation(expiresAt: Date() + 600)
+            let scope = try PhoneFamilyInvite(text: text).dailyScope
+            _ = try await f.controller.prepareFamily(invitation: text, dailyScope: scope)
+            try await f.controller.activateFamily()
+            let source = PersonalHealthFake()
+            try await f.controller.collect(groups: [.sleep], healthStore: source, now: Date())
+            let model = relayIssueModel(f, source: source)
+            let entered = expectation(description: "upload is awaiting Relay")
+            let gate = RelayReadGate()
+            await f.relay.observeRequests { entered.fulfill(); await gate.wait() }
+            let upload = Task { try await f.controller.outbox.synchronize() }
+            await fulfillment(of: [entered], timeout: 3)
+            let view = await model.readDailyRemote(date: "2026-12-15", hideScores: false, refresh: false)
+            await gate.open()
+            _ = try await upload.value
+            XCTAssertEqual(view.state, combined ? "waiting" : "unavailable")
+            XCTAssertNil(f.controller.dailySetupIssue)
+        }
+    }
+
+    func testOneScanCancelAndActiveScanPreserveEstablishedPairing() async throws {
+        let f = try PersonalRelayFixture()
+        let invite = try f.combinedInvitation(expiresAt: Date() + 600)
+        let scope = try XCTUnwrap(PhoneFamilyInvite(text: invite).dailyScope)
+        _ = try await f.controller.prepareFamily(invitation: invite, dailyScope: scope)
+        try await f.controller.discardFamilyDraft()
+        XCTAssertEqual(f.keys.count, 0)
+        _ = try await f.controller.prepareFamily(invitation: invite, dailyScope: scope)
+        try await f.controller.activateFamily()
+        let owner = try await f.controller.outbox.activePairing()
+        let keyCount = f.keys.count
+        do {
+            _ = try await f.controller.prepareFamily(invitation: f.combinedInvitation(expiresAt: Date() + 600), dailyScope: scope)
+            XCTFail("active pairing was replaced")
+        } catch PhoneOutboxError.familyRebindRequiresDisconnect {}
+        let retained = try await f.controller.outbox.activePairing()
+        XCTAssertEqual(retained, owner)
+        XCTAssertEqual(f.keys.count, keyCount)
+        let stillEnrolled = try await f.controller.outbox.dailyEnrollment()
+        XCTAssertEqual(stillEnrolled, .pendingFamily(scope))
+    }
+
     func testFamilyMailboxResumesWithSameEncryptedResponseAndAutoUploadsAfterSignedConfirmation() async throws {
         let now = Date()
         let mailbox = FamilyMailboxTestRelay()
@@ -6990,6 +7109,16 @@ private final class PersonalRelayFixture {
             "recipient_key_id": offer.recipientKeyID, "recipient_public": RelayEnvelope.base64(offer.recipientPublic),
             "receipt_key_id": offer.receiptKeyID, "receipt_public": RelayEnvelope.base64(offer.receiptPublic)
         ]
+        return String(decoding: try CanonicalJSON.encode(fields), as: UTF8.self)
+    }
+
+    func combinedInvitation(expiresAt: Date) throws -> String {
+        var fields = try CanonicalJSON.object(Data(familyInvitation(expiresAt: expiresAt).utf8))
+        fields["protocol"] = "oha-family-pair-v2"
+        fields["daily_offer"] = ["grant_id": UUID().uuidString.lowercased(),
+            "daily_signing_key_id": UUID().uuidString.lowercased(),
+            "daily_signing_public": RelayEnvelope.base64(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation),
+            "scope": ["groups": ["activity", "body", "heart", "optionalEnhanced", "sleep"], "days": 60, "briefs": false, "hide_scores": false]] as [String: Any]
         return String(decoding: try CanonicalJSON.encode(fields), as: UTF8.self)
     }
 

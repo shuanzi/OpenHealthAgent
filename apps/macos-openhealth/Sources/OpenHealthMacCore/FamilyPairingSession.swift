@@ -4,6 +4,7 @@ public struct FamilyPairingSession: Sendable {
     public let invitation: FamilyPairingInvitationResponse
     public private(set) var onlineResponse: FamilyDeviceResponse?
     public private(set) var enrollmentResult: FamilyPairingResult?
+    public private(set) var consentSummary: String?
     public private(set) var isMailboxCompleted = false
 
     public init(invitation: FamilyPairingInvitationResponse) { self.invitation = invitation }
@@ -50,6 +51,7 @@ public struct FamilyPairingSession: Sendable {
               result.status == .active || result.status == .pending
         else { throw DesktopAdminError.invalidResponse }
         enrollmentResult = result
+        consentSummary = onlineResponse?.consentSummary
         onlineResponse = nil
     }
 }

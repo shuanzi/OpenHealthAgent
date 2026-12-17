@@ -2,6 +2,125 @@ import XCTest
 import CryptoKit
 
 final class HealthBridgeUITests: XCTestCase {
+    func testDailyKeepsReadingScopeShortcut() {
+        let app = launch(state: "daily-ready")
+        app.buttons["sync-data-entry"].tap()
+        XCTAssertTrue(app.buttons["adjust-health-selection"].waitForExistence(timeout: 5))
+        app.buttons["dismiss-reading-range"].tap()
+        XCTAssertTrue(app.buttons["sync-data-entry"].waitForExistence(timeout: 5))
+        app.buttons["tab-data"].tap()
+        XCTAssertTrue(app.staticTexts["daily-title"].waitForExistence(timeout: 5))
+    }
+
+    func testDailyAccessHasNoPlaintextInvitationEditor() {
+        let app = launch(state: "daily-ready")
+        app.buttons["tab-data"].tap()
+        let options = app.buttons["daily-options"]
+        XCTAssertTrue(options.waitForExistence(timeout: 5))
+        options.tap()
+        app.buttons["Mac 分析授权"].tap()
+        XCTAssertTrue(app.buttons["扫描 Mac 连接或授权码"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["粘贴每日健康授权码"].exists)
+        XCTAssertFalse(app.textViews["Mac 分析邀请内容"].exists)
+        XCTAssertFalse(app.buttons["读取邀请"].exists)
+    }
+
+    func testOneScanReviewsBeforeSendingAndOffersSyncOnly() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-test-state", "family-one-scan", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchEnvironment["HEALTHBRIDGE_UI_TEST_FAMILY_INVITE"] = try oneScanInvitation()
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.staticTexts["family-connection-review"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["family-confirmation-code"].exists)
+        let analysis = app.switches["family-receive-analysis"]
+        XCTAssertEqual(analysis.value as? String, "1")
+        let briefs = app.switches["family-receive-briefs"]
+        XCTAssertEqual(briefs.value as? String, "0")
+        XCTAssertFalse(briefs.isEnabled)
+        reveal(analysis, in: app)
+        analysis.tap()
+        let confirm = app.buttons["confirm-family-connection"]
+        reveal(confirm, in: app)
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["family-confirmation-code"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["daily-confirmation-code"].exists)
+    }
+
+    func testMacCodeRoutesFamilyWithoutDisconnectingActiveDevice() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-test-state", "daily-family-route", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchEnvironment["HEALTHBRIDGE_UI_TEST_FAMILY_INVITE"] = try oneScanInvitation()
+        app.launch()
+        defer { app.terminate() }
+        app.buttons["tab-data"].tap()
+        app.buttons["daily-options"].tap()
+        app.buttons["Mac 分析授权"].tap()
+        let route = app.buttons["route-family-code"]
+        XCTAssertTrue(route.waitForExistence(timeout: 5))
+        route.tap()
+        XCTAssertTrue(app.buttons["manage-existing-family-connection"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["family-confirmation-code"].exists)
+        XCTAssertFalse(app.buttons["confirm-family-connection"].exists)
+    }
+
+    private func oneScanInvitation() throws -> String {
+        func id() -> String { UUID().uuidString.lowercased() }
+        func encoded(_ value: Data) -> String {
+            value.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        }
+        func publicKey() -> String { encoded(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation) }
+        let invite: [String: Any] = ["protocol": "oha-family-pair-v2", "kind": "invite", "invite_id": id(),
+            "expires_at": Int(Date().timeIntervalSince1970) + 600, "relay_origin": "https://ftue.example.invalid",
+            "warehouse_id": id(), "member_id": id(), "device_id": id(), "pairing_epoch": id(),
+            "upload_principal_id": id(), "upload_key_id": id(), "upload_secret": encoded(Data(repeating: 8, count: 32)),
+            "recipient_key_id": id(), "recipient_public": encoded(Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation),
+            "receipt_key_id": id(), "receipt_public": publicKey(),
+            "daily_offer": ["grant_id": id(), "daily_signing_key_id": id(), "daily_signing_public": publicKey(),
+                "scope": ["groups": ["activity", "body", "heart", "optionalEnhanced", "sleep"], "days": 60, "briefs": true, "hide_scores": false]]]
+        let outer: [String: Any] = ["protocol": "oha-family-pair-mailbox-v1", "invite": invite,
+            "mailbox": ["mailbox_id": id(), "mailbox_secret": encoded(Data(repeating: 3, count: 32)), "admin_key_id": id(), "admin_public_key": publicKey()]]
+        return String(decoding: try JSONSerialization.data(withJSONObject: outer, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self)
+    }
+
+    func testDailyHealthDateDetailsAndHideScores() {
+        let app = launch(state: "daily-ready")
+        app.buttons["tab-data"].tap()
+        XCTAssertTrue(app.staticTexts["daily-title"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["daily-readiness"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["合成数据 · 仅用于演示"].waitForExistence(timeout: 5))
+        capture("每日健康-首页", app)
+        app.buttons["daily-readiness"].tap()
+        XCTAssertTrue(app.staticTexts["主要影响因素"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["夜间 HRV"].exists)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["daily-options"].tap()
+        app.buttons["隐藏评分"].tap()
+        app.buttons["daily-readiness"].tap()
+        XCTAssertTrue(app.staticTexts["已隐藏数值评分和依据。你仍可查看状态与本机健康记录。"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["主要影响因素"].exists)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["daily-calendar"].tap()
+        XCTAssertTrue(app.navigationBars["查看每日记录"].waitForExistence(timeout: 5))
+        app.buttons["完成"].tap()
+        let timeline = app.buttons["daily-timeline"]
+        reveal(timeline, in: app)
+        timeline.tap()
+        XCTAssertTrue(app.staticTexts["仅列出有明确时间的本机记录"].waitForExistence(timeout: 5))
+    }
+
+    func testDailyWaitingKeepsLocalRecordsAvailable() {
+        let app = launch(state: "daily-waiting")
+        app.buttons["tab-data"].tap()
+        XCTAssertTrue(app.staticTexts["等待 Mac 更新"].waitForExistence(timeout: 5))
+        let activity = app.buttons["daily-group-activity"]
+        reveal(activity, in: app)
+        activity.tap()
+        XCTAssertTrue(app.staticTexts["本机 Apple 健康"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["步数"].exists)
+    }
+
     func testRestrictedHistoryNoticeAndRescanConfirmationRemainSeparateFromWindowAlert() {
         let app = launch(state: "relay-personal-restricted")
         let notice = app.staticTexts["historical-access-restriction-notice"]

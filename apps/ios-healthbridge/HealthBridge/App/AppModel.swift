@@ -144,6 +144,8 @@ final class AppModel: ObservableObject {
     private var resultViewGeneration = UUID()
     private let syntheticRelayController: RelayPhoneController?
     private let personalRelayController: RelayPhoneController?
+    var dailyReader: (any DailyHealthReading)?
+    private var dailyFixtureScenario: String?
     private let relayHealthStore: any HealthStoreReading
     private let authorizationStateLoad: @Sendable () -> [HealthDataGroup: AuthorizationGroupState]
     private let savePendingRelayMode: @Sendable (RelayDataMode?) -> Void
@@ -1130,7 +1132,7 @@ final class AppModel: ObservableObject {
         catch { pairingValidationMessage = "配对文件无效。请从 Mac 取得规范 JSON 文件。" }
     }
 
-    func prepareFamilyPairing(invitation: String) async {
+    func prepareFamilyPairing(invitation: String, dailyScope: DailyScope? = nil) async {
         guard isAvailable, !isBusy, !pendingRemoval(), relayDataAvailable, isRelayMode,
               syncState.relayDataMode == .personal, let relayController else { return }
         pairingOperationActive = true
@@ -1140,7 +1142,7 @@ final class AppModel: ObservableObject {
                 pairingValidationMessage = "请先完成或清除原有直连队列，并断开原连接。"
                 return
             }
-            familyResponse = try await relayController.prepareFamily(invitation: invitation)
+            familyResponse = try await relayController.prepareFamily(invitation: invitation, dailyScope: dailyScope)
             familyMailboxState = nil
             relayEnrollment = nil
             relayFingerprint = nil
@@ -2104,7 +2106,7 @@ extension AppModel {
         if stateName == "unavailable" { return unavailable() }
         let requested = Dictionary(uniqueKeysWithValues: HealthDataGroup.coreGroups.map { ($0, AuthorizationGroupState.requested) })
         #if DEBUG
-        if stateName == "family-mailbox-offline",
+        if ["family-mailbox-offline", "family-one-scan"].contains(stateName ?? ""),
            let invitation = ProcessInfo.processInfo.environment["HEALTHBRIDGE_UI_TEST_FAMILY_INVITE"] {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             guard let controller = try? RelayPhoneController(root: root, mode: .personal,
@@ -2113,7 +2115,7 @@ extension AppModel {
             let model = testFixture(state: state, scenario: stateName, familyController: controller)
             model.isFamilyOnboarding = true
             model.legacyCanSwitch = { true }
-            Task { await model.prepareFamilyPairing(invitation: invitation) }
+            if stateName == "family-mailbox-offline" { Task { await model.prepareFamilyPairing(invitation: invitation) } }
             return model
         }
         #endif
@@ -2132,7 +2134,7 @@ extension AppModel {
             state.relayAwaitingMac = stateName == "relay-awaiting" ? 1 : 0
             state.relayNeedsAttention = stateName == "relay-attention" ? 1 : 0
             state.localPendingCount = committed ? 0 : 1
-        case "status", "slow-sync", "removal-error":
+        case "status", "slow-sync", "removal-error", "daily-ready", "daily-waiting", "daily-family-route":
             state.authorizationStates[.activity] = .dataAvailable
             state.authorizationStates[.sleep] = .dataAvailable
             state.authorizationStates[.body] = .noVisibleDataOrCheckSettings
@@ -2166,6 +2168,10 @@ extension AppModel {
             state.authorizationStates = onboardingSelection!.authorizationStates()
         } else { onboardingSelection = nil }
         let model = testFixture(state: state, scenario: stateName, selectionStore: onboardingSelection)
+        if stateName?.hasPrefix("daily-") == true {
+            model.dailyFixtureScenario = stateName
+            UserDefaults.standard.set(false, forKey: "daily.hide-scores")
+        }
         if stateName == "relay-personal-restricted" {
             model.historicalSyncCutoff = Date().addingTimeInterval(-120 * 86_400)
             let date = Date().addingTimeInterval(-30 * 86_400)
@@ -2772,3 +2778,97 @@ final class RM5USBCredential {
     }
 }
 #endif
+
+extension AppModel {
+    var supportsDailyPage: Bool { isFamilyRelay || dailyFixtureScenario != nil }
+    var dailyCanRead: Bool { isAvailable && !removalActive && !pendingRemoval() && relayDataAvailable }
+    var dailyCanDownload: Bool { dailyCanRead && syncState.isPaired && !syncState.isPaused && !isBusy }
+
+    func readDailyLocal(date: Date, calendar: Calendar = .current, groups requestedGroups: Set<HealthDataGroup>? = nil) async throws -> DailyLocalRecords {
+        guard dailyCanRead else { throw CancellationError() }
+        let selected = selectedGroups
+        let groups = requestedGroups?.intersection(selected) ?? selected
+        let reader: any DailyHealthReading
+        if let dailyReader { reader = dailyReader }
+        else if dailyFixtureScenario != nil || (isRelayMode && syncState.relayDataMode == .synthetic) {
+            reader = SyntheticDailyHealthReader()
+        } else { reader = DailyHealthKitReader() }
+        let result = try await reader.read(date: date, groups: groups, calendar: calendar)
+        guard dailyCanRead, selectedGroups == selected else { throw CancellationError() }
+        return result
+    }
+
+    func readDailyRemote(date: String, hideScores: Bool, refresh: Bool) async -> DailyRemoteRecords {
+        guard dailyCanRead else { return .init(state: "unavailable") }
+        #if DEBUG
+        if let dailyFixtureScenario {
+            if dailyFixtureScenario == "daily-waiting" { return .init(state: "waiting") }
+            return Self.dailyFixture(date: date, groups: selectedGroups, hideScores: hideScores)
+        }
+        #endif
+        guard isFamilyRelay, syncState.isPaired, let outbox = relayController?.outbox else { return .init() }
+        let groups = Set(selectedGroups.map(\.rawValue))
+        do {
+            try await relayController?.resumeFamilyDailyAccess()
+            let value: DailySnapshot
+            if refresh && dailyCanDownload {
+                value = try await outbox.refreshDaily(date: date, groups: groups, hideScores: hideScores)
+            } else { value = try await outbox.dailyCached(date: date, groups: groups, hideScores: hideScores) }
+            try Task.checkCancellation()
+            guard dailyCanRead, groups == Set(selectedGroups.map(\.rawValue)) else { return .init() }
+            let projection = try value.projection.map { try JSONDecoder().decode(DailyProjection.self, from: $0) }
+            guard projection?.days.allSatisfy({ $0.local_date == date }) ?? true else { return .init(state: "updating") }
+            return .init(state: value.state, expiresAt: value.expiresAt, projection: projection)
+        } catch is CancellationError { return .init() }
+        catch { return .init(state: "offline") }
+    }
+
+    func inspectDailyOffer(_ invitation: String) async throws -> DailyScope {
+        guard dailyCanDownload, let outbox = relayController?.outbox else { throw CancellationError() }
+        return try await outbox.dailyOffer(invitation)
+    }
+    func acceptDailyOffer(_ invitation: String, scope: DailyScope) async throws -> DailyConfirmation {
+        guard dailyCanDownload, let outbox = relayController?.outbox else { throw CancellationError() }
+        return try await outbox.acceptDailyOffer(invitation, scope: scope)
+    }
+    var dailyAccessSetupIssue: String? { relayController?.dailySetupIssue }
+
+    func dailyEnrollment() async throws -> DailyEnrollment? {
+        guard dailyCanRead, let outbox = relayController?.outbox else { return nil }
+        try await relayController?.resumeFamilyDailyAccess()
+        return try await outbox.dailyEnrollment()
+    }
+    func removeDailyAccess() async throws {
+        guard dailyCanRead, let relayController else { throw CancellationError() }
+        try await relayController.removeDailyAccess()
+    }
+
+    #if DEBUG
+    private static func dailyFixture(date: String, groups: Set<HealthDataGroup>, hideScores: Bool) -> DailyRemoteRecords {
+        let full = groups.isSuperset(of: HealthDataGroup.coreGroups)
+        let ready = groups.contains(.heart) && groups.contains(.sleep)
+        let numbers = !hideScores
+        let null = NSNull()
+        let now = Date().timeIntervalSince1970
+        let scope: [String: Any] = ["groups": groups.map(\.rawValue).sorted(), "days": 60, "briefs": false, "hide_scores": hideScores]
+        let factors: [[String: Any]] = numbers ? [
+            ["key": "sleep", "label": "睡眠表现", "value": 442, "unit": "分钟", "days": 28, "baseline": 439, "band": "typical"],
+            ["key": "resting_heart_rate_bpm", "label": "静息心率", "value": 56, "unit": "次/分", "days": 28, "baseline": 57, "band": "typical"],
+            ["key": "night_hrv_ms", "label": "夜间 HRV", "value": 49, "unit": "ms", "days": 26, "baseline": 48, "band": "typical"]
+        ] : []
+        let readiness: Any = ready ? ["status": "ready", "action_label": "状态平稳", "action_tier": "steady", "overall_baseline_tier": "established", "score": numbers ? 7.1 as Any : null, "factors": factors, "series": numbers ? [["date": date, "score": 7.1]] : []] as [String: Any] : null
+        let trends: [[String: Any]] = full ? [
+            ["key": "daily_activity", "label": "日常活动", "level": "保持平稳", "direction": "improving", "recent": numbers ? 8120 as Any : null, "previous": numbers ? 7200 as Any : null, "unit": "步", "recent_days": 30, "previous_days": 90],
+            ["key": "sleep_rhythm", "label": "睡眠与作息", "level": "保持平稳", "direction": "steady", "recent": numbers ? 442 as Any : null, "previous": numbers ? 438 as Any : null, "unit": "分钟", "recent_days": 28, "previous_days": 81]
+        ] : []
+        let totals: [String: Any] = ["sleep_nights": groups.contains(.sleep) ? 3 as Any : null, "step_days": groups.contains(.activity) ? 4 as Any : null, "zone_minutes": groups.contains(.activity) && groups.contains(.heart) ? 137 as Any : null, "strength_count": groups.contains(.activity) ? 1 as Any : null]
+        let day: [String: Any] = ["local_date": date, "generated_at": now, "input_as_of": now - 900, "readiness": readiness, "sleep": null, "trends": trends, "workouts": [], "week": ["current": totals, "previous": totals, "sleep_target_minutes": 450, "steps_target": 8000], "briefs": []]
+        let object: [String: Any] = ["schema": "daily_projection_v1", "member_id": "synthetic", "as_of_date": date, "timezone": TimeZone.current.identifier, "algorithm_version": "synthetic", "hide_scores_mode": hideScores, "scope": scope, "history_status": "available", "days": [day], "week_rows": []]
+        do {
+            let data = try JSONSerialization.data(withJSONObject: object)
+            let projection = try JSONDecoder().decode(DailyProjection.self, from: data)
+            return .init(state: "ready", expiresAt: Date().addingTimeInterval(48 * 3600), projection: projection)
+        } catch { return .init(state: "unavailable") }
+    }
+    #endif
+}

@@ -72,19 +72,27 @@ private enum CoreTab: String, CaseIterable {
 private struct CoreTabsView: View {
     @ObservedObject var model: AppModel
     @State private var tab: CoreTab = .sync
+    @State private var readingRange = false
 
     var body: some View {
         Group {
             switch tab {
-            case .sync: SyncStatusView(model: model, showData: { tab = .data })
-            case .data: HealthDataView(model: model)
+            case .sync:
+                SyncStatusView(model: model) {
+                    if model.supportsDailyPage { readingRange = true }
+                    else { tab = .data }
+                }
+                .sheet(isPresented: $readingRange) { HealthReadingRange(model: model) }
+            case .data:
+                if model.supportsDailyPage { DailyHealthView(model: model) }
+                else { HealthDataView(model: model) }
             case .settings: SettingsView(model: model)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             HStack(spacing: 0) {
                 ForEach(CoreTab.allCases, id: \.self) { item in
-                    let title = model.isFamilyRelay && item == .data ? "读取范围" : item.rawValue
+                    let title = model.supportsDailyPage && item == .data ? "每日" : item.rawValue
                     Button { tab = item } label: {
                         VStack(spacing: 5) {
                             Image(systemName: item.icon).font(.system(size: 21))
@@ -104,6 +112,23 @@ private struct CoreTabsView: View {
             .background(.black, in: RoundedRectangle(cornerRadius: 34))
             .padding(.horizontal, 16).padding(.bottom, 8)
             .background(BridgeStyle.background)
+        }
+    }
+}
+
+struct HealthReadingRange: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            HealthDataView(model: model)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") { dismiss() }
+                            .accessibilityIdentifier("dismiss-reading-range")
+                    }
+                }
         }
     }
 }

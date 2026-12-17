@@ -4,6 +4,7 @@ struct PairingView: View {
     @ObservedObject var model: AppModel
     var isOnboarding = false
     private let preferFamily: Bool
+    private let initialInvitation: String?
     @State private var serverURL: String
     @State private var deviceID: String
     @State private var secret = ""
@@ -16,10 +17,11 @@ struct PairingView: View {
     @Environment(\.dismiss) private var dismiss
     private enum Field: Hashable { case server, device, secret }
 
-    init(model: AppModel, isOnboarding: Bool = false, forceRelay: Bool = false, preferFamily: Bool = false) {
+    init(model: AppModel, isOnboarding: Bool = false, forceRelay: Bool = false, preferFamily: Bool = false, initialInvitation: String? = nil) {
         self.model = model
         self.isOnboarding = isOnboarding
         self.preferFamily = preferFamily
+        self.initialInvitation = initialInvitation
         _relayMode = State(initialValue: forceRelay || model.isRelayMode)
         _familyMode = State(initialValue: preferFamily || model.isFamilyRelay || model.hasRetainedPersonalOwner)
         _serverURL = State(initialValue: model.pairingConfiguration?.serverURL.absoluteString ?? "")
@@ -49,7 +51,7 @@ struct PairingView: View {
                             .accessibilityIdentifier("pairing-connection-type")
                     }
                     if showsFamily {
-                        FamilyPairingControls(model: model, finish: dismissAfterPairing)
+                        FamilyPairingControls(model: model, finish: dismissAfterPairing, initialInvitation: initialInvitation)
                         if !guidesFamily && !model.isFamilyRelay {
                             Button("使用个人配对文件") { familyMode = false }.disabled(model.isBusy)
                         }

@@ -70,26 +70,35 @@ def agent_listener(config):
     raise MacConfigError('cannot bind Agent listener')
 
 
-async def run_cycles(puller, *, asynchronous=False, isolate_errors=False):
+async def run_cycles(puller, *, asynchronous=False, isolate_errors=False, component="agent_schedule"):
     failed = False
-    while True:
-        job=asyncio.create_task(puller.cycle() if asynchronous else asyncio.to_thread(puller.cycle))
-        try:delay=await asyncio.shield(job)
-        except asyncio.CancelledError:
-            await job
-            raise
+    # Recovery belongs to the protected cycle, including one completing
+    # while the listener drains outstanding work during shutdown.
+    async def cycle():
+        nonlocal failed
+        try:
+            delay = await (puller.cycle() if asynchronous else asyncio.to_thread(puller.cycle))
         except Exception as error:
             if not isolate_errors:
                 raise
             # Exception messages/tracebacks can carry health values or secrets.
             # Keep diagnostics to a component and exception class only.
             logging.getLogger(__name__).error('mac.background_cycle_failed', extra={
-                'component': 'agent_schedule', 'error_type': type(error).__name__, 'retry_seconds': 60})
+                'component': component, 'error_type': type(error).__name__, 'retry_seconds': 60})
             failed, delay = True, 60
         else:
             if failed:
-                logging.getLogger(__name__).info('mac.background_cycle_recovered', extra={'component': 'agent_schedule'})
+                logging.getLogger(__name__).info('mac.background_cycle_recovered', extra={'component': component})
                 failed = False
+        return delay
+
+    while True:
+        job = asyncio.create_task(cycle())
+        try:
+            delay = await asyncio.shield(job)
+        except asyncio.CancelledError:
+            await job
+            raise
         await asyncio.sleep(delay)
 
 
@@ -119,6 +128,11 @@ async def serve(config):
                 loops=[asyncio.create_task(run_cycles(puller))]
                 if app.family_admin is not None:
                     loops.append(asyncio.create_task(run_cycles(app.family_admin)))
+                    from .mac_daily import MacDailyPublisher
+                    loops.append(asyncio.create_task(run_cycles(app.family_admin.daily, isolate_errors=True, component="daily_admin")))
+                    publisher = MacDailyPublisher(warehouse, receipt_in_flight=lambda:
+                                                  puller.pending is not None and puller.lease_valid())
+                    loops.append(asyncio.create_task(run_cycles(publisher, isolate_errors=True, component="daily_publish")))
                     loops.append(asyncio.create_task(run_cycles(WebhookDispatcher(warehouse),asynchronous=True)))
                     loops.append(asyncio.create_task(run_cycles(ScheduleEngine(warehouse),isolate_errors=True)))
                 if config.results_enabled:

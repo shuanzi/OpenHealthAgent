@@ -356,6 +356,9 @@ class MacWarehouse:
                     self._validate_pairing_rows(db)
                     _ensure_schema_migrations(db)
                     migrate_v3(db,mac=True)
+                    if self.config.family:
+                        from .mac_daily import ensure_schema
+                        ensure_schema(db)
                     db.execute('UPDATE rm3_identity SET version=3 WHERE singleton=1')
                 elif identity[0]!=3:
                     raise MacConflict()
@@ -627,6 +630,8 @@ class MacWarehouse:
                         result.affected_dates,result.server_time)
                     from .mac_webhooks import accumulate_webhooks
                     accumulate_webhooks(db,member,result,now)
+                    from .mac_daily import mark_dirty
+                    mark_dirty(db,member,now)
                 db.execute('INSERT INTO rm3_jobs(id,commit_id,dates,available_at,state) VALUES (?,?,?,?,?)',
                     (str(uuid.uuid4()),commit_id,canonical(result.affected_dates),now,'done' if self.config.family else 'queued'))
                 audit(db,'relay.batch.commit',now,commit_id=commit_id,personal=not self.config.synthetic_only)

@@ -108,6 +108,10 @@ public actor PhoneOutbox {
     private let allowLoopbackHTTP: Bool
     private let send: @Sendable (URLRequest) async throws -> PhoneHTTPResult
     private let sendResult: @Sendable (URLRequest) async throws -> PhoneHTTPResult
+    private let daily: PhoneDailyStore
+    private let sendDaily: @Sendable (URLRequest, Int) async throws -> PhoneHTTPResult
+    private var dailyRequest: UUID?
+    private var dailyDate: String?
     private let results: PhoneResultStore
     private let countLimit: Int
     private let bytesLimit: Int
@@ -130,6 +134,7 @@ public actor PhoneOutbox {
         let http = PhoneRelayHTTP()
         let resultHTTP = PhoneRelayHTTP(resourceTimeout: 6)
         self.init(root: root, keys: keys, allowLoopbackHTTP: allowLoopbackHTTP, monotonicNow: monotonicNow,
+                  sendDaily: { try await resultHTTP.send($0, limit: $1) },
                   sendResult: { try await resultHTTP.send($0, limit: RelayResultEnvelope.maxBytes) },
                   send: { try await http.send($0) })
     }
@@ -140,6 +145,7 @@ public actor PhoneOutbox {
         fileHooks: PhoneFiles.Hooks = PhoneFiles.Hooks(),
         resultHooks: PhoneFiles.Hooks = PhoneFiles.Hooks(),
         monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
+        sendDaily: (@Sendable (URLRequest, Int) async throws -> PhoneHTTPResult)? = nil,
         sendResult: (@Sendable (URLRequest) async throws -> PhoneHTTPResult)? = nil,
         send: @escaping @Sendable (URLRequest) async throws -> PhoneHTTPResult
     ) {
@@ -152,6 +158,9 @@ public actor PhoneOutbox {
         self.monotonicNow = monotonicNow
         self.send = send
         self.sendResult = sendResult ?? send
+        if let sendDaily { self.sendDaily = sendDaily }
+        else { self.sendDaily = { request, _ in try await send(request) } }
+        daily = PhoneDailyStore(files:PhoneFiles(root:root.appendingPathExtension("daily"),hooks:resultHooks),keys:keys)
         results = PhoneResultStore(root: root.appendingPathExtension("results"), hooks: resultHooks)
         let saved = try? Self.readControl(files, allowLoopbackHTTP: allowLoopbackHTTP)
         initialOwner = saved?.pairing
@@ -292,7 +301,45 @@ public actor PhoneOutbox {
     }
 
     /// Called only after the owner confirms Mac has activated the invitation.
-    public func activateFamily(_ pairing: PhonePairing, now: Date = Date()) throws {
+    public func activateFamily(_ pairing: PhonePairing, dailyDraftDirectory: URL? = nil, now: Date = Date()) throws {
+        try activateFamilyIdentity(pairing, now: now)
+        if let dailyDraftDirectory { try restoreFamilyDailyDraft(pairing, directory: dailyDraftDirectory) }
+    }
+
+    public func prepareFamilyDailyDraft(_ pairing: PhonePairing, scope: DailyScope,
+                                       directory: URL, now: Date = Date()) throws -> DailyConfirmation {
+        try requireFamilyDraft(pairing)
+        return try PhoneFamilyDailyDraft(directory: directory, keys: keys, hooks: daily.files.hooks)
+            .prepare(pairing: pairing, scope: scope, now: now)
+    }
+
+    public func discardFamilyDailyDraft(_ pairing: PhonePairing, directory: URL) throws {
+        try PhoneFamilyDailyDraft(directory: directory, keys: keys, hooks: daily.files.hooks).discard(pairing: pairing)
+    }
+
+    public func resumeFamilyDailyDraft(directory: URL) throws {
+        guard let pairing = try activePairing(), pairing.family?.protocolVersion != nil else { return }
+        try requireIdle()
+        try restoreFamilyDailyDraft(pairing, directory: directory)
+    }
+
+    private func restoreFamilyDailyDraft(_ pairing: PhonePairing, directory: URL) throws {
+        let draft = PhoneFamilyDailyDraft(directory: directory, keys: keys, hooks: daily.files.hooks)
+        guard let state = try draft.store.load(pairing) else { return }
+        let digest = Data(PhoneRelayHTTP.digest(Data(state.confirmation.json.utf8)).utf8)
+        if try daily.files.read("family-consumed", limit: 64) == digest {
+            try draft.finishTransfer()
+            return
+        }
+        try draft.validateKey(pairing: pairing, confirmation: state.confirmation)
+        if let current = try daily.load(pairing) {
+            guard current.confirmation == state.confirmation else { throw PhoneOutboxError.invalidPairing }
+        } else { try daily.save(state) }
+        try daily.files.write(digest, to: "family-consumed")
+        try draft.finishTransfer()
+    }
+
+    private func activateFamilyIdentity(_ pairing: PhonePairing, now: Date) throws {
         try requireIdle()
         let saved = try familyActivationSource(for: pairing, allowsActive: true)
         let signingKey = try signingKey(for: pairing)
@@ -355,6 +402,8 @@ public actor PhoneOutbox {
         try writeControl(saved)
         completedBatchIDs.removeAll()
         resultGeneration = UUID()
+        dailyRequest = nil
+        try daily.remove(saved.pairing)
         if saved.pairing.resultKeys != nil { try results.clearCache(for: saved.pairing, now: Date()) }
         try deleteKey(.upload, pairing: saved.pairing, keyID: saved.pairing.uploadKeyID)
         saved.phase = .inactive
@@ -384,6 +433,8 @@ public actor PhoneOutbox {
             throw PhoneOutboxError.storageUnavailable
         }
         if let pairing = saved?.pairing {
+            dailyRequest = nil
+            try daily.remove(pairing)
             if let resultKeys = pairing.resultKeys {
                 try results.delete(for: pairing)
                 try deleteKey(.resultRecipient, pairing: pairing, keyID: resultKeys.recipientKeyID)
@@ -1274,5 +1325,104 @@ public actor PhoneOutbox {
     private func ensureSpace(for extra: Int, reserve: Int = 0) throws {
         let used = try files.names().reduce(0) { sum, name in try sum + files.size(of: name) }
         guard used <= bytesLimit - extra - reserve else { throw PhoneOutboxError.capacity }
+    }
+}
+
+extension PhoneOutbox {
+    public func dailyOffer(_ text: String) throws -> DailyScope {
+        try DailyOffer(text,pairing:requireActive().pairing,now:Date()).scope
+    }
+
+    public func acceptDailyOffer(_ text: String, scope: DailyScope) throws -> DailyConfirmation {
+        let p = try requireActive().pairing
+        let now = Date()
+        return try daily.accept(DailyOffer(text,pairing:p,now:now),scope:scope,pairing:p,device:signingKey(for:p),now:now)
+    }
+
+    public func dailyEnrollment() throws -> DailyEnrollment? {
+        guard let p = try activePairing(), p.family != nil, let state = try daily.load(p) else { return nil }
+        if state.status == "denied" { return .denied }
+        if state.policy != 0 { return .received(state.scope) }
+        if p.family?.protocolVersion != nil,
+           try daily.files.read("family-consumed", limit: 64) == Data(PhoneRelayHTTP.digest(Data(state.confirmation.json.utf8)).utf8) {
+            return .pendingFamily(state.scope)
+        }
+        return .pending(state.confirmation)
+    }
+
+    public func removeDailyAccess() throws {
+        dailyRequest = nil
+        try daily.remove(requireActive().pairing)
+    }
+
+    public func dailyCached(date: String, groups: Set<String>, hideScores: Bool) throws -> DailySnapshot {
+        guard let p = try activePairing(), p.family != nil else { return DailySnapshot("unavailable") }
+        return try daily.snapshot(p,date:date,groups:groups,hide:hideScores,now:Date()).0
+    }
+
+    public func refreshDaily(date: String, groups: Set<String>, hideScores: Bool) async throws -> DailySnapshot {
+        guard let p = try activePairing(), p.family != nil, var state = try daily.load(p) else {
+            return DailySnapshot("unavailable")
+        }
+        func cached() throws -> DailySnapshot { try dailyCached(date:date,groups:groups,hideScores:hideScores) }
+        guard !syncing, !erasing else { return try cached() }
+        if dailyRequest != nil && dailyDate == date { return try cached() }
+        let token = UUID()
+        dailyRequest = token
+        dailyDate = date
+        defer { if dailyRequest == token { dailyRequest = nil } }
+        useRequestQuota(for:p)
+        var slot = "current"
+        // One bounded retry of current if a publication landed between the two reads.
+        for _ in 0..<4 {
+            try Task.checkCancellation()
+            guard !syncing, rateLimitDeadline(at:monotonicNow()) == nil,
+                  requestDeadline(at:monotonicNow()) == nil else { return try cached() }
+            let request = try PhoneRelayHTTP.request(pairing:p,uploadKey:loadUploadKey(for:p),
+                envelopeID:p.deviceID,envelope:nil,now:Date(),dailySlot:slot)
+            recentRequestTimes.append(monotonicNow())
+            let response: PhoneHTTPResult
+            do {
+                response = try await sendDaily(request,slot == "current" ? DailyEnvelope.currentLimit : DailyEnvelope.historyLimit)
+            } catch PhoneOutboxError.transportUnavailable {
+                let value = try cached()
+                return DailySnapshot("offline",value.projection,until:value.expiresAt)
+            }
+            try Task.checkCancellation()
+            guard token == dailyRequest, try activePairing() == p, let latest = try daily.load(p),
+                  latest.grant == state.grant else { return DailySnapshot("unavailable") }
+            state = latest
+            switch response.status {
+            case 200:
+                do { try daily.update(response.body,slot:slot,state:&state,p:p,now:Date()) }
+                catch RelayError.invalidProtocol where slot == "history" {
+                    slot = "current"
+                    continue
+                }
+            case 204:
+                if slot == "current" { state.clear("waiting") } else { state.history.blob = nil }
+                try daily.save(state)
+                return DailySnapshot(slot == "current" ? "waiting" : "empty")
+            case 401, 403:
+                state.clear(state.policy == 0 && response.status == 403 ? "waiting" : "denied")
+                try daily.save(state)
+                return DailySnapshot(state.status)
+            case 404, 405:
+                state.clear("unavailable")
+                try daily.save(state)
+                return DailySnapshot(state.status)
+            case 429:
+                registerRateLimit(response.retryAfter,failures:0)
+                return try cached()
+            case 500...599:
+                let value = try cached()
+                return DailySnapshot("offline",value.projection,until:value.expiresAt)
+            default: throw PhoneOutboxError.invalidRelayResponse
+            }
+            let result = try daily.snapshot(p,date:date,groups:groups,hide:hideScores,now:Date())
+            if !result.needsHistory { return result.0 }
+            slot = "history"
+        }
+        return DailySnapshot("updating")
     }
 }

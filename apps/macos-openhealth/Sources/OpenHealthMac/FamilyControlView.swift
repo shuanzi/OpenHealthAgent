@@ -228,8 +228,12 @@ private struct MemberResourceControls: View {
     @State private var message: String?
     @State private var managementError: DesktopAdminError?
     @State private var deviceName = ""
+    @State private var includeDailyAnalysis = true
+    @State private var pairingDailyScope = DailyAccessScope()
     @State private var pairing: FamilyPairingSession?
     @State private var repairDevice: FamilyDevice?
+    @State private var dailyDevice: FamilyDevice?
+    @State private var deviceToRevoke: FamilyDevice?
     @State private var qrImage: CGImage?
     @State private var responseText = ""
     @State private var confirmationCode = ""
@@ -275,6 +279,15 @@ private struct MemberResourceControls: View {
                 MemberPreferencesCard(model: model, preferences: preferences)
             }
             pairingCard.id(FamilyControlDestination.pairing)
+                .alert("撤销这部手机的配对？", isPresented: Binding(
+                    get: { deviceToRevoke != nil },
+                    set: { if !$0 { deviceToRevoke = nil } }
+                ), presenting: deviceToRevoke) { device in
+                    Button("取消", role: .cancel) {}
+                    Button("撤销配对", role: .destructive) { revokeDevice(device) }
+                } message: { device in
+                    Text("「\(device.displayName)」将停止同步，已有的每日健康授权也会撤销。若要查看每日分析，请取消并点设备旁的「每日健康」。")
+                }
             tokenCard.id(FamilyControlDestination.agent)
             webhookCard.id(FamilyControlDestination.webhooks)
         }
@@ -282,6 +295,7 @@ private struct MemberResourceControls: View {
         .onDisappear {
             visible = false
             clearInvite()
+            deviceToRevoke = nil
             issuedToken = nil
             webhookSecret = nil
             rotatingWebhook = nil
@@ -303,6 +317,9 @@ private struct MemberResourceControls: View {
         .onChange(of: pairing?.onlineResponse?.confirmationCode) { _, code in
             if code != nil { onlineCodeFocused = true }
         }
+        .sheet(item: $dailyDevice) { device in
+            DailyAccessSheet(model: model, member: member, device: device)
+        }
         .sheet(isPresented: $scannerPresented, onDismiss: {
             if !responseText.isEmpty { codeFocused = true }
         }) {
@@ -317,16 +334,23 @@ private struct MemberResourceControls: View {
     private var pairingCard: some View {
         Card {
             VStack(alignment: .leading, spacing: 12) {
-                Label("扫码绑定手机", systemImage: "qrcode.viewfinder").font(.headline).accessibilityAddTraits(.isHeader)
-                Text("为 \(member.displayName) 绑定 HealthBridge 设备。").font(.callout).foregroundStyle(.secondary)
+                Label("连接 iPhone", systemImage: "qrcode.viewfinder").font(.headline).accessibilityAddTraits(.isHeader)
+                Text("为 \(member.displayName) 绑定 HealthBridge 设备。下方选项也适用于同设备重新配对。已配对的手机可直接点「每日健康」开通分析。")
+                    .font(.callout).foregroundStyle(.secondary)
                 if model.canManageFamily {
                     if let pairing {
                         invitationControls(pairing, image: qrImage)
                     } else {
+                        pairingOptions
                         HStack {
                             TextField("设备名称", text: $deviceName)
-                                .onSubmit { if canEdit && validName(effectiveDeviceName) { createInvite() } }
-                            Button("生成邀请") { createInvite() }.disabled(!canEdit || !validName(effectiveDeviceName))
+                                .onSubmit {
+                                    if canEdit && validName(effectiveDeviceName) && (!includeDailyAnalysis || pairingDailyScope.isValid) {
+                                        createInvite()
+                                    }
+                                }
+                            Button("生成连接二维码") { createInvite() }
+                                .disabled(!canEdit || !validName(effectiveDeviceName) || (includeDailyAnalysis && !pairingDailyScope.isValid))
                         }
                     }
                 }
@@ -342,19 +366,57 @@ private struct MemberResourceControls: View {
                         let status = device.syncStatus
                         StatusBadge(text: status?.label ?? "未知设备状态",
                                     tone: status?.canRetry == true ? .warning : status == .active ? .healthy : .neutral)
+                        if status == .active {
+                            Button("每日健康") { dailyDevice = device }.disabled(!canEdit)
+                        }
                         if let label = device.retryLabel {
                             Button(label) { retryDevice(device) }.disabled(!canEdit)
                         }
                         if device.canRevoke {
-                            Button("撤销配对", role: .destructive) { revokeDevice(device) }.disabled(!canEdit)
+                            Button("撤销配对", role: .destructive) { deviceToRevoke = device }.disabled(!canEdit)
                         } else if status == .revoked {
                             Button("重新配对") { createInvite(for: device) }
-                                .disabled(!canEdit || !device.canRePair(with: pairing?.invitation.invite))
+                                .disabled(!canEdit || !device.canRePair(with: pairing?.invitation.invite)
+                                          || (includeDailyAnalysis && !pairingDailyScope.isValid))
                         }
                     }
                 }
             }
         }
+    }
+
+    private var pairingOptions: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle("同步并允许这部 iPhone 查看本人分析", isOn: $includeDailyAnalysis)
+                .accessibilityIdentifier("pairing-include-daily")
+            Text(includeDailyAnalysis
+                 ? "默认提供近 60 天的活动、身体、心率与睡眠分析。手机可收窄范围或选择仅同步；双方核对一次六位数字后确认。"
+                 : "仅同步健康数据。使用兼容旧版的配对码，日后可在设备旁独立开通每日健康。")
+                .font(.caption).foregroundStyle(.secondary)
+            if includeDailyAnalysis {
+                DisclosureGroup("提供的本人分析范围") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(DailyAccessScope.groupNames, id: \.0) { key, label in
+                            Toggle(label, isOn: Binding(get: { pairingDailyScope.groups.contains(key) }, set: { selected in
+                                pairingDailyScope.groups = (selected ? Array(Set(pairingDailyScope.groups + [key]))
+                                    : pairingDailyScope.groups.filter { $0 != key }).sorted()
+                                if !pairingDailyScope.permitsBriefs { pairingDailyScope.briefs = false }
+                            }))
+                        }
+                        Stepper("可回看 \(pairingDailyScope.days) 天", value: $pairingDailyScope.days, in: 1...60)
+                        Toggle("强制隐藏评分与评分依据", isOn: $pairingDailyScope.hideScores)
+                            .onChange(of: pairingDailyScope.hideScores) { _, _ in
+                                if !pairingDailyScope.permitsBriefs { pairingDailyScope.briefs = false }
+                            }
+                        Toggle("允许包含已归档的晨间与晚间简报", isOn: $pairingDailyScope.briefs)
+                            .disabled(!pairingDailyScope.permitsBriefs)
+                        Text("简报默认关闭。须两端明确同意、全部五组可见且不隐藏评分，才会展示。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }.padding(.top, 6)
+                }
+                Text(pairingDailyScope.summary).font(.caption).foregroundStyle(.secondary)
+            }
+        }.disabled(!canEdit)
     }
 
     private var effectiveDeviceName: String {
@@ -373,6 +435,13 @@ private struct MemberResourceControls: View {
         return TimelineView(.periodic(from: .now, by: 1)) { context in
             let expires = max(0, Int(ceil(invite.expiresAt.timeIntervalSince(context.date))))
             VStack(alignment: .leading, spacing: 12) {
+                if let scope = invite.dailyOffer?.scope {
+                    Text("本次提供：同步及本人分析 · \(scope.summary)").font(.callout)
+                    Text("手机确认的实际范围会在下方显示；分析开通失败会独立重试，不影响数据同步。")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("本次仅同步健康数据。").font(.callout)
+                }
                 if session.enrollmentResult != nil {
                     if session.invitation.mailboxId != nil && expires > 0 && !session.isMailboxCompleted {
                         Text(mailboxMessage ?? "等待向手机发送绑定确认…").font(.callout).foregroundStyle(.secondary)
@@ -387,7 +456,9 @@ private struct MemberResourceControls: View {
                 } else {
                     if session.invitation.mailboxId == nil {
                         VStack(alignment: .leading, spacing: 8) {
-                            Label("本次未能创建在线配对信箱，已降级生成离线邀请码。请使用下方摄像头回扫或粘贴手机回码；若云端中转尚未配置连通，请先验证连接后再激活设备。",
+                            Label(invite.dailyOffer != nil
+                                  ? "本次未能创建在线配对信箱，无法只扫码一次。已保留本人分析范围，请使用下方摄像头回扫或可信本机粘贴导入完整手机回码，再核对一次短码。"
+                                  : "本次未能创建在线配对信箱，已生成离线仅同步邀请码。请使用下方摄像头回扫或粘贴手机回码；若云端中转尚未配置连通，请先验证连接后再激活设备。",
                                   systemImage: "exclamationmark.triangle")
                                 .fixedSize(horizontal: false, vertical: true)
                             Button("验证云端中转") { Task { await model.verifyRelayConnection() } }
@@ -406,6 +477,9 @@ private struct MemberResourceControls: View {
                                     .scaledToFit().frame(width: 260, height: 260).accessibilityLabel("手机扫码配对邀请")
                             }
                             VStack(alignment: .leading, spacing: 8) {
+                                Text("家庭配对码").font(.headline)
+                                Text("请用 HealthBridge「家庭配对」扫码。配对码含凭据，请勿截图或转发。")
+                                    .font(.callout).fixedSize(horizontal: false, vertical: true)
                                 Text(session.invitation.mailboxId == nil
                                      ? "请用手机扫描邀请，随后用 Mac 扫描手机回码。"
                                      : "手机扫一次此二维码即可，等待手机自动回传…")
@@ -434,6 +508,7 @@ private struct MemberResourceControls: View {
                     .accessibilityLabel(code.map { String($0) }.joined(separator: " "))
                     .accessibilityFocused($onlineCodeFocused)
                 Text("请核对手机屏幕是否显示相同 6 位数字").font(.callout)
+                Text(response.consentSummary).font(.callout).accessibilityIdentifier("pairing-accepted-scope")
                 HStack {
                     Button("数字一致，确认绑定") {
                         guard let pairing else { return }
@@ -467,6 +542,7 @@ private struct MemberResourceControls: View {
                 if let response {
                     Text("Mac 短码 \(FamilyPairingSession.displayConfirmationCode(response.confirmationCode))")
                         .font(.headline).monospacedDigit()
+                    Text(response.consentSummary).font(.callout)
                 } else if !responseText.isEmpty {
                     Text("回码无效或与当前邀请不符。").font(.caption).foregroundStyle(.secondary)
                 }
@@ -483,9 +559,10 @@ private struct MemberResourceControls: View {
     private func createInvite(for device: FamilyDevice? = nil) {
         prefillDeviceName()
         let name = device?.displayName ?? effectiveDeviceName
+        let dailyScope = includeDailyAnalysis ? pairingDailyScope : nil
         perform { client in
             let result = try await client.createPairingInvitation(memberId: member.id, deviceDisplayName: name,
-                                                                  deviceId: device?.id)
+                                                                  deviceId: device?.id, dailyScope: dailyScope)
             guard isCurrent else { return }
             let image = try result.qrImage()
             clearInvite()
@@ -512,7 +589,7 @@ private struct MemberResourceControls: View {
                 mailboxMessage = nil
                 pairing = latest
                 if latest.isMailboxCompleted {
-                    message = "绑定确认已发送，手机可以开始同步。"
+                    message = "绑定确认已发送，手机可以开始同步。" + (latest.consentSummary.map { " " + $0 } ?? "")
                     clearInvite()
                     model.requestRefresh()
                     return
@@ -539,6 +616,12 @@ private struct MemberResourceControls: View {
             guard isCurrent, var session = pairing else { return }
             try session.recordEnrollment(result)
             showPairingResult(result)
+            if case .enroll(_, let response, _, _) = action, result.status == .active || result.status == .pending {
+                message = (message ?? "") + " " + response.consentSummary
+                if response.dailyScope != nil {
+                    message = (message ?? "") + " 分析开通由本机服务独立重试，可在设备旁的「每日健康」查看状态。"
+                }
+            }
             if session.invitation.mailboxId == nil { clearInvite() }
             else {
                 pairing = session
