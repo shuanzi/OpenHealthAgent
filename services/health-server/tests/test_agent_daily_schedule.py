@@ -10,13 +10,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import socket
 import threading
-from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from test_fm1_family_warehouse import family, uid
 from test_fm3_personal_agent import free_port, issue, make_member
+from health_server.ingest import IngestResult
 from health_server.mac_schedules import DEFAULTS, ScheduleEngine, local_instant, required_events
 from health_server.mac_store import MacWarehouse
 from health_server.mac_webhooks import WebhookDispatcher, signing_headers
@@ -800,8 +800,9 @@ def test_selected_delivery_rechecks_live_authorization(scheduled, monkeypatch, t
         assert response.status_code == 201
         hook = response.json()
         with env[0].transaction() as db:
-            mac_webhooks.accumulate_webhooks(db, env[6], SimpleNamespace(
-                affected_dates=['2026-12-08'], dates_by_metric={'sleep': ['2026-12-08']}), env[5][0])
+            mac_webhooks.accumulate_webhooks(db, env[6], IngestResult(
+                batch_id=uid(), server_time='2026-12-08T08:00:00Z', affected_dates=['2026-12-08'],
+                dates_by_metric={'sleep:core': ('2026-12-08',)}), env[5][0])
         env[5][0] += 1
     else:
         _, hook, body = configure(env)

@@ -272,15 +272,34 @@ final class DailyHealthKitReader: DailyHealthReading, @unchecked Sendable {
         } onCancel: { state.cancel() }
     }
 
+    private struct SleepSpan {
+        let value: Int
+        let startDate: Date
+        let endDate: Date
+
+        init(_ sample: HKCategorySample) {
+            // Match RFC3339TimestampFormatter: DateFormatter rounds to milliseconds
+            // before emitting whole seconds. Even a fraction can cross the 90-minute gap.
+            func uploadedTime(_ date: Date) -> Date {
+                let milliseconds = (date.timeIntervalSince1970 * 1000).rounded()
+                return Date(timeIntervalSince1970: floor(milliseconds / 1000))
+            }
+            value = sample.value
+            startDate = uploadedTime(sample.startDate)
+            endDate = uploadedTime(sample.endDate)
+        }
+    }
+
     private struct SleepSession {
         let start: Date
         var end: Date
-        var samples: [HKCategorySample]
+        var samples: [SleepSpan]
     }
 
-    static func addSleep(_ samples: [HKCategorySample], day: DateInterval, to result: inout DailyLocalRecords) {
+    static func addSleep(_ records: [HKCategorySample], day: DateInterval, to result: inout DailyLocalRecords) {
         // Use the same gap as the Mac's main sleep window. Awake and in-bed samples
         // cannot join separate sessions or add minutes to the asleep union.
+        let samples = records.map(SleepSpan.init)
         var sessions: [SleepSession] = []
         for sample in samples.sorted(by: { $0.startDate < $1.startDate })
             where isAsleep(sample.value) && sample.endDate > sample.startDate {

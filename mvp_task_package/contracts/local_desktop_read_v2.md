@@ -45,7 +45,7 @@ PD-S2A 基础为以下 13 项；家庭 P1（Schema v4）扩展以[洞察、长�
 
 13 项基础指标顺序与单位：activity 为 steps/count、walking_running_distance_m/m、active_energy_kcal/kcal、exercise_minutes/min、stand_hours/h；heart 为 heart_rate_bpm/bpm、resting_heart_rate_bpm/bpm、hrv_ms/ms、vo2_max_ml_kg_min/ml/kg/min、walking_heart_rate_avg_bpm/bpm；body 为 body_mass_kg/kg、bmi/count、body_fat_percentage/%。activity 累加，其余取日均；heart_rate_bpm 图形为 range，其他 activity 为 bar，其他为 line。距离的明细和趋势均为 m。`stand_hours` 原始 `min` 行按 `/ 60.0` 展示为 h；现有 ingest 已归一化入库 `unit=h` 的行保持，绝不二次除 60。catalog.raw_unit 标示原输入 `min`，raw_unit_note 明确这两种行的口径。
 
-**睡眠归属日。** 按成员对未删除且时长为正的 deep/core/rem/asleep 区间求并集。相邻间隔不超过 90 分钟的区间组成一次睡眠，按最后一段实际睡眠结束时的本地日期归属，再应用查询日期范围。恰好在午夜结束归入新的一天。Mac 优先采用记录的结束偏移，旧记录缺少可用偏移时沿用该段 affected_dates 的最大日期，再缺失时用存储的 local_date。清醒、卧床记录跟随最后一次与其重叠的睡眠，无重叠时沿用自身的结束日。它们不连接两次睡眠。
+**睡眠归属日。** 按成员对未删除且时长为正的 deep/core/rem/asleep 区间求并集。HealthBridge 本地计算沿用上传时间戳的秒精度。相邻间隔不超过 90 分钟的区间组成一次睡眠，按最后一段实际睡眠结束时的本地日期归属，再应用查询日期范围。恰好在午夜结束归入新的一天。Mac 优先采用记录的结束偏移，旧记录缺少可用偏移时沿用该段 affected_dates 的最大日期，再缺失时用存储的 local_date。清醒、卧床记录跟随最后一次与其重叠的睡眠，无重叠时沿用自身的结束日。它们不连接两次睡眠。
 
 当天总时长汇总所有归属该日的睡眠，包括独立午睡。间隔不计时，多来源重叠只计一次。清醒本身不计入实际睡眠，也不抵扣其他来源的有效睡眠。七个 stage 均保留，单独分期也合并区间；未观察到的分期分钟数为 null（例如只记录 asleep 时，不能伪造 deep/rem 为 0）。只有 awake/in_bed 等有效段时，asleep_total_minutes 为自然零；没有段时为 missing/null。删除段可显示但不参与有效汇总。无 Workout 行表示 missing/count=null，不推断为自然零。
 

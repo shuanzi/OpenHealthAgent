@@ -942,8 +942,8 @@ def _sleep_summary_date(local_date: str, metadata_json: str | dict) -> str:
     return local_date
 
 
-def attributed_sleep_rows(db, member, start_date=None, end_date=None):
-    """Assign a member's complete sessions before callers apply local date filters.
+def _sleep_rows(db, member, start_date=None, end_date=None):
+    """Fetch a member's sleep context before callers apply local date filters.
 
     A day on either side plus UTC offset slack keeps both adjacent nights in
     view. Use the live member/end index, including for sparse historical weeks.
@@ -955,11 +955,35 @@ def attributed_sleep_rows(db, member, start_date=None, end_date=None):
     if end_date:
         bounds.append("end_time_utc<?")
         args.append(date.fromordinal(min(date.max.toordinal(), _parse_date(end_date).toordinal() + 3)).isoformat() + "~")
-    rows = db.execute(
+    return db.execute(
         "SELECT stage, start_time_utc, end_time_utc, local_date, metadata_json, id "
         "FROM health_sleep_segments WHERE member_id=? AND is_deleted=0" +
         "".join(" AND " + clause for clause in bounds), args,
     )
+
+
+def attributed_sleep_rows(db, member, start_date=None, end_date=None):
+    """Assign each segment to its session's wake day, including adjacent context."""
+    return _attribute_sleep(_sleep_rows(db, member, start_date, end_date))
+
+
+def changed_sleep_dates(db, member, dates, previous):
+    """Compare the same window before and after the batch, including moved neighbors."""
+    current = {row[-1]: row for row in _sleep_rows(db, member, min(dates), max(dates))}
+    original = current.copy()
+    for key, old in previous.items():
+        if old is None:
+            original.pop(key, None)
+        else:
+            original[key] = old
+    before = {row["id"]: day for day, row in _attribute_sleep(original.values())}
+    after = {row["id"]: day for day, row in _attribute_sleep(current.values())}
+    return {day for key in before.keys() | after.keys()
+            if key in previous or before.get(key) != after.get(key)
+            for day in (before.get(key), after.get(key)) if day}
+
+
+def _attribute_sleep(rows):
     segments = []
     wake_dates = {}
     for stage, start, end, stored, raw, identifier in rows:

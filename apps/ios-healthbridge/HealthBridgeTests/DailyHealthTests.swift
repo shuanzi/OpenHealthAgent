@@ -217,6 +217,21 @@ extension DailyHealthTests {
         XCTAssertEqual(second.sleepStages["核心"], 30)
     }
 
+    func testSleepSessionUsesUploadedSecondPrecisionAtGapThreshold() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let zero = calendar.date(from: DateComponents(year: 2026, month: 12, day: 17))!
+        let samples = [(-3599.9, -1799.9), (3600.9, 25200.9)].map { start, end in
+            HKCategorySample(type: HKCategoryType(.sleepAnalysis),
+                             value: HKCategoryValueSleepAnalysis.asleepCore.rawValue,
+                             start: zero.addingTimeInterval(start), end: zero.addingTimeInterval(end))
+        }
+        var result = DailyLocalRecords(date: zero, readAt: zero)
+        DailyHealthKitReader.addSleep(samples, day: DailyHealthDates.interval(for: zero, calendar: calendar), to: &result)
+        XCTAssertEqual(result.metrics[.sleep]?.first?.value, 390)
+        XCTAssertEqual(result.events.map(\.date), [zero.addingTimeInterval(-3600), zero.addingTimeInterval(25200)])
+    }
+
     func testSleepSessionGapThresholdAndLocalMidnight() {
         let spans: [(HKCategoryValueSleepAnalysis, Int, Int)] = [(.asleepCore, -60, -30)]
         XCTAssertEqual(sleepRecords(spans + [(.asleepDeep, 60, 120)]).metrics[.sleep]?.first?.value, 90)
