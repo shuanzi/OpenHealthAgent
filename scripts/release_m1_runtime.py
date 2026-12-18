@@ -610,8 +610,21 @@ class Remote:
         run(self.cli, "--help")
 
     def activate(self):
+        temp = ExitStack()
+        warnings = {}
+        try:
+            self._activate(temp)
+        finally:
+            # 回滚依赖交换出的 App 和技能目录。等撤销结束再清理，保留原始发布结果。
+            try:
+                temp.close()
+            except OSError:
+                warnings["cleanup_warning"] = "临时目录清理失败，请检查 App 与技能目录旁的暂存文件。"
+        return {"ready": True, "backup": str(self.backup), **warnings}
+
+    def _activate(self, temp):
         fd = os.open(self.warehouse / ".runtime.lock", os.O_RDWR | os.O_NOFOLLOW)
-        with os.fdopen(fd, "rb+") as lock, ExitStack() as temp:
+        with os.fdopen(fd, "rb+") as lock:
             launch("bootout", self.target)
             wait_for(lambda: stopped(self.target, self.pid, lock),
                      "旧服务、PID 或仓库锁未释放，未执行切换，请核对旧服务", seconds=40)
@@ -650,6 +663,11 @@ class Remote:
                     undo.close()
                     require(private_file(self.plist) == self.old_plist
                             and self.rollback_state() == self.original, "旧版本路径或配置不一致")
+                    # 磁盘已恢复，交换期间启动的进程仍可能运行新版。
+                    stray = app_pids()
+                    if stray:
+                        terminate_apps(stray)
+                    require(not app_pids(), "回滚后仍有未确认版本的 App 进程")
                 except BaseException as rollback:
                     raise ReleaseError(
                         f"回滚失败，无法确认旧版本，禁止启动服务。请人工介入核对原路径、plist 和备份 {self.backup}。"
@@ -664,7 +682,6 @@ class Remote:
                     raise ReleaseError(f"切换失败，旧服务重启失败，请核对文件和备份 {self.backup}") from restart
                 detail = f"，{exc}" if isinstance(exc, ReleaseError) else ""
                 raise ReleaseError(f"启动前失败（{phase}{detail}），已恢复原文件并请求重启旧服务，请检查 {self.backup}") from exc
-        return {"ready": True, "backup": str(self.backup)}
 
 
 def parse(argv):

@@ -240,6 +240,7 @@ def actions(host):
 def test_activate_and_reuse(host):
     outcome = host.execute()
     assert outcome["ready"]
+    assert "cleanup_warning" not in outcome
     assert actions(host) == ["print", "bootout", "print", "bootstrap", "kickstart", "print"]
     assert host.current.resolve() == host.release.resolve()
     assert os.readlink(host.skill) == str(host.current / r.SKILL)
@@ -642,3 +643,101 @@ def test_old_app_reappearing_cannot_pass_acceptance(host, monkeypatch):
     with pytest.raises(r.ReleaseError, match="严禁盲目"):
         host.execute()
     assert host.current.resolve() == host.release.resolve()
+
+
+@pytest.mark.parametrize("failure, expected", [
+    ("accept", "严禁盲目用旧库覆盖现库"),
+    ("rollback", "人工介入"),
+    ("restart", "旧服务重启失败"),
+    ("switch", "已恢复原文件"),
+    (None, None),
+])
+def test_cleanup_failure_preserves_activation_receipt(host, monkeypatch, failure, expected):
+    switch = host.switch
+    cleanup = Mock(side_effect=PermissionError("private detail"))
+
+    def switch_with_cleanup_error(undo, temp):
+        temp.callback(cleanup)
+        if failure == "rollback":
+            undo.callback(Mock(side_effect=OSError("undo failed")))
+        switch(undo, temp)
+
+    monkeypatch.setattr(host, "switch", switch_with_cleanup_error)
+    if failure == "accept":
+        monkeypatch.setattr(host, "accept", Mock(side_effect=r.ReleaseError("not ready")))
+    elif failure:
+        host.fail = "app"
+        if failure == "restart":
+            monkeypatch.setattr(r, "bootstrap", Mock(return_value=False))
+
+    host.args.remote_activate = True
+    monkeypatch.setattr(r, "Remote", lambda args: host)
+    if failure:
+        with pytest.raises(r.ReleaseError, match=expected) as error:
+            r.main(host.args)
+        message = str(error.value)
+        assert str(host.backup) in message and "private detail" not in message
+        receipt = result(1, json.dumps({"release_error": message}).encode())
+    else:
+        outcome = r.main(host.args)
+        assert outcome["ready"] and outcome["cleanup_warning"]
+        assert "private detail" not in outcome["cleanup_warning"]
+        receipt = result(out=json.dumps(outcome).encode())
+    cleanup.assert_called_once_with()
+    if failure in ("accept", None):
+        assert host.loaded and host.current.resolve() == host.release.resolve()
+        assert actions(host).count("bootstrap") == 1
+    else:
+        assert (host.app / "legacy").exists() and (host.skill / "legacy").exists()
+        assert host.loaded == (failure == "switch")
+
+    # 通过 M4 的回执解析路径再核对一次，不发起真实 SSH。
+    send = Mock(side_effect=[result(out=b'{"prepared":true}'), result(), receipt])
+    monkeypatch.setattr(r, "run", send)
+    args = r.parse(["--deploy", "--tag", "v1", "--ssh-target", "test.invalid"])
+    if failure:
+        with pytest.raises(r.ReleaseError) as remote_error:
+            r.deploy(args, host.release, REV, host.args.manifest)
+        assert str(remote_error.value) == message
+    else:
+        assert r.deploy(args, host.release, REV, host.args.manifest) == outcome
+
+
+@pytest.mark.parametrize("refuses_exit", [False, True])
+def test_rollback_stops_app_started_during_exchange_before_restart(host, monkeypatch, refuses_exit):
+    exchange, terminate, run = r.exchange_dirs, r.terminate_apps, r.run
+    events = []
+
+    def swap(left, right):
+        exchange(left, right)
+        if right == host.app and not (host.app / "legacy").exists():
+            host.app_open = True
+            host.pids = {333}
+
+    def quit_apps(pids):
+        if pids == {333}:
+            assert (host.app / "legacy").exists() and os.readlink(host.current) == "old"
+            events.append("quit stray")
+            if refuses_exit:
+                return  # 即使退出请求返回成功，也必须再检查 PID。
+        terminate(pids)
+
+    def observe(*args, **kwargs):
+        if args[:2] == ("/bin/launchctl", "bootstrap") or args[0] == "open":
+            assert not host.app_open and (host.app / "legacy").exists()
+            events.append("bootstrap" if args[0] != "open" else "open")
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(r, "exchange_dirs", swap)
+    monkeypatch.setattr(r, "terminate_apps", quit_apps)
+    monkeypatch.setattr(r, "run", observe)
+    if refuses_exit:
+        with pytest.raises(r.ReleaseError, match="人工介入.*严禁盲目"):
+            host.execute()
+        assert events == ["quit stray"] and not host.loaded
+        assert "bootstrap" not in actions(host) and "kickstart" not in actions(host)
+    else:
+        with pytest.raises(r.ReleaseError, match="替换期间.*已恢复原文件"):
+            host.execute()
+        assert events == ["quit stray", "bootstrap", "open"]
+        assert host.loaded and host.app_open and host.pids == {222}
