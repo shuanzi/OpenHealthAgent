@@ -25,7 +25,15 @@ def clear_override(monkeypatch):
     monkeypatch.delenv("IOS_SIMULATOR_DESTINATION", raising=False)
 
 
-@pytest.mark.parametrize("destination", [DEST, "platform=iOS Simulator,name=iPhone 17,OS=27.2"])
+@pytest.mark.parametrize("destination", [
+    DEST,
+    DEST + ",arch=arm64",
+    "platform=iOS Simulator,name=iPhone 17",
+    "platform=iOS Simulator,name=iPhone 17,OS=27.2",
+    "platform=iOS Simulator,name=iPhone 17,OS=27.2,arch=arm64",
+    "platform=iOS Simulator,name=iPhone 17,OS=26.4.1,arch=x86_64",
+    "platform=iOS Simulator,name=iPhone 17,OS=latest",
+])
 def test_destination_override_skips_discovery(destination, monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("IOS_SIMULATOR_DESTINATION", f"  {destination}  ")
     args = ["resolve-ios-destination", "--simctl-json", str(tmp_path / "missing")]
@@ -37,6 +45,15 @@ def test_destination_override_skips_discovery(destination, monkeypatch, tmp_path
     "garbage", f"platform=iOS,id={B}", f"generic/platform=iOS,id={B}",
     "platform=iOS Simulator", "platform=iOS Simulator,name=  ",
     "platform=iOS Simulator,id=bogus,name=iPhone 17",
+    "platform=iOS Simulator,id=bogus",
+    DEST + ",name=iPhone 17", DEST + ",OS=27.2", DEST + ",OS=latest",
+    DEST + ",arch=armv7",
+    "platform=iOS Simulator,name=iPhone 17,arch=amd64",
+    "platform=iOS Simulator,name=iPhone 17,OS=garbage",
+    "platform=iOS Simulator,name=iPhone 17,OS=27",
+    "platform=iOS Simulator,name=iPhone 17,OS=27.2.0.1",
+    "platform=iOS Simulator,name= iPhone 17",
+    "platform=iOS Simulator,name=iPhone 17 ,OS=latest",
     f"platform=iOS Simulator,id= {B}", f"platform=iOS Simulator,id={B.replace('-', '')}",
     DEST + "\n", "\r" + DEST, DEST + ",name=iPhone\t17", DEST + "\x1b",
     DEST + ",name=iPhone\n17", DEST + ",platform=iOS Simulator",

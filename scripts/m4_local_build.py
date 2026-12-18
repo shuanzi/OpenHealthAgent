@@ -35,17 +35,30 @@ def destination_override() -> str:
 
     fields = {}
     for pair in destination.split(","):
-        key, _, value = pair.partition("=")
-        if key not in {"platform", "id", "name", "OS", "arch"} or key in fields or not value.strip():
+        key, sep, value = pair.partition("=")
+        if (
+            sep != "="
+            or key not in {"platform", "id", "name", "OS", "arch"}
+            or key in fields
+            or not value
+            or value != value.strip()
+        ):
             raise ValueError("IOS_SIMULATOR_DESTINATION 含无效或重复的字段")
         fields[key] = value
     if fields.get("platform") != "iOS Simulator":
         raise ValueError("IOS_SIMULATOR_DESTINATION 必须指定 platform=iOS Simulator")
+    if ("id" in fields) == ("name" in fields):
+        raise ValueError("IOS_SIMULATOR_DESTINATION 必须在 id 和 name 中二选一")
     if "id" in fields:
         if not valid_udid(fields["id"]):
             raise ValueError("IOS_SIMULATOR_DESTINATION 的 id 必须是标准 UUID")
-    elif "name" not in fields:
-        raise ValueError("IOS_SIMULATOR_DESTINATION 必须包含 id 或 name")
+        if "OS" in fields:
+            raise ValueError("IOS_SIMULATOR_DESTINATION 仅按 name 选择时可指定 OS")
+    if "OS" in fields and fields["OS"] != "latest":
+        if not re.fullmatch(r"\d+(?:\.\d+){1,2}", fields["OS"], re.ASCII):
+            raise ValueError("IOS_SIMULATOR_DESTINATION 的 OS 必须是两段或三段版本号或 latest")
+    if "arch" in fields and fields["arch"] not in {"arm64", "x86_64"}:
+        raise ValueError("IOS_SIMULATOR_DESTINATION 的 arch 必须是 arm64 或 x86_64")
     return destination
 
 
