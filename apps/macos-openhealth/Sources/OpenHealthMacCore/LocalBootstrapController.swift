@@ -329,8 +329,21 @@ public struct LocalBootstrapController: Sendable {
         return configured + defaults
     }
 
+    private func uniqueURLs(_ urls: [URL]) -> [URL] {
+        var seen: Set<String> = []
+        return urls.filter { seen.insert($0.standardizedFileURL.path).inserted }
+    }
+
+    private func personalRoots() -> [URL] {
+        uniqueURLs([setupDirectory.deletingLastPathComponent(),
+                    home.appendingPathComponent("OpenHealthAgentPersonal")])
+    }
+
     private func findServer(_ override: URL?) throws -> URL {
-        var defaults = [home.appendingPathComponent("OpenHealthAgentPersonal/services/health-server")]
+        var defaults = personalRoots().flatMap { root in
+            [root.appendingPathComponent("current/services/health-server"),
+             root.appendingPathComponent("services/health-server")]
+        }
         for start in searchRoots {
             var parent = start.standardizedFileURL
             while parent.path != "/" {
@@ -338,7 +351,7 @@ public struct LocalBootstrapController: Sendable {
                 parent.deleteLastPathComponent()
             }
         }
-        let candidates = preferredPaths(override, "OHA_SERVER_PYTHONPATH", "OHADefaultServerPythonPath", defaults)
+        let candidates = preferredPaths(override, "OHA_SERVER_PYTHONPATH", "OHADefaultServerPythonPath", uniqueURLs(defaults))
         guard let path = candidates.first(where: {
             FileManager.default.isReadableFile(atPath: $0.appendingPathComponent("health_server/mac_admin.py").path)
         }) else { throw LocalBootstrapError.serverUnavailable }
@@ -346,9 +359,12 @@ public struct LocalBootstrapController: Sendable {
     }
 
     private func findPython(_ override: URL?, server: URL, environment: [String: String]) async throws -> URL {
-        let venvs = [server, server.deletingLastPathComponent(), server.deletingLastPathComponent().deletingLastPathComponent(),
-                     home.appendingPathComponent("OpenHealthAgentPersonal")]
-            .map { $0.appendingPathComponent(".venv/bin/python3") }
+        let venvRoots = uniqueURLs([
+            server,
+            server.deletingLastPathComponent(),
+            server.deletingLastPathComponent().deletingLastPathComponent(),
+        ] + personalRoots().flatMap { [$0.appendingPathComponent("current"), $0] })
+        let venvs = venvRoots.map { $0.appendingPathComponent(".venv/bin/python3") }
         let system = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3"].map { URL(fileURLWithPath: $0) }
         let candidates = preferredPaths(override, "OHA_PYTHON_EXECUTABLE", "OHADefaultPythonExecutable", venvs + system)
         for path in candidates where FileManager.default.isExecutableFile(atPath: path.path) {
