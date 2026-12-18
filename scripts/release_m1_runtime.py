@@ -164,15 +164,29 @@ def deploy(args, release, revision, expected):
         options = [mode, "--tag=" + args.tag, "--rev=" + revision, "--manifest=" + expected]
         options.extend("--" + k.replace("_", "-") + "=" + getattr(args, k) for k in DEFAULTS)
         cmd = f'export PATH="{PATH_ENV}" && exec python3 -I - ' + shlex.join(options)
-        result = run("ssh", "-o", "BatchMode=yes", target, cmd, input=script,
-                     timeout=1800, check=False)
-        if result.returncode:
-            # 只转发本脚本发出的脱敏诊断，不转发 SSH/子进程原始输出。
-            for line in result.stdout.splitlines():
-                if line.startswith(b'{"release_error":'):
-                    raise ReleaseError(json.loads(line)["release_error"])
-            raise ReleaseError(f"{mode} 通信失败，切换状态未知，请核对远端及 backups/pre-{args.tag}-*")
-        return json.loads(result.stdout)
+        activating = mode == "--remote-activate"
+        try:
+            result = run("ssh", "-o", "BatchMode=yes", target, cmd, input=script,
+                         timeout=1800, check=False)
+            receipt = json.loads(result.stdout)
+            if result.returncode == 1 and isinstance(receipt.get("release_error"), str):
+                # 仅转发远端脚本明确返回的脱敏错误。
+                raise ReleaseError(receipt["release_error"])
+            if result.returncode or receipt.get("ready" if activating else "prepared") is not True:
+                raise ValueError
+            if activating and not (isinstance(receipt.get("backup"), str) and receipt["backup"]):
+                raise ValueError
+            return receipt
+        except ReleaseError:
+            raise
+        except (Exception, KeyboardInterrupt) as exc:
+            if activating:
+                raise ReleaseError(
+                    "激活回执不明，远端可能已启动新版并提交迁移或写入。严禁盲目用旧 warehouse/ 备份覆盖现库！"
+                    f"先核对 launchctl、current/REVISION、数据库迁移与新写入及 {root}/backups/pre-{args.tag}-*，"
+                    "确认状态前不要重试或回滚。"
+                ) from exc
+            raise ReleaseError("远端暂存准备回执无效，未执行激活") from exc
 
     remote("--remote-prepare")
     dest = root.removeprefix("~/").rstrip("/") + "/releases/.staging-" + args.tag
@@ -184,12 +198,15 @@ def deploy(args, release, revision, expected):
 def exchange_dirs(left, right):
     # 非空 App 目录不能用 os.replace 覆盖。Darwin 的 RENAME_SWAP 可原子互换。
     libc = ctypes.CDLL(None, use_errno=True)
-    if sys.platform == "darwin":
+    if sys.platform == "darwin" and hasattr(libc, "renamex_np"):
         rc = libc.renamex_np(os.fsencode(left), os.fsencode(right), 2)
-    else:  # Linux 上的等价测试路径，AT_FDCWD / RENAME_EXCHANGE
+    elif sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
+        # Linux 上的等价测试路径，AT_FDCWD / RENAME_EXCHANGE
         rc = libc.renameat2(-100, os.fsencode(left), -100, os.fsencode(right), 2)
+    else:
+        raise ReleaseError("平台不支持原子目录交换，拒绝非原子替换")
     if rc:
-        raise OSError(ctypes.get_errno(), "目录交换失败")
+        raise ReleaseError(f"文件系统原子交换失败，errno={ctypes.get_errno()}")
 
 
 def install_env(root, release):
@@ -260,8 +277,30 @@ exec "$cli" --token-file "$HOME/.config/openhealth/agent.token" "$@"
 """).encode()
 
 
-def launch(*args, check=True):
-    return run("/bin/launchctl", *args, check=check, timeout=8)
+def launch(*args, check=True, timeout=8):
+    return run("/bin/launchctl", *args, check=check, timeout=timeout)
+
+
+def bootstrap(domain, plist):
+    # bootout 后即使 print 已返回 113，launchd 仍可能短暂返回 EIO。
+    deadline = time.monotonic() + 3
+    delay = 0.1
+    remaining = 3
+    while remaining > 0:
+        result = launch("bootstrap", domain, plist, timeout=remaining, check=False)
+        if result.returncode != 5:
+            return result.returncode == 0
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(delay, remaining))
+            delay = min(0.5, 2 * delay)
+            remaining = deadline - time.monotonic()
+    return False
+
+
+def kickstart(target):
+    # RunAtLoad 已可能启动进程，禁止 -k 触发节流或打断迁移。
+    launch("kickstart", "-p", target, timeout=20)
 
 
 def field(state, name):
@@ -269,10 +308,37 @@ def field(state, name):
     return match[1].decode() if match else ""
 
 
-def app_running():
+def runtime_environment(state, server):
+    # 仅接受作业自己的 environment，不能把 inherited/default environment 当作证据。
+    blocks = re.findall(rb"(?ms)^[ \t]*environment = \{\n(.*?)^[ \t]*\}$", state)
+    if len(blocks) != 1:
+        return False
+    for key, expected in ((b"PYTHONPATH", os.fsencode(server)), (b"PYTHONSAFEPATH", b"1")):
+        if re.findall(rb"(?m)^[ \t]*" + key + rb" => (.*)$", blocks[0]) != [expected]:
+            return False
+    return True
+
+
+def app_pids():
     result = run("pgrep", "-xu", str(os.getuid()), "OpenHealthMac", check=False)
     require(result.returncode in (0, 1), "无法确认 App 状态")
-    return result.returncode == 0
+    pids = {int(pid) for pid in result.stdout.split()}
+    require(bool(pids) == (result.returncode == 0), "App 进程列表无效")
+    return pids
+
+
+def terminate_apps(pids):
+    # 逐个向已确认的 App 实例发送正常退出请求，不按名称启动或强杀其他进程。
+    run("osascript", "-l", "JavaScript", "-e", """
+        ObjC.import("AppKit")
+        function run(argv) {
+            for (const pid of argv) {
+                const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(pid))
+                if (ObjC.unwrap(app.bundleIdentifier) === "local.openhealth.mac") app.terminate
+            }
+        }
+    """, *map(str, sorted(pids)))
+    wait_for(lambda: not app_pids(), "旧 App 未退出")
 
 
 def wait_for(test, reason, seconds=15):
@@ -414,15 +480,23 @@ class Remote:
                 and argv[1:4] == ["-m", "health_server.mac_runtime", "--config"]
                 and Path(argv[4]).resolve() == self.owner.resolve()
                 and "Program" not in value, "LaunchAgent 与 owner 不匹配")
+        env = value.setdefault("EnvironmentVariables", {})
+        self.old_paths = [Path(argv[0]), Path(value.get("WorkingDirectory", "/"))]
+        self.old_paths.extend(Path(p) for p in env.get("PYTHONPATH", "").split(os.pathsep) if p)
+        self.original = self.rollback_state()
         argv[0] = str(self.current / PYTHON)
-        value.setdefault("EnvironmentVariables", {})["PYTHONPATH"] = str(self.current / SERVER)
+        value["WorkingDirectory"] = str(self.current)
+        # Python 3.12 的 PYTHONSAFEPATH=1 等效于 -P，保留 mac_bootstrap._plist_owner
+        # 识别的五项 ProgramArguments，避免日后升级无法识别受管服务。
+        env.update(PYTHONPATH=str(self.current / SERVER), PYTHONSAFEPATH="1")
         self.new_plist = plistlib.dumps(value)
         state = launch("print", self.target).stdout
         self.pid = int(field(state, "pid"))
         require(self.pid > 1 and field(state, "state") == "running", "原服务未运行")
         require(binding(self.warehouse, self.identity, self.port, self.pid) is not None,
                 "原进程与配置中的仓库、端口或锁不匹配")
-        self.was_running = app_running()
+        self.old_pids = app_pids()
+        self.was_running = bool(self.old_pids)
         require(not self.app.is_symlink() and (not self.app.exists() or self.app.is_dir())
                 and (not self.was_running or self.app.is_dir()), "旧 App 路径异常")
         require(self.skill.is_symlink() or not self.skill.exists() or self.skill.is_dir(),
@@ -433,6 +507,25 @@ class Remote:
         self.backup = self.root / "backups" / f"pre-{self.args.tag}-{time.strftime('%Y%m%d-%H%M%S')}"
         require(not self.backup.parent.is_symlink() and not os.path.lexists(self.backup),
                 "备份目录冲突")
+
+    def rollback_state(self):
+        # 同名软链不证明目标未变。记录原解释器、工作目录、代码目录及各入口的实际身份。
+        def identity(path):
+            require(path.is_absolute(), "旧运行路径必须为绝对路径")
+            info = path.stat()
+            return path.resolve(strict=True), info.st_dev, info.st_ino
+
+        paths = [identity(p) for p in self.old_paths]
+        for path in (self.current, self.skill, self.app, self.cli):
+            if path.is_symlink():
+                paths.append((os.readlink(path), identity(path) if path == self.current else None))
+            elif not path.exists():
+                paths.append(None)
+            elif path == self.cli and path.is_file():
+                paths.append((digest(path), stat.S_IMODE(path.stat().st_mode)))
+            else:
+                paths.append(identity(path))
+        return paths
 
     def snapshot(self):
         backup = self.backup
@@ -445,6 +538,8 @@ class Remote:
             shutil.copytree(self.app, backup / APP, symlinks=True)
         if self.cli.is_file() and not self.cli.is_symlink():
             shutil.copy2(self.cli, backup / "openhealth-cli")
+        if self.skill.is_dir() and not self.skill.is_symlink():
+            shutil.copytree(self.skill, backup / "skill", symlinks=True)
         meta = dict(self.links, warehouse_id=self.identity, app_running=self.was_running,
                     skill_directory=self.skill.is_dir() and not self.skill.is_symlink())
         publish(backup / "rollback_meta.json", json.dumps(meta).encode())
@@ -455,35 +550,39 @@ class Remote:
         self.skill.parent.mkdir(parents=True, exist_ok=True)
         self.cli.parent.mkdir(parents=True, exist_ok=True)
         if self.skill.is_dir() and not self.skill.is_symlink():
-            saved = self.backup / "skill"
-            self.skill.rename(saved)
-            undo.callback(saved.rename, self.skill)
-        link(self.skill, self.current / SKILL)
-        undo.callback(link, self.skill, self.links["skill"])
+            saved = Path(temp.enter_context(tempfile.TemporaryDirectory(dir=self.skill.parent))) / "skill"
+            saved.symlink_to(self.current / SKILL)
+            exchange_dirs(saved, self.skill)
+            undo.callback(exchange_dirs, saved, self.skill)
+        else:
+            link(self.skill, self.current / SKILL)
+            undo.callback(link, self.skill, self.links["skill"])
         old_cli = self.backup / "openhealth-cli"
         if old_cli.exists():
             undo.callback(publish, self.cli, old_cli.read_bytes(), stat.S_IMODE(old_cli.stat().st_mode))
         else:
             undo.callback(link, self.cli, self.links["cli"])
         publish(self.cli, wrapper(self.skill), 0o700)
-        if self.was_running:
-            undo.callback(self.reopen)
-            run("osascript", "-e", 'tell application id "local.openhealth.mac" to quit')
-            wait_for(lambda: not app_running(), "旧 App 未退出")
-        staged = temp / APP
+        staged = Path(temp.enter_context(tempfile.TemporaryDirectory(dir=self.app.parent))) / APP
         shutil.copytree(self.release / APP, staged)
+        running = app_pids()
+        if running:
+            self.old_pids.update(running)
+            self.was_running = True
+            terminate_apps(running)
         if self.app.exists():
             exchange_dirs(staged, self.app)
             undo.callback(exchange_dirs, staged, self.app)
         else:
             staged.rename(self.app)
             undo.callback(self.app.rename, staged)
+        require(not app_pids(), "替换期间出现未确认版本的 App 进程")
         run("codesign", "--verify", "--deep", "--strict", self.app)
         publish(self.plist, self.new_plist)
         undo.callback(publish, self.plist, self.old_plist)
 
     def reopen(self):
-        if self.was_running:
+        if self.was_running and not app_pids():
             run("open", "-ga", self.app)
 
     def ready(self):
@@ -491,7 +590,8 @@ class Remote:
             state = launch("print", self.target, check=False)
             return (not state.returncode and field(state.stdout, "state") == "running"
                     and field(state.stdout, "program") == str(self.current / PYTHON)
-                    and self.current.resolve() == self.release.resolve()
+                    and runtime_environment(state.stdout, self.current / SERVER)
+                    and self.current.resolve(strict=True) == self.release.resolve(strict=True)
                     and (self.current / "REVISION").read_text() == self.args.rev + "\n"
                     and probe(self.warehouse, self.identity, self.port,
                               int(field(state.stdout, "pid")), self.desktop))
@@ -499,7 +599,10 @@ class Remote:
             return False
 
     def accept(self):
-        wait_for(self.ready, "服务或数据库未就绪")
+        wait_for(self.ready, "服务或数据库未就绪", seconds=30)
+        if self.was_running:
+            wait_for(lambda: bool(app_pids()), "新版 App 未启动")
+        require(not self.old_pids.intersection(app_pids()), "仍有旧 App 进程")
         run("codesign", "--verify", "--deep", "--strict", self.app)
         require((self.skill / CLI).resolve(strict=True) == (self.release / SKILL / CLI).resolve(strict=True)
                 and not self.cli.is_symlink() and self.cli.read_bytes() == wrapper(self.skill)
@@ -508,36 +611,31 @@ class Remote:
 
     def activate(self):
         fd = os.open(self.warehouse / ".runtime.lock", os.O_RDWR | os.O_NOFOLLOW)
-        with os.fdopen(fd, "rb+") as lock:
+        with os.fdopen(fd, "rb+") as lock, ExitStack() as temp:
             launch("bootout", self.target)
             wait_for(lambda: stopped(self.target, self.pid, lock),
                      "旧服务、PID 或仓库锁未释放，未执行切换，请核对旧服务", seconds=40)
             started = False
             phase = "备份"
+            undo = ExitStack()
             try:
-                with tempfile.TemporaryDirectory(dir=self.app.parent) as temp, ExitStack() as undo:
-                    self.snapshot()
-                    phase = "切换文件"
-                    self.switch(undo, Path(temp))
-                    lock.close()
-                    # RunAtLoad 可能在 bootstrap 返回前写库。超时或结果不明也按已启动处理。
-                    phase = "bootstrap"
-                    started = True
-                    try:
-                        result = launch("bootstrap", self.domain, self.plist, check=False)
-                    except OSError:
-                        # 子进程创建失败，launchctl 未执行。
-                        started = False
-                        raise
-                    else:
-                        if result.returncode:
-                            started = launch("print", self.target, check=False).returncode != 113
-                            raise ReleaseError("bootstrap 失败")
-                    finally:
-                        if started:
-                            undo.pop_all()
+                self.snapshot()
+                phase = "切换文件"
+                self.switch(undo, temp)
+                lock.close()
+                # RunAtLoad 可能在 bootstrap 返回前写库。超时或结果不明也按已启动处理。
+                phase = "bootstrap"
+                started = True
+                try:
+                    registered = bootstrap(self.domain, self.plist)
+                except OSError:
+                    started = False
+                    raise
+                if not registered:
+                    started = launch("print", self.target, check=False).returncode != 113
+                    raise ReleaseError("bootstrap 失败")
                 phase = "kickstart"
-                launch("kickstart", "-k", self.target)
+                kickstart(self.target)
                 phase = "恢复 App"
                 self.reopen()
                 phase = "就绪验收"
@@ -548,13 +646,24 @@ class Remote:
                         f"新服务可能已启动，{phase}失败。备份 {self.backup}。严禁盲目用旧库覆盖现库。"
                         "先停服并核对迁移与新写入，确认兼容后仅回滚代码、plist、软链、wrapper 和 App。"
                     ) from exc
+                try:
+                    undo.close()
+                    require(private_file(self.plist) == self.old_plist
+                            and self.rollback_state() == self.original, "旧版本路径或配置不一致")
+                except BaseException as rollback:
+                    raise ReleaseError(
+                        f"回滚失败，无法确认旧版本，禁止启动服务。请人工介入核对原路径、plist 和备份 {self.backup}。"
+                        "严禁盲目用旧 warehouse/ 备份覆盖现库！"
+                    ) from rollback
                 lock.close()
                 try:
-                    launch("bootstrap", self.domain, self.plist)
-                    launch("kickstart", "-k", self.target)
+                    require(bootstrap(self.domain, self.plist), "旧服务注册失败")
+                    kickstart(self.target)
+                    self.reopen()
                 except Exception as restart:
                     raise ReleaseError(f"切换失败，旧服务重启失败，请核对文件和备份 {self.backup}") from restart
-                raise ReleaseError(f"启动前失败（{phase}），已尝试恢复原文件并重启旧服务，请检查 {self.backup}") from exc
+                detail = f"，{exc}" if isinstance(exc, ReleaseError) else ""
+                raise ReleaseError(f"启动前失败（{phase}{detail}），已恢复原文件并请求重启旧服务，请检查 {self.backup}") from exc
         return {"ready": True, "backup": str(self.backup)}
 
 

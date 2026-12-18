@@ -49,9 +49,10 @@ def test_dry_run_archives_requested_commit(tmp_path, monkeypatch):
         return subprocess.check_output(["git", *args], cwd=repo).decode().strip()
 
     git("init", "-q")
-    for name in (r.SERVER + "/file", "contracts/file", r.LOCK):
+    payload = (r.SERVER + "/file", "contracts/file", r.LOCK, r.SKILL + "/" + r.CLI)
+    for name in payload:
         write(repo / name, b"original")
-    write(repo / r.SKILL / r.CLI, mode=0o755)
+    (repo / r.SKILL / r.CLI).chmod(0o755)
     script = write(repo / r.MAC / "scripts/build_app_bundle.sh", b"""set -e
 test "$PWD" = "$(cd "$(dirname "$0")/../../.." && pwd)"
 test "$OHA_MAC_CONFIGURATION" = release
@@ -59,11 +60,17 @@ test -z "$OHA_PYTHON_EXECUTABLE$OHA_SERVER_PYTHONPATH$OHA_KEYCHAIN_HELPER"
 test "$(cat services/health-server/file)" = original
 mkdir -p "$OHA_MAC_SCRATCH_PATH" "$OHA_MAC_OUTPUT_DIR/OpenHealthMac.app/Contents"
 cp contracts/info "$OHA_MAC_OUTPUT_DIR/OpenHealthMac.app/Contents/Info.plist"
+echo original > "$OHA_MAC_OUTPUT_DIR/OpenHealthMac.app/Contents/build"
 """)
     write(repo / "contracts/info", plistlib.dumps({"x": "ok"}))
     git("add", ".")
     git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base")
     revision = git("rev-parse", "HEAD")
+    script.write_text(script.read_text().replace("original", "latest"))
+    for name in payload:
+        (repo / name).write_text("latest")
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qam", "latest")
+    assert git("rev-parse", "HEAD") != revision
     script.write_text("exit 1")
     write(repo / r.SERVER / "file", b"dirty")
     write(repo / "contracts/untracked")
@@ -82,15 +89,17 @@ cp contracts/info "$OHA_MAC_OUTPUT_DIR/OpenHealthMac.app/Contents/Info.plist"
 
     monkeypatch.setattr(r, "run", local)
     stage = tmp_path / "stage"
-    args = r.parse(["--dry-run", "--stage-dir", str(stage), "--keep-stage"])
+    args = r.parse(["--dry-run", "--rev", revision, "--stage-dir", str(stage), "--keep-stage"])
     summary = r.main(args)
     release = stage / "release"
     assert summary["revision"] == revision
     assert re.fullmatch(r"rel-\d{8}-\d{6}-" + revision[:7], summary["tag"])
     assert summary["runtime_lock_sha256"] == hashlib.sha256(b"original").hexdigest()
-    assert summary["app_verified"] and summary["file_count"] == 7 and summary["planned_steps"]
+    assert summary["app_verified"] and summary["file_count"] == 8 and summary["planned_steps"]
     assert (release / "REVISION").read_text() == revision + "\n"
-    assert (release / r.SERVER / "file").read_bytes() == b"original"
+    assert (release / r.APP / "Contents/build").read_text() == "original\n"
+    for name in payload:
+        assert (release / name).read_bytes() == b"original"
     assert not (release / "contracts/untracked").exists()
     assert stat.S_IMODE(release.stat().st_mode) == stat.S_IMODE(stage.stat().st_mode) == 0o700
     assert calls[-1] == ("codesign", "--verify", "--deep", "--strict", release / r.APP)
@@ -111,7 +120,8 @@ def test_plist_rejects_local_settings(value):
 
 def test_transport_sends_script_and_uses_openrsync(tmp_path, monkeypatch):
     args = r.parse(["--deploy", "--tag", "v1", "--ssh-target", "test.invalid"])
-    run = Mock(side_effect=[result(out=b'{"prepared":true}'), result(), result(out=b'{"ready":true}')])
+    run = Mock(side_effect=[result(out=b'{"prepared":true}'), result(),
+                            result(out=b'{"ready":true,"backup":"private"}')])
     monkeypatch.setattr(r, "run", run)
     assert r.deploy(args, tmp_path, REV, "d" * 64)["ready"]
     prepare, upload, activate = run.call_args_list
@@ -156,6 +166,9 @@ def host(tmp_path, monkeypatch):
     write(stage / r.LOCK, b"lock")
     args.manifest = r.digest(write(stage / "SHA256SUMS", r.manifest(stage)))
     remote.current.symlink_to("old")
+    old = remote.root / "old"
+    write(old / r.PYTHON, mode=0o700)
+    write(old / r.SERVER / "health_server/mac_runtime.py", b"legacy")
     write(remote.skill / "legacy")
     write(remote.cli, b"legacy", 0o755)
     write(remote.app / "legacy")
@@ -166,13 +179,16 @@ def host(tmp_path, monkeypatch):
     write(remote.owner, json.dumps(dict(root=str(warehouse), port=PORT, warehouse_id=IDENTITY)).encode())
     write(remote.desktop, json.dumps(dict(protocol="oha-desktop-read-v2", token=DUMMY,
                                          origin=f"http://127.0.0.1:{PORT}")).encode())
-    write(remote.plist, plistlib.dumps(dict(Label=remote.label, KeepAlive=True,
-          ProgramArguments=["old", "-m", "health_server.mac_runtime", "--config", str(remote.owner)],
-          EnvironmentVariables={"PYTHONPATH": "old", "OTHER": "same"})))
+    write(remote.plist, plistlib.dumps(dict(Label=remote.label, KeepAlive=True, RunAtLoad=True,
+          WorkingDirectory=str(old / r.SERVER),
+          ProgramArguments=[str(remote.current / r.PYTHON), "-m", "health_server.mac_runtime",
+                            "--config", str(remote.owner)],
+          EnvironmentVariables={"PYTHONPATH": str(remote.current / r.SERVER), "OTHER": "same"})))
     remote.calls = []
     remote.fail = None
     remote.loaded = True
     remote.app_open = True
+    remote.pids = {111}
 
     def fake_run(*args, **kw):
         remote.calls.append(args)
@@ -180,20 +196,26 @@ def host(tmp_path, monkeypatch):
             if args[1] == "print":
                 if not remote.loaded:
                     return result(113)
-                program = plistlib.loads(remote.plist.read_bytes())["ProgramArguments"][0]
-                return result(out=f" state = running\n pid = 999999\n program = {program}\n".encode())
+                value = plistlib.loads(remote.plist.read_bytes())
+                program = value["ProgramArguments"][0]
+                env = "".join(f"\t\t{k} => {v}\n" for k, v in value["EnvironmentVariables"].items())
+                return result(out=(f" state = running\n pid = 999999\n program = {program}\n"
+                                   f"\tenvironment = {{\n{env}\t}}\n").encode())
             if args[1] == "bootout":
                 remote.loaded = False
             if args[1] == "bootstrap":
                 if remote.fail == "bootstrap" and remote.current.resolve() == remote.release.resolve():
-                    return result(5)
+                    return result(6)
                 remote.loaded = True
         elif args[0] == "pgrep":
-            return result(int(not remote.app_open))
+            if not remote.app_open:
+                return result(1)
+            return result(out="\n".join(map(str, remote.pids)).encode())
         elif args[0] == "osascript":
             remote.app_open = False
         elif args[0] == "open":
             remote.app_open = True
+            remote.pids = {222}
         elif args[0] == "uv" and args[1] == "venv":
             write(args[-1] / "bin/python3", mode=0o700)
         elif args[0] == "codesign" and args[-1] == remote.app and remote.fail == "app":
@@ -235,7 +257,9 @@ def test_activate_and_reuse(host):
     plist = plistlib.loads(host.plist.read_bytes())
     assert plist["ProgramArguments"] == [str(host.current / r.PYTHON), "-m", "health_server.mac_runtime",
                                          "--config", str(host.owner)]
-    assert plist["EnvironmentVariables"] == {"PYTHONPATH": str(host.current / r.SERVER), "OTHER": "same"}
+    assert plist["WorkingDirectory"] == str(host.current)
+    assert plist["EnvironmentVariables"] == {"PYTHONPATH": str(host.current / r.SERVER),
+                                              "PYTHONSAFEPATH": "1", "OTHER": "same"}
     assert plist["KeepAlive"] and host.plist.stat().st_mode & 0o777 == 0o600
     venv = host.root / "venvs" / ("py312-" + r.digest(host.release / r.LOCK)[:12])
     assert (host.release / ".venv").resolve() == venv.resolve()
@@ -404,8 +428,217 @@ def test_no_previous_apps_or_links(host):
     host.app_open = False
     host.app.rename(host.root / "unrelated")
     host.current.unlink()
+    plist = plistlib.loads(host.plist.read_bytes())
+    plist["ProgramArguments"][0] = str(host.root / "old" / r.PYTHON)
+    plist["EnvironmentVariables"]["PYTHONPATH"] = str(host.root / "old" / r.SERVER)
+    write(host.plist, plistlib.dumps(plist))
     host.skill.rename(host.root / "unused")
     host.cli.unlink()
     assert host.execute()["ready"]
     assert not host.app_open and not any(a[0] in ("osascript", "open") for a in host.calls)
     assert host.current.is_symlink() and host.skill.is_symlink() and host.cli.is_file()
+
+
+@pytest.mark.parametrize("fault", ["current", "no-op", "plist", "old-target", "skill"])
+def test_unproven_rollback_never_restarts(host, fault, monkeypatch):
+    link, publish, exchange = r.link, r.publish, r.exchange_dirs
+    old_plist = host.plist.read_bytes()
+
+    def restore_link(path, target):
+        if path == host.current and target == "old":
+            if fault == "current":
+                raise OSError(28, "disk full")
+            if fault == "no-op":
+                return
+            if fault == "old-target":
+                (host.root / "old").rename(host.root / "moved")
+                (host.root / "old").symlink_to(host.release)
+        link(path, target)
+
+    def publish_full(path, data, mode=0o600):
+        if path == host.plist:
+            # 故障注入在实际替换之后，旧 plist 同样经 current 启动。
+            if fault == "plist":
+                publish(path, data, mode)
+            raise OSError(28, "disk full")
+        publish(path, data, mode)
+
+    def swap(left, right):
+        if fault == "skill" and right == host.skill and right.is_symlink():
+            raise OSError(28, "disk full")
+        exchange(left, right)
+
+    monkeypatch.setattr(r, "publish", publish_full)
+    monkeypatch.setattr(r, "link", restore_link)
+    monkeypatch.setattr(r, "exchange_dirs", swap)
+    with pytest.raises(r.ReleaseError, match="人工介入.*严禁盲目") as exc:
+        host.execute()
+    assert str(host.backup) in str(exc.value)
+    assert "bootstrap" not in actions(host) and "kickstart" not in actions(host)
+    assert not host.loaded and not host.app_open
+    if fault == "current":
+        assert host.current.resolve() == host.release.resolve() and host.plist.read_bytes() == old_plist
+
+
+@pytest.mark.parametrize("wrong", ["program", "pythonpath", "missing", "unsafe", "inherited", "duplicate"])
+def test_launchd_runtime_paths_required_even_if_database_healthy(host, wrong, monkeypatch):
+    host.execute()
+    state = r.launch("print", host.target).stdout
+    entry = b"PYTHONPATH => " + os.fsencode(host.current / r.SERVER)
+    if wrong == "program":
+        state = state.replace(os.fsencode(host.current / r.PYTHON), b"/old/python")
+    elif wrong == "pythonpath":
+        state = state.replace(entry, b"PYTHONPATH => /old")
+    elif wrong == "missing":
+        state = state.replace(entry, b"")
+    elif wrong == "unsafe":
+        state = state.replace(b"PYTHONSAFEPATH => 1", b"")
+    elif wrong == "inherited":
+        state = state.replace(b"environment =", b"inherited environment =")
+    else:
+        state = state.replace(entry, entry + b"\n\t\tPYTHONPATH => /old")
+    monkeypatch.setattr(r, "launch", Mock(return_value=result(out=state)))
+    probe = Mock(return_value=True)
+    monkeypatch.setattr(r, "probe", probe)
+    assert not host.ready()
+    probe.assert_not_called()
+
+
+def test_launched_python_ignores_shadow_module_in_working_directory(host):
+    host.execute()
+    value = plistlib.loads(host.plist.read_bytes())
+    for base, marker in ((host.current, "shadow"), (host.current / r.SERVER, "selected")):
+        write(base / "health_server/__init__.py")
+        write(base / "health_server/mac_runtime.py", f"print('{marker}')".encode())
+    # 使用当前测试解释器真正执行 -m，确保工作目录内同名包无法截获入口。
+    command = value["ProgramArguments"]
+    assert subprocess.check_output([os.sys.executable, "-B", *command[1:]],
+                                   cwd=value["WorkingDirectory"],
+                                   env=value["EnvironmentVariables"]).strip() == b"selected"
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+def test_eio_retry_and_non_killing_kickstart(host, rollback, monkeypatch):
+    original = r.run
+    attempts = []
+    kicks = []
+
+    def transient(*args, **kwargs):
+        if args[:2] == ("/bin/launchctl", "bootstrap"):
+            attempts.append(kwargs["timeout"])
+            if len(attempts) < 3:
+                return result(5)
+        if args[:2] == ("/bin/launchctl", "kickstart"):
+            kicks.append((args[2:], kwargs["timeout"]))
+        return original(*args, **kwargs)
+
+    clock = Mock(wraps=r.time, sleep=Mock())
+    monkeypatch.setattr(r, "time", clock)
+    monkeypatch.setattr(r, "run", transient)
+    if rollback:
+        monkeypatch.setattr(host, "snapshot", Mock(side_effect=OSError))
+        with pytest.raises(r.ReleaseError, match="启动前失败"):
+            host.execute()
+        assert os.readlink(host.current) == "old"
+    else:
+        assert host.execute()["ready"]
+    assert len(attempts) == 3 and all(0 < limit <= 3 for limit in attempts)
+    assert [c.args[0] for c in clock.sleep.call_args_list] == [0.1, 0.2]
+    assert len(kicks) == 1 and kicks[0][0] == ("-p", host.target) and kicks[0][1] > 10
+
+
+@pytest.mark.parametrize("code", [5, 6])
+def test_bootstrap_retry_limit_and_non_eio(host, code, monkeypatch):
+    clock = Mock(wraps=r.time, monotonic=Mock(side_effect=itertools.count(0, 0.25)), sleep=Mock())
+    monkeypatch.setattr(r, "time", clock)
+    launch = Mock(return_value=result(code))
+    monkeypatch.setattr(r, "launch", launch)
+    assert not r.bootstrap(host.domain, host.plist)
+    if code == 5:
+        assert 1 < launch.call_count < 10
+        assert max(c.args[0] for c in clock.sleep.call_args_list) <= 0.5
+    else:
+        assert launch.call_count == 1 and not clock.sleep.called
+
+
+def test_readiness_survives_ten_second_throttle(host, monkeypatch):
+    now = [0]
+    clock = Mock(wraps=r.time, monotonic=lambda: now[0], sleep=lambda t: now.__setitem__(0, now[0] + t))
+    monkeypatch.setattr(r, "time", clock)
+    monkeypatch.setattr(r, "probe", lambda *a: now[0] >= 11)
+    assert host.execute()["ready"] and now[0] >= 11
+
+
+@pytest.mark.parametrize("lost", [subprocess.TimeoutExpired("ssh", 10), OSError("disconnected"),
+                                  result(255), result(1, b"invalid"), result(out=b"not json"),
+                                  result(out=b"null"), result(out=b'{"ready":false}'),
+                                  result(out=b'{"ready":true}'), result(out=b'{"prepared":true}')])
+def test_uncertain_activation_always_warns(tmp_path, monkeypatch, lost):
+    args = r.parse(["--deploy", "--tag", "v1", "--ssh-target", "test.invalid"])
+    send = Mock(side_effect=[result(out=b'{"prepared":true}'), result(), lost])
+    monkeypatch.setattr(r, "run", send)
+    with pytest.raises(r.ReleaseError, match="激活回执不明.*迁移.*严禁盲目.*warehouse/.*现库") as exc:
+        r.deploy(args, tmp_path, REV, "d" * 64)
+    assert "backups/pre-v1-" in str(exc.value) and send.call_count == 3
+
+
+@pytest.mark.parametrize("failure", [None, "before", "after"])
+def test_directory_skill_exchange_has_no_gap(host, failure, monkeypatch):
+    exchange = r.exchange_dirs
+    before = host.skill.stat().st_ino
+    seen = []
+
+    def observe(left, right):
+        if right == host.skill:
+            assert (host.backup / "skill/legacy").exists()
+            assert right.is_dir() and left.is_dir()
+            if failure == "before":
+                raise r.ReleaseError("不支持交换")
+            seen.append(right.is_symlink())
+        exchange(left, right)
+        if right == host.skill:
+            assert right.is_dir() and left.is_dir()
+            assert right.is_symlink() != seen[-1]
+            assert (right / (r.CLI if right.is_symlink() else "legacy")).exists()
+
+    monkeypatch.setattr(r, "exchange_dirs", observe)
+    if failure:
+        if failure == "after":
+            host.fail = "app"
+        with pytest.raises(r.ReleaseError, match="启动前失败"):
+            host.execute()
+        assert seen == ([] if failure == "before" else [False, True])
+        assert host.skill.stat().st_ino == before and (host.skill / "legacy").exists()
+        assert host.loaded
+    else:
+        assert host.execute()["ready"] and seen == [False]
+
+
+def test_app_launched_during_backup_quits_all_and_reopens(host, monkeypatch):
+    host.app_open = False
+    original = host.snapshot
+
+    def snapshot():
+        original()
+        host.app_open = True
+        host.pids = {111, 112}
+
+    monkeypatch.setattr(host, "snapshot", snapshot)
+    assert host.execute()["ready"]
+    quit_calls = [a for a in host.calls if a[0] == "osascript"]
+    assert len(quit_calls) == 1 and quit_calls[0][-2:] == ("111", "112")
+    assert host.pids == {222} and host.app_open
+    assert [a[0] for a in host.calls if a[0] in ("osascript", "open")] == ["osascript", "open"]
+
+
+def test_old_app_reappearing_cannot_pass_acceptance(host, monkeypatch):
+    reopen = host.reopen
+
+    def stale():
+        reopen()
+        host.pids.add(111)
+
+    monkeypatch.setattr(host, "reopen", stale)
+    with pytest.raises(r.ReleaseError, match="严禁盲目"):
+        host.execute()
+    assert host.current.resolve() == host.release.resolve()
