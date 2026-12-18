@@ -1,0 +1,617 @@
+#!/usr/bin/env python3
+"""在 M4 从指定提交构建，向已配置的 M1 发布。只有 --deploy 会连接远端。"""
+import argparse
+from contextlib import ExitStack, contextmanager, closing
+import ctypes
+import fcntl
+import hashlib
+import http.client
+import io
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+
+APP = "OpenHealthMac.app"
+MAC = "apps/macos-openhealth"
+SERVER = "services/health-server"
+SKILL = "packages/openhealth-agent-skill"
+RELAY = "deployment/local/relay-mac"
+LOCK = RELAY + "/runtime.lock"
+CLI = "bin/openhealth-cli"
+PYTHON = ".venv/bin/python3"
+PAYLOAD = (SERVER, "contracts", RELAY, SKILL)
+DEFAULTS = {
+    "remote_root": "~/OpenHealthAgentPersonal",
+    "app_dest": "/Applications/OpenHealthMac.app",
+    "launch_agent_label": "local.openhealthagent.family.owner",
+    "hermes_skill_link": "~/.hermes/skills/openhealth-personal-agent",
+    "cli_wrapper": "~/.local/bin/openhealth-cli",
+}
+PATH_ENV = '$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'
+
+
+class ReleaseError(Exception):
+    """只有这里的固定消息和非秘密路径可以回传。"""
+
+
+def require(condition, message):
+    if not condition:
+        raise ReleaseError(message)
+
+
+def run(*args, check=True, timeout=30, **kwargs):
+    result = subprocess.run(args, capture_output=True, timeout=timeout, **kwargs)
+    if check and result.returncode:
+        raise ReleaseError(f"{Path(args[0]).name} 执行失败，退出码 {result.returncode}")
+    return result
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def manifest(root):
+    # 从实际目录重建精确清单，绝不把外来清单里的路径交给 open。
+    require(root.is_dir() and not root.is_symlink(), "发布目录无效")
+    lines = []
+    for path in sorted(root.rglob("*"), key=lambda p: p.as_posix()):
+        require(not path.is_symlink(), "发布包不允许符号链接")
+        if path.is_dir():
+            continue
+        name = path.relative_to(root).as_posix()
+        require(path.is_file() and "\n" not in name and "\r" not in name, "发布文件无效")
+        if name != "SHA256SUMS":
+            lines.append(f"{digest(path)}  {name}\n")
+    return "".join(lines).encode()
+
+
+def verify(root, revision, expected):
+    actual = manifest(root)
+    require(hashlib.sha256(actual).hexdigest() == expected and
+            (root / "SHA256SUMS").read_bytes() == actual, "SHA256SUMS 校验失败")
+    require((root / "REVISION").read_bytes() == (revision + "\n").encode(), "REVISION 不一致")
+    require(os.access(root / SKILL / CLI, os.X_OK), "技能 CLI 不可执行")
+    app = root / APP
+    run("codesign", "--verify", "--deep", "--strict", app)
+    validate_info(plistlib.loads((app / "Contents/Info.plist").read_bytes()))
+
+
+def validate_info(value):
+    if isinstance(value, dict):
+        require(not {"OHADefaultPythonExecutable", "OHADefaultServerPythonPath",
+                     "OHAKeychainHelperPath"}.intersection(value), "Info.plist 含构建机配置")
+        for item in value.values():
+            validate_info(item)
+    elif isinstance(value, list):
+        for item in value:
+            validate_info(item)
+    elif isinstance(value, str):
+        require(not re.search(r"/(?:Users|home|tmp)/", value), "Info.plist 含本地路径")
+
+
+def build(repo, stage, revision):
+    source = stage / "source"
+    source.mkdir(mode=0o700)
+    archive = run("git", "archive", revision, MAC, *PAYLOAD, cwd=repo).stdout
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        for member in tar:
+            path = source / member.name
+            require(not Path(member.name).is_absolute() and ".." not in path.parts and
+                    (member.isdir() or member.isfile()), "归档含不安全路径或链接")
+            if member.isfile():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with tar.extractfile(member) as src, path.open("xb") as dest:
+                    shutil.copyfileobj(src, dest)
+                path.chmod(member.mode & 0o755)
+    env = os.environ.copy()
+    for key in ("OHA_PYTHON_EXECUTABLE", "OHA_SERVER_PYTHONPATH", "OHA_KEYCHAIN_HELPER"):
+        env.pop(key, None)
+    release = stage / "release"
+    release.mkdir(mode=0o700)
+    env.update(OHA_MAC_SCRATCH_PATH=str(stage / "scratch"), OHA_MAC_OUTPUT_DIR=str(release),
+               OHA_MAC_CONFIGURATION="release")
+    run("bash", source / MAC / "scripts/build_app_bundle.sh", cwd=source, env=env, timeout=1800)
+    for name in PAYLOAD:
+        (release / name).parent.mkdir(parents=True, exist_ok=True)
+        (source / name).rename(release / name)
+    (release / "REVISION").write_text(revision + "\n")
+    sums = release / "SHA256SUMS"
+    sums.write_bytes(manifest(release))
+    expected = digest(sums)
+    verify(release, revision, expected)
+    return release, expected
+
+
+@contextmanager
+def stage_dir(args):
+    if args.stage_dir:
+        stage = Path(args.stage_dir).expanduser().absolute()
+        # 不接管或清理调用者的已有目录。
+        stage.mkdir(mode=0o700)
+    else:
+        stage = Path(tempfile.mkdtemp(prefix="oha-release-"))
+    try:
+        yield stage
+    finally:
+        if not args.keep_stage:
+            shutil.rmtree(stage)
+
+
+def deploy(args, release, revision, expected):
+    target = args.ssh_target
+    require(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.@-]*", target), "SSH 目标无效")
+    root = args.remote_root
+    require(re.fullmatch(r"~?/[A-Za-z0-9_./-]+", root) and ".." not in Path(root).parts,
+            "rsync 远端目录必须是安全的绝对路径或 ~/ 路径")
+    script = Path(__file__).read_bytes()
+
+    def remote(mode):
+        options = [mode, "--tag=" + args.tag, "--rev=" + revision, "--manifest=" + expected]
+        options.extend("--" + k.replace("_", "-") + "=" + getattr(args, k) for k in DEFAULTS)
+        cmd = f'export PATH="{PATH_ENV}" && exec python3 -I - ' + shlex.join(options)
+        result = run("ssh", "-o", "BatchMode=yes", target, cmd, input=script,
+                     timeout=1800, check=False)
+        if result.returncode:
+            # 只转发本脚本发出的脱敏诊断，不转发 SSH/子进程原始输出。
+            for line in result.stdout.splitlines():
+                if line.startswith(b'{"release_error":'):
+                    raise ReleaseError(json.loads(line)["release_error"])
+            raise ReleaseError(f"{mode} 通信失败，切换状态未知，请核对远端及 backups/pre-{args.tag}-*")
+        return json.loads(result.stdout)
+
+    remote("--remote-prepare")
+    dest = root.removeprefix("~/").rstrip("/") + "/releases/.staging-" + args.tag
+    run("rsync", "-az", "-e", "ssh -o BatchMode=yes", str(release) + "/",
+        f"{target}:{dest}/", timeout=1800)
+    return remote("--remote-activate")
+
+
+def exchange_dirs(left, right):
+    # 非空 App 目录不能用 os.replace 覆盖。Darwin 的 RENAME_SWAP 可原子互换。
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == "darwin":
+        rc = libc.renamex_np(os.fsencode(left), os.fsencode(right), 2)
+    else:  # Linux 上的等价测试路径，AT_FDCWD / RENAME_EXCHANGE
+        rc = libc.renameat2(-100, os.fsencode(left), -100, os.fsencode(right), 2)
+    if rc:
+        raise OSError(ctypes.get_errno(), "目录交换失败")
+
+
+def install_env(root, release):
+    lock = release / LOCK
+    cache = root / "venvs"
+    cache.mkdir(mode=0o700, exist_ok=True)
+    dest = cache / ("py312-" + digest(lock)[:12])
+    require(not cache.is_symlink() and not dest.is_symlink(), "环境路径异常")
+
+    def healthy(path):
+        python = path / "bin/python3"
+        probe = ("import sys; assert sys.version_info[:2] == (3, 12); "
+                 "import sqlcipher3, cryptography, pyhpke, starlette, uvicorn, markdown_it")
+        return (python.is_file() and os.access(python, os.X_OK)
+                and not run(python, "-I", "-B", "-c", probe, check=False).returncode)
+
+    if not healthy(dest):
+        require(not dest.exists() or (root / "current/.venv").resolve() != dest.resolve(),
+                "当前服务正在使用异常环境，拒绝在线替换")
+        with tempfile.TemporaryDirectory(dir=cache) as temp:
+            new = Path(temp) / "venv"
+            run("uv", "venv", "--python", "3.12", new, timeout=300)
+            run("uv", "pip", "install", "--python", new / "bin/python3", "--only-binary",
+                ":all:", "--require-hashes", "-r", lock, timeout=900)
+            require(healthy(new), "新 Python 环境导入失败")
+            if dest.exists():
+                exchange_dirs(new, dest)
+            else:
+                new.rename(dest)
+    (release / ".venv").symlink_to(dest)
+    run(release / PYTHON, "-B", "-s", "-P", "-c", "import health_server.mac_runtime",
+        env=dict(os.environ, PYTHONPATH=str(release / SERVER)), cwd=release)
+
+
+def private_file(path):
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+            and info.st_mode & 0o077 == 0, "配置必须是当前用户的私有普通文件")
+    return path.read_bytes()
+
+
+def publish(path, data, mode=0o600):
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        staged = Path(tmp) / "file"
+        staged.write_bytes(data)
+        staged.chmod(mode)
+        os.replace(staged, path)
+
+
+def link(path, target):
+    if target is None:
+        path.unlink(missing_ok=True)
+        return
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        staged = Path(tmp) / "link"
+        staged.symlink_to(target)
+        os.replace(staged, path)
+
+
+def wrapper(skill):
+    return ("""#!/bin/sh
+cli=""" + shlex.quote(str(skill / CLI)) + """
+for arg do
+    case "$arg" in --token-file|--token-file=*) exec "$cli" "$@" ;; esac
+done
+if [ -n "$OPENHEALTH_AGENT_TOKEN" ]; then exec "$cli" "$@"; fi
+exec "$cli" --token-file "$HOME/.config/openhealth/agent.token" "$@"
+""").encode()
+
+
+def launch(*args, check=True):
+    return run("/bin/launchctl", *args, check=check, timeout=8)
+
+
+def field(state, name):
+    match = re.search(rb"(?m)^\s*" + name.encode() + rb" = (.+)$", state)
+    return match[1].decode() if match else ""
+
+
+def app_running():
+    result = run("pgrep", "-xu", str(os.getuid()), "OpenHealthMac", check=False)
+    require(result.returncode in (0, 1), "无法确认 App 状态")
+    return result.returncode == 0
+
+
+def wait_for(test, reason, seconds=15):
+    deadline = time.monotonic() + seconds
+    while True:
+        if test():
+            return
+        require(time.monotonic() < deadline, reason)
+        time.sleep(0.25)
+
+
+def stopped(target, pid, lock):
+    if launch("print", target, check=False).returncode != 113:
+        return False
+    try:
+        os.kill(pid, 0)
+        return False
+    except ProcessLookupError:
+        pass
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True  # 持锁直至完成备份和文件切换。
+    except BlockingIOError:
+        return False
+
+
+def binding(warehouse, warehouse_id, port, pid):
+    # 与 mac_runtime_binding.live_binding 一致，另外要求证明属于 launchd 当前 PID。
+    for name in (".runtime.lock", ".runtime-binding.json"):
+        fd = os.open(warehouse / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                    or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+                return None
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                return None
+            except BlockingIOError:
+                pass
+            if name == ".runtime-binding.json":
+                value = json.loads(f.read(1025))
+                if value == dict(warehouse_id=warehouse_id, port=port, pid=pid):
+                    return info.st_dev, info.st_ino
+    return None
+
+
+def desktop_token(path, port):
+    value = json.loads(private_file(path))
+    require(value.get("protocol") == "oha-desktop-read-v2"
+            and value.get("origin") == f"http://127.0.0.1:{port}"
+            and re.fullmatch(r"[A-Za-z0-9_-]{43}", value["token"]), "桌面只读凭据无效")
+    return value["token"]
+
+
+def probe(warehouse, warehouse_id, port, pid, desktop):
+    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=2)) as conn:
+        conn.request("GET", "/healthz")
+        with conn.getresponse() as response:
+            if response.status != 200 or json.loads(response.read(8193)).get("status") != "ok":
+                return False
+    proof = binding(warehouse, warehouse_id, port, pid)
+    if proof is None:
+        return False
+    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=2)) as conn:
+        conn.connect()
+        if proof != binding(warehouse, warehouse_id, port, pid):
+            return False
+        conn.auto_open = False
+        token = desktop_token(desktop, port)
+        conn.request("GET", "/local/v2/status", headers={"Authorization": "Bearer " + token})
+        with conn.getresponse() as response:
+            if response.status != 200:
+                return False
+            value = json.loads(response.read(8193))
+            return (value.get("runtime_reachable") is True and value.get("database_ready") is True
+                    and value.get("warehouse_id") == warehouse_id)
+
+
+class Remote:
+    def __init__(self, args):
+        self.args = args
+        self.root = Path(args.remote_root).expanduser()
+        self.current = self.root / "current"
+        self.release = self.root / "releases" / args.tag
+        self.stage = self.release.with_name(".staging-" + args.tag)
+        self.app = Path(args.app_dest).expanduser()
+        self.skill = Path(args.hermes_skill_link).expanduser()
+        self.cli = Path(args.cli_wrapper).expanduser()
+        self.label = args.launch_agent_label
+        self.domain = f"gui/{os.getuid()}"
+        self.target = f"{self.domain}/{self.label}"
+        self.plist = Path.home() / "Library/LaunchAgents" / (self.label + ".plist")
+        self.owner = self.root / "setup/mac-owner.json"
+        self.desktop = self.owner.with_name("desktop-read.json")
+        for path in (self.root, self.app, self.skill, self.cli):
+            require(path.is_absolute() and ".." not in path.parts and path.name, "远端路径无效")
+
+    def check_target(self):
+        require(not self.release.parent.is_symlink() and not os.path.lexists(self.release),
+                "目标 release 已存在或目录异常")
+        require(not os.path.lexists(self.current) or self.current.is_symlink(), "current 必须是软链")
+        require(self.current.resolve() not in (self.release.resolve(), self.stage.resolve()),
+                "current 已指向待发布目标")
+
+    def execute(self):
+        fd = os.open(self.root, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.check_target()
+            if self.args.remote_prepare:
+                self.stage.parent.mkdir(mode=0o700, exist_ok=True)
+                self.stage.mkdir(mode=0o700)
+                return {"prepared": True}
+            verify(self.stage, self.args.rev, self.args.manifest)
+            self.stage.rename(self.release)
+            install_env(self.root, self.release)
+            self.inspect()
+            return self.activate()
+        finally:
+            os.close(fd)
+
+    def inspect(self):
+        owner = json.loads(private_file(self.owner))
+        self.warehouse = Path(owner["root"])
+        self.port = owner["port"]
+        self.identity = owner["warehouse_id"]
+        info = self.warehouse.lstat()
+        require(self.warehouse.is_absolute() and stat.S_ISDIR(info.st_mode)
+                and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700
+                and not self.root.resolve().is_relative_to(self.warehouse.resolve())
+                and type(self.port) is int and 1024 <= self.port <= 65535
+                and re.fullmatch(r"[0-9a-f-]{36}", self.identity), "owner 配置或仓库无效")
+        desktop_token(self.desktop, self.port)
+        self.old_plist = private_file(self.plist)
+        value = plistlib.loads(self.old_plist)
+        argv = value["ProgramArguments"]
+        require(value["Label"] == self.label and len(argv) == 5
+                and argv[1:4] == ["-m", "health_server.mac_runtime", "--config"]
+                and Path(argv[4]).resolve() == self.owner.resolve()
+                and "Program" not in value, "LaunchAgent 与 owner 不匹配")
+        argv[0] = str(self.current / PYTHON)
+        value.setdefault("EnvironmentVariables", {})["PYTHONPATH"] = str(self.current / SERVER)
+        self.new_plist = plistlib.dumps(value)
+        state = launch("print", self.target).stdout
+        self.pid = int(field(state, "pid"))
+        require(self.pid > 1 and field(state, "state") == "running", "原服务未运行")
+        require(binding(self.warehouse, self.identity, self.port, self.pid) is not None,
+                "原进程与配置中的仓库、端口或锁不匹配")
+        self.was_running = app_running()
+        require(not self.app.is_symlink() and (not self.app.exists() or self.app.is_dir())
+                and (not self.was_running or self.app.is_dir()), "旧 App 路径异常")
+        require(self.skill.is_symlink() or not self.skill.exists() or self.skill.is_dir(),
+                "技能路径异常")
+        require(self.cli.is_symlink() or not self.cli.exists() or self.cli.is_file(), "CLI 路径异常")
+        self.links = {name: os.readlink(path) if path.is_symlink() else None for name, path in
+                      (("current", self.current), ("skill", self.skill), ("cli", self.cli))}
+        self.backup = self.root / "backups" / f"pre-{self.args.tag}-{time.strftime('%Y%m%d-%H%M%S')}"
+        require(not self.backup.parent.is_symlink() and not os.path.lexists(self.backup),
+                "备份目录冲突")
+
+    def snapshot(self):
+        backup = self.backup
+        backup.mkdir(mode=0o700, parents=True)
+        shutil.copytree(self.warehouse, backup / "warehouse", symlinks=True)
+        (backup / "setup").mkdir(mode=0o700)
+        publish(backup / "setup/mac-owner.json", private_file(self.owner))
+        publish(backup / self.plist.name, self.old_plist)
+        if self.app.exists():
+            shutil.copytree(self.app, backup / APP, symlinks=True)
+        if self.cli.is_file() and not self.cli.is_symlink():
+            shutil.copy2(self.cli, backup / "openhealth-cli")
+        meta = dict(self.links, warehouse_id=self.identity, app_running=self.was_running,
+                    skill_directory=self.skill.is_dir() and not self.skill.is_symlink())
+        publish(backup / "rollback_meta.json", json.dumps(meta).encode())
+
+    def switch(self, undo, temp):
+        link(self.current, self.release)
+        undo.callback(link, self.current, self.links["current"])
+        self.skill.parent.mkdir(parents=True, exist_ok=True)
+        self.cli.parent.mkdir(parents=True, exist_ok=True)
+        if self.skill.is_dir() and not self.skill.is_symlink():
+            saved = self.backup / "skill"
+            self.skill.rename(saved)
+            undo.callback(saved.rename, self.skill)
+        link(self.skill, self.current / SKILL)
+        undo.callback(link, self.skill, self.links["skill"])
+        old_cli = self.backup / "openhealth-cli"
+        if old_cli.exists():
+            undo.callback(publish, self.cli, old_cli.read_bytes(), stat.S_IMODE(old_cli.stat().st_mode))
+        else:
+            undo.callback(link, self.cli, self.links["cli"])
+        publish(self.cli, wrapper(self.skill), 0o700)
+        if self.was_running:
+            undo.callback(self.reopen)
+            run("osascript", "-e", 'tell application id "local.openhealth.mac" to quit')
+            wait_for(lambda: not app_running(), "旧 App 未退出")
+        staged = temp / APP
+        shutil.copytree(self.release / APP, staged)
+        if self.app.exists():
+            exchange_dirs(staged, self.app)
+            undo.callback(exchange_dirs, staged, self.app)
+        else:
+            staged.rename(self.app)
+            undo.callback(self.app.rename, staged)
+        run("codesign", "--verify", "--deep", "--strict", self.app)
+        publish(self.plist, self.new_plist)
+        undo.callback(publish, self.plist, self.old_plist)
+
+    def reopen(self):
+        if self.was_running:
+            run("open", "-ga", self.app)
+
+    def ready(self):
+        try:
+            state = launch("print", self.target, check=False)
+            return (not state.returncode and field(state.stdout, "state") == "running"
+                    and field(state.stdout, "program") == str(self.current / PYTHON)
+                    and self.current.resolve() == self.release.resolve()
+                    and (self.current / "REVISION").read_text() == self.args.rev + "\n"
+                    and probe(self.warehouse, self.identity, self.port,
+                              int(field(state.stdout, "pid")), self.desktop))
+        except (OSError, ValueError, AttributeError, http.client.HTTPException, subprocess.TimeoutExpired):
+            return False
+
+    def accept(self):
+        wait_for(self.ready, "服务或数据库未就绪")
+        run("codesign", "--verify", "--deep", "--strict", self.app)
+        require((self.skill / CLI).resolve(strict=True) == (self.release / SKILL / CLI).resolve(strict=True)
+                and not self.cli.is_symlink() and self.cli.read_bytes() == wrapper(self.skill)
+                and stat.S_IMODE(self.cli.stat().st_mode) == 0o700, "CLI 指向不一致")
+        run(self.cli, "--help")
+
+    def activate(self):
+        fd = os.open(self.warehouse / ".runtime.lock", os.O_RDWR | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb+") as lock:
+            launch("bootout", self.target)
+            wait_for(lambda: stopped(self.target, self.pid, lock),
+                     "旧服务、PID 或仓库锁未释放，未执行切换，请核对旧服务", seconds=40)
+            started = False
+            phase = "备份"
+            try:
+                with tempfile.TemporaryDirectory(dir=self.app.parent) as temp, ExitStack() as undo:
+                    self.snapshot()
+                    phase = "切换文件"
+                    self.switch(undo, Path(temp))
+                    lock.close()
+                    # RunAtLoad 可能在 bootstrap 返回前写库。超时或结果不明也按已启动处理。
+                    phase = "bootstrap"
+                    started = True
+                    try:
+                        result = launch("bootstrap", self.domain, self.plist, check=False)
+                    except OSError:
+                        # 子进程创建失败，launchctl 未执行。
+                        started = False
+                        raise
+                    else:
+                        if result.returncode:
+                            started = launch("print", self.target, check=False).returncode != 113
+                            raise ReleaseError("bootstrap 失败")
+                    finally:
+                        if started:
+                            undo.pop_all()
+                phase = "kickstart"
+                launch("kickstart", "-k", self.target)
+                phase = "恢复 App"
+                self.reopen()
+                phase = "就绪验收"
+                self.accept()
+            except BaseException as exc:
+                if started:
+                    raise ReleaseError(
+                        f"新服务可能已启动，{phase}失败。备份 {self.backup}。严禁盲目用旧库覆盖现库。"
+                        "先停服并核对迁移与新写入，确认兼容后仅回滚代码、plist、软链、wrapper 和 App。"
+                    ) from exc
+                lock.close()
+                try:
+                    launch("bootstrap", self.domain, self.plist)
+                    launch("kickstart", "-k", self.target)
+                except Exception as restart:
+                    raise ReleaseError(f"切换失败，旧服务重启失败，请核对文件和备份 {self.backup}") from restart
+                raise ReleaseError(f"启动前失败（{phase}），已尝试恢复原文件并重启旧服务，请检查 {self.backup}") from exc
+        return {"ready": True, "backup": str(self.backup)}
+
+
+def parse(argv):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--dry-run", action="store_true", help="仅在本机构建并校验")
+    modes.add_argument("--deploy", action="store_true", help="构建并发布至 M1")
+    for option in ("--remote-prepare", "--remote-activate"):
+        modes.add_argument(option, action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--manifest", help=argparse.SUPPRESS)
+    parser.add_argument("--rev", default="HEAD")
+    parser.add_argument("--tag")
+    parser.add_argument("--ssh-target", default="macmini-m1")
+    parser.add_argument("--stage-dir", help="指定尚不存在的本地临时目录")
+    parser.add_argument("--keep-stage", action="store_true")
+    for key, default in DEFAULTS.items():
+        parser.add_argument("--" + key.replace("_", "-"), default=default)
+    args = parser.parse_args(argv)
+    for part in (args.tag, args.launch_agent_label):
+        if part is not None and (not re.fullmatch(r"[A-Za-z0-9._-]+", part) or ".." in part
+                                 or part == "." or part.startswith(".staging-")):
+            parser.error("标签或 launchd 名称无效")
+    return args
+
+
+def main(args):
+    if args.remote_prepare or args.remote_activate:
+        require(args.tag and re.fullmatch("[0-9a-f]{40}", args.rev)
+                and re.fullmatch("[0-9a-f]{64}", args.manifest or ""), "远端参数不完整")
+        return Remote(args).execute()
+    repo = Path(__file__).resolve().parents[1]
+    revision = run("git", "rev-parse", "--verify", "--end-of-options", args.rev + "^{commit}",
+                   cwd=repo).stdout.decode().strip()
+    require(re.fullmatch("[0-9a-f]{40}", revision), "提交哈希无效")
+    args.tag = args.tag or time.strftime("rel-%Y%m%d-%H%M%S-") + revision[:7]
+    with stage_dir(args) as stage:
+        release, expected = build(repo, stage, revision)
+        summary = dict(revision=revision, tag=args.tag, app_verified=True,
+                       file_count=len((release / "SHA256SUMS").read_bytes().splitlines()),
+                       runtime_lock_sha256=digest(release / LOCK),
+                       planned_steps=["rsync 暂存", "校验发布包和 Python 环境", "停服并持锁备份",
+                                      "切换服务、技能、CLI 和 App", "启动并核验仓库与数据库"])
+        if args.keep_stage:
+            summary["stage"] = str(stage)
+        if args.deploy:
+            summary.update(deploy(args, release, revision, expected))
+        return summary
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    args = parse(sys.argv[1:])
+    try:
+        print(json.dumps(main(args), ensure_ascii=False))
+    except Exception as error:
+        message = str(error) if isinstance(error, ReleaseError) else type(error).__name__
+        print(json.dumps({"release_error": message}, ensure_ascii=False),
+              file=sys.stdout if args.remote_prepare or args.remote_activate else sys.stderr)
+        sys.exit(1)
