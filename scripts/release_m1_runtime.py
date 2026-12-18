@@ -426,6 +426,7 @@ class Remote:
         self.release = self.root / "releases" / args.tag
         self.stage = self.release.with_name(".staging-" + args.tag)
         self.app = Path(args.app_dest).expanduser()
+        self.app_swapped = False
         self.skill = Path(args.hermes_skill_link).expanduser()
         self.cli = Path(args.cli_wrapper).expanduser()
         self.label = args.launch_agent_label
@@ -572,9 +573,11 @@ class Remote:
             terminate_apps(running)
         if self.app.exists():
             exchange_dirs(staged, self.app)
+            self.app_swapped = True
             undo.callback(exchange_dirs, staged, self.app)
         else:
             staged.rename(self.app)
+            self.app_swapped = True
             undo.callback(self.app.rename, staged)
         require(not app_pids(), "替换期间出现未确认版本的 App 进程")
         run("codesign", "--verify", "--deep", "--strict", self.app)
@@ -623,6 +626,7 @@ class Remote:
         return {"ready": True, "backup": str(self.backup), **warnings}
 
     def _activate(self, temp):
+        self.app_swapped = False
         fd = os.open(self.warehouse / ".runtime.lock", os.O_RDWR | os.O_NOFOLLOW)
         with os.fdopen(fd, "rb+") as lock:
             launch("bootout", self.target)
@@ -664,10 +668,11 @@ class Remote:
                     require(private_file(self.plist) == self.old_plist
                             and self.rollback_state() == self.original, "旧版本路径或配置不一致")
                     # 磁盘已恢复，交换期间启动的进程仍可能运行新版。
-                    stray = app_pids()
-                    if stray:
-                        terminate_apps(stray)
-                    require(not app_pids(), "回滚后仍有未确认版本的 App 进程")
+                    if self.app_swapped:
+                        stray = app_pids()
+                        if stray:
+                            terminate_apps(stray)
+                        require(not app_pids(), "回滚后仍有未确认版本的 App 进程")
                 except BaseException as rollback:
                     raise ReleaseError(
                         f"回滚失败，无法确认旧版本，禁止启动服务。请人工介入核对原路径、plist 和备份 {self.backup}。"

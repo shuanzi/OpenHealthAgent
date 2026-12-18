@@ -703,6 +703,35 @@ def test_cleanup_failure_preserves_activation_receipt(host, monkeypatch, failure
         assert r.deploy(args, host.release, REV, host.args.manifest) == outcome
 
 
+def test_old_app_refusing_exit_is_not_terminated_again_on_rollback(host, monkeypatch):
+    terminate = Mock(side_effect=r.ReleaseError("旧 App 未退出"))
+    monkeypatch.setattr(r, "terminate_apps", terminate)
+    with pytest.raises(r.ReleaseError, match="旧 App 未退出.*已恢复原文件"):
+        host.execute()
+    terminate.assert_called_once_with({111})
+    assert host.app_swapped is False and host.app_open and host.pids == {111}
+    assert (host.app / "legacy").exists() and os.readlink(host.current) == "old"
+    assert host.loaded and actions(host)[-2:] == ["bootstrap", "kickstart"]
+
+
+def test_failed_app_exchange_does_not_mark_app_swapped(host, monkeypatch):
+    exchange = r.exchange_dirs
+    assert host.app_swapped is False
+    host.app_swapped = True  # 即使复用对象，新一轮激活也必须重置标记。
+
+    def fail_app_swap(left, right):
+        if right == host.app:
+            assert host.app_swapped is False
+            raise r.ReleaseError("App 交换失败")
+        exchange(left, right)
+
+    monkeypatch.setattr(r, "exchange_dirs", fail_app_swap)
+    with pytest.raises(r.ReleaseError, match="App 交换失败.*已恢复原文件"):
+        host.execute()
+    assert host.app_swapped is False and (host.app / "legacy").exists()
+    assert host.loaded and host.app_open and actions(host)[-2:] == ["bootstrap", "kickstart"]
+
+
 @pytest.mark.parametrize("refuses_exit", [False, True])
 def test_rollback_stops_app_started_during_exchange_before_restart(host, monkeypatch, refuses_exit):
     exchange, terminate, run = r.exchange_dirs, r.terminate_apps, r.run
@@ -716,6 +745,7 @@ def test_rollback_stops_app_started_during_exchange_before_restart(host, monkeyp
 
     def quit_apps(pids):
         if pids == {333}:
+            assert host.app_swapped is True
             assert (host.app / "legacy").exists() and os.readlink(host.current) == "old"
             events.append("quit stray")
             if refuses_exit:
