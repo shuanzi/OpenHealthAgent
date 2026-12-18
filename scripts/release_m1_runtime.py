@@ -14,6 +14,7 @@ import plistlib
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -23,6 +24,7 @@ import time
 
 
 APP = "OpenHealthMac.app"
+BUILD_TIMEOUT = 1800
 MAC = "apps/macos-openhealth"
 SERVER = "services/health-server"
 SKILL = "packages/openhealth-agent-skill"
@@ -104,7 +106,51 @@ def validate_info(value):
         require(not re.search(r"/(?:Users|home|tmp)/", value), "Info.plist 含本地路径")
 
 
+def stop_build_group(proc):
+    # 组长可能先退出，子进程也可能重定向输出，所以按进程组判断是否退出。
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(proc.pid, sig)
+        except ProcessLookupError:
+            return
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            proc.poll()
+            try:
+                os.killpg(proc.pid, 0)
+            except ProcessLookupError:
+                return
+            except PermissionError:
+                # Darwin 上进程组退出途中可能短暂返回 EPERM，继续等到 ESRCH。
+                pass
+            time.sleep(0.02)
+    raise ReleaseError("构建超时，未能确认构建进程组退出")
+
+
+def run_process_group(command, *, cwd, env, timeout):
+    with subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        try:
+            proc.communicate(timeout=timeout)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            try:
+                stop_build_group(proc)
+            finally:
+                proc.wait()
+            raise
+        require(proc.returncode == 0, f"{Path(command[0]).name} 执行失败，退出码 {proc.returncode}")
+
+
 def build(repo, stage, revision, *, no_taskpolicy=False):
+    # 远端通过 python3 -I - 运行单文件，仅在本机构建时加载同目录的调度工具。
+    import importlib.util
+
+    helper = Path(__file__).resolve().with_name("m4_local_build.py")
+    spec = importlib.util.spec_from_file_location("m4_local_build", helper)
+    require(spec and spec.loader, "无法加载本地构建工具")
+    local = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(local)
+
     source = stage / "source"
     source.mkdir(mode=0o700)
     archive = run("git", "archive", revision, MAC, *PAYLOAD, cwd=repo).stdout
@@ -125,9 +171,9 @@ def build(repo, stage, revision, *, no_taskpolicy=False):
     release.mkdir(mode=0o700)
     env.update(OHA_MAC_SCRATCH_PATH=str(stage / "scratch"), OHA_MAC_OUTPUT_DIR=str(release),
                OHA_MAC_CONFIGURATION="release")
-    helper = Path(__file__).resolve().with_name("m4_local_build.py")
-    run(sys.executable, str(helper), "run-bg", *(["--no-taskpolicy"] if no_taskpolicy else []),
-        "--", "bash", source / MAC / "scripts/build_app_bundle.sh", cwd=source, env=env, timeout=1800)
+    command = local.wrap_background_command(
+        ["bash", str(source / MAC / "scripts/build_app_bundle.sh")], no_taskpolicy=no_taskpolicy)
+    run_process_group(command, cwd=source, env=env, timeout=BUILD_TIMEOUT)
     for name in PAYLOAD:
         (release / name).parent.mkdir(parents=True, exist_ok=True)
         (source / name).rename(release / name)

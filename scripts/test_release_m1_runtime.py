@@ -1,15 +1,19 @@
 """仅使用临时仓库、合成凭据与本地模拟的 launchd/SSH，不接触真实设备。"""
 import fcntl
 import hashlib
+import io
 import itertools
 import json
 import os
 from pathlib import Path
 import plistlib
 import re
+import shutil
 import stat
 import subprocess
 import sys
+import tarfile
+import time
 from unittest.mock import MagicMock, Mock
 
 import pytest
@@ -78,15 +82,15 @@ echo original > "$OHA_MAC_OUTPUT_DIR/OpenHealthMac.app/Contents/build"
     write(repo / "contracts/untracked")
     for key in ("OHA_PYTHON_EXECUTABLE", "OHA_SERVER_PYTHONPATH", "OHA_KEYCHAIN_HELPER"):
         monkeypatch.setenv(key, "dirty")
-    helper = write(repo / "scripts/m4_local_build.py",
-                   Path(r.__file__).with_name("m4_local_build.py").read_bytes())
+    write(repo / "scripts/m4_local_build.py",
+          Path(r.__file__).with_name("m4_local_build.py").read_bytes())
     monkeypatch.setattr(r, "__file__", str(repo / "scripts/release_m1_runtime.py"))
     real = r.run
     calls = []
 
     def local(*args, **kwargs):
         calls.append(args)
-        assert args[0] in ("git", sys.executable, "codesign")
+        assert args[0] in ("git", "codesign")
         if args[0] == "codesign":
             return result()
         return real(*args, **kwargs)
@@ -95,6 +99,15 @@ echo original > "$OHA_MAC_OUTPUT_DIR/OpenHealthMac.app/Contents/build"
     stage = tmp_path / "stage"
     args = r.parse(["--dry-run", "--rev", revision, "--stage-dir", str(stage), "--keep-stage",
                     *policy_args])
+    launches = []
+    popen = subprocess.Popen
+
+    def record(command, **kwargs):
+        if kwargs.get("start_new_session"):
+            launches.append(command)
+        return popen(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", record)
     summary = r.main(args)
     release = stage / "release"
     assert summary["revision"] == revision
@@ -107,14 +120,82 @@ echo original > "$OHA_MAC_OUTPUT_DIR/OpenHealthMac.app/Contents/build"
         assert (release / name).read_bytes() == b"original"
     assert not (release / "contracts/untracked").exists()
     assert stat.S_IMODE(release.stat().st_mode) == stat.S_IMODE(stage.stat().st_mode) == 0o700
-    assert calls[-2] == (sys.executable, str(helper.resolve()), "run-bg", *policy_args, "--",
-                         "bash", stage / "source" / r.MAC / "scripts/build_app_bundle.sh")
+    prefix = []
+    if sys.platform == "darwin" and not policy_args:
+        prefix = [shutil.which("taskpolicy") or "/usr/sbin/taskpolicy", "-b", "--"]
+    assert launches == [[*prefix, "bash", str(stage / "source" / r.MAC / "scripts/build_app_bundle.sh")]]
     assert calls[-1] == ("codesign", "--verify", "--deep", "--strict", release / r.APP)
     with pytest.raises(FileExistsError):
         r.main(args)
     with r.stage_dir(r.parse(["--dry-run"])) as temporary:
         assert temporary.is_dir()
     assert not temporary.exists()
+
+
+def mock_build_archive(monkeypatch, script):
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w") as tar:
+        member = tarfile.TarInfo(r.MAC + "/scripts/build_app_bundle.sh")
+        member.size = len(script)
+        tar.addfile(member, io.BytesIO(script))
+    monkeypatch.setattr(r, "run", Mock(return_value=result(out=archive.getvalue())))
+
+
+@pytest.mark.parametrize("no_taskpolicy", [False, True])
+def test_build_timeout_stops_group_before_stage_cleanup(tmp_path, monkeypatch, no_taskpolicy):
+    # 组长收到 TERM 即退出。子进程继续阻塞，若未回收，随后会重建已清理的目录。
+    mock_build_archive(monkeypatch, b"""
+(
+    trap '' TERM
+    sleep 3
+    mkdir -p "$OHA_MAC_OUTPUT_DIR"
+    echo late > "$OHA_MAC_OUTPUT_DIR/late"
+) >/dev/null 2>&1 &
+echo "$$ $!" > "$BUILD_PIDS"
+wait
+""")
+    pids = tmp_path / "pids"
+    monkeypatch.setenv("BUILD_PIDS", str(pids))
+    monkeypatch.setattr(r, "BUILD_TIMEOUT", 0.5)
+    args = r.parse(["--dry-run", "--stage-dir", str(tmp_path / "stage")])
+    with r.stage_dir(args) as stage:
+        with pytest.raises(subprocess.TimeoutExpired):
+            r.build(tmp_path, stage, REV, no_taskpolicy=no_taskpolicy)
+        group, child = map(int, pids.read_text().split())
+        with pytest.raises(ProcessLookupError):
+            os.killpg(group, 0)
+        with pytest.raises(ProcessLookupError):
+            os.kill(child, 0)
+    assert not stage.exists()
+    time.sleep(0.7)
+    assert not stage.exists()
+
+
+def test_build_timeout_rechecks_group_during_exit(tmp_path, monkeypatch):
+    killpg = os.killpg
+    probes = []
+
+    def probe(group, sig):
+        if sig == 0:
+            probes.append(group)
+            if len(probes) == 1:
+                raise PermissionError
+        killpg(group, sig)
+
+    monkeypatch.setattr(os, "killpg", probe)
+    with pytest.raises(subprocess.TimeoutExpired):
+        r.run_process_group(["bash", "-c", "sleep 3 & wait"], cwd=tmp_path,
+                            env=os.environ.copy(), timeout=0.3)
+    assert len(probes) >= 2
+    with pytest.raises(ProcessLookupError):
+        killpg(probes[0], 0)
+
+
+def test_build_failure_reports_exit_code_without_output(tmp_path, monkeypatch):
+    mock_build_archive(monkeypatch, b"echo sensitive >&2\nexit 42\n")
+    with pytest.raises(r.ReleaseError, match="退出码 42") as failure:
+        r.build(tmp_path, tmp_path, REV)
+    assert "sensitive" not in str(failure.value)
 
 
 @pytest.mark.parametrize("value", [{"OHADefaultPythonExecutable": ""}, {"OHADefaultServerPythonPath": ""},
