@@ -1,14 +1,21 @@
-"""选择本机可用的 iPhone 模拟器并运行 HealthBridge 测试。"""
+"""后台运行本机构建命令，并串行执行 HealthBridge 模拟器测试。"""
 
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import re
+import shutil
+import stat
 import subprocess
 import sys
+import tempfile
+import time
 import uuid
 
 
@@ -114,11 +121,138 @@ def resolve_ios_destination(simctl_json: Path | None = None) -> str:
     return f"platform=iOS Simulator,id={select_iphone(inventory)}"
 
 
+def wrap_background_command(
+    command: list[str], *, no_taskpolicy: bool = False, platform: str | None = None
+) -> list[str]:
+    if platform is None:
+        platform = sys.platform
+    if no_taskpolicy or platform != "darwin":
+        return list(command)
+    policy = shutil.which("taskpolicy")
+    if not policy:
+        policy = "/usr/sbin/taskpolicy"
+        if not os.path.isfile(policy) or not os.access(policy, os.X_OK):
+            raise ValueError("找不到 taskpolicy；如需绕过请显式传 --no-taskpolicy")
+    return [policy, "-b", "--", *command]
+
+
+def slot_lock_path(override: str | None) -> Path:
+    raw = override if override is not None else os.environ.get("OHA_IOS_SIM_LOCK_FILE", "")
+    if not raw.isprintable():
+        raise ValueError("--lock-file 或 OHA_IOS_SIM_LOCK_FILE 不能包含控制字符")
+    if raw.strip():
+        return Path(raw)
+    if override is not None:
+        raise ValueError("--lock-file 不能为空")
+    return Path(tempfile.gettempdir()) / f"openhealth-ios-simulator-{os.getuid()}.lock"
+
+
+def validate_timeout(seconds: float | None) -> None:
+    if seconds is not None and (not math.isfinite(seconds) or seconds < 0):
+        raise ValueError("--lock-timeout 必须是有限非负秒数")
+
+
+def lock_slot(fd: int, timeout_seconds: float | None) -> None:
+    flags = fcntl.LOCK_EX | fcntl.LOCK_NB
+    try:
+        fcntl.flock(fd, flags)
+        return
+    except BlockingIOError:
+        if timeout_seconds == 0:
+            raise TimeoutError("iOS 模拟器锁已被占用") from None
+
+    print("iOS 模拟器锁已被占用，等待释放…", file=sys.stderr, flush=True)
+    if timeout_seconds is None:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return
+
+    deadline = time.monotonic() + timeout_seconds
+    # 即使超时小于 50 ms，也要在截止前有机会重试。
+    interval = min(0.05, timeout_seconds / 4)
+    while (remaining := deadline - time.monotonic()) > 0:
+        time.sleep(min(interval, remaining))
+        if time.monotonic() >= deadline:
+            break
+        try:
+            fcntl.flock(fd, flags)
+            return
+        except BlockingIOError:
+            continue
+    raise TimeoutError("iOS 模拟器锁超时，仍被占用")
+
+
+@contextmanager
+def acquire_slot_lock(lock_path: Path, timeout_seconds: float | None = None):
+    validate_timeout(timeout_seconds)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise ValueError("iOS 模拟器锁必须是当前用户拥有的普通文件")
+        lock_slot(fd, timeout_seconds)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        # 等待者仍引用此 inode，释放后必须保留锁文件。
+        os.close(fd)
+
+
+def run_local(command: str, extra: list[str]) -> int:
+    no_taskpolicy = False
+    lock_file = None
+    timeout = None
+    # 只解析前置选项，子命令及其参数（包括同名标志）原样保留。
+    while extra:
+        option, sep, value = extra[0].partition("=")
+        if extra[0] == "--":
+            extra = extra[1:]
+            break
+        if extra[0] == "--no-taskpolicy":
+            no_taskpolicy = True
+            extra = extra[1:]
+            continue
+        if command != "ios-test" or option not in {"--lock-file", "--lock-timeout"}:
+            break
+        extra = extra[1:]
+        if not sep:
+            if not extra or (option == "--lock-file" and extra[0].startswith("-")):
+                raise ValueError(f"{option} 缺少参数")
+            value, extra = extra[0], extra[1:]
+        if option == "--lock-file":
+            lock_file = value
+        else:
+            try:
+                timeout = float(value)
+            except ValueError:
+                raise ValueError("--lock-timeout 必须是有限非负秒数") from None
+            validate_timeout(timeout)
+
+    if command == "run-bg":
+        if not extra or not extra[0].strip():
+            raise ValueError("run-bg 需要指定目标命令")
+        return subprocess.run(wrap_background_command(extra, no_taskpolicy=no_taskpolicy)).returncode
+
+    if any(arg.partition("=")[0] == "-destination" for arg in extra):
+        raise ValueError("不能追加 -destination，请改用 IOS_SIMULATOR_DESTINATION")
+    path = slot_lock_path(lock_file)
+    xcodebuild = [
+        "xcodebuild", "test", "-project", "apps/ios-healthbridge/HealthBridge.xcodeproj",
+        "-scheme", "HealthBridge", "-destination", resolve_ios_destination(), *extra,
+    ]
+    with acquire_slot_lock(path, timeout):
+        wrapped = wrap_background_command(xcodebuild, no_taskpolicy=no_taskpolicy)
+        return subprocess.run(wrapped, cwd=ROOT).returncode
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     resolve = commands.add_parser("resolve-ios-destination")
     resolve.add_argument("--simctl-json", type=Path)
+    commands.add_parser("run-bg", add_help=False)
     commands.add_parser("ios-test", add_help=False)
     args, extra = parser.parse_known_args(argv)
     try:
@@ -128,15 +262,7 @@ def main(argv: list[str] | None = None) -> int:
             print(resolve_ios_destination(args.simctl_json))
             return 0
 
-        if extra[:1] == ["--"]:
-            extra = extra[1:]
-        if any(arg.partition("=")[0] == "-destination" for arg in extra):
-            raise ValueError("不能追加 -destination，请改用 IOS_SIMULATOR_DESTINATION")
-        command = [
-            "xcodebuild", "test", "-project", "apps/ios-healthbridge/HealthBridge.xcodeproj",
-            "-scheme", "HealthBridge", "-destination", resolve_ios_destination(), *extra,
-        ]
-        return subprocess.run(command, cwd=ROOT).returncode
+        return run_local(args.command, extra)
     except (OSError, ValueError) as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return 1
