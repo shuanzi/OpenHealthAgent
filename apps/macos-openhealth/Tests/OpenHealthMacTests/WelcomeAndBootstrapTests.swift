@@ -234,6 +234,94 @@ private actor BootstrapRunnerFixture: BootstrapProcessRunner {
         XCTAssertThrowsError(try controller.relayExport(result))
     }
 
+    func testBootstrapPrefersDeployedCurrentReleaseOverLegacyLayout() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+        let personal = root.appendingPathComponent("OpenHealthAgentPersonal", isDirectory: true)
+        let setup = personal.appendingPathComponent("setup", isDirectory: true)
+        try fm.createDirectory(at: setup, withIntermediateDirectories: true)
+
+        // Create legacy default server + .venv alongside a deployed current -> releases/<tag> layout.
+        let legacyServer = personal.appendingPathComponent("services/health-server", isDirectory: true)
+        try fm.createDirectory(at: legacyServer.appendingPathComponent("health_server"), withIntermediateDirectories: true)
+        try write(Data(), to: legacyServer.appendingPathComponent("health_server/mac_admin.py"), mode: 0o600)
+        let legacyPython = personal.appendingPathComponent(".venv/bin/python3")
+        try fm.createDirectory(at: legacyPython.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try write(Data(), to: legacyPython, mode: 0o700)
+
+        let release = personal.appendingPathComponent("releases/rel-20261218-test", isDirectory: true)
+        let releaseServer = release.appendingPathComponent("services/health-server", isDirectory: true)
+        try fm.createDirectory(at: releaseServer.appendingPathComponent("health_server"), withIntermediateDirectories: true)
+        try write(Data(), to: releaseServer.appendingPathComponent("health_server/mac_admin.py"), mode: 0o600)
+        let sharedPython = personal.appendingPathComponent("venvs/py312-test/bin/python3")
+        try fm.createDirectory(at: sharedPython.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try write(Data(), to: sharedPython, mode: 0o700)
+        try fm.createSymbolicLink(atPath: release.appendingPathComponent(".venv").path, withDestinationPath: "../../venvs/py312-test")
+        try fm.createSymbolicLink(atPath: personal.appendingPathComponent("current").path, withDestinationPath: release.path)
+
+        let runner = BootstrapRunnerFixture(response: try output(setup: setup))
+        let controller = LocalBootstrapController(runner: runner, environment: [:], home: root,
+                                                  setupDirectory: setup, bundlePaths: [:], searchRoots: [])
+        _ = try await controller.bootstrap(.newWarehouse(ownerName: "机主", relayOrigin: "https://relay.example", useFileKeys: true))
+
+        let expectedServer = personal.appendingPathComponent("current/services/health-server").path
+        let expectedPython = personal.appendingPathComponent("current/.venv/bin/python3").path
+        let calls = await runner.calls
+        XCTAssertEqual(calls.map(\.executable.path), [expectedPython, expectedPython])
+        XCTAssertEqual(calls[0].environment["PYTHONPATH"], expectedServer)
+        XCTAssertEqual(calls[1].environment["PYTHONPATH"], expectedServer)
+        let pythonArgIndex = try XCTUnwrap(calls[1].arguments.firstIndex(of: "--python-executable"))
+        let serverArgIndex = try XCTUnwrap(calls[1].arguments.firstIndex(of: "--server-pythonpath"))
+        XCTAssertEqual(calls[1].arguments[pythonArgIndex + 1], expectedPython)
+        XCTAssertEqual(calls[1].arguments[serverArgIndex + 1], expectedServer)
+    }
+
+    func testBootstrapPrefersCustomPersonalRootCurrentAndFallsBackToLegacy() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+
+        // Default home legacy layout.
+        let defaultPersonal = root.appendingPathComponent("OpenHealthAgentPersonal", isDirectory: true)
+        let defaultSetup = defaultPersonal.appendingPathComponent("setup", isDirectory: true)
+        try fm.createDirectory(at: defaultSetup, withIntermediateDirectories: true)
+        let legacyServer = defaultPersonal.appendingPathComponent("services/health-server", isDirectory: true)
+        try fm.createDirectory(at: legacyServer.appendingPathComponent("health_server"), withIntermediateDirectories: true)
+        try write(Data(), to: legacyServer.appendingPathComponent("health_server/mac_admin.py"), mode: 0o600)
+        let legacyPython = defaultPersonal.appendingPathComponent(".venv/bin/python3")
+        try fm.createDirectory(at: legacyPython.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try write(Data(), to: legacyPython, mode: 0o700)
+
+        // Custom personal root with a deployed current release.
+        let customPersonal = root.appendingPathComponent("CustomPersonal", isDirectory: true)
+        let customSetup = customPersonal.appendingPathComponent("setup", isDirectory: true)
+        try fm.createDirectory(at: customSetup, withIntermediateDirectories: true)
+        let customRelease = customPersonal.appendingPathComponent("releases/rel-custom", isDirectory: true)
+        try fm.createDirectory(at: customRelease.appendingPathComponent("services/health-server/health_server"), withIntermediateDirectories: true)
+        try write(Data(), to: customRelease.appendingPathComponent("services/health-server/health_server/mac_admin.py"), mode: 0o600)
+        let customPython = customRelease.appendingPathComponent(".venv/bin/python3")
+        try fm.createDirectory(at: customPython.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try write(Data(), to: customPython, mode: 0o700)
+        try fm.createSymbolicLink(atPath: customPersonal.appendingPathComponent("current").path, withDestinationPath: customRelease.path)
+
+        let customRunner = BootstrapRunnerFixture(response: try output(setup: customSetup))
+        let customController = LocalBootstrapController(runner: customRunner, environment: [:], home: root,
+                                                        setupDirectory: customSetup, bundlePaths: [:], searchRoots: [])
+        _ = try await customController.bootstrap(.newWarehouse(ownerName: "机主", relayOrigin: "https://relay.example", useFileKeys: true))
+        let customCalls = await customRunner.calls
+        XCTAssertEqual(customCalls.last?.executable.path, customPersonal.appendingPathComponent("current/.venv/bin/python3").path)
+        XCTAssertEqual(customCalls.last?.environment["PYTHONPATH"], customPersonal.appendingPathComponent("current/services/health-server").path)
+
+        let legacyRunner = BootstrapRunnerFixture(response: try output(setup: defaultSetup))
+        let legacyController = LocalBootstrapController(runner: legacyRunner, environment: [:], home: root,
+                                                        setupDirectory: defaultSetup, bundlePaths: [:], searchRoots: [])
+        _ = try await legacyController.bootstrap(.newWarehouse(ownerName: "机主", relayOrigin: "https://relay.example", useFileKeys: true))
+        let legacyCalls = await legacyRunner.calls
+        XCTAssertEqual(legacyCalls.last?.executable.path, legacyPython.path)
+        XCTAssertEqual(legacyCalls.last?.environment["PYTHONPATH"], legacyServer.path)
+    }
+
     func testNewBootstrapAcceptsCredentialsInEnvironmentSetupDirectory() async throws {
         // The preview launcher exports the physical /private/tmp path.
         let root = URL(fileURLWithPath: "/private/tmp", isDirectory: true)

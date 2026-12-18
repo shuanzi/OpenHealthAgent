@@ -20,7 +20,7 @@ openclaw-package-check:
 
 ios-healthbridge-check:
 	@if [ "$$(uname -s)" = "Darwin" ] && command -v xcodebuild >/dev/null 2>&1; then \
-		xcodebuild test -project apps/ios-healthbridge/HealthBridge.xcodeproj -scheme HealthBridge -destination 'platform=iOS Simulator,OS=17.2,name=iPhone 15 Pro'; \
+		python3 scripts/m4_local_build.py ios-test; \
 	else \
 		echo "Skipping iOS Simulator tests: requires macOS with xcodebuild."; \
 	fi
