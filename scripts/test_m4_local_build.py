@@ -1,12 +1,15 @@
 import json
 import os
+import pwd
 import select
+import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 import pytest
 
@@ -186,12 +189,13 @@ def test_ios_test_rejects_extra_destination(separator, extra, monkeypatch, capsy
 def test_ios_test_forwards_args_and_exit_code(separator, monkeypatch):
     monkeypatch.setenv("IOS_SIMULATOR_DESTINATION", DEST)
     extra = ["-derivedDataPath", "/tmp/with spaces", "-destination-timeout", "30", "-quiet"]
-    with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 65)) as run:
+    with patch.object(subprocess, "Popen") as launch:
+        launch.return_value.wait.return_value = 65
         assert build.main(["ios-test", "--no-taskpolicy", *separator, *extra]) == 65
-    run.assert_called_once_with(
+    launch.assert_called_once_with(
         ["xcodebuild", "test", "-project", "apps/ios-healthbridge/HealthBridge.xcodeproj",
          "-scheme", "HealthBridge", "-destination", DEST, *extra],
-        cwd=Path(__file__).resolve().parents[1],
+        cwd=Path(__file__).resolve().parents[1], pass_fds=(ANY,), start_new_session=True,
     )
 
 
@@ -247,13 +251,14 @@ def test_ios_test_policy_and_leading_options(tmp_path, monkeypatch, separator):
     extra = ["-only-testing:HealthBridgeTests/AppShellTests", "--lock-timeout", "4",
              "--no-taskpolicy", "--lock-file=child"]
     options = ["--lock-file=" + str(path), "--lock-timeout", "0"]
-    with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 7)) as run:
+    with patch.object(subprocess, "Popen") as launch:
+        launch.return_value.wait.return_value = 7
         assert build.main(["ios-test", *options, *separator, *extra]) == 7
-        run.assert_called_once_with(
+        launch.assert_called_once_with(
             ["/test/taskpolicy", "-b", "--", "xcodebuild", "test", "-project",
              "apps/ios-healthbridge/HealthBridge.xcodeproj", "-scheme", "HealthBridge",
              "-destination", DEST, *extra],
-            cwd=build.ROOT,
+            cwd=build.ROOT, pass_fds=(ANY,), start_new_session=True,
         )
     assert path.is_file() and not (tmp_path / "ios.lock").exists()
 
@@ -270,11 +275,26 @@ def test_bad_lock_options_fail_before_discovery(options, capsys):
     assert capsys.readouterr().err
 
 
-def test_lock_path_environment_and_default(monkeypatch, capsys):
+@pytest.mark.parametrize("platform, relative", [
+    ("darwin", "Library/Caches/OpenHealthAgent/ios-simulator.lock"),
+    ("linux", ".cache/openhealthagent/ios-simulator.lock"),
+])
+def test_default_lock_independent_of_tmpdir_home_and_cwd(monkeypatch, tmp_path, platform, relative):
+    expected = Path(pwd.getpwuid(os.getuid()).pw_dir) / relative
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.delenv("OHA_IOS_SIM_LOCK_FILE")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for directory in (Path(tempfile.gettempdir()), Path("/tmp"), build.ROOT):
+        monkeypatch.setenv("TMPDIR", str(directory))
+        monkeypatch.chdir(directory)
+        monkeypatch.setattr(tempfile, "tempdir", None)
+        assert build.resolve_lock_path() == expected
+        assert build.ROOT not in expected.parents
     monkeypatch.setenv("OHA_IOS_SIM_LOCK_FILE", "  ")
-    assert build.slot_lock_path(None) == (
-        Path(tempfile.gettempdir()) / f"openhealth-ios-simulator-{os.getuid()}.lock"
-    )
+    assert build.resolve_lock_path() == expected
+
+
+def test_lock_path_environment(monkeypatch, capsys):
     monkeypatch.setenv("OHA_IOS_SIM_LOCK_FILE", "bad\n")
     with patch.object(subprocess, "run") as run:
         assert build.main(["ios-test"]) != 0
@@ -284,7 +304,7 @@ def test_lock_path_environment_and_default(monkeypatch, capsys):
 
 def test_slot_rejects_symlink_and_foreign_owner(tmp_path):
     path = tmp_path / "real"
-    path.touch()
+    path.touch(mode=0o600)
     link = tmp_path / "link"
     link.symlink_to(path)
     with pytest.raises(OSError):
@@ -294,6 +314,35 @@ def test_slot_rejects_symlink_and_foreign_owner(tmp_path):
     with patch.object(os, "fstat", return_value=foreign), pytest.raises(ValueError):
         with build.acquire_slot_lock(path):
             pytest.fail("不应锁定其他用户的文件")
+
+
+def test_insecure_lock_rejected_without_changing_file(tmp_path):
+    path = tmp_path / "slot"
+    path.write_bytes(b"existing")
+    path.chmod(0o644)
+    inode = path.stat().st_ino
+    with pytest.raises(ValueError, match="0600"):
+        with build.acquire_slot_lock(path, 0):
+            pytest.fail("不得接受 0644 锁文件")
+    assert path.stat().st_ino == inode
+    assert stat.S_IMODE(path.stat().st_mode) == 0o644
+    assert path.read_bytes() == b"existing"
+
+
+def test_lock_retained_by_duplicate_until_last_close(tmp_path):
+    path = tmp_path / "private" / "slot"
+    with build.acquire_slot_lock(path, 0) as fd:
+        duplicate = os.dup(fd)
+    try:
+        assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        with pytest.raises(TimeoutError):
+            with build.acquire_slot_lock(path, 0):
+                pytest.fail("仍有描述符持锁")
+    finally:
+        os.close(duplicate)
+    with build.acquire_slot_lock(path, 0):
+        pass
 
 
 def test_slot_released_on_exception_without_replacing_inode(tmp_path):
@@ -311,6 +360,73 @@ def read_line(stream):
     line = stream.readline()
     assert line
     return line
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT, signal.SIGKILL])
+def test_wrapper_signal_keeps_slot_until_child_exit(tmp_path, monkeypatch, signum):
+    # 仅替换 xcodebuild。Darwin 上通过真实的 /usr/sbin/taskpolicy 启动。
+    fake = tmp_path / "xcodebuild"
+    fake.write_text(f"#!{sys.executable}\n" + """
+import os, signal, sys
+signal.alarm(20)
+mode = os.environ["SIGNAL_CASE"]
+if mode == "SIGTERM":
+    worker = os.fork()
+    if worker == 0:
+        signal.alarm(15)
+        signal.pause()
+        os._exit(1)
+signal.signal(signal.SIGTERM, lambda *_: print("TERM", flush=True))
+print(os.getpid(), flush=True)
+if mode == "SIGINT":
+    # 忽略 TERM，验证超时后会被强制回收。
+    while True:
+        signal.pause()
+sys.stdin.readline()
+if mode == "SIGTERM":
+    _, status = os.waitpid(worker, 0)
+    if os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGTERM:
+        print("group stopped", flush=True)
+""")
+    fake.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("IOS_SIMULATOR_DESTINATION", DEST)
+    monkeypatch.setenv("SIGNAL_CASE", signum.name)
+    path = tmp_path / "ios.lock"
+    cmd = [sys.executable, build.__file__, "ios-test"]
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True) as wrapper:
+        pid = int(read_line(wrapper.stdout))
+        inode = path.stat().st_ino
+        assert os.getpgid(pid) == pid
+        try:
+            wrapper.send_signal(signum)
+            if signum == signal.SIGKILL:
+                assert wrapper.wait(timeout=5) == -signal.SIGKILL
+            else:
+                assert read_line(wrapper.stdout).strip() == "TERM"
+                assert wrapper.poll() is None
+            os.kill(pid, 0)
+            result = subprocess.run([*cmd, "--lock-timeout=0"], input="", text=True,
+                                    capture_output=True, timeout=5)
+            assert result.returncode != 0 and "占用" in result.stderr and not result.stdout
+            assert path.stat().st_ino == inode
+            if signum != signal.SIGINT:
+                wrapper.stdin.write("\n")
+                wrapper.stdin.flush()
+            if signum == signal.SIGTERM:
+                assert read_line(wrapper.stdout).strip() == "group stopped"
+            if signum != signal.SIGKILL:
+                assert wrapper.wait(timeout=10) == 128 + signum
+                with pytest.raises(ProcessLookupError):
+                    os.killpg(pid, 0)
+            with build.acquire_slot_lock(path, 5):
+                assert path.stat().st_ino == inode
+        finally:
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
 
 @pytest.mark.parametrize("wait_options", [[], ["--lock-timeout=10"]])

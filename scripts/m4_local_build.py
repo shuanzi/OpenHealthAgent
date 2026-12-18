@@ -9,12 +9,13 @@ import json
 import math
 import os
 from pathlib import Path
+import pwd
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 import uuid
 
@@ -136,7 +137,7 @@ def wrap_background_command(
     return [policy, "-b", "--", *command]
 
 
-def slot_lock_path(override: str | None) -> Path:
+def resolve_lock_path(override: str | None = None) -> Path:
     raw = override if override is not None else os.environ.get("OHA_IOS_SIM_LOCK_FILE", "")
     if not raw.isprintable():
         raise ValueError("--lock-file 或 OHA_IOS_SIM_LOCK_FILE 不能包含控制字符")
@@ -144,7 +145,10 @@ def slot_lock_path(override: str | None) -> Path:
         return Path(raw)
     if override is not None:
         raise ValueError("--lock-file 不能为空")
-    return Path(tempfile.gettempdir()) / f"openhealth-ios-simulator-{os.getuid()}.lock"
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    if sys.platform == "darwin":
+        return home / "Library/Caches/OpenHealthAgent/ios-simulator.lock"
+    return home / ".cache/openhealthagent/ios-simulator.lock"
 
 
 def validate_timeout(seconds: float | None) -> None:
@@ -184,20 +188,62 @@ def lock_slot(fd: int, timeout_seconds: float | None) -> None:
 @contextmanager
 def acquire_slot_lock(lock_path: Path, timeout_seconds: float | None = None):
     validate_timeout(timeout_seconds)
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-            raise ValueError("iOS 模拟器锁必须是当前用户拥有的普通文件")
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o600
+        ):
+            raise ValueError("iOS 模拟器锁必须是当前用户拥有、权限为 0600 的普通文件")
         lock_slot(fd, timeout_seconds)
-        try:
-            yield
-        finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+        yield fd
     finally:
-        # 等待者仍引用此 inode，释放后必须保留锁文件。
+        # 子进程继承同一打开文件描述，最后一个持有者关闭时才释放锁。
         os.close(fd)
+
+
+def stop_process_group(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            # 组长可能先于其余成员退出。回收组长后仍需检查整个进程组。
+            proc.poll()
+            os.killpg(proc.pid, 0)
+            time.sleep(0.05)
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    proc.wait()
+
+
+def run_ios_test(command: list[str], lock_fd: int) -> int:
+    interrupted = None
+
+    def request_stop(signum, frame):
+        nonlocal interrupted
+        interrupted = interrupted or signum
+
+    previous = {}
+    try:
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            previous[sig] = signal.signal(sig, request_stop)
+        proc = subprocess.Popen(command, cwd=ROOT, pass_fds=(lock_fd,), start_new_session=True)
+        while interrupted is None:
+            try:
+                status = proc.wait(timeout=0.2)
+            except subprocess.TimeoutExpired:
+                continue
+            if interrupted is None:
+                return status
+        stop_process_group(proc)
+        return 128 + interrupted
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
 
 def run_local(command: str, extra: list[str]) -> int:
@@ -237,14 +283,14 @@ def run_local(command: str, extra: list[str]) -> int:
 
     if any(arg.partition("=")[0] == "-destination" for arg in extra):
         raise ValueError("不能追加 -destination，请改用 IOS_SIMULATOR_DESTINATION")
-    path = slot_lock_path(lock_file)
+    path = resolve_lock_path(lock_file)
     xcodebuild = [
         "xcodebuild", "test", "-project", "apps/ios-healthbridge/HealthBridge.xcodeproj",
         "-scheme", "HealthBridge", "-destination", resolve_ios_destination(), *extra,
     ]
-    with acquire_slot_lock(path, timeout):
+    with acquire_slot_lock(path, timeout) as lock_fd:
         wrapped = wrap_background_command(xcodebuild, no_taskpolicy=no_taskpolicy)
-        return subprocess.run(wrapped, cwd=ROOT).returncode
+        return run_ios_test(wrapped, lock_fd)
 
 
 def main(argv: list[str] | None = None) -> int:
