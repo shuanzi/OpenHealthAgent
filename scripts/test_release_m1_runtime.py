@@ -1,4 +1,5 @@
 """仅使用临时仓库、合成凭据与本地模拟的 launchd/SSH，不接触真实设备。"""
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import hashlib
 import io
@@ -9,6 +10,7 @@ from pathlib import Path
 import plistlib
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -189,6 +191,123 @@ def test_build_timeout_rechecks_group_during_exit(tmp_path, monkeypatch):
     assert len(probes) >= 2
     with pytest.raises(ProcessLookupError):
         killpg(probes[0], 0)
+
+
+@pytest.mark.parametrize("policy_args", [[], ["--no-taskpolicy"]])
+def test_release_sigterm_stops_build_before_cleanup(tmp_path, policy_args):
+    repo = tmp_path / "repo"
+    for name in r.PAYLOAD:
+        write(repo / name / "placeholder")
+    write(repo / r.MAC / "scripts/build_app_bundle.sh", b"""
+trap 'touch "$PROBE/stopping"; exit 0' TERM
+(
+    trap '' TERM
+    touch "$PROBE/ready"
+    sleep 2.5
+    mkdir -p "$OHA_MAC_OUTPUT_DIR"
+    touch "$PROBE/late-child"
+) >/dev/null 2>&1 &
+echo "$$ $!" > "$PROBE/pids.tmp"
+mv "$PROBE/pids.tmp" "$PROBE/pids"
+wait
+touch "$PROBE/late-parent"
+""")
+    for name in ("release_m1_runtime.py", "m4_local_build.py"):
+        write(repo / "scripts" / name, Path(r.__file__).with_name(name).read_bytes())
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                    "commit", "-qm", "build"], cwd=repo, check=True)
+
+    stage = tmp_path / "stage"
+    cmd = [sys.executable, "scripts/release_m1_runtime.py", "--dry-run",
+           "--stage-dir", str(stage), *policy_args]
+    with subprocess.Popen(cmd, cwd=repo, env=dict(os.environ, PROBE=str(tmp_path)),
+                          start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as release:
+        def wait_for(name):
+            deadline = time.monotonic() + 10
+            while not (tmp_path / name).exists() and release.poll() is None:
+                assert time.monotonic() < deadline, name
+                time.sleep(0.01)
+
+        group = None
+        try:
+            wait_for("ready")
+            wait_for("pids")
+            group, child = map(int, (tmp_path / "pids").read_text().split())
+            assert os.getpgid(child) == group != release.pid
+            os.killpg(release.pid, signal.SIGTERM)
+            wait_for("stopping")
+            # 构建组长已收到 TERM，子进程仍忽略 TERM，此时再次中断发布命令。
+            assert release.poll() is None
+            assert stage.is_dir()
+            os.killpg(release.pid, signal.SIGTERM)
+            stdout, stderr = release.communicate(timeout=8)
+            assert release.returncode == 143, (stdout, stderr)
+            assert b"release_error" not in stdout + stderr
+            assert (tmp_path / "stopping").exists()
+            with pytest.raises(ProcessLookupError):
+                os.killpg(group, 0)
+            with pytest.raises(ProcessLookupError):
+                os.kill(child, 0)
+            assert not stage.exists()
+            time.sleep(0.7)
+            assert not stage.exists()
+            assert not list(tmp_path.glob("late-*"))
+        finally:
+            if group is not None:
+                try:
+                    os.killpg(group, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            if release.poll() is None:
+                release.kill()
+
+
+@pytest.mark.parametrize("during_spawn", [False, True])
+def test_build_restores_sigterm_handler(tmp_path, monkeypatch, during_spawn):
+    previous = Mock()
+    original = signal.signal(signal.SIGTERM, previous)
+    popen = subprocess.Popen
+
+    def launch(*args, **kwargs):
+        if during_spawn:
+            signal.raise_signal(signal.SIGTERM)
+        return popen(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    try:
+        if during_spawn:
+            with pytest.raises(SystemExit) as interrupted:
+                r.run_process_group(["sleep", "3"], cwd=tmp_path, env=os.environ, timeout=1)
+            assert interrupted.value.code == 143
+        else:
+            r.run_process_group(["true"], cwd=tmp_path, env=os.environ, timeout=1)
+        assert signal.getsignal(signal.SIGTERM) is previous
+        previous.assert_not_called()
+    finally:
+        signal.signal(signal.SIGTERM, original)
+
+
+def test_build_off_main_thread_does_not_install_signal_handler(tmp_path):
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(r.run_process_group, ["true"], cwd=tmp_path, env=os.environ, timeout=1).result()
+
+
+def test_build_keyboard_interrupt_reaps_group_and_propagates(tmp_path, monkeypatch):
+    groups = []
+
+    def interrupt(proc, *, timeout):
+        groups.append(proc.pid)
+        raise KeyboardInterrupt
+
+    previous = signal.getsignal(signal.SIGTERM)
+    monkeypatch.setattr(subprocess.Popen, "communicate", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        r.run_process_group(["sleep", "3"], cwd=tmp_path, env=os.environ, timeout=1)
+    assert signal.getsignal(signal.SIGTERM) is previous
+    with pytest.raises(ProcessLookupError):
+        os.killpg(groups[0], 0)
 
 
 def test_build_failure_reports_exit_code_without_output(tmp_path, monkeypatch):

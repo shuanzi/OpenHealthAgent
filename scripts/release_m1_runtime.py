@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 
 
@@ -106,7 +107,11 @@ def validate_info(value):
         require(not re.search(r"/(?:Users|home|tmp)/", value), "Info.plist 含本地路径")
 
 
-def stop_build_group(proc):
+class _BuildTerminated(BaseException):
+    """仅在等待本地构建时中断阻塞调用。"""
+
+
+def stop_build_group(proc, reason):
     # 组长可能先退出，子进程也可能重定向输出，所以按进程组判断是否退出。
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
@@ -124,21 +129,49 @@ def stop_build_group(proc):
                 # Darwin 上进程组退出途中可能短暂返回 EPERM，继续等到 ESRCH。
                 pass
             time.sleep(0.02)
-    raise ReleaseError("构建超时，未能确认构建进程组退出")
+    raise ReleaseError(f"{reason}，未能确认构建进程组退出")
 
 
 def run_process_group(command, *, cwd, env, timeout):
-    with subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
-        try:
-            proc.communicate(timeout=timeout)
-        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+    interrupted = None
+    raising = False
+
+    def terminate(signum, frame):
+        nonlocal interrupted
+        if interrupted is None:
+            interrupted = signum
+            if raising:
+                raise _BuildTerminated(signum)
+
+    main_thread = threading.current_thread() is threading.main_thread()
+    if main_thread:
+        previous = signal.signal(signal.SIGTERM, terminate)
+    try:
+        with subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
             try:
-                stop_build_group(proc)
-            finally:
+                # 创建进程时只记录信号，切换到可中断等待前后都要检查。
+                if interrupted:
+                    raise _BuildTerminated(interrupted)
+                raising = True
+                if interrupted:
+                    raise _BuildTerminated(interrupted)
+                proc.communicate(timeout=timeout)
+                raising = False
+            except (subprocess.TimeoutExpired, KeyboardInterrupt, _BuildTerminated) as exc:
+                raising = False
+                reason = "构建超时" if isinstance(exc, subprocess.TimeoutExpired) else "构建被中断"
+                stop_build_group(proc, reason)
                 proc.wait()
-            raise
-        require(proc.returncode == 0, f"{Path(command[0]).name} 执行失败，退出码 {proc.returncode}")
+                if isinstance(exc, _BuildTerminated):
+                    raise SystemExit(128 + exc.args[0]) from None
+                raise
+    finally:
+        if main_thread:
+            signal.signal(signal.SIGTERM, previous)
+    if interrupted:
+        raise SystemExit(128 + interrupted)
+    require(proc.returncode == 0, f"{Path(command[0]).name} 执行失败，退出码 {proc.returncode}")
 
 
 def build(repo, stage, revision, *, no_taskpolicy=False):
