@@ -9,6 +9,7 @@ import plistlib
 import re
 import stat
 import subprocess
+import sys
 from unittest.mock import MagicMock, Mock
 
 import pytest
@@ -41,7 +42,8 @@ def test_reject_unsafe_args(args):
         r.parse(args)
 
 
-def test_dry_run_archives_requested_commit(tmp_path, monkeypatch):
+@pytest.mark.parametrize("policy_args", [[], ["--no-taskpolicy"]])
+def test_dry_run_archives_requested_commit(tmp_path, monkeypatch, policy_args):
     repo = tmp_path / "repo"
     repo.mkdir()
 
@@ -76,20 +78,23 @@ echo original > "$OHA_MAC_OUTPUT_DIR/OpenHealthMac.app/Contents/build"
     write(repo / "contracts/untracked")
     for key in ("OHA_PYTHON_EXECUTABLE", "OHA_SERVER_PYTHONPATH", "OHA_KEYCHAIN_HELPER"):
         monkeypatch.setenv(key, "dirty")
+    helper = write(repo / "scripts/m4_local_build.py",
+                   Path(r.__file__).with_name("m4_local_build.py").read_bytes())
     monkeypatch.setattr(r, "__file__", str(repo / "scripts/release_m1_runtime.py"))
     real = r.run
     calls = []
 
     def local(*args, **kwargs):
         calls.append(args)
-        assert args[0] in ("git", "bash", "codesign")
+        assert args[0] in ("git", sys.executable, "codesign")
         if args[0] == "codesign":
             return result()
         return real(*args, **kwargs)
 
     monkeypatch.setattr(r, "run", local)
     stage = tmp_path / "stage"
-    args = r.parse(["--dry-run", "--rev", revision, "--stage-dir", str(stage), "--keep-stage"])
+    args = r.parse(["--dry-run", "--rev", revision, "--stage-dir", str(stage), "--keep-stage",
+                    *policy_args])
     summary = r.main(args)
     release = stage / "release"
     assert summary["revision"] == revision
@@ -102,6 +107,8 @@ echo original > "$OHA_MAC_OUTPUT_DIR/OpenHealthMac.app/Contents/build"
         assert (release / name).read_bytes() == b"original"
     assert not (release / "contracts/untracked").exists()
     assert stat.S_IMODE(release.stat().st_mode) == stat.S_IMODE(stage.stat().st_mode) == 0o700
+    assert calls[-2] == (sys.executable, str(helper.resolve()), "run-bg", *policy_args, "--",
+                         "bash", stage / "source" / r.MAC / "scripts/build_app_bundle.sh")
     assert calls[-1] == ("codesign", "--verify", "--deep", "--strict", release / r.APP)
     with pytest.raises(FileExistsError):
         r.main(args)
@@ -118,8 +125,19 @@ def test_plist_rejects_local_settings(value):
         r.validate_info(value)
 
 
+def test_remote_prepare_runs_from_isolated_stdin(tmp_path):
+    prepared = subprocess.run(
+        [sys.executable, "-I", "-", "--remote-prepare", "--remote-root", str(tmp_path),
+         "--tag", "v1", "--rev", REV, "--manifest", "d" * 64],
+        cwd=tmp_path, input=Path(r.__file__).read_bytes(), capture_output=True, timeout=10,
+    )
+    assert prepared.returncode == 0, prepared.stderr
+    assert json.loads(prepared.stdout) == {"prepared": True}
+    assert (tmp_path / "releases/.staging-v1").is_dir()
+
+
 def test_transport_sends_script_and_uses_openrsync(tmp_path, monkeypatch):
-    args = r.parse(["--deploy", "--tag", "v1", "--ssh-target", "test.invalid"])
+    args = r.parse(["--deploy", "--tag", "v1", "--ssh-target", "test.invalid", "--no-taskpolicy"])
     run = Mock(side_effect=[result(out=b'{"prepared":true}'), result(),
                             result(out=b'{"ready":true,"backup":"private"}')])
     monkeypatch.setattr(r, "run", run)
@@ -128,6 +146,7 @@ def test_transport_sends_script_and_uses_openrsync(tmp_path, monkeypatch):
     for call, mode in ((prepare, "--remote-prepare"), (activate, "--remote-activate")):
         assert call.args[:4] == ("ssh", "-o", "BatchMode=yes", "test.invalid")
         assert mode in call.args[4] and r.PATH_ENV in call.args[4] and REV in call.args[4]
+        assert "--no-taskpolicy" not in call.args[4]
         assert call.kwargs["input"] == Path(r.__file__).read_bytes()
     assert upload.args == ("rsync", "-az", "-e", "ssh -o BatchMode=yes", str(tmp_path) + "/",
                            "test.invalid:OpenHealthAgentPersonal/releases/.staging-v1/")

@@ -104,7 +104,7 @@ def validate_info(value):
         require(not re.search(r"/(?:Users|home|tmp)/", value), "Info.plist 含本地路径")
 
 
-def build(repo, stage, revision):
+def build(repo, stage, revision, *, no_taskpolicy=False):
     source = stage / "source"
     source.mkdir(mode=0o700)
     archive = run("git", "archive", revision, MAC, *PAYLOAD, cwd=repo).stdout
@@ -125,7 +125,9 @@ def build(repo, stage, revision):
     release.mkdir(mode=0o700)
     env.update(OHA_MAC_SCRATCH_PATH=str(stage / "scratch"), OHA_MAC_OUTPUT_DIR=str(release),
                OHA_MAC_CONFIGURATION="release")
-    run("bash", source / MAC / "scripts/build_app_bundle.sh", cwd=source, env=env, timeout=1800)
+    helper = Path(__file__).resolve().with_name("m4_local_build.py")
+    run(sys.executable, str(helper), "run-bg", *(["--no-taskpolicy"] if no_taskpolicy else []),
+        "--", "bash", source / MAC / "scripts/build_app_bundle.sh", cwd=source, env=env, timeout=1800)
     for name in PAYLOAD:
         (release / name).parent.mkdir(parents=True, exist_ok=True)
         (source / name).rename(release / name)
@@ -702,6 +704,7 @@ def parse(argv):
     parser.add_argument("--ssh-target", default="macmini-m1")
     parser.add_argument("--stage-dir", help="指定尚不存在的本地临时目录")
     parser.add_argument("--keep-stage", action="store_true")
+    parser.add_argument("--no-taskpolicy", action="store_true", help="本机构建时不使用 taskpolicy 后台调度")
     for key, default in DEFAULTS.items():
         parser.add_argument("--" + key.replace("_", "-"), default=default)
     args = parser.parse_args(argv)
@@ -723,7 +726,7 @@ def main(args):
     require(re.fullmatch("[0-9a-f]{40}", revision), "提交哈希无效")
     args.tag = args.tag or time.strftime("rel-%Y%m%d-%H%M%S-") + revision[:7]
     with stage_dir(args) as stage:
-        release, expected = build(repo, stage, revision)
+        release, expected = build(repo, stage, revision, no_taskpolicy=args.no_taskpolicy)
         summary = dict(revision=revision, tag=args.tag, app_verified=True,
                        file_count=len((release / "SHA256SUMS").read_bytes().splitlines()),
                        runtime_lock_sha256=digest(release / LOCK),
