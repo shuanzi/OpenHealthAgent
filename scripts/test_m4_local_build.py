@@ -9,6 +9,11 @@ import m4_local_build as build
 
 
 IOS = "com.apple.CoreSimulator.SimRuntime.iOS-"
+MODEL = "com.apple.CoreSimulator.SimDeviceType."
+A = "A0000000-0000-4000-8000-00000000000a"
+B = "B0000000-0000-4000-8000-000000000002"
+C = "C0000000-0000-4000-8000-000000000003"
+DEST = f"platform=iOS Simulator,id={B}"
 
 
 def phone(udid, name="iPhone 17", **fields):
@@ -20,59 +25,100 @@ def clear_override(monkeypatch):
     monkeypatch.delenv("IOS_SIMULATOR_DESTINATION", raising=False)
 
 
-def test_destination_override_skips_discovery(monkeypatch, tmp_path, capsys):
-    monkeypatch.setenv("IOS_SIMULATOR_DESTINATION", "  platform=iOS Simulator,id=X  ")
+@pytest.mark.parametrize("destination", [DEST, "platform=iOS Simulator,name=iPhone 17,OS=27.2"])
+def test_destination_override_skips_discovery(destination, monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("IOS_SIMULATOR_DESTINATION", f"  {destination}  ")
     args = ["resolve-ios-destination", "--simctl-json", str(tmp_path / "missing")]
     assert build.main(args) == 0
-    assert capsys.readouterr().out == "platform=iOS Simulator,id=X\n"
+    assert capsys.readouterr().out == destination + "\n"
+
+
+@pytest.mark.parametrize("override", [
+    "garbage", f"platform=iOS,id={B}", f"generic/platform=iOS,id={B}",
+    "platform=iOS Simulator", "platform=iOS Simulator,name=  ",
+    "platform=iOS Simulator,id=bogus,name=iPhone 17",
+    f"platform=iOS Simulator,id= {B}", f"platform=iOS Simulator,id={B.replace('-', '')}",
+    DEST + "\n", "\r" + DEST, DEST + ",name=iPhone\t17", DEST + "\x1b",
+    DEST + ",name=iPhone\n17", DEST + ",platform=iOS Simulator",
+    DEST + ",OS=", DEST + ",=value", DEST + ",broken", DEST + ",",
+])
+def test_invalid_override_fails_before_discovery_or_build(override, monkeypatch, capsys):
+    monkeypatch.setenv("IOS_SIMULATOR_DESTINATION", override)
+    with patch.object(subprocess, "run") as run:
+        for command in ("resolve-ios-destination", "ios-test"):
+            assert build.main([command]) != 0
+            output = capsys.readouterr()
+            assert not output.out
+            assert "IOS_SIMULATOR_DESTINATION" in output.err
+        run.assert_not_called()
 
 
 @pytest.mark.parametrize("override", ["", "   "])
 def test_latest_available_iphone(override, monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("IOS_SIMULATOR_DESTINATION", override)
     devices = {
-        IOS + "17-5": [phone("old")],
-        IOS + "26-4": [phone("older")],
-        IOS + "27-2": [
-            phone("winner", "Custom", deviceTypeIdentifier="com.apple.CoreSimulator.SimDeviceType.iPhone-18")
-        ],
+        IOS + "17-5": [phone(A)],
+        IOS + "26-4": [phone(C)],
+        IOS + "27-2": [phone(B, "Custom", deviceTypeIdentifier=MODEL + "iPhone-18")],
         IOS + "27-3": [
-            phone("tablet", "iPad Pro"),
-            phone("off", isAvailable=False),
-            phone("string", isAvailable="false"),
-            phone("number", isAvailable=1),
+            phone(A, "iPad Pro"),
+            phone(A, isAvailable=False),
+            phone(A, isAvailable="false"),
+            phone(A, isAvailable=1),
             {"name": "iPhone 18", "isAvailable": True},
             phone("   "),
+            phone("not a UDID"),
         ],
-        "com.apple.CoreSimulator.SimRuntime.watchOS-30-1": [phone("watch")],
+        "com.apple.CoreSimulator.SimRuntime.watchOS-30-1": [phone(A)],
     }
     path = tmp_path / "devices.json"
     path.write_text(json.dumps({"devices": devices}))
     assert build.main(["resolve-ios-destination", "--simctl-json", str(path)]) == 0
-    assert capsys.readouterr().out == "platform=iOS Simulator,id=winner\n"
+    assert capsys.readouterr().out == DEST + "\n"
+
+
+@pytest.mark.parametrize("model", [
+    MODEL + "iPad-mini-A20-Pro", MODEL + "Apple-Watch-iPhone-17", "", None,
+])
+def test_device_type_takes_priority_over_renamed_device(model):
+    devices = [
+        phone(A, "iPhone 01", deviceTypeIdentifier=model),
+        phone(B, "iPhone 17", deviceTypeIdentifier=MODEL + "iPhone-17"),
+    ]
+    assert build.select_iphone({"devices": {IOS + "27-2": devices}}) == B
+
+
+@pytest.mark.parametrize("udid", ["not a UDID", A + "\n", A + "\r", " " + A, A.replace("-", "")])
+def test_no_valid_udid_fails_closed(udid, tmp_path, capsys):
+    path = tmp_path / "devices.json"
+    path.write_text(json.dumps({"devices": {IOS + "27-2": [phone(udid)]}}))
+    assert build.main(["resolve-ios-destination", "--simctl-json", str(path)]) != 0
+    output = capsys.readouterr()
+    assert not output.out
+    assert "iPhone" in output.err
 
 
 def test_numeric_versions_and_base_runtime_priority():
     devices = {
-        IOS + "27-2-iPhone19-4": [phone("suffix")],
-        IOS + "27-2": [phone("base", "iPhone SE")],
+        IOS + "27-2-iPhone19-4": [phone(A)],
+        IOS + "27-2": [phone(B, "iPhone SE")],
     }
-    assert build.select_iphone({"devices": devices}) == "base"
-    devices[IOS + "27-10-1-iPhone19-4"] = [phone("new")]
-    devices[IOS + "27-10"] = [phone("older")]
-    assert build.select_iphone({"devices": devices}) == "new"
+    assert build.select_iphone({"devices": devices}) == B
+    devices[IOS + "27-10-1-iPhone19-4"] = [phone(C)]
+    devices[IOS + "27-10"] = [phone(A)]
+    assert build.select_iphone({"devices": devices}) == C
 
 
 def test_stable_model_name_and_udid_order():
     phones = [
-        phone("duo", "iPhone Duo"),
-        phone("se", "iPhone SE (3rd generation)"),
-        phone("A", "iPhone Ultra Max"),
-        phone("C", "iPhone Ultra"),
-        phone("B", "iPhone Ultra"),
+        phone(A, "iPhone Duo"),
+        phone(A, "iPhone SE (3rd generation)"),
+        phone(A, "iPhone Ultra Max"),
+        phone(C, "iPhone Ultra"),
+        phone(B, "iPhone Ultra"),
     ]
     for order in (phones, phones[::-1]):
-        assert build.select_iphone({"devices": {IOS + "27-2": order}}) == "B"
+        assert build.select_iphone({"devices": {IOS + "27-2": order}}) == B
 
 
 @pytest.mark.parametrize(
@@ -100,14 +146,25 @@ def test_simctl_failure_stops_before_build(capsys):
 
 
 @pytest.mark.parametrize("separator", [[], ["--"]])
+@pytest.mark.parametrize("extra", [
+    ["-destination", f"platform=iOS,id={A}"], [f"-destination=platform=iOS,id={A}"],
+])
+def test_ios_test_rejects_extra_destination(separator, extra, monkeypatch, capsys):
+    monkeypatch.setenv("IOS_SIMULATOR_DESTINATION", DEST)
+    with patch.object(subprocess, "run") as run:
+        assert build.main(["ios-test", *separator, "-quiet", *extra]) != 0
+        run.assert_not_called()
+    assert "IOS_SIMULATOR_DESTINATION" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("separator", [[], ["--"]])
 def test_ios_test_forwards_args_and_exit_code(separator, monkeypatch):
-    dest = "platform=iOS Simulator,id=test"
-    monkeypatch.setenv("IOS_SIMULATOR_DESTINATION", dest)
-    extra = ["-derivedDataPath", "/tmp/with spaces", "-quiet"]
+    monkeypatch.setenv("IOS_SIMULATOR_DESTINATION", DEST)
+    extra = ["-derivedDataPath", "/tmp/with spaces", "-destination-timeout", "30", "-quiet"]
     with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 65)) as run:
         assert build.main(["ios-test", *separator, *extra]) == 65
     run.assert_called_once_with(
         ["xcodebuild", "test", "-project", "apps/ios-healthbridge/HealthBridge.xcodeproj",
-         "-scheme", "HealthBridge", "-destination", dest, *extra],
+         "-scheme", "HealthBridge", "-destination", DEST, *extra],
         cwd=Path(__file__).resolve().parents[1],
     )

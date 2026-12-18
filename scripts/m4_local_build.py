@@ -9,12 +9,44 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import uuid
 
 
 ROOT = Path(__file__).resolve().parents[1]
 IOS_RUNTIME = re.compile(
     r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-(\d+)-(\d+)(?:-(\d+))?(-[A-Za-z].*)?"
 )
+UDID = re.compile(r"[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}")
+
+
+def valid_udid(value: object) -> bool:
+    if not isinstance(value, str) or not UDID.fullmatch(value):
+        return False
+    return str(uuid.UUID(value)) == value.lower()
+
+
+def destination_override() -> str:
+    raw = os.environ.get("IOS_SIMULATOR_DESTINATION", "")
+    if not raw.isprintable():
+        raise ValueError("IOS_SIMULATOR_DESTINATION 不能包含换行或控制字符")
+    destination = raw.strip()
+    if not destination:
+        return ""
+
+    fields = {}
+    for pair in destination.split(","):
+        key, _, value = pair.partition("=")
+        if key not in {"platform", "id", "name", "OS", "arch"} or key in fields or not value.strip():
+            raise ValueError("IOS_SIMULATOR_DESTINATION 含无效或重复的字段")
+        fields[key] = value
+    if fields.get("platform") != "iOS Simulator":
+        raise ValueError("IOS_SIMULATOR_DESTINATION 必须指定 platform=iOS Simulator")
+    if "id" in fields:
+        if not valid_udid(fields["id"]):
+            raise ValueError("IOS_SIMULATOR_DESTINATION 的 id 必须是标准 UUID")
+    elif "name" not in fields:
+        raise ValueError("IOS_SIMULATOR_DESTINATION 必须包含 id 或 name")
+    return destination
 
 
 def select_iphone(inventory: dict) -> str:
@@ -32,16 +64,16 @@ def select_iphone(inventory: dict) -> str:
             if not isinstance(device, dict) or device.get("isAvailable") is not True:
                 continue
             udid = device.get("udid")
-            if not isinstance(udid, str) or not udid.strip():
+            if not valid_udid(udid):
                 continue
             name = device.get("name") or ""
-            model = device.get("deviceTypeIdentifier") or ""
+            model = device.get("deviceTypeIdentifier", name)
             if not isinstance(name, str) or not isinstance(model, str):
                 continue
-            if not (name.startswith("iPhone") or "iPhone" in model):
+            if not re.match(r"^(?:com\.apple\.CoreSimulator\.SimDeviceType\.)?iPhone(?:[- ]|$)", model):
                 continue
-            special = bool(re.search(r"\b(Duo|SE)\b", f"{name} {model}", re.IGNORECASE))
-            candidates.append((version, bool(suffix), special, name, udid.strip()))
+            special = bool(re.search(r"\b(Duo|SE)\b", model, re.IGNORECASE))
+            candidates.append((version, bool(suffix), special, name, udid))
 
     if not candidates:
         raise ValueError("找不到可用的 iOS iPhone 模拟器")
@@ -49,7 +81,7 @@ def select_iphone(inventory: dict) -> str:
 
 
 def resolve_ios_destination(simctl_json: Path | None = None) -> str:
-    override = os.environ.get("IOS_SIMULATOR_DESTINATION", "").strip()
+    override = destination_override()
     if override:
         return override
     if simctl_json is not None:
@@ -85,6 +117,8 @@ def main(argv: list[str] | None = None) -> int:
 
         if extra[:1] == ["--"]:
             extra = extra[1:]
+        if any(arg.partition("=")[0] == "-destination" for arg in extra):
+            raise ValueError("不能追加 -destination，请改用 IOS_SIMULATOR_DESTINATION")
         command = [
             "xcodebuild", "test", "-project", "apps/ios-healthbridge/HealthBridge.xcodeproj",
             "-scheme", "HealthBridge", "-destination", resolve_ios_destination(), *extra,
