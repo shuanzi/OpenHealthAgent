@@ -4,8 +4,13 @@ import HealthKit
 
 private actor DelayedDailyReader: DailyHealthReading {
     private(set) var readDates: [Date] = []
+    private let onRead: (@MainActor @Sendable () -> Void)?
+
+    init(onRead: (@MainActor @Sendable () -> Void)? = nil) { self.onRead = onRead }
+
     func read(date: Date, groups: Set<HealthDataGroup>, calendar: Calendar) async throws -> DailyLocalRecords {
         readDates.append(date)
+        await onRead?()
         // Intentionally simulate a provider that finishes after cancellation.
         if calendar.component(.day, from: date) == 1 { try? await Task.sleep(for: .milliseconds(120)) }
         var result = DailyLocalRecords(date: date, readAt: Date())
@@ -150,6 +155,50 @@ final class DailyHealthTests: XCTestCase {
         }
     }
 
+    func testHistoryReusesPastDaysWhenCurrentValueChangesAndClipsAtWindowStart() async throws {
+        let model = AppModel.uiTest(stateName: "daily-ready")
+        let reader = DelayedDailyReader()
+        model.dailyReader = reader
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        let first = DailyHealthDates.window(now: today, calendar: calendar).lowerBound
+        for date in [today, first] {
+            let request = try XCTUnwrap(DailyHistory.Request(model: model, date: date, group: .activity, metricID: "steps",
+                                                             calendar: calendar, now: today))
+            let loaded = await DailyHistory(request, model: model)
+            let history = try XCTUnwrap(loaded)
+            let points = history.points(current: nil)
+            XCTAssertEqual(points.count, date == first ? 1 : 7)
+            XCTAssertEqual(points.last?.date, date)
+            XCTAssertNil(points.last?.value)
+            XCTAssertEqual(history.points(current: 0).last?.value, 0)
+            XCTAssertEqual(history.points(current: 42).last?.value, 42)
+            for point in points.dropLast() {
+                XCTAssertEqual(point.value, Double(calendar.component(.day, from: point.date)))
+            }
+        }
+        let reads = await reader.readDates
+        XCTAssertEqual(reads, (-6 ... -1).compactMap { calendar.date(byAdding: .day, value: $0, to: today) })
+    }
+
+    func testHistoryDiscardsInFlightReadOnLockOrScopeChange() async throws {
+        for locking in [true, false] {
+            let model = AppModel.uiTest(stateName: "daily-ready")
+            let reader = DelayedDailyReader { [weak model] in
+                if locking { model?.setRelayProtectedDataAvailable(false) }
+                else { XCTAssertEqual(model?.updateSelection([.sleep]), true) }
+            }
+            model.dailyReader = reader
+            let today = Calendar.current.startOfDay(for: Date())
+            let request = try XCTUnwrap(DailyHistory.Request(model: model, date: today, group: .activity, metricID: "steps"))
+            let loaded = await DailyHistory(request, model: model)
+            XCTAssertNil(loaded)
+            XCTAssertNil(DailyHistory.Request(model: model, date: today, group: .activity, metricID: "steps"))
+            let reads = await reader.readDates
+            XCTAssertEqual(reads.count, 1)
+        }
+    }
+
     func testReturningPageShowsLocalRecordsImmediatelyAndPullToRefreshRereads() async throws {
         let model = AppModel.uiTest(stateName: "daily-waiting")
         let reader = DelayedDailyReader()
@@ -263,7 +312,11 @@ final class DailyHealthTests: XCTestCase {
         calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Bangkok"))
         let instant = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-15T10:00:00Z"))
         XCTAssertEqual(DailyHealthDates.key(instant, calendar: calendar), "2026-12-15")
-        XCTAssertFalse(DailyHealthDates.display(instant, format: "M月d日 EEEE").contains("Tuesday"))
+        XCTAssertEqual(DailyHealthDates.display(instant, format: .weekday, timeZone: calendar.timeZone), "12月15日 星期二")
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Pacific/Kiritimati"))
+        XCTAssertEqual(DailyHealthDates.key(instant, calendar: calendar), "2026-12-16")
+        XCTAssertEqual(DailyHealthDates.display(instant, format: .dateTime, timeZone: calendar.timeZone), "12月16日 00:00")
+        XCTAssertEqual(DailyHealthDates.display(instant, format: .time, timeZone: .gmt), "10:00")
     }
 
     func testSleepIntervalsMergeOverlappingSourcesWithoutDoubleCounting() {

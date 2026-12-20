@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public enum DesktopDisplay {
     public static func number(_ value: Double) -> String {
@@ -17,10 +18,14 @@ public enum DesktopDisplay {
         return "\(number(hours)) 小时 \(number(remainder)) 分"
     }
 
+    // Swift Regex is not Sendable. Keep the compiled pattern inside the lock, never the date conversion.
+    private static let timestamp = OSAllocatedUnfairLock(
+        uncheckedState: /([0-9]{4}-[0-9]{2}-[0-9]{2})T([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9])(\.[0-9]+)?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])/
+    )
+
     public static func instant(_ value: String) -> Date? {
-        let timestamp = /([0-9]{4}-[0-9]{2}-[0-9]{2})T([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9])(\.[0-9]+)?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])/
-        guard let match = value.wholeMatch(of: timestamp) else { return nil }
-        let (_, day, hours, minutes, seconds, fraction, zone) = match.output
+        let match = timestamp.withLock { value.wholeMatch(of: $0)?.output }
+        guard let (_, day, hours, minutes, seconds, fraction, zone) = match else { return nil }
         guard let midnight = LocalDay.utcMidnight(String(day)),
               let hour = Int(hours), let minute = Int(minutes), let second = Int(seconds) else { return nil }
         let fractionOfSecond = fraction.flatMap { Double("0\($0)") } ?? 0
@@ -36,7 +41,7 @@ public enum DesktopDisplay {
     ) -> String {
         guard let value, let date = instant(value) else { return "—" }
         let format = seconds ? "yyyy-MM-dd HH:mm:ss" : "yyyy-MM-dd HH:mm"
-        return DesktopDateFormats.shared.string(date, timeZone: timeZone, format: format)
+        return DesktopDateFormats.string(date, timeZone: timeZone, format: format)
     }
 
     public static func recordedTime(_ value: String?) -> String {

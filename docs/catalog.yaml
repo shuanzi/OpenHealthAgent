@@ -10,6 +10,9 @@ entrypoints:
 - docs/STATUS.md
 - docs/maintenance.md
 documents:
+- path: TASKS.md
+  kind: plan
+  scope: client-code-clean
 - path: docs/evidence/healthbridge_daily_local_2026_12_15.md
   kind: evidence
   scope: daily-display-v1

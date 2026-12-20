@@ -331,14 +331,27 @@ private final class PerformanceClientFactory: @unchecked Sendable {
         XCTAssertTrue(expired.context.allSatisfy(\.expired))
     }
 
-    func testRecordKeyFiltersUseOneRequestAndAllOmitsKeys() async throws {
+    func testRecordKeyFiltersUseOneListRequestAndOnlyWeeklyLoadsTrends() async throws {
         let transport = PerformanceTransport()
         let model = try model(transport)
         model.section = .agentRecords; await model.refresh()
+        let trendsPath = "/local/v2/weekly-review-trends"
+        let trends = PerformanceRequestGate()
+        await transport.holdNext(trendsPath, gate: trends)
         for filter in [AgentRecordFilter.morning, .evening, .weekly] {
             await transport.clear(); model.setRecordFilter(filter); await model.refresh()
+            // Weekly selection starts a separate task that may outlive refresh().
+            if filter == .weekly {
+                try await waitForGate(trends)
+                await trends.release()
+            }
             let requests = await transport.requests
-            XCTAssertEqual(requests.count, 1)
+            let expected = ["/local/v2/records"] + (filter == .weekly ? [trendsPath] : [])
+            XCTAssertEqual(requests.compactMap { $0.url?.path }, expected)
+            if filter == .weekly {
+                let trend = try XCTUnwrap(requests.last)
+                XCTAssertEqual(PerformanceTransport.query(trend, "week_id"), "2026-W49")
+            }
             let request = try XCTUnwrap(requests.first)
             XCTAssertEqual(PerformanceTransport.query(request, "record_key"), filter.recordKey)
             XCTAssertEqual(PerformanceTransport.query(request, "record_key_prefix"), filter.recordKeyPrefix)
@@ -347,6 +360,7 @@ private final class PerformanceClientFactory: @unchecked Sendable {
         }
         await transport.clear(); model.setRecordFilter(nil); await model.refresh()
         let allRequests = await transport.requests
+        XCTAssertEqual(allRequests.compactMap { $0.url?.path }, ["/local/v2/records"])
         let all = try XCTUnwrap(allRequests.first)
         XCTAssertNil(PerformanceTransport.query(all, "record_key"))
         XCTAssertNil(PerformanceTransport.query(all, "record_key_prefix"))

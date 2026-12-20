@@ -10,9 +10,8 @@ struct DailyDateSelection {
 
     func date(now: Date = Date(), calendar: Calendar = .current) -> Date {
         let today = calendar.startOfDay(for: now)
-        guard let pinned, let date = calendar.date(from: pinned),
-              let first = calendar.date(byAdding: .day, value: -59, to: today) else { return today }
-        return max(first, min(date, today))
+        guard let pinned, let date = calendar.date(from: pinned) else { return today }
+        return max(DailyHealthDates.window(now: now, calendar: calendar).lowerBound, min(date, today))
     }
 }
 
@@ -197,6 +196,64 @@ struct DailyReadCache {
               let check = lastAnalysisCheck, check.committed == committed,
               Calendar.current.isDate(check.time, inSameDayAs: now) else { return true }
         return !(0..<60).contains(now.timeIntervalSince(check.time))
+    }
+}
+
+/// Only the preceding days need a separate read. The final point always follows the visible page.
+struct DailyHistory {
+    struct Request: Equatable {
+        let date: Date
+        let group: HealthDataGroup
+        let metricID: String
+        let calendar: Calendar
+        let firstDate: Date
+        let generation: UUID
+
+        @MainActor
+        init?(model: AppModel, date: Date, group: HealthDataGroup, metricID: String,
+              calendar: Calendar = .current, now: Date = Date()) {
+            let first = DailyHealthDates.window(now: now, calendar: calendar).lowerBound
+            guard date >= first, model.dailyCanRead, model.selectedGroups.contains(group) else { return nil }
+            self.date = date
+            self.group = group
+            self.metricID = metricID
+            self.calendar = calendar
+            firstDate = first
+            generation = model.dailyCacheGeneration
+        }
+    }
+
+    struct Point: Identifiable {
+        let date: Date
+        let value: Double?
+        var id: Date { date }
+    }
+
+    let request: Request
+    private let previous: [Point]
+
+    func points(current: Double?) -> [Point] {
+        previous + [Point(date: request.date, value: current)]
+    }
+
+    @MainActor
+    init?(_ request: Request, model: AppModel) async {
+        var previous: [Point] = []
+        for offset in -6 ... -1 {
+            guard !Task.isCancelled, request.generation == model.dailyCacheGeneration else { return nil }
+            guard let day = request.calendar.date(byAdding: .day, value: offset, to: request.date),
+                  day >= request.firstDate else { continue }
+            let value: Double?
+            do {
+                let records = try await model.readDailyLocal(date: day, calendar: request.calendar, groups: [request.group])
+                value = records.metrics[request.group]?.first { $0.id == request.metricID }?.value
+            } catch is CancellationError { return nil }
+            catch { value = nil }
+            previous.append(Point(date: day, value: value))
+        }
+        guard !Task.isCancelled, request.generation == model.dailyCacheGeneration, model.dailyCanRead else { return nil }
+        self.request = request
+        self.previous = previous
     }
 }
 

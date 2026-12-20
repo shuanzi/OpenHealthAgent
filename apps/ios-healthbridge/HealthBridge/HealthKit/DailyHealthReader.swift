@@ -58,22 +58,31 @@ enum DailyHealthDates {
         return result + current.duration
     }
 
-    static func key(_ date: Date, calendar: Calendar = .current) -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = calendar.timeZone
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: date)
+    static func window(now: Date = Date(), calendar: Calendar = .current) -> ClosedRange<Date> {
+        let today = calendar.startOfDay(for: now)
+        return calendar.date(byAdding: .day, value: -59, to: today)!...now
     }
 
-    static func display(_ date: Date, format: String) -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "zh_Hans_CN")
-        formatter.timeZone = .current
-        formatter.dateFormat = format
-        return formatter.string(from: date)
+    private static let gregorian = Calendar(identifier: .gregorian)
+    private static let isoDay: Date.FormatString = "\(year: .padded(4))-\(month: .twoDigits)-\(day: .twoDigits)"
+
+    static func key(_ date: Date, calendar: Calendar = .current) -> String {
+        date.formatted(.verbatim(isoDay, locale: Locale(identifier: "en_US_POSIX"),
+                                 timeZone: calendar.timeZone, calendar: gregorian))
+    }
+
+    struct DisplayFormat {
+        fileprivate let pattern: Date.FormatString
+        static let day = Self(pattern: "\(day: .defaultDigits)")
+        static let monthDay = Self(pattern: "\(month: .defaultDigits)月\(day: .defaultDigits)日")
+        static let weekday = Self(pattern: "\(month: .defaultDigits)月\(day: .defaultDigits)日 \(weekday: .wide)")
+        static let time = Self(pattern: "\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits)")
+        static let dateTime = Self(pattern: "\(month: .defaultDigits)月\(day: .defaultDigits)日 \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits)")
+    }
+
+    static func display(_ date: Date, format: DisplayFormat, timeZone: TimeZone = .current) -> String {
+        date.formatted(.verbatim(format.pattern, locale: Locale(identifier: "zh_Hans_CN"),
+                                 timeZone: timeZone, calendar: gregorian))
     }
 }
 

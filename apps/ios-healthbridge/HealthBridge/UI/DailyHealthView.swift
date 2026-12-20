@@ -27,7 +27,6 @@ struct DailyHealthView: View {
     private var day: DailyAnalysisDay? { data.groups == model.selectedGroups ? data.remote.day(dateKey) : nil }
     private var scoresHidden: Bool { hideScores || data.remote.projection?.hide_scores_mode == true }
     private var today: Bool { Calendar.current.isDateInToday(selectedDate) }
-    private var earliestDate: Date { Calendar.current.date(byAdding: .day, value: -59, to: Calendar.current.startOfDay(for: Date()))! }
     private var requestID: String {
         [DailyHealthDates.key(requestedDate), model.selectedGroups.map(\.rawValue).sorted().joined(separator: ","), String(hideScores),
          String(model.syncState.isPaused), String(model.syncState.isPaired), model.dailyCacheGeneration.uuidString,
@@ -75,7 +74,7 @@ struct DailyHealthView: View {
             .sheet(isPresented: $calendarPresented) {
                 NavigationStack {
                     VStack(spacing: 20) {
-                        DatePicker("选择日期", selection: Binding(get: { requestedDate }, set: { selection.choose($0) }), in: earliestDate...Date(), displayedComponents: .date)
+                        DatePicker("选择日期", selection: Binding(get: { requestedDate }, set: { selection.choose($0) }), in: DailyHealthDates.window(), displayedComponents: .date)
                             .datePickerStyle(.graphical)
                         Text("可查看近 60 天。本机记录以 Apple 健康当前可见范围为准。")
                             .font(.footnote).foregroundStyle(.secondary)
@@ -128,7 +127,7 @@ struct DailyHealthView: View {
             HStack {
                 Button { calendarPresented = true } label: {
                     HStack(spacing: 8) {
-                        Text(DailyHealthDates.display(selectedDate, format: "M月d日 EEEE")).font(.subheadline.weight(.medium))
+                        Text(DailyHealthDates.display(selectedDate, format: .weekday)).font(.subheadline.weight(.medium))
                         Image(systemName: "chevron.down").font(.caption.weight(.semibold))
                     }
                 }.accessibilityIdentifier("daily-calendar")
@@ -143,6 +142,8 @@ struct DailyHealthView: View {
 
     private var weekStrip: some View {
         let calendar = Calendar.current
+        let selectedDate = self.selectedDate
+        let window = DailyHealthDates.window(calendar: calendar)
         let offset = (calendar.component(.weekday, from: selectedDate) + 5) % 7
         let monday = calendar.date(byAdding: .day, value: -offset, to: selectedDate)!
         return HStack(spacing: 2) {
@@ -152,13 +153,13 @@ struct DailyHealthView: View {
                 Button { selection.choose(date) } label: {
                     VStack(spacing: 1) {
                         Text(["一", "二", "三", "四", "五", "六", "日"][index]).font(.caption2)
-                        Text(DailyHealthDates.display(date, format: "d")).font(.subheadline.weight(.semibold))
+                        Text(DailyHealthDates.display(date, format: .day)).font(.subheadline.weight(.semibold))
                     }.frame(maxWidth: .infinity).padding(.vertical, 8).frame(minHeight: 44)
                         .foregroundStyle(selected ? .white : .primary)
                         .background(selected ? Color.black : .clear, in: Capsule())
                 }.buttonStyle(.plain)
-                    .disabled(date > Date() || date < earliestDate)
-                    .accessibilityLabel(DailyHealthDates.display(date, format: "M月d日 EEEE"))
+                    .disabled(!window.contains(date))
+                    .accessibilityLabel(DailyHealthDates.display(date, format: .weekday))
                     .accessibilityAddTraits(selected ? .isSelected : [])
                     .accessibilityIdentifier("daily-date-\(index)")
             }
@@ -234,7 +235,7 @@ struct DailyHealthView: View {
                             HStack {
                                 Label(brief.heading, systemImage: "sparkles")
                                 Spacer()
-                                Text("归档 " + DailyHealthDates.display(Date(timeIntervalSince1970: brief.archived_at), format: "HH:mm"))
+                                Text("归档 " + DailyHealthDates.display(Date(timeIntervalSince1970: brief.archived_at), format: .time))
                                 Image(systemName: "chevron.right")
                             }.font(.caption2).foregroundStyle(DailyInk.muted)
                             Text(brief.title).font(.subheadline.bold()).lineLimit(1)
@@ -282,7 +283,7 @@ struct DailyHealthView: View {
 
     private var dayName: String { today ? "今日" : "当日" }
     private var weekName: String { today ? "本周" : "该周" }
-    private var readTime: String? { data.local.map { DailyHealthDates.display($0.readAt, format: "HH:mm") } }
+    private var readTime: String? { data.local.map { DailyHealthDates.display($0.readAt, format: .time) } }
 
     private var recordsLedgerCard: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -576,7 +577,7 @@ struct DailyHealthView: View {
                         Text(brief.heading).font(.caption).foregroundStyle(.secondary)
                         Text(brief.title).font(.title2.weight(.semibold))
                         Text(brief.excerpt)
-                        Text("归档于 \(DailyHealthDates.display(Date(timeIntervalSince1970: brief.archived_at), format: "M月d日 HH:mm"))").font(.caption2).foregroundStyle(.secondary)
+                        Text("归档于 \(DailyHealthDates.display(Date(timeIntervalSince1970: brief.archived_at), format: .dateTime))").font(.caption2).foregroundStyle(.secondary)
                     }.dailyCard()
                 }
             }
@@ -594,7 +595,7 @@ struct DailyHealthView: View {
     }
     private func recordDetails(_ group: HealthDataGroup) -> some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text(DailyHealthDates.display(selectedDate, format: "M月d日")).font(.footnote).foregroundStyle(.secondary)
+            Text(DailyHealthDates.display(selectedDate, format: .monthDay)).font(.footnote).foregroundStyle(.secondary)
             Text("本机 Apple 健康").font(.caption.weight(.medium)).foregroundStyle(.secondary)
             ForEach(data.local?.metrics[group] ?? []) { metric in
                 VStack(alignment: .leading, spacing: 10) {
@@ -603,7 +604,7 @@ struct DailyHealthView: View {
                     if let minimum = metric.minimum, let maximum = metric.maximum, minimum != maximum {
                         Text("当日范围 \(display(minimum))–\(display(maximum)) \(metric.unit)").font(.caption).foregroundStyle(.secondary)
                     }
-                    if let measuredAt = metric.measuredAt { Text("测量于 \(DailyHealthDates.display(measuredAt, format: "HH:mm"))").font(.caption).foregroundStyle(.secondary) }
+                    if let measuredAt = metric.measuredAt { Text("测量于 \(DailyHealthDates.display(measuredAt, format: .time))").font(.caption).foregroundStyle(.secondary) }
                 }.dailyCard()
             }
             if let first = data.local?.metrics[group]?.first {
@@ -652,7 +653,7 @@ struct DailyHealthView: View {
             if let event = data.local?.events.first(where: { $0.id == id && $0.group == .activity }) {
                 Text(event.title).font(.largeTitle.weight(.semibold))
                 Text(event.detail).font(.title3)
-                Text(DailyHealthDates.display(event.date, format: "M月d日 HH:mm")).font(.footnote).foregroundStyle(.secondary)
+                Text(DailyHealthDates.display(event.date, format: .dateTime)).font(.footnote).foregroundStyle(.secondary)
                 if let duration = event.durationMinutes { valueRow("训练时长", "\(display(duration)) 分钟") }
                 if let energy = event.energyKcal { valueRow("活动能量", "\(display(energy)) 千卡") }
                 if let distance = event.distanceMeters { valueRow("训练距离", "\(display(distance)) 米") }
@@ -679,7 +680,7 @@ struct DailyHealthView: View {
                 HStack(alignment: .top, spacing: 16) {
                     VStack(spacing: 5) { Circle().fill(.black).frame(width: 7, height: 7); Rectangle().fill(.black.opacity(0.15)).frame(width: 1).frame(minHeight: 48) }.frame(width: 10)
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(DailyHealthDates.display(event.date, format: "M月d日 HH:mm")).font(.caption).foregroundStyle(.secondary)
+                        Text(DailyHealthDates.display(event.date, format: .dateTime)).font(.caption).foregroundStyle(.secondary)
                         Text(event.title).font(.headline)
                         Text(event.detail).font(.subheadline).foregroundStyle(.secondary)
                     }
@@ -856,7 +857,7 @@ struct DailyHealthView: View {
     }
     private func display(_ value: Double?) -> String { value.map(DailyHealthKitReader.number) ?? "—" }
     private func macTime(_ day: DailyAnalysisDay) -> String {
-        day.input_as_of.map { "Mac 分析截至 " + DailyHealthDates.display(Date(timeIntervalSince1970: $0), format: "M月d日 HH:mm") } ?? "Mac 暂无可用输入记录"
+        day.input_as_of.map { "Mac 分析截至 " + DailyHealthDates.display(Date(timeIntervalSince1970: $0), format: .dateTime) } ?? "Mac 暂无可用输入记录"
     }
     private func title(_ route: DailyRoute) -> String {
         switch route {
@@ -1114,11 +1115,6 @@ private extension View {
 }
 
 private struct DailyLocalHistoryChart: View {
-    struct Point: Identifiable {
-        let date: Date
-        let value: Double?
-        var id: Date { date }
-    }
     @ObservedObject var model: AppModel
     let date: Date
     let group: HealthDataGroup
@@ -1126,49 +1122,43 @@ private struct DailyLocalHistoryChart: View {
     let title: String
     let unit: String
     let current: Double?
-    @State private var points: [Point] = []
+    @State private var history: DailyHistory?
     @State private var selected: Date?
     @Environment(\.scenePhase) private var scenePhase
-    private var request: String { "\(DailyHealthDates.key(date))|\(model.dailyCacheGeneration)|\(scenePhase == .active)" }
     var body: some View {
+        let request = scenePhase == .active
+            ? DailyHistory.Request(model: model, date: date, group: group, metricID: metricID) : nil
+        let points = history.flatMap { $0.request == request ? $0.points(current: current) : nil } ?? []
+        let maximum = max(1, points.lazy.compactMap(\.value).max() ?? 1)
         VStack(alignment: .leading, spacing: 16) {
             HStack { Text(title).font(.headline); Spacer(); Text("本机 · 近 7 天").font(.caption).foregroundStyle(.secondary) }
             HStack(alignment: .bottom, spacing: 8) {
                 ForEach(points) { point in
-                    let maximum = max(1, points.compactMap(\.value).max() ?? 1)
                     Button { selected = point.date } label: {
                         VStack(spacing: 9) {
                             RoundedRectangle(cornerRadius: 4).fill(point.date == selected ? Color.black : Color.black.opacity(0.2))
                                 .frame(height: point.value.map { max(3, $0 / maximum * 72) } ?? 0)
-                            Text(DailyHealthDates.display(point.date, format: "d")).font(.caption2)
+                            Text(DailyHealthDates.display(point.date, format: .day)).font(.caption2)
                         }.frame(maxWidth: .infinity, minHeight: 96, alignment: .bottom).contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityLabel("\(DailyHealthDates.display(point.date, format: "M月d日")) \(point.value.map(DailyHealthKitReader.number) ?? "无可见记录") \(unit)")
+                    }.buttonStyle(.plain).accessibilityLabel("\(DailyHealthDates.display(point.date, format: .monthDay)) \(point.value.map(DailyHealthKitReader.number) ?? "无可见记录") \(unit)")
                 }
             }.frame(height: 100)
             if let point = points.first(where: { $0.date == selected }) {
-                HStack { Text(DailyHealthDates.display(point.date, format: "M月d日")); Spacer(); Text(point.value.map { DailyHealthKitReader.number($0) + " " + unit } ?? "暂无可见记录") }.font(.caption).foregroundStyle(.secondary)
+                HStack { Text(DailyHealthDates.display(point.date, format: .monthDay)); Spacer(); Text(point.value.map { DailyHealthKitReader.number($0) + " " + unit } ?? "暂无可见记录") }.font(.caption).foregroundStyle(.secondary)
             }
         }.dailyCard()
             .task(id: request) {
-                points = []
-                guard scenePhase == .active, model.dailyCanRead, model.selectedGroups.contains(group) else { return }
-                let calendar = Calendar.current
-                let earliest = calendar.date(byAdding: .day, value: -59, to: calendar.startOfDay(for: Date()))!
-                var pending: [Point] = []
-                for offset in -6...0 {
-                    guard !Task.isCancelled, let day = calendar.date(byAdding: .day, value: offset, to: date), day >= earliest else { continue }
-                    if offset == 0 { pending.append(.init(date: day, value: current)); continue }
-                    do {
-                        let records = try await model.readDailyLocal(date: day, groups: [group])
-                        pending.append(.init(date: day, value: records.metrics[group]?.first(where: { $0.id == metricID })?.value))
-                    } catch is CancellationError { return }
-                    catch { pending.append(.init(date: day, value: nil)) }
-                }
                 guard !Task.isCancelled else { return }
-                points = pending
-                selected = date
+                history = nil
+                selected = nil
+                guard let request, let loaded = await DailyHistory(request, model: model), !Task.isCancelled else { return }
+                history = loaded
+                selected = request.date
             }
-            .onChange(of: scenePhase) { _, phase in if phase != .active { points = []; selected = nil } }
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in points = []; selected = nil }
+            .onChange(of: scenePhase) { _, phase in if phase != .active { history = nil; selected = nil } }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
+                history = nil
+                selected = nil
+            }
     }
 }
