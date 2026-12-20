@@ -166,6 +166,44 @@ final class HealthBridgeUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["仅列出有明确时间的本机记录"].waitForExistence(timeout: 5))
     }
 
+    func testDailyBentoShowsFourCardsAndOpensSleepRecords() {
+        let app = launch(state: "daily-ready")
+        app.buttons["tab-data"].tap()
+        let sleep = app.buttons["daily-trend-card-sleep_rhythm"]
+        waitForHittable(sleep)
+        let bottom = app.buttons["tab-data"].frame.minY
+        XCTAssertEqual(sleep.frame.maxY, app.buttons["daily-trend-card-daily_activity"].frame.maxY, accuracy: 1)
+        XCTAssertEqual(app.buttons["daily-trend-card-resting_cardiovascular"].frame.maxY,
+                       app.buttons["daily-trend-card-aerobic_fitness"].frame.maxY, accuracy: 1)
+        for key in ["sleep_rhythm", "daily_activity", "resting_cardiovascular", "aerobic_fitness"] {
+            let card = app.buttons["daily-trend-card-\(key)"]
+            XCTAssertTrue(card.isHittable)
+            if app.frame.height >= 844 { XCTAssertLessThanOrEqual(card.frame.maxY, bottom) }
+        }
+        XCTAssertTrue(app.buttons["daily-trends"].isHittable)
+        capture("每日健康-趋势首屏", app)
+        sleep.tap()
+        XCTAssertTrue(app.staticTexts["今日关联实况"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["睡眠效率"].exists)
+        capture("每日健康-睡眠趋势", app)
+        let records = app.buttons["daily-trend-records-sleep"]
+        reveal(records, in: app)
+        records.tap()
+        XCTAssertTrue(app.staticTexts["可见睡眠分期"].waitForExistence(timeout: 5))
+    }
+
+    func testDailyBentoAccessibilityStacksCards() {
+        let app = launch(state: "daily-ready", largestType: true)
+        app.buttons["tab-data"].tap()
+        let sleep = app.buttons["daily-trend-card-sleep_rhythm"]
+        XCTAssertTrue(sleep.waitForExistence(timeout: 5))
+        let activity = app.buttons["daily-trend-card-daily_activity"]
+        XCTAssertGreaterThanOrEqual(activity.frame.minY, sleep.frame.maxY)
+        XCTAssertGreaterThan(sleep.frame.width, app.frame.width * 0.8)
+        reveal(activity, in: app)
+        capture("每日健康-辅助字号", app)
+    }
+
     func testDailyWaitingKeepsLocalRecordsAvailable() {
         let app = launch(state: "daily-waiting")
         app.buttons["tab-data"].tap()

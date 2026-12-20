@@ -323,8 +323,18 @@ final class DailyHealthTests: XCTestCase {
         let date = DailyHealthDates.key(Date())
         let visible = await model.readDailyRemote(date: date, hideScores: false, refresh: false)
         XCTAssertNotNil(visible.day(date)?.readiness?.score)
+        let day = try XCTUnwrap(visible.day(date))
+        XCTAssertEqual(Set(day.trends.map(\.key)), ["sleep_rhythm", "daily_activity", "resting_cardiovascular",
+                                                   "aerobic_fitness", "strength_maintenance", "body_composition"])
+        XCTAssertEqual(Set(day.readiness?.factors.map(\.key) ?? []), ["sleep", "resting_hr", "night_hrv"])
+        XCTAssertTrue(day.trends.allSatisfy { $0.recent != nil && $0.previous != nil && $0.unit != nil })
         let hidden = await model.readDailyRemote(date: date, hideScores: true, refresh: false)
         XCTAssertNil(hidden.day(date)?.readiness?.score)
+        let hiddenDay = try XCTUnwrap(hidden.day(date))
+        XCTAssertEqual(hiddenDay.trends.count, 6)
+        XCTAssertTrue(hiddenDay.trends.allSatisfy { $0.recent == nil && $0.previous == nil })
+        XCTAssertNil(hiddenDay.sleep?.efficiency)
+        XCTAssertNil(hiddenDay.sleep?.debt_hours)
         XCTAssertTrue(hidden.day(date)?.readiness?.factors.isEmpty == true)
         XCTAssertTrue(hidden.day(date)?.readiness?.series.isEmpty == true)
         XCTAssertTrue(hidden.day(date)?.briefs.isEmpty == true)
@@ -414,5 +424,86 @@ extension DailyHealthTests {
         let spring = sleepRecords([(.asleepCore, -60, -10), (.asleepREM, -10, 360), (.asleepCore, 1320, 1380)],
                                   zone: "America/Los_Angeles", month: 3, date: 8)
         XCTAssertEqual(spring.metrics[.sleep]?.first?.value, 420)
+    }
+}
+
+extension DailyHealthTests {
+    private func trend(_ key: String, _ unit: String, _ recent: Double?, _ previous: Double?,
+                       direction: String? = nil) -> DailyTrend {
+        DailyTrend(key: key, label: key, level: nil, direction: direction, recent: recent,
+                   previous: previous, unit: unit, recent_days: 4, previous_days: 10)
+    }
+
+    func testDailyDurationAndTrendUnits() {
+        XCTAssertEqual(DailyFormatters.duration(317), "5小时17分")
+        XCTAssertEqual(DailyFormatters.duration(420), "7小时")
+        XCTAssertEqual(DailyFormatters.duration(0), "0小时")
+        XCTAssertEqual(trend("sleep_rhythm", "分钟", 408, 432).footer, "30天 6.8←7.2h")
+        XCTAssertEqual(trend("sleep_rhythm", "min", 30, 40).footer, "30天 30←40 分钟")
+        XCTAssertEqual(trend("sleep_rhythm", "h", 6.8, 7.2).footer, "30天 6.8←7.2h")
+        XCTAssertEqual(trend("daily_activity", "count/day", 8120, 7200).footer, "30天 8,120←7,200 步/天")
+        XCTAssertEqual(trend("daily_activity", "步", 8120, 7200).footer, "30天 8,120←7,200 步/天")
+        XCTAssertEqual(trend("daily_activity", "h/day", 10, 8).footer, "30天 10←8 小时/天")
+        for (unit, label) in [("bpm", "次/分"), ("次/分", "次/分"), ("ms", "ms"), ("min/week", "分/周"),
+                              ("min/day", "分/天"), ("ml/kg/min", "ml/kg/min"), ("kg", "kg")] {
+            XCTAssertEqual(trend("x", unit, 44, 41).footer, "30天 44←41 \(label)")
+        }
+        XCTAssertEqual(trend("sleep_rhythm", "h", 7, nil).footer, "近期 4 天 · 积累中")
+        XCTAssertEqual(trend("sleep_rhythm", "h", nil, 7).footer, "近期 4 天 · 积累中")
+    }
+
+    func testTrendSummaryExcludesMissingDirections() {
+        let directions: [String?] = ["accelerating", "improving", "steady", "softening", "declining", nil, nil]
+        let trends = directions.map { trend("x", "kg", nil, nil, direction: $0) }
+        let counts = DailyFormatters.summary(trends)
+        XCTAssertEqual(counts.map(\.count), [2, 1, 2])
+        XCTAssertTrue(DailyFormatters.summary(Array(trends.suffix(2))).isEmpty)
+    }
+
+    func testBaselineConsistencyBeforeDrawing() throws {
+        for unit in ["分钟", "min"] {
+            let sleep = DailyFactor(key: "sleep", label: "", value: 360, unit: unit, days: 12, baseline: 426, band: "notably_off")
+            let valid = try XCTUnwrap(sleep.gauge(local: 6.15))
+            XCTAssertEqual(valid.position, 0.12)
+            XCTAssertEqual(valid.reference, "平时 7.1h")
+            XCTAssertNil(sleep.gauge(local: nil))
+            let stale = try XCTUnwrap(sleep.gauge(local: 6.16))
+            XCTAssertNil(stale.position)
+            XCTAssertEqual(stale.caption, "待 Mac 更新")
+        }
+        let partial = DailyFactor(key: "sleep", label: "", value: 7, unit: "h", days: 4, baseline: nil, band: nil)
+        XCTAssertEqual(partial.gauge(local: 7)?.reference, "基线校准 4/7 天")
+        XCTAssertTrue(partial.gauge(local: 7)?.calibrating == true)
+        let mixed = DailyFactor(key: "sleep", label: "", value: 8, unit: "h", days: 12, baseline: 7, band: "slightly_off")
+        XCTAssertNil(mixed.gauge(local: 8)?.position)
+        XCTAssertEqual(mixed.gauge(local: 8)?.caption, "效率偏低")
+        let short = DailyFactor(key: "sleep", label: "", value: 6, unit: "h", days: 12, baseline: 7, band: "favorable")
+        XCTAssertEqual(short.gauge(local: 6)?.caption, "综合占优")
+        for key in ["resting_hr", "resting_heart_rate_bpm", "respiratory_rate", "respiratory_rate_bpm"] {
+            let heart = DailyFactor(key: key, label: "", value: 60, unit: "bpm", days: 28, baseline: 63, band: "favorable")
+            XCTAssertNil(heart.gauge(local: nil))
+            XCTAssertEqual(heart.gauge(local: 61)?.position, 0.22)
+            XCTAssertEqual(heart.gauge(local: 61)?.caption, "状态占优")
+            XCTAssertEqual(heart.detailBand, "低于平时 · 状态占优")
+            XCTAssertEqual(heart.gauge(local: 62)?.caption, "待 Mac 更新")
+            XCTAssertNil(heart.gauge(local: 62)?.position)
+        }
+    }
+
+    func testGoalTrackAndDualWindowBounds() throws {
+        XCTAssertNil(DailyGoalProgress(value: 1, target: 0))
+        XCTAssertEqual(DailyGoalProgress(value: 0, target: 100)?.ratio, 0)
+        XCTAssertEqual(DailyGoalProgress(value: 46, target: 100)?.ratio, 0.46)
+        XCTAssertNil(DailyGoalProgress(value: 100, target: 100)?.cut)
+        XCTAssertNil(DailyGoalProgress(value: 104, target: 100)?.cut)
+        XCTAssertEqual(DailyGoalProgress(value: 105, target: 100)?.cut, 0.88)
+        XCTAssertEqual(DailyGoalProgress(value: 125, target: 100)?.cut, 0.8)
+        XCTAssertEqual(DailyGoalProgress(value: 400, target: 100)?.cut, 1 / 1.5)
+        for (r, p) in [(0.0, 0.0), (-1, -2), (.nan, 1), (2, .infinity)] {
+            XCTAssertNil(trend("x", "ms", r, p).comparisonWidths)
+        }
+        let widths = try XCTUnwrap(trend("x", "ms", -1, 10).comparisonWidths)
+        XCTAssertEqual(widths.recent, 0)
+        XCTAssertEqual(widths.previous, 1)
     }
 }
