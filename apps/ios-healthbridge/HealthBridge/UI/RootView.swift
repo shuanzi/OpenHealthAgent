@@ -72,10 +72,11 @@ private enum CoreTab: String, CaseIterable {
 private struct CoreTabsView: View {
     @ObservedObject var model: AppModel
     @State private var tab: CoreTab = .sync
+    @State private var dailySelection = DailyDateSelection()
     @State private var readingRange = false
 
     var body: some View {
-        Group {
+        ZStack {
             switch tab {
             case .sync:
                 SyncStatusView(model: model) {
@@ -84,7 +85,7 @@ private struct CoreTabsView: View {
                 }
                 .sheet(isPresented: $readingRange) { HealthReadingRange(model: model) }
             case .data:
-                if model.supportsDailyPage { DailyHealthView(model: model) }
+                if model.supportsDailyPage { DailyHealthView(model: model, selection: $dailySelection) }
                 else { HealthDataView(model: model) }
             case .settings: SettingsView(model: model)
             }

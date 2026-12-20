@@ -86,7 +86,13 @@ struct PreparedProductionStores: Sendable {
 
 @MainActor
 final class AppModel: ObservableObject {
-    @Published private(set) var syncState: SyncViewState
+    @Published private(set) var syncState: SyncViewState {
+        didSet {
+            if oldValue.isPaired != syncState.isPaired || oldValue.relayDataMode != syncState.relayDataMode {
+                clearDailyCache()
+            }
+        }
+    }
     @Published private(set) var removalMessage: String?
     @Published private(set) var removalActive = false { didSet { resumePendingForegroundWake() } }
     @Published private(set) var localDataResetVersion = 0
@@ -109,6 +115,7 @@ final class AppModel: ObservableObject {
     private var historicalBackfillMessageIsCoverage = false
     @Published private(set) var limitedHistoricalAccess: HistoricalAccessRestriction? {
         didSet {
+            if limitedHistoricalAccess != oldValue { clearDailyCache() }
             if limitedHistoricalAccess != oldValue, historicalBackfillMessageIsCoverage {
                 historicalBackfillMessage = nil
             }
@@ -145,6 +152,8 @@ final class AppModel: ObservableObject {
     private let syntheticRelayController: RelayPhoneController?
     private let personalRelayController: RelayPhoneController?
     var dailyReader: (any DailyHealthReading)?
+    private var dailyCache = DailyReadCache()
+    @Published private(set) var dailyCacheGeneration = UUID()
     private var dailyFixtureScenario: String?
     private let relayHealthStore: any HealthStoreReading
     private let authorizationStateLoad: @Sendable () -> [HealthDataGroup: AuthorizationGroupState]
@@ -623,6 +632,7 @@ final class AppModel: ObservableObject {
         let changed = groups != selectedGroups
         try selectionSave(groups)
         selectedGroups = groups
+        if changed { clearDailyCache() }
         if changed, isRelayMode, syncState.relayDataMode == .personal { familyCollectionResult = nil }
         refreshHistoricalBackfillState()
         if changed {
@@ -652,6 +662,7 @@ final class AppModel: ObservableObject {
         do {
             try selectionSave(selectedGroups)
             var states = try await authorizationRequest(groups)
+            clearDailyCache()
             if let enhancedState = syncState.authorizationStates[.optionalEnhanced] {
                 states[.optionalEnhanced] = enhancedState
             }
@@ -1031,6 +1042,7 @@ final class AppModel: ObservableObject {
             return
         }
         removalActive = true
+        clearDailyCache()
         if action == .deleteLocal { clearHistoricalAccessRestriction() }
         resultExpiryTask?.cancel()
         resultExpiryTask = nil
@@ -1440,6 +1452,7 @@ final class AppModel: ObservableObject {
 
     func setRelayProtectedDataAvailable(_ available: Bool) {
         relayProtectionStopped.setPaused(!available)
+        clearDailyCache()
         if !available {
             clearHistoricalAccessRestriction()
             pendingPacedWake = false
@@ -1452,6 +1465,7 @@ final class AppModel: ObservableObject {
         relayProtectionStopped = signal
         for store in protectedStores { store.useProtectedDataStopSignal(signal) }
         if signal.isPaused() {
+            clearDailyCache()
             clearHistoricalAccessRestriction()
             cancelRelayWork()
             hideProcessingResults()
@@ -2802,18 +2816,37 @@ extension AppModel {
     var dailyCanRead: Bool { isAvailable && !removalActive && !pendingRemoval() && relayDataAvailable }
     var dailyCanDownload: Bool { dailyCanRead && syncState.isPaired && !syncState.isPaused && !isBusy }
 
-    func readDailyLocal(date: Date, calendar: Calendar = .current, groups requestedGroups: Set<HealthDataGroup>? = nil) async throws -> DailyLocalRecords {
-        guard dailyCanRead else { throw CancellationError() }
+    func clearDailyCache() {
+        dailyCache = DailyReadCache()
+        dailyCacheGeneration = UUID()
+    }
+
+    func cachedDailyLocal(date: Date) -> DailyLocalRecords? {
+        guard dailyCanRead else { return nil }
+        return dailyCache.records(for: date, groups: selectedGroups, calendar: .current)
+    }
+
+    func readDailyLocal(date: Date, calendar: Calendar = .current, groups requestedGroups: Set<HealthDataGroup>? = nil,
+                        refresh: Bool = false) async throws -> DailyLocalRecords {
+        guard !Task.isCancelled, dailyCanRead else { throw CancellationError() }
         let selected = selectedGroups
         let groups = requestedGroups?.intersection(selected) ?? selected
+        if !refresh, let hit = dailyCache.records(for: date, groups: groups, calendar: calendar) { return hit }
+        let generation = dailyCacheGeneration
         let reader: any DailyHealthReading
         if let dailyReader { reader = dailyReader }
         else if dailyFixtureScenario != nil || (isRelayMode && syncState.relayDataMode == .synthetic) {
             reader = SyntheticDailyHealthReader()
         } else { reader = DailyHealthKitReader() }
         let result = try await reader.read(date: date, groups: groups, calendar: calendar)
-        guard dailyCanRead, selectedGroups == selected else { throw CancellationError() }
+        guard !Task.isCancelled, dailyCanRead, selectedGroups == selected,
+              generation == dailyCacheGeneration else { throw CancellationError() }
+        dailyCache.store(result, groups: groups, calendar: calendar)
         return result
+    }
+
+    func needsDailyRefresh(_ cached: DailyRemoteRecords) -> Bool {
+        dailyCanDownload && dailyCache.needsAnalysisRefresh(cached, committed: syncState.relayCommittedCount)
     }
 
     func readDailyRemote(date: String, hideScores: Bool, refresh: Bool) async -> DailyRemoteRecords {
@@ -2830,7 +2863,12 @@ extension AppModel {
             try await relayController?.resumeFamilyDailyAccess()
             let value: DailySnapshot
             if refresh && dailyCanDownload {
+                let committed = syncState.relayCommittedCount
+                let generation = dailyCacheGeneration
                 value = try await outbox.refreshDaily(date: date, groups: groups, hideScores: hideScores)
+                if !Task.isCancelled, generation == dailyCacheGeneration, value.state == "ready" {
+                    dailyCache.lastAnalysisCheck = (Date(), committed)
+                }
             } else { value = try await outbox.dailyCached(date: date, groups: groups, hideScores: hideScores) }
             try Task.checkCancellation()
             guard dailyCanRead, groups == Set(selectedGroups.map(\.rawValue)) else { return .init() }

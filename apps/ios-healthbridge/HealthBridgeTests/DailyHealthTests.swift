@@ -8,7 +8,7 @@ private actor DelayedDailyReader: DailyHealthReading {
         readDates.append(date)
         // Intentionally simulate a provider that finishes after cancellation.
         if calendar.component(.day, from: date) == 1 { try? await Task.sleep(for: .milliseconds(120)) }
-        var result = DailyLocalRecords(date: date, readAt: date)
+        var result = DailyLocalRecords(date: date, readAt: Date())
         result.metrics = [.activity: [.init(id: "steps", title: "步数", value: Double(calendar.component(.day, from: date)), unit: "步")]]
         return result
     }
@@ -16,6 +16,121 @@ private actor DelayedDailyReader: DailyHealthReading {
 
 @MainActor
 final class DailyHealthTests: XCTestCase {
+    func testCacheFreshnessAndScope() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        let noon = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 20, hour: 12)))
+        let today = calendar.startOfDay(for: noon)
+        let yesterday = try XCTUnwrap(calendar.date(byAdding: .day, value: -1, to: today))
+        var cache = DailyReadCache()
+        let groups: Set<HealthDataGroup> = [.activity, .sleep]
+        for date in [today, yesterday] {
+            var records = DailyLocalRecords(date: date, readAt: noon)
+            records.metrics[.sleep] = [.init(id: "sleep", title: "睡眠", value: 400, unit: "分钟")]
+            records.sleepStages["核心"] = 100
+            records.events = [.init(id: "1", date: date, title: "睡眠", detail: "", group: .sleep)]
+            cache.store(records, groups: groups, calendar: calendar)
+        }
+        func read(_ date: Date, after seconds: TimeInterval, groups: Set<HealthDataGroup> = [.activity]) -> DailyLocalRecords? {
+            cache.records(for: date, groups: groups, calendar: calendar, now: noon.addingTimeInterval(seconds))
+        }
+        let chart = try XCTUnwrap(read(today, after: 59))
+        XCTAssertTrue(chart.metrics.isEmpty && chart.events.isEmpty && chart.sleepStages.isEmpty)
+        XCTAssertNil(read(today, after: 60))
+        XCTAssertNotNil(read(yesterday, after: 899, groups: groups))
+        XCTAssertNil(read(yesterday, after: 900))
+        XCTAssertNil(read(yesterday, after: -1))
+        XCTAssertNil(read(yesterday, after: 10, groups: [.heart]))
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
+        XCTAssertNil(read(yesterday, after: 10))
+    }
+
+    func testFailedReadAndMidnightNeverReuseIncompleteDay() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 20, hour: 23, minute: 59, second: 58)))
+        let day = calendar.startOfDay(for: now)
+        var cache = DailyReadCache()
+        var value = DailyLocalRecords(date: day, readAt: now)
+        value.failedGroups = [.activity]
+        cache.store(value, groups: [.activity], calendar: calendar)
+        XCTAssertNil(cache.records(for: day, groups: [.activity], calendar: calendar, now: now))
+        value.failedGroups = []
+        cache.store(value, groups: [.activity], calendar: calendar)
+        XCTAssertNotNil(cache.records(for: day, groups: [.activity], calendar: calendar, now: now))
+        XCTAssertNil(cache.records(for: day, groups: [.activity], calendar: calendar, now: now.addingTimeInterval(3)))
+    }
+
+    func testRecentAnalysisCheckOnlyCoalescesValidCachedDaysWithUnchangedReceipts() {
+        let now = Calendar.current.startOfDay(for: Date()).addingTimeInterval(3600)
+        var cache = DailyReadCache()
+        let valid = DailyRemoteRecords(state: "ready", expiresAt: now.addingTimeInterval(120))
+        XCTAssertTrue(cache.needsAnalysisRefresh(valid, committed: 3, now: now))
+        cache.lastAnalysisCheck = (now, 3)
+        XCTAssertFalse(cache.needsAnalysisRefresh(valid, committed: 3, now: now.addingTimeInterval(59)))
+        XCTAssertTrue(cache.needsAnalysisRefresh(valid, committed: 3, now: now.addingTimeInterval(60)))
+        XCTAssertTrue(cache.needsAnalysisRefresh(valid, committed: 4, now: now))
+        XCTAssertTrue(cache.needsAnalysisRefresh(.init(state: "updating"), committed: 3, now: now))
+        XCTAssertTrue(cache.needsAnalysisRefresh(.init(state: "ready", expiresAt: now), committed: 3, now: now))
+    }
+
+    func testRepeatedDailyAndChartReadsUseOnlyTheLastSevenPastDaysAndToday() async throws {
+        let model = AppModel.uiTest(stateName: "daily-ready")
+        let reader = DelayedDailyReader()
+        model.dailyReader = reader
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        for offset in [0, -1, -7, -8] {
+            let date = try XCTUnwrap(calendar.date(byAdding: .day, value: offset, to: today))
+            let full = try await model.readDailyLocal(date: date)
+            _ = try await model.readDailyLocal(date: date)
+            let chart = try await model.readDailyLocal(date: date, groups: [.activity])
+            XCTAssertEqual(chart.metrics[.activity], full.metrics[.activity])
+            let reads = await reader.readDates.filter { $0 == date }
+            XCTAssertEqual(reads.count, offset == -8 ? 3 : 1, "offset \(offset)")
+        }
+    }
+
+    func testReturningPageShowsLocalRecordsImmediatelyAndPullToRefreshRereads() async throws {
+        let model = AppModel.uiTest(stateName: "daily-waiting")
+        let reader = DelayedDailyReader()
+        model.dailyReader = reader
+        let date = Calendar.current.startOfDay(for: Date())
+        let first = DailyViewModel()
+        await first.load(model: model, date: date, hideScores: false).value
+        first.conceal()
+        let second = DailyViewModel()
+        let request = second.load(model: model, date: date, hideScores: false)
+        XCTAssertEqual(second.local?.date, date)
+        XCTAssertFalse(second.loading)
+        await request.value
+        await second.load(model: model, date: date, hideScores: false, refresh: true).value
+        let reads = await reader.readDates
+        XCTAssertEqual(reads, [date, date])
+        second.conceal()
+    }
+
+    func testCachedDayDoesNotSurviveLockOrReadingScopeChange() async throws {
+        let model = AppModel.uiTest(stateName: "daily-ready")
+        let reader = DelayedDailyReader()
+        model.dailyReader = reader
+        let day = Calendar.current.startOfDay(for: Date())
+        _ = try await model.readDailyLocal(date: day)
+        model.setRelayProtectedDataAvailable(false)
+        do {
+            _ = try await model.readDailyLocal(date: day)
+            XCTFail("锁定时不应返回缓存")
+        } catch is CancellationError {}
+        model.setRelayProtectedDataAvailable(true)
+        _ = try await model.readDailyLocal(date: day)
+        let original = model.selectedGroups
+        XCTAssertTrue(model.updateSelection([.activity]))
+        XCTAssertTrue(model.updateSelection(original))
+        _ = try await model.readDailyLocal(date: day)
+        let reads = await reader.readDates
+        XCTAssertEqual(reads.count, 3)
+    }
+
     func testWrongFamilyInvitesExplainRecoveryWithoutEchoingCredentials() {
         for text in [
             #"{"protocol":"oha-family-pair-v1","kind":"invite","upload_secret":"private-test-data"}"#,

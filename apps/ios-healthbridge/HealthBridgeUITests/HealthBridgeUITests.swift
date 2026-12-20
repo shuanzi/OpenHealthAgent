@@ -2,6 +2,36 @@ import XCTest
 import CryptoKit
 
 final class HealthBridgeUITests: XCTestCase {
+    func testDailyReturnsFromBackgroundAndOtherTabsWithSelectedDay() {
+        let app = launch(state: "daily-ready")
+        app.buttons["tab-data"].tap()
+        let readiness = app.buttons["daily-readiness"]
+        waitForHittable(readiness)
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        waitForHittable(readiness)
+        capture("每日健康-返回前台", app)
+        let weekday = (Calendar.current.component(.weekday, from: Date()) + 5) % 7
+        if weekday > 0 { app.buttons["daily-date-\(weekday - 1)"].tap() }
+        for tab in ["tab-settings", "tab-sync"] {
+            app.buttons[tab].tap()
+            app.buttons["tab-data"].tap()
+            waitForHittable(readiness)
+            XCTAssertTrue(app.staticTexts["daily-title"].isHittable)
+            if weekday > 0 { XCTAssertTrue(app.buttons["daily-today"].isHittable) }
+        }
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        waitForHittable(readiness)
+        if weekday > 0 { XCTAssertTrue(app.buttons["daily-today"].isHittable) }
+        readiness.tap()
+        XCTAssertTrue(app.staticTexts["主要影响因素"].waitForExistence(timeout: 5))
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(app.staticTexts["主要影响因素"].waitForExistence(timeout: 5))
+    }
+
     func testDailyKeepsReadingScopeShortcut() {
         let app = launch(state: "daily-ready")
         app.buttons["sync-data-entry"].tap()

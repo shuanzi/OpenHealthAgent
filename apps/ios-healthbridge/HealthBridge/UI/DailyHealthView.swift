@@ -9,7 +9,7 @@ struct DailyHealthView: View {
     @ObservedObject var model: AppModel
     @StateObject private var data = DailyViewModel()
     @Environment(\.scenePhase) private var scenePhase
-    @State private var selection = DailyDateSelection()
+    @Binding var selection: DailyDateSelection
     private var selectedDate: Date { selection.date() }
     @State private var calendarPresented = false
     @State private var rangePresented = false
@@ -27,7 +27,7 @@ struct DailyHealthView: View {
     private var earliestDate: Date { Calendar.current.date(byAdding: .day, value: -59, to: Calendar.current.startOfDay(for: Date()))! }
     private var requestID: String {
         [dateKey, model.selectedGroups.map(\.rawValue).sorted().joined(separator: ","), String(hideScores),
-         String(model.syncState.isPaused), String(model.syncState.isPaired), String(model.localDataResetVersion),
+         String(model.syncState.isPaused), String(model.syncState.isPaired), model.dailyCacheGeneration.uuidString,
          String(model.syncState.relayCommittedCount), String(model.dailyCanRead), String(scenePhase == .active)].joined(separator: "|")
     }
 
@@ -55,20 +55,23 @@ struct DailyHealthView: View {
                         Label("解锁并打开 App 后查看健康记录", systemImage: "lock")
                             .foregroundStyle(.secondary).dailyCard()
                     }
-                }.padding(20)
+                }.padding(20).privacySensitive()
             }
             .background(background)
             .navigationBarHidden(true)
             .navigationDestination(for: DailyRoute.self) { route in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 24) { destination(route) }.padding(20)
+                    VStack(alignment: .leading, spacing: 24) { destination(route) }.padding(20).privacySensitive()
                 }
                 .background(background)
                 .navigationTitle(title(route))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar(.visible, for: .navigationBar)
             }
-            .refreshable { data.load(model: model, date: selectedDate, hideScores: hideScores) }
+            .refreshable {
+                guard scenePhase == .active, model.dailyCanRead else { return }
+                await data.load(model: model, date: selectedDate, hideScores: hideScores, refresh: true).value
+            }
             .sheet(isPresented: $calendarPresented) {
                 NavigationStack {
                     VStack(spacing: 20) {
@@ -81,11 +84,15 @@ struct DailyHealthView: View {
                 }.presentationDetents([.medium, .large])
             }
             .sheet(isPresented: $rangePresented) { HealthReadingRange(model: model) }
-            .sheet(isPresented: $accessPresented, onDismiss: { data.load(model: model, date: selectedDate, hideScores: hideScores) }) {
+            .sheet(isPresented: $accessPresented, onDismiss: {
+                guard scenePhase == .active, model.dailyCanRead else { return }
+                data.load(model: model, date: selectedDate, hideScores: hideScores)
+            }) {
                 DailyAccessView(model: model)
             }
         }
             .task(id: requestID) {
+                guard !Task.isCancelled else { return }
                 guard scenePhase == .active, model.dailyCanRead else { data.conceal(); return }
                 data.load(model: model, date: selectedDate, hideScores: hideScores)
                 while !Task.isCancelled {
@@ -96,12 +103,13 @@ struct DailyHealthView: View {
             }
             .onChange(of: scenePhase) { _, phase in if phase != .active { data.conceal() } }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in data.conceal() }
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
-                data.conceal()
-                if scenePhase == .active { data.load(model: model, date: selectedDate, hideScores: hideScores) }
-            }
             .onDisappear { data.conceal() }
-            .privacySensitive()
+            .overlay {
+                if scenePhase != .active {
+                    background.ignoresSafeArea()
+                        .overlay { Label("每日健康", systemImage: "lock").foregroundStyle(.secondary) }
+                }
+            }
     }
 
     private var header: some View {
@@ -307,7 +315,9 @@ struct DailyHealthView: View {
             case .workout(let id): workoutDetails(id)
             case .timeline: timelineDetails
             case .trends: trendsDetails
-            case .trend(let key): if let trend = day?.trends.first(where: { $0.key == key }) { trendDetails(trend) }
+            case .trend(let key):
+                if let trend = day?.trends.first(where: { $0.key == key }) { trendDetails(trend) }
+                else { Text("当前暂无可见趋势").foregroundStyle(.secondary) }
             case .week: weekDetails
             case .source: sourceDetails
             }
@@ -448,7 +458,8 @@ struct DailyHealthView: View {
                         if let acwr = workout.acwr { valueRow("7 / 28 天负荷比", display(acwr)) }
                     }
                 } else { Text("可关联的 Mac 训练分析尚未就绪。这里先显示本机记录。").font(.footnote).foregroundStyle(.secondary) }
-            }
+            } else if data.loading { ProgressView("正在读取训练记录…") }
+            else { Text("当前暂无可见训练记录").foregroundStyle(.secondary) }
         }
     }
     private var timelineDetails: some View {
@@ -513,7 +524,7 @@ struct DailyHealthView: View {
                 ForEach(data.remote.projection?.week_rows ?? []) { row in
                     valueRow(row.local_date, "步数达标 \(display(row.step_days)) 天 · 有氧 \(display(row.zone_minutes)) 分钟")
                 }
-            }
+            } else { Text("当前暂无可见周进度").foregroundStyle(.secondary) }
         }
     }
     private var sourceDetails: some View {
@@ -595,7 +606,7 @@ private struct DailyLocalHistoryChart: View {
     @State private var points: [Point] = []
     @State private var selected: Date?
     @Environment(\.scenePhase) private var scenePhase
-    private var request: String { "\(DailyHealthDates.key(date))|\(model.selectedGroups.map(\.rawValue).sorted())|\(scenePhase == .active)" }
+    private var request: String { "\(DailyHealthDates.key(date))|\(model.dailyCacheGeneration)|\(scenePhase == .active)" }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack { Text(title).font(.headline); Spacer(); Text("本机 · 近 7 天").font(.caption).foregroundStyle(.secondary) }
