@@ -157,48 +157,139 @@ struct DailyRemoteRecords: Sendable {
     func day(_ date: String) -> DailyAnalysisDay? { projection?.days.first { $0.local_date == date } }
 }
 
+/// Shared by the day page and its single-group charts. No HealthKit values are persisted.
+struct DailyReadCache {
+    private var calendar: Calendar?
+    private var days: [Date: [Set<HealthDataGroup>: DailyLocalRecords]] = [:]
+    var lastAnalysisCheck: (time: Date, committed: UInt64)?
+
+    func records(for date: Date, groups: Set<HealthDataGroup>, calendar: Calendar, now: Date = Date()) -> DailyLocalRecords? {
+        let day = calendar.startOfDay(for: date)
+        guard self.calendar == calendar, let entries = days[day],
+              var result = entries[groups] ?? entries.first(where: { $0.key.isSuperset(of: groups) })?.value,
+              calendar.isDate(result.readAt, inSameDayAs: now) else { return nil }
+        let age = now.timeIntervalSince(result.readAt)
+        guard age >= 0, age < (calendar.isDate(day, inSameDayAs: now) ? 60 : 900) else { return nil }
+
+        // A chart may reuse a whole day but must only receive the requested group.
+        result.metrics = result.metrics.filter { groups.contains($0.key) }
+        result.events.removeAll { !groups.contains($0.group) }
+        result.restrictedGroups.formIntersection(groups)
+        if !groups.contains(.sleep) { result.sleepStages = [:] }
+        return result
+    }
+
+    mutating func store(_ records: DailyLocalRecords, groups: Set<HealthDataGroup>, calendar: Calendar) {
+        let today = calendar.startOfDay(for: records.readAt)
+        let day = calendar.startOfDay(for: records.date)
+        if self.calendar != calendar { days.removeAll(); self.calendar = calendar }
+        guard let weekAgo = calendar.date(byAdding: .day, value: -7, to: today) else { return }
+        let first = calendar.startOfDay(for: weekAgo)
+        days = days.filter { (first...today).contains($0.key) }
+        guard (first...today).contains(day) else { return }
+        days[day] = days[day]?.filter { $0.key.isDisjoint(with: groups) }
+        guard records.failedGroups.isEmpty else { return }
+        days[day, default: [:]][groups] = records
+    }
+
+    func needsAnalysisRefresh(_ cached: DailyRemoteRecords, committed: UInt64, now: Date = Date()) -> Bool {
+        guard cached.state == "ready", let expiry = cached.expiresAt, expiry > now,
+              let check = lastAnalysisCheck, check.committed == committed,
+              Calendar.current.isDate(check.time, inSameDayAs: now) else { return true }
+        return !(0..<60).contains(now.timeIntervalSince(check.time))
+    }
+}
+
 @MainActor
 final class DailyViewModel: ObservableObject {
-    @Published private(set) var local: DailyLocalRecords?
-    @Published private(set) var remote = DailyRemoteRecords()
-    @Published private(set) var loading = false
-    @Published private(set) var localFailed = false
+    private struct Page {
+        var date: Date?
+        var local: DailyLocalRecords?
+        var remote = DailyRemoteRecords(state: "loading")
+        var loading = false
+        var localFailed = false
+    }
+
+    @Published private var page = Page()
+    private var pending: Page?
+    var displayedDate: Date? { page.date }
+    var local: DailyLocalRecords? { page.local }
+    var remote: DailyRemoteRecords { page.remote }
+    var loading: Bool { page.loading }
+    var localFailed: Bool { page.localFailed }
     private(set) var groups: Set<HealthDataGroup> = []
+    private var scoresHidden = false
+    private var cacheGeneration: UUID?
     private var generation = UUID()
     private var task: Task<Void, Never>?
     private var expiry: Task<Void, Never>?
 
-    func load(model: AppModel, date: Date, hideScores: Bool, network: Bool = true) {
+    @discardableResult
+    func load(model: AppModel, date: Date, hideScores: Bool, network: Bool = true,
+              refresh: Bool = false) -> Task<Void, Never> {
         task?.cancel()
         generation = UUID()
         let token = generation
         let key = DailyHealthDates.key(date)
-        let sameRequest = groups == model.selectedGroups && local.map { DailyHealthDates.key($0.date) == key } == true
+        let sameScope = cacheGeneration == model.dailyCacheGeneration && groups == model.selectedGroups
+            && scoresHidden == hideScores && model.dailyCanRead
+        cacheGeneration = model.dailyCacheGeneration
         groups = model.selectedGroups
-        if !sameRequest { local = nil; remote = DailyRemoteRecords() }
-        loading = true
-        localFailed = false
-        task = Task { [weak self] in
-            async let local = model.readDailyLocal(date: date)
-            async let cached = model.readDailyRemote(date: key, hideScores: hideScores, refresh: false)
-            let saved = await cached
-            guard !Task.isCancelled, let self, token == self.generation else { return }
-            self.remote = saved
-            self.scheduleExpiry()
-            do {
-                let records = try await local
-                guard !Task.isCancelled, token == self.generation else { return }
-                self.local = records
-            } catch is CancellationError { return }
-            catch { self.localFailed = true }
-            self.loading = false
-            if network {
-                let received = await model.readDailyRemote(date: key, hideScores: hideScores, refresh: true)
-                guard !Task.isCancelled, token == self.generation else { return }
-                self.remote = received
-                self.scheduleExpiry()
-            }
+        scoresHidden = hideScores
+        let hit = refresh ? nil : model.cachedDailyLocal(date: date)
+        var target = sameScope && page.date == date ? page : Page(date: date)
+        if let hit { target.local = hit }
+        target.loading = hit == nil
+        target.localFailed = false
+        // Keep the visible date and its values together until the selected day's
+        // protected snapshot has been checked. Never wait for a network response.
+        if sameScope, let visible = page.date, visible != date {
+            pending = target
+        } else {
+            pending = nil
+            page = target
+            scheduleExpiry()
         }
+        let needsLocal = hit == nil
+        let request = Task {
+            async let analysis: Void = loadAnalysis(model: model, key: key, hideScores: hideScores, network: network,
+                                                   refresh: refresh, token: token)
+            if needsLocal {
+                let records: DailyLocalRecords?
+                let failed: Bool
+                do {
+                    records = try await model.readDailyLocal(date: date, refresh: refresh)
+                    failed = false
+                } catch {
+                    records = nil
+                    failed = !(error is CancellationError)
+                }
+                guard !Task.isCancelled, token == generation, cacheGeneration == model.dailyCacheGeneration else { return }
+                var updated = pending ?? page
+                if let records { updated.local = records }
+                updated.localFailed = failed
+                updated.loading = false
+                if pending != nil { pending = updated } else { page = updated }
+            }
+            await analysis
+        }
+        task = request
+        return request
+    }
+    private func loadAnalysis(model: AppModel, key: String, hideScores: Bool, network: Bool,
+                              refresh: Bool, token: UUID) async {
+        let saved = await model.readDailyRemote(date: key, hideScores: hideScores, refresh: false)
+        guard !Task.isCancelled, token == generation, cacheGeneration == model.dailyCacheGeneration else { return }
+        var updated = pending ?? page
+        updated.remote = saved
+        pending = nil
+        page = updated
+        scheduleExpiry()
+        guard network, refresh || model.needsDailyRefresh(saved) else { return }
+        let received = await model.readDailyRemote(date: key, hideScores: hideScores, refresh: true)
+        guard !Task.isCancelled, token == generation, cacheGeneration == model.dailyCacheGeneration else { return }
+        page.remote = received
+        scheduleExpiry()
     }
     func conceal() {
         generation = UUID()
@@ -207,9 +298,8 @@ final class DailyViewModel: ObservableObject {
         task = nil
         expiry = nil
         groups = []
-        local = nil
-        remote = DailyRemoteRecords()
-        loading = false
+        pending = nil
+        page = Page()
     }
     private func scheduleExpiry() {
         expiry?.cancel()
@@ -220,7 +310,7 @@ final class DailyViewModel: ObservableObject {
                 do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             }
             guard !Task.isCancelled, let self else { return }
-            self.remote = DailyRemoteRecords(state: "expired")
+            self.page.remote = DailyRemoteRecords(state: "expired")
         }
     }
 }

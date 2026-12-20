@@ -2,6 +2,62 @@ import XCTest
 import CryptoKit
 
 final class HealthBridgeUITests: XCTestCase {
+    func testDailyDateStripDistinguishesReadyAndMissingAnalysis() throws {
+        let weekday = (Calendar.current.component(.weekday, from: Date()) + 5) % 7
+        try XCTSkipIf(weekday == 0, "周一的日期条没有可点的历史日期")
+        for scenario in ["daily-ready", "daily-today-only"] {
+            let app = launch(state: scenario)
+            app.buttons["tab-data"].tap()
+            let ready = app.staticTexts["状态平稳"]
+            XCTAssertTrue(ready.waitForExistence(timeout: 5))
+            for _ in 0..<2 {
+                app.buttons["daily-date-\(weekday - 1)"].tap()
+                XCTAssertTrue(app.buttons["daily-today"].waitForExistence(timeout: 5))
+                if scenario == "daily-ready" {
+                    XCTAssertTrue(ready.exists)
+                    XCTAssertFalse(app.staticTexts["准备度待更新"].exists)
+                } else {
+                    XCTAssertTrue(app.staticTexts["所选日期暂无已发布的分析"].waitForExistence(timeout: 5))
+                    XCTAssertFalse(ready.exists)
+                }
+                app.buttons["daily-today"].tap()
+                XCTAssertTrue(ready.waitForExistence(timeout: 5))
+                XCTAssertFalse(app.buttons["daily-today"].exists)
+            }
+            app.terminate()
+        }
+    }
+
+    func testDailyReturnsFromBackgroundAndOtherTabsWithSelectedDay() {
+        let app = launch(state: "daily-ready")
+        app.buttons["tab-data"].tap()
+        let readiness = app.buttons["daily-readiness"]
+        waitForHittable(readiness)
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        waitForHittable(readiness)
+        capture("每日健康-返回前台", app)
+        let weekday = (Calendar.current.component(.weekday, from: Date()) + 5) % 7
+        if weekday > 0 { app.buttons["daily-date-\(weekday - 1)"].tap() }
+        for tab in ["tab-settings", "tab-sync"] {
+            app.buttons[tab].tap()
+            app.buttons["tab-data"].tap()
+            waitForHittable(readiness)
+            XCTAssertTrue(app.staticTexts["daily-title"].isHittable)
+            if weekday > 0 { XCTAssertTrue(app.buttons["daily-today"].isHittable) }
+        }
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        waitForHittable(readiness)
+        if weekday > 0 { XCTAssertTrue(app.buttons["daily-today"].isHittable) }
+        readiness.tap()
+        XCTAssertTrue(app.staticTexts["主要影响因素"].waitForExistence(timeout: 5))
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(app.staticTexts["主要影响因素"].waitForExistence(timeout: 5))
+    }
+
     func testDailyKeepsReadingScopeShortcut() {
         let app = launch(state: "daily-ready")
         app.buttons["sync-data-entry"].tap()

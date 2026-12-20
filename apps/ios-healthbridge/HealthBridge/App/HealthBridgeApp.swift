@@ -41,6 +41,7 @@ struct HealthBridgeApp: App {
                 }
                 .onDisappear { host.model.stopNetworkMonitoring() }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+                    host.model.clearDailyCache()
                     host.model.hideProcessingResults()
                     host.model.scheduleResultCacheExpiry()
                 }
