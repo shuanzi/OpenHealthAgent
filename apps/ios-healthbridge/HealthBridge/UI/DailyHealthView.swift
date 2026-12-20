@@ -10,7 +10,8 @@ struct DailyHealthView: View {
     @StateObject private var data = DailyViewModel()
     @Environment(\.scenePhase) private var scenePhase
     @Binding var selection: DailyDateSelection
-    private var selectedDate: Date { selection.date() }
+    private var requestedDate: Date { selection.date() }
+    private var selectedDate: Date { data.displayedDate ?? requestedDate }
     @State private var calendarPresented = false
     @State private var rangePresented = false
     @State private var accessPresented = false
@@ -26,7 +27,7 @@ struct DailyHealthView: View {
     private var today: Bool { Calendar.current.isDateInToday(selectedDate) }
     private var earliestDate: Date { Calendar.current.date(byAdding: .day, value: -59, to: Calendar.current.startOfDay(for: Date()))! }
     private var requestID: String {
-        [dateKey, model.selectedGroups.map(\.rawValue).sorted().joined(separator: ","), String(hideScores),
+        [DailyHealthDates.key(requestedDate), model.selectedGroups.map(\.rawValue).sorted().joined(separator: ","), String(hideScores),
          String(model.syncState.isPaused), String(model.syncState.isPaired), model.dailyCacheGeneration.uuidString,
          String(model.syncState.relayCommittedCount), String(model.dailyCanRead), String(scenePhase == .active)].joined(separator: "|")
     }
@@ -70,12 +71,12 @@ struct DailyHealthView: View {
             }
             .refreshable {
                 guard scenePhase == .active, model.dailyCanRead else { return }
-                await data.load(model: model, date: selectedDate, hideScores: hideScores, refresh: true).value
+                await data.load(model: model, date: requestedDate, hideScores: hideScores, refresh: true).value
             }
             .sheet(isPresented: $calendarPresented) {
                 NavigationStack {
                     VStack(spacing: 20) {
-                        DatePicker("选择日期", selection: Binding(get: { selectedDate }, set: { selection.choose($0) }), in: earliestDate...Date(), displayedComponents: .date)
+                        DatePicker("选择日期", selection: Binding(get: { requestedDate }, set: { selection.choose($0) }), in: earliestDate...Date(), displayedComponents: .date)
                             .datePickerStyle(.graphical)
                         Text("可查看近 60 天。本机记录以 Apple 健康当前可见范围为准。")
                             .font(.footnote).foregroundStyle(.secondary)
@@ -86,7 +87,7 @@ struct DailyHealthView: View {
             .sheet(isPresented: $rangePresented) { HealthReadingRange(model: model) }
             .sheet(isPresented: $accessPresented, onDismiss: {
                 guard scenePhase == .active, model.dailyCanRead else { return }
-                data.load(model: model, date: selectedDate, hideScores: hideScores)
+                data.load(model: model, date: requestedDate, hideScores: hideScores)
             }) {
                 DailyAccessView(model: model)
             }
@@ -94,11 +95,11 @@ struct DailyHealthView: View {
             .task(id: requestID) {
                 guard !Task.isCancelled else { return }
                 guard scenePhase == .active, model.dailyCanRead else { data.conceal(); return }
-                data.load(model: model, date: selectedDate, hideScores: hideScores)
+                data.load(model: model, date: requestedDate, hideScores: hideScores)
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .seconds(60)) } catch { return }
                     guard scenePhase == .active, model.dailyCanRead else { return }
-                    data.load(model: model, date: selectedDate, hideScores: hideScores)
+                    data.load(model: model, date: requestedDate, hideScores: hideScores)
                 }
             }
             .onChange(of: scenePhase) { _, phase in if phase != .active { data.conceal() } }
@@ -188,6 +189,7 @@ struct DailyHealthView: View {
     private var readinessMessage: String {
         if !model.selectedGroups.isSuperset(of: [.sleep, .heart]) { return "调整读取范围" }
         switch data.remote.state {
+        case "loading": return "正在读取准备度…"
         case "waiting", "updating": return "等待 Mac 更新"
         case "expired": return "分析已过期"
         case "historyFailed": return "历史更新失败"
@@ -198,6 +200,7 @@ struct DailyHealthView: View {
     private var availabilityMessage: String {
         if !model.selectedGroups.isSuperset(of: [.sleep, .heart]) { return "睡眠与心率组共同用于准备度分析" }
         switch data.remote.state {
+        case "loading": return "正在核对本机保存的分析"
         case "expired": return "离线授权已到期，连接后获取新摘要"
         case "denied": return "可在 Mac 检查本人设备的分析授权"
         case "offline": return "连接暂不可用，仍可查看本机记录"

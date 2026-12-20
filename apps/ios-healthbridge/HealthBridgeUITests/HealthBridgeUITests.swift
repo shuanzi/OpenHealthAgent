@@ -2,6 +2,32 @@ import XCTest
 import CryptoKit
 
 final class HealthBridgeUITests: XCTestCase {
+    func testDailyDateStripDistinguishesReadyAndMissingAnalysis() throws {
+        let weekday = (Calendar.current.component(.weekday, from: Date()) + 5) % 7
+        try XCTSkipIf(weekday == 0, "周一的日期条没有可点的历史日期")
+        for scenario in ["daily-ready", "daily-today-only"] {
+            let app = launch(state: scenario)
+            app.buttons["tab-data"].tap()
+            let ready = app.staticTexts["状态平稳"]
+            XCTAssertTrue(ready.waitForExistence(timeout: 5))
+            for _ in 0..<2 {
+                app.buttons["daily-date-\(weekday - 1)"].tap()
+                XCTAssertTrue(app.buttons["daily-today"].waitForExistence(timeout: 5))
+                if scenario == "daily-ready" {
+                    XCTAssertTrue(ready.exists)
+                    XCTAssertFalse(app.staticTexts["准备度待更新"].exists)
+                } else {
+                    XCTAssertTrue(app.staticTexts["所选日期暂无已发布的分析"].waitForExistence(timeout: 5))
+                    XCTAssertFalse(ready.exists)
+                }
+                app.buttons["daily-today"].tap()
+                XCTAssertTrue(ready.waitForExistence(timeout: 5))
+                XCTAssertFalse(app.buttons["daily-today"].exists)
+            }
+            app.terminate()
+        }
+    }
+
     func testDailyReturnsFromBackgroundAndOtherTabsWithSelectedDay() {
         let app = launch(state: "daily-ready")
         app.buttons["tab-data"].tap()

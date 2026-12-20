@@ -2166,7 +2166,7 @@ extension AppModel {
             state.relayAwaitingMac = stateName == "relay-awaiting" ? 1 : 0
             state.relayNeedsAttention = stateName == "relay-attention" ? 1 : 0
             state.localPendingCount = committed ? 0 : 1
-        case "status", "slow-sync", "removal-error", "daily-ready", "daily-waiting", "daily-family-route":
+        case "status", "slow-sync", "removal-error", "daily-ready", "daily-waiting", "daily-family-route", "daily-today-only":
             state.authorizationStates[.activity] = .dataAvailable
             state.authorizationStates[.sleep] = .dataAvailable
             state.authorizationStates[.body] = .noVisibleDataOrCheckSettings
@@ -2854,6 +2854,7 @@ extension AppModel {
         #if DEBUG
         if let dailyFixtureScenario {
             if dailyFixtureScenario == "daily-waiting" { return .init(state: "waiting") }
+            if dailyFixtureScenario == "daily-today-only", date != DailyHealthDates.key(Date()) { return .init(state: "empty") }
             return Self.dailyFixture(date: date, groups: selectedGroups, hideScores: hideScores)
         }
         #endif

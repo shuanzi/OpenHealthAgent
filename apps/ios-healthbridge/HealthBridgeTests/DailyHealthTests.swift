@@ -16,6 +16,65 @@ private actor DelayedDailyReader: DailyHealthReading {
 
 @MainActor
 final class DailyHealthTests: XCTestCase {
+    func testSwitchingDatesNeverPublishesAnEmptyReadinessBetweenTwoReadyDays() async throws {
+        let model = AppModel.uiTest(stateName: "daily-ready")
+        let page = DailyViewModel()
+        let today = Calendar.current.startOfDay(for: Date())
+        let yesterday = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -1, to: today))
+        await page.load(model: model, date: today, hideScores: false, network: false).value
+        for date in [yesterday, today, yesterday] {
+            let previous = try XCTUnwrap(page.local?.date)
+            let request = page.load(model: model, date: date, hideScores: false, network: false)
+            XCTAssertEqual(page.displayedDate, previous)
+            XCTAssertNotNil(page.remote.day(DailyHealthDates.key(previous))?.readiness)
+            XCTAssertEqual(page.local?.date, previous)
+            await request.value
+            XCTAssertEqual(page.displayedDate, date)
+            XCTAssertNotNil(page.remote.day(DailyHealthDates.key(date))?.readiness)
+            XCTAssertEqual(page.local?.date, date)
+        }
+        page.conceal()
+    }
+
+    func testDateSwitchCancellationConcealmentAndScopeChangesDiscardPendingDay() async throws {
+        let model = AppModel.uiTest(stateName: "daily-ready")
+        let page = DailyViewModel()
+        let today = Calendar.current.startOfDay(for: Date())
+        let yesterday = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -1, to: today))
+        await page.load(model: model, date: today, hideScores: false, network: false).value
+        let first = page.load(model: model, date: yesterday, hideScores: false, network: false)
+        await page.load(model: model, date: today, hideScores: false, network: false).value
+        await first.value
+        XCTAssertEqual(page.displayedDate, today)
+        XCTAssertNotNil(page.remote.day(DailyHealthDates.key(today))?.readiness?.score)
+
+        let hidden = page.load(model: model, date: yesterday, hideScores: true, network: false)
+        XCTAssertNil(page.remote.projection)
+        await hidden.value
+        XCTAssertNil(page.remote.day(DailyHealthDates.key(yesterday))?.readiness?.score)
+        let pending = page.load(model: model, date: today, hideScores: true, network: false)
+        page.conceal()
+        await pending.value
+        XCTAssertNil(page.displayedDate)
+        XCTAssertNil(page.remote.projection)
+        XCTAssertNil(page.local)
+    }
+
+    func testDateWithoutAnalysisReplacesOldScoreAndPreservesLocalRecords() async throws {
+        let model = AppModel.uiTest(stateName: "daily-today-only")
+        let page = DailyViewModel()
+        let today = Calendar.current.startOfDay(for: Date())
+        let yesterday = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -1, to: today))
+        await page.load(model: model, date: today, hideScores: false, network: false).value
+        XCTAssertNotNil(page.remote.day(DailyHealthDates.key(today))?.readiness)
+        await page.load(model: model, date: yesterday, hideScores: false, network: false).value
+        XCTAssertEqual(page.displayedDate, yesterday)
+        XCTAssertEqual(page.remote.state, "empty")
+        XCTAssertNil(page.remote.projection)
+        XCTAssertEqual(page.local?.date, yesterday)
+        page.conceal()
+    }
+
     func testCacheFreshnessAndScope() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .gmt
