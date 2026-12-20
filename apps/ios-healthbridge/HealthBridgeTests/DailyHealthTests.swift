@@ -507,3 +507,55 @@ extension DailyHealthTests {
         XCTAssertEqual(widths.previous, 1)
     }
 }
+
+extension DailyHealthTests {
+    func testWorkoutCaptionReflectsOnlyAvailableAnalysis() {
+        func caption(_ zones: [Double?]?, load: Double? = nil, acwr: Double? = nil) -> String {
+            DailyWorkoutAnalysis(external_uuid: UUID().uuidString, zones: zones, load: load, acwr: acwr).updateCaption
+        }
+        XCTAssertEqual(caption([nil, 0], load: 12), "心率区间与负荷已更新")
+        XCTAssertEqual(caption([12], acwr: 1.2), "心率区间与负荷已更新")
+        XCTAssertEqual(caption([nil, 12]), "心率区间已更新")
+        XCTAssertEqual(caption(nil, load: 0), "训练负荷已更新")
+        XCTAssertEqual(caption([nil, nil], acwr: 0.8), "训练负荷已更新")
+        XCTAssertEqual(caption(nil), "训练记录已关联")
+        XCTAssertEqual(caption([nil, nil]), "训练记录已关联")
+        XCTAssertEqual(caption([]), "训练记录已关联")
+    }
+
+    func testBodyCompositionSeparatesLocalWeightAndMacWindowMetric() {
+        // Weight is unchanged at 75 kg. The two lean mass windows use 20% and 25% body fat.
+        let lean = trend("body_composition", "kg", 60, 56.2, direction: "improving")
+        let weight = trend("body_composition", "kg", 75, 75)
+        XCTAssertEqual(lean.bodyMetric, "去脂体重")
+        XCTAssertEqual(weight.bodyMetric, "体重")
+        XCTAssertEqual(lean.footer, "30天去脂体重 60←56.2 kg")
+        XCTAssertEqual(weight.footer, "30天体重 75←75 kg")
+        var records = DailyLocalRecords(date: Date(), readAt: Date())
+        records.metrics[.body] = [.init(id: "body_mass_kg", title: "体重", value: 75, unit: "kg")]
+        let local = DailyLocalPresentation(records: records, loading: false, failed: false)
+        XCTAssertEqual(local.weightSummary(day: "今日") + " · " + lean.footer, "今日体重 75 kg · 30天去脂体重 60←56.2 kg")
+    }
+
+    func testLocalReadStatusBeforeReportingMissingMeasurements() {
+        let loading = DailyLocalPresentation(records: nil, loading: true, failed: false)
+        let failed = DailyLocalPresentation(records: nil, loading: false, failed: true)
+        XCTAssertEqual(loading.weightSummary(day: "今日"), "读取中…")
+        XCTAssertEqual(failed.weightSummary(day: "今日"), "读取未完成")
+        var records = DailyLocalRecords(date: Date(), readAt: Date())
+        let complete = DailyLocalPresentation(records: records, loading: false, failed: false)
+        XCTAssertEqual(complete.weightSummary(day: "当日"), "当日未测")
+        records.restrictedGroups = [.heart, .body]
+        records.failedGroups = [.sleep, .activity]
+        let partial = DailyLocalPresentation(records: records, loading: false, failed: false)
+        for group in [HealthDataGroup.sleep, .activity, .heart, .body] {
+            XCTAssertEqual(loading.notice(group), "读取中…")
+            XCTAssertEqual(failed.notice(group), "读取未完成")
+            XCTAssertEqual(partial.notice(group), [.sleep, .activity].contains(group) ? "读取未完成" : "受读取范围限制")
+            XCTAssertNil(complete.notice(group))
+        }
+        XCTAssertEqual(partial.weightSummary(day: "今日"), "受读取范围限制")
+        XCTAssertNil(partial.notice(.optionalEnhanced))
+        XCTAssertEqual(DailyLocalPresentation(records: records, loading: false, failed: true).notice(.heart), "读取未完成")
+    }
+}

@@ -146,6 +146,17 @@ final class HealthBridgeUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["daily-title"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["daily-readiness"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["合成数据 · 仅用于演示"].waitForExistence(timeout: 5))
+        let sleep = app.buttons["daily-trend-card-sleep_rhythm"]
+        let steps = app.buttons["daily-trend-card-daily_activity"]
+        let week = app.buttons["daily-week"]
+        let bedtime = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "参考入睡")).firstMatch
+        XCTAssertTrue(bedtime.waitForExistence(timeout: 5))
+        XCTAssertTrue(sleep.label.contains("平时"), sleep.label)
+        XCTAssertTrue(steps.label.contains("目标 8,000"), steps.label)
+        XCTAssertTrue(steps.label.contains("%"), steps.label)
+        XCTAssertTrue(steps.label.contains("30天"), steps.label)
+        XCTAssertTrue(week.label.contains("/ 5 天"), week.label)
+        XCTAssertTrue(week.label.contains("/ 150 分钟"), week.label)
         capture("每日健康-首页", app)
         app.buttons["daily-readiness"].tap()
         XCTAssertTrue(app.staticTexts["主要影响因素"].waitForExistence(timeout: 5))
@@ -153,6 +164,28 @@ final class HealthBridgeUITests: XCTestCase {
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.buttons["daily-options"].tap()
         app.buttons["隐藏评分"].tap()
+        let hidden = NSPredicate(format: "label CONTAINS %@", "今日实际睡眠")
+        expectation(for: hidden, evaluatedWith: sleep)
+        waitForExpectations(timeout: 5)
+        let duration = sleep.label.filter { !$0.isWhitespace && $0 != "," && $0 != "，" }
+        XCTAssertTrue(duration.contains("7小时22分"), sleep.label)
+        XCTAssertTrue(sleep.label.contains("回落"), sleep.label)
+        XCTAssertTrue(steps.label.contains("8,120"), steps.label)
+        XCTAssertTrue(steps.label.contains("向好"), steps.label)
+        XCTAssertFalse(bedtime.exists)
+        for key in ["sleep_rhythm", "daily_activity", "resting_cardiovascular", "aerobic_fitness",
+                    "strength_maintenance", "body_composition"] {
+            let card = app.buttons["daily-trend-card-\(key)"]
+            XCTAssertTrue(card.exists)
+            let label = card.label
+            for text in ["平时", "目标", "%", "30天", "←", "积累中", "基线"] {
+                XCTAssertFalse(label.contains(text), label)
+            }
+        }
+        let totals = week.label
+        for text in ["3 天", "4 天", "137 分钟", "1 次"] { XCTAssertTrue(totals.contains(text), totals) }
+        XCTAssertFalse(totals.contains("/"), totals)
+        capture("每日健康-隐藏评分", app)
         app.buttons["daily-readiness"].tap()
         XCTAssertTrue(app.staticTexts["已隐藏数值评分和依据。你仍可查看状态与本机健康记录。"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["主要影响因素"].exists)

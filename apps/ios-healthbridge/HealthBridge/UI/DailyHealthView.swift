@@ -251,11 +251,17 @@ struct DailyHealthView: View {
         }
     }
 
+    private func matchedWorkout(_ id: String) -> DailyWorkoutAnalysis? {
+        guard model.selectedGroups.contains(.heart), let uuid = UUID(uuidString: id) else { return nil }
+        return day?.workouts.first { UUID(uuidString: $0.external_uuid) == uuid }
+    }
+
     private func workoutTitle(_ id: String) -> String {
+        guard let workout = matchedWorkout(id) else { return "查看训练详情" }
         guard let event = data.local?.events.first(where: { $0.id == id && $0.group == .activity }),
-              !event.title.isEmpty else { return "当日训练分析已更新" }
+              !event.title.isEmpty else { return workout.updateCaption }
         let duration = event.durationMinutes.map { " \(display($0.rounded())) 分钟" } ?? ""
-        return event.title + duration + " · 心率区间与负荷已更新"
+        return event.title + duration + " · " + workout.updateCaption
     }
 
     private func adviceLink(_ route: DailyRoute, title: String, workout: Bool) -> some View {
@@ -307,16 +313,16 @@ struct DailyHealthView: View {
     }
 
     private func groupSummary(_ group: HealthDataGroup) -> String {
-        guard let local = data.local else { return "等待可见记录" }
+        guard let local = data.local, !data.localFailed else { return localRead.notice(group) ?? "等待可见记录" }
         if local.restrictedGroups.contains(group) { return "部分历史记录受系统读取范围限制" }
         if local.failedGroups.contains(group) { return "部分数据读取失败，可下拉重试" }
-        if group == .sleep, let minutes = metric(.sleep, "sleep_minutes") { return "实际睡眠 " + DailyFormatters.duration(minutes) }
+        if group == .sleep, let minutes = localRead.value(.sleep, "sleep_minutes") { return "实际睡眠 " + DailyFormatters.duration(minutes) }
         let visible = local.metrics[group, default: []].filter { $0.value != nil }.prefix(2)
         return visible.isEmpty ? "暂无可见记录" : visible.map { "\($0.title) \(display($0.value)) \($0.unit)" }.joined(separator: " · ")
     }
 
-    private func metric(_ group: HealthDataGroup, _ id: String) -> Double? {
-        data.local?.metrics[group]?.first { $0.id == id }?.value
+    private var localRead: DailyLocalPresentation {
+        DailyLocalPresentation(records: data.local, loading: data.loading, failed: data.localFailed)
     }
 
     private var sourceFooterLink: some View {
@@ -391,7 +397,7 @@ struct DailyHealthView: View {
                 current = scoresHidden ? "\(weekName)已记录 \(display(count)) 次" : "\(weekName) \(display(count))/\(display(strengthGoal)) 次"
             } else { current = weekName + "暂无记录" }
         } else {
-            current = dayName + (metric(.body, "body_mass_kg").map { " \(display($0)) kg" } ?? "未测")
+            current = localRead.weightSummary(day: dayName)
         }
         return scoresHidden ? current : current + " · " + trend.footer
     }
@@ -407,20 +413,23 @@ struct DailyHealthView: View {
     private func tile(_ trend: DailyTrend) -> DailyTile {
         switch trend.key {
         case "sleep_rhythm":
-            let minutes = metric(.sleep, "sleep_minutes")
+            if let notice = localRead.notice(.sleep) { return .unavailable(notice) }
+            let minutes = localRead.value(.sleep, "sleep_minutes")
             let gauge = sleepFactor?.gauge(local: minutes.map { $0 / 60 })
             return DailyTile(parts: minutes.map(DailyFormatters.durationParts) ?? [("—", "")],
                              caption: dayName + "实际睡眠", context: minutes == nil ? dayName + "暂无睡眠" : "基线校准中",
                              baseline: gauge)
         case "resting_cardiovascular":
-            let bpm = metric(.heart, "resting_heart_rate_bpm")
-            if bpm == nil, let hrv = metric(.heart, "hrv_ms") {
+            if let notice = localRead.notice(.heart) { return .unavailable(notice) }
+            let bpm = localRead.value(.heart, "resting_heart_rate_bpm")
+            if bpm == nil, let hrv = localRead.value(.heart, "hrv_ms") {
                 return DailyTile(parts: [(display(hrv), "ms")], caption: "全天 HRV", context: "全天 HRV")
             }
             return DailyTile(parts: [(display(bpm), bpm == nil ? "" : "次/分")], caption: dayName + "静息心率",
                              context: bpm == nil ? dayName + "暂无静息心率" : "基线校准中", baseline: restingFactor?.gauge(local: bpm))
         case "daily_activity":
-            let steps = metric(.activity, "steps")
+            if let notice = localRead.notice(.activity) { return .unavailable(notice) }
+            let steps = localRead.value(.activity, "steps")
             let target = day?.week?.steps_target
             let goal = DailyGoalProgress(value: steps, target: target)
             return DailyTile(parts: [(display(steps?.rounded()), steps == nil ? "" : "步")], caption: dayName + "步数",
@@ -432,13 +441,16 @@ struct DailyHealthView: View {
                                  context: (today ? "周目标 " : "该周 ") + display(aerobicGoal),
                                  goal: DailyGoalProgress(value: minutes, target: aerobicGoal))
             }
-            if let exercise = metric(.activity, "exercise_minutes"), exercise > 0 {
+            let activityNotice = localRead.notice(.activity)
+            let heartNotice = localRead.notice(.heart)
+            if activityNotice == nil, let exercise = localRead.value(.activity, "exercise_minutes"), exercise > 0 {
                 return DailyTile(parts: [(display(exercise), "分钟")], caption: dayName + "锻炼", context: dayName + "锻炼", local: true)
             }
-            if let vo2 = metric(.heart, "vo2_max_ml_kg_min") {
+            if heartNotice == nil, let vo2 = localRead.value(.heart, "vo2_max_ml_kg_min") {
                 return DailyTile(parts: [(display(vo2), "ml/kg/min")], caption: dayName + "有氧适能",
                                  context: dayName + "有氧适能", local: true)
             }
+            if let notice = activityNotice ?? heartNotice { return .unavailable(notice) }
             return DailyTile(parts: [("—", "")], caption: weekName + "有氧累计", context: weekName + "暂无有氧记录")
         }
     }
@@ -644,11 +656,9 @@ struct DailyHealthView: View {
                 if let duration = event.durationMinutes { valueRow("训练时长", "\(display(duration)) 分钟") }
                 if let energy = event.energyKcal { valueRow("活动能量", "\(display(energy)) 千卡") }
                 if let distance = event.distanceMeters { valueRow("训练距离", "\(display(distance)) 米") }
-                if model.selectedGroups.contains(.heart), let workout = day?.workouts.first(where: {
-                    UUID(uuidString: $0.external_uuid) == UUID(uuidString: id)
-                }), UUID(uuidString: id) != nil {
+                if let workout = matchedWorkout(id), workout.hasZones || (!scoresHidden && workout.hasLoad) {
                     sectionTitle("Mac 训练分析")
-                    if let zones = workout.zones {
+                    if workout.hasZones, let zones = workout.zones {
                         ForEach(Array(zones.enumerated()), id: \.offset) { index, minutes in
                             valueRow("心率区间 \(index + 1)", "\(display(minutes)) 分钟")
                         }
@@ -751,7 +761,7 @@ struct DailyHealthView: View {
     @ViewBuilder private func relatedRecords(_ trend: DailyTrend) -> some View {
         switch trend.key {
         case "sleep_rhythm":
-            valueRow("实际睡眠", metric(.sleep, "sleep_minutes").map(DailyFormatters.duration) ?? "—")
+            valueRow("实际睡眠", localRead.notice(.sleep) ?? localRead.value(.sleep, "sleep_minutes").map(DailyFormatters.duration) ?? "—")
             if !scoresHidden {
                 if let base = sleepFactor?.displayBaseline { valueRow("平时基线", "\(display(base)) 小时") }
                 if let debt = day?.sleep?.debt_hours { valueRow("近 7 天累计欠眠", "\(display(debt)) 小时") }
@@ -759,13 +769,13 @@ struct DailyHealthView: View {
                 if let bedtime = day?.sleep?.bedtime { valueRow("参考入睡", bedtime) }
             }
         case "daily_activity":
-            metricRow("步数", metric(.activity, "steps")?.rounded(), "步")
+            metricRow("步数", localRead.value(.activity, "steps")?.rounded(), "步", group: .activity)
             if !scoresHidden, let target = day?.week?.steps_target { metricRow("参考目标", target, "步") }
-            metricRow("活动能量", metric(.activity, "active_energy_kcal"), "千卡")
+            metricRow("活动能量", localRead.value(.activity, "active_energy_kcal"), "千卡", group: .activity)
         case "resting_cardiovascular":
-            let bpm = metric(.heart, "resting_heart_rate_bpm")
-            metricRow("静息心率", bpm, "次/分")
-            if !scoresHidden, let gauge = restingFactor?.gauge(local: bpm) {
+            let bpm = localRead.value(.heart, "resting_heart_rate_bpm")
+            metricRow("静息心率", bpm, "次/分", group: .heart)
+            if !scoresHidden, localRead.notice(.heart) == nil, let gauge = restingFactor?.gauge(local: bpm) {
                 Text([gauge.reference, gauge.caption].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption)
             }
             if !scoresHidden, let night = nightFactor {
@@ -774,11 +784,11 @@ struct DailyHealthView: View {
                     Text("平时 \(display(baseline)) ms · \(night.detailBand)").font(.caption)
                 }
             }
-            metricRow("全天 HRV", metric(.heart, "hrv_ms"), "ms")
+            metricRow("全天 HRV", localRead.value(.heart, "hrv_ms"), "ms", group: .heart)
         case "aerobic_fitness":
             metricRow(weekName + "有氧心率区间（Z2–Z5）累计", day?.week?.current.zone_minutes, "分钟")
-            metricRow(dayName + "锻炼", metric(.activity, "exercise_minutes"), "分钟")
-            metricRow(dayName + " VO₂max", metric(.heart, "vo2_max_ml_kg_min"), "ml/kg/min")
+            metricRow(dayName + "锻炼", localRead.value(.activity, "exercise_minutes"), "分钟", group: .activity)
+            metricRow(dayName + " VO₂max", localRead.value(.heart, "vo2_max_ml_kg_min"), "ml/kg/min", group: .heart)
             if !scoresHidden && trend.unit == "ml/kg/min" {
                 Text("双窗对比为 VO₂max（ml/kg/min），周累计按有氧心率区间的分钟数统计。")
                     .font(.caption).foregroundStyle(DailyInk.secondary)
@@ -786,13 +796,14 @@ struct DailyHealthView: View {
         case "strength_maintenance":
             metricRow(weekName + "力量训练", day?.week?.current.strength_count, "次")
         case "body_composition":
-            metricRow(dayName + "体重", metric(.body, "body_mass_kg"), "kg")
+            metricRow(dayName + "本机体重", localRead.value(.body, "body_mass_kg"), "kg", group: .body)
+            metricRow(dayName + "本机体脂率", localRead.value(.body, "body_fat_percentage"), "%", group: .body)
         default: EmptyView()
         }
     }
 
-    private func metricRow(_ label: String, _ value: Double?, _ unit: String) -> some View {
-        valueRow(label, value.map { "\(display($0)) \(unit)" } ?? "—")
+    private func metricRow(_ label: String, _ value: Double?, _ unit: String, group: HealthDataGroup? = nil) -> some View {
+        valueRow(label, group.flatMap(localRead.notice) ?? value.map { "\(display($0)) \(unit)" } ?? "—")
     }
 
     private var weekDetails: some View {
@@ -920,7 +931,8 @@ private extension DailyTrend {
         }
     }
     var comparisonName: String? {
-        switch unit {
+        if let bodyMetric { return bodyMetric }
+        return switch unit {
         case "min": "睡眠节律偏差"
         case "h/day": "日均站立时间"
         case "ml/kg/min": "最大摄氧量 VO₂max"
@@ -991,6 +1003,10 @@ private struct DailyTile {
     var baseline: DailyBaseline?
     var goal: DailyGoalProgress?
     var local = false
+
+    static func unavailable(_ notice: String) -> DailyTile {
+        DailyTile(parts: [("—", "")], caption: notice, context: notice)
+    }
 
     var right: String {
         if let goal { return DailyFormatters.number((goal.ratio * 100).rounded()) + "%" }

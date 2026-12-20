@@ -375,12 +375,17 @@ extension DailyTrend {
     func amount(_ value: Double?) -> String {
         DailyFormatters.number(value.map { legacySleep ? $0 / 60 : $0 })
     }
+    // Both body composition modes use kg. Only the lean-mass comparison has a direction.
+    var bodyMetric: String? {
+        guard key == "body_composition" else { return nil }
+        return direction == nil ? "体重" : "去脂体重"
+    }
     var footer: String {
         guard let recent, let previous, recent.isFinite, previous.isFinite, !displayUnit.isEmpty else {
             return "近期 \(DailyFormatters.number(recent_days ?? 0)) 天 · 积累中"
         }
         let suffix = displayUnit == "小时" ? "h" : " " + displayUnit
-        return "30天 \(amount(recent))←\(amount(previous))\(suffix)"
+        return "30天\(bodyMetric ?? "") \(amount(recent))←\(amount(previous))\(suffix)"
     }
     var comparisonWidths: (recent: Double, previous: Double)? {
         guard let r = recent, let p = previous, r.isFinite, p.isFinite, max(r, p) > 0 else { return nil }
@@ -456,5 +461,44 @@ extension DailyFactor {
         guard band == "typical" else { return nil }
         return DailyBaseline(reference: reference, caption: "基线内",
                              position: value == base ? 0.50 : (value < base ? 0.44 : 0.56), tone: .steady)
+    }
+}
+
+extension DailyWorkoutAnalysis {
+    var hasZones: Bool { zones?.contains(where: { $0 != nil }) == true }
+    var hasLoad: Bool { load != nil || acwr != nil }
+
+    var updateCaption: String {
+        switch (hasZones, hasLoad) {
+        case (true, true): "心率区间与负荷已更新"
+        case (true, false): "心率区间已更新"
+        case (false, true): "训练负荷已更新"
+        case (false, false): "训练记录已关联"
+        }
+    }
+}
+
+struct DailyLocalPresentation {
+    let records: DailyLocalRecords?
+    let loading: Bool
+    let failed: Bool
+
+    // A cached Mac day can arrive before HealthKit. Only a completed group can confirm a missing value.
+    func notice(_ group: HealthDataGroup) -> String? {
+        if failed { return "读取未完成" }
+        guard let records else { return loading ? "读取中…" : "读取未完成" }
+        if records.failedGroups.contains(group) { return "读取未完成" }
+        if records.restrictedGroups.contains(group) { return "受读取范围限制" }
+        return nil
+    }
+
+    func value(_ group: HealthDataGroup, _ id: String) -> Double? {
+        records?.metrics[group]?.first { $0.id == id }?.value
+    }
+
+    func weightSummary(day: String) -> String {
+        if let notice = notice(.body) { return notice }
+        guard let weight = value(.body, "body_mass_kg") else { return day + "未测" }
+        return day + "体重 " + DailyFormatters.number(weight) + " kg"
     }
 }
