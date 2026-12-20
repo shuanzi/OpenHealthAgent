@@ -237,6 +237,22 @@ final class HealthBridgeUITests: XCTestCase {
         capture("每日健康-辅助字号", app)
     }
 
+    func testDailyRecordRowsOpenFromSpaceBeforeChevron() {
+        let app = launch(state: "daily-ready")
+        app.buttons["tab-data"].tap()
+        XCTAssertTrue(app.staticTexts["今日完整记录"].waitForExistence(timeout: 5))
+        app.swipeUp()
+        for (group, title) in [("activity", "活动与运动"), ("sleep", "睡眠"), ("heart", "心率与体能"), ("body", "身体指标")] {
+            let row = app.buttons["daily-group-\(group)"]
+            reveal(row, in: app)
+            // 明确点在摘要和箭头之间，避免 tap() 自动选择文字区域。
+            row.coordinate(withNormalizedOffset: CGVector(dx: 0.83, dy: 0.5)).tap()
+            let detail = app.navigationBars[title]
+            XCTAssertTrue(detail.waitForExistence(timeout: 5), title)
+            detail.buttons.element(boundBy: 0).tap()
+        }
+    }
+
     func testDailyWaitingKeepsLocalRecordsAvailable() {
         let app = launch(state: "daily-waiting")
         app.buttons["tab-data"].tap()
