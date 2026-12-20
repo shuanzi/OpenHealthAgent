@@ -9,6 +9,8 @@ struct DailyHealthView: View {
     @ObservedObject var model: AppModel
     @StateObject private var data = DailyViewModel()
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private var large: Bool { typeSize.isAccessibilitySize }
     @Binding var selection: DailyDateSelection
     private var requestedDate: Date { selection.date() }
     private var selectedDate: Date { data.displayedDate ?? requestedDate }
@@ -35,7 +37,7 @@ struct DailyHealthView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 8) {
                     header
                     weekStrip
                     if scenePhase == .active && model.dailyCanRead {
@@ -45,24 +47,21 @@ struct DailyHealthView: View {
                         }
                         readinessCard
                         adviceCard
-                        recordsSection
-                        trendsCard
-                        weekCard
-                        NavigationLink(value: DailyRoute.source) {
-                            Label("记录和分析来自哪里？", systemImage: "info.circle")
-                                .font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity)
-                        }.padding(.vertical, 8)
+                        trendsBentoSection
+                        weekCompactCard
+                        recordsLedgerCard
+                        sourceFooterLink
                     } else {
                         Label("解锁并打开 App 后查看健康记录", systemImage: "lock")
                             .foregroundStyle(.secondary).dailyCard()
                     }
-                }.padding(20).privacySensitive()
+                }.padding(.horizontal, 16).padding(.vertical, 8).monospacedDigit().privacySensitive()
             }
             .background(background)
             .navigationBarHidden(true)
             .navigationDestination(for: DailyRoute.self) { route in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 24) { destination(route) }.padding(20).privacySensitive()
+                    VStack(alignment: .leading, spacing: 24) { destination(route) }.padding(16).monospacedDigit().privacySensitive()
                 }
                 .background(background)
                 .navigationTitle(title(route))
@@ -114,9 +113,9 @@ struct DailyHealthView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center) {
-                Text("每日健康").font(.system(size: 29, weight: .bold)).accessibilityIdentifier("daily-title")
+                Text("每日健康").font(.system(size: 27, weight: .bold)).accessibilityIdentifier("daily-title")
                 Spacer(minLength: 4)
                 Menu {
                     Toggle("隐藏评分", isOn: $hideScores)
@@ -151,10 +150,10 @@ struct DailyHealthView: View {
                 let date = calendar.date(byAdding: .day, value: index, to: monday)!
                 let selected = calendar.isDate(date, inSameDayAs: selectedDate)
                 Button { selection.choose(date) } label: {
-                    VStack(spacing: 6) {
+                    VStack(spacing: 1) {
                         Text(["一", "二", "三", "四", "五", "六", "日"][index]).font(.caption2)
-                        Text(DailyHealthDates.display(date, format: "d")).font(.body.weight(.semibold))
-                    }.frame(maxWidth: .infinity).padding(.vertical, 13)
+                        Text(DailyHealthDates.display(date, format: "d")).font(.subheadline.weight(.semibold))
+                    }.frame(maxWidth: .infinity).padding(.vertical, 8).frame(minHeight: 44)
                         .foregroundStyle(selected ? .white : .primary)
                         .background(selected ? Color.black : .clear, in: Capsule())
                 }.buttonStyle(.plain)
@@ -168,26 +167,36 @@ struct DailyHealthView: View {
 
     private var readinessCard: some View {
         NavigationLink(value: DailyRoute.readiness) {
-            HStack(alignment: .center, spacing: 16) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(today ? "今日准备度" : "当日准备度").font(.subheadline)
-                    Text(day?.readiness?.action_label ?? readinessMessage).font(.system(size: 26, weight: .semibold))
+            adaptiveRow {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(today ? "今日准备度" : "当日准备度").font(.caption)
+                    Text(day?.readiness?.action_label ?? readinessMessage).font(large ? .title.bold() : .system(size: 23, weight: .bold))
                     Text(day?.readiness != nil ? "与自己的近期记录比较" : availabilityMessage)
-                        .font(.footnote).foregroundStyle(.secondary)
-                    if let day { Text(macTime(day)).font(.caption2).foregroundStyle(.secondary) }
+                        .font(.caption).foregroundStyle(DailyInk.heroSecondary)
+                    if let day { Text(macTime(day)).font(.caption2).foregroundStyle(DailyInk.heroSecondary) }
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 if let score = day?.readiness?.score, !scoresHidden {
-                    ZStack {
-                        Circle().stroke(.black.opacity(0.08), lineWidth: 7)
-                        Circle().trim(from: 0, to: min(1, max(0, score / 10))).stroke(.black, style: StrokeStyle(lineWidth: 7, lineCap: .round)).rotationEffect(.degrees(-90))
-                        VStack(spacing: 2) { Text(DailyHealthKitReader.number(score)).font(.title.weight(.semibold)); Text("/ 10").font(.caption2) }
-                    }.frame(width: 84, height: 84).accessibilityElement(children: .combine)
+                    if large {
+                        Text(display(score) + " / 10").font(.title2.bold())
+                    } else {
+                        ZStack {
+                            Circle().stroke(.black.opacity(0.08), lineWidth: 6)
+                            Circle().trim(from: 0, to: min(1, max(0, score / 10)))
+                                .stroke(.black, style: StrokeStyle(lineWidth: 6, lineCap: .round)).rotationEffect(.degrees(-90))
+                            VStack(spacing: 0) {
+                                Text(display(score)).font(.system(size: 22, weight: .bold))
+                                Text("/ 10").font(.system(size: 10.5, weight: .medium))
+                            }
+                        }.frame(width: 62, height: 62).padding(4).accessibilityElement(children: .combine)
+                    }
                 } else { Image(systemName: "leaf").font(.system(size: 36, weight: .light)).padding(6) }
-            }.padding(22).background(BridgeStyle.selected.opacity(0.7), in: RoundedRectangle(cornerRadius: 25))
+            }.padding(.horizontal, 18).padding(.vertical, 13)
+                .background(BridgeStyle.selected.opacity(0.7), in: RoundedRectangle(cornerRadius: 22))
         }.buttonStyle(.plain).accessibilityIdentifier("daily-readiness")
     }
     private var readinessMessage: String {
         if !model.selectedGroups.isSuperset(of: [.sleep, .heart]) { return "调整读取范围" }
+        if day != nil && day?.readiness == nil { return "调整读取范围" }
         switch data.remote.state {
         case "loading": return "正在读取准备度…"
         case "waiting", "updating": return "等待 Mac 更新"
@@ -199,6 +208,7 @@ struct DailyHealthView: View {
     }
     private var availabilityMessage: String {
         if !model.selectedGroups.isSuperset(of: [.sleep, .heart]) { return "睡眠与心率组共同用于准备度分析" }
+        if day != nil && day?.readiness == nil { return "当前读取范围未覆盖该综合分析所需的全部分组" }
         switch data.remote.state {
         case "loading": return "正在核对本机保存的分析"
         case "expired": return "离线授权已到期，连接后获取新摘要"
@@ -218,35 +228,65 @@ struct DailyHealthView: View {
             switch advice {
             case .brief(let brief):
                 NavigationLink(value: DailyRoute.advice) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Label(brief.slot == "morning_outlook" ? "晨间展望" : "晚间复盘", systemImage: "sparkles").font(.caption)
-                        Text(brief.title).font(.headline)
-                        Text(brief.summary).font(.subheadline).lineLimit(3).foregroundStyle(.secondary)
-                    }.dailyCard()
+                    HStack(spacing: 10) {
+                        RoundedRectangle(cornerRadius: 2).frame(width: 3)
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Label(brief.heading, systemImage: "sparkles")
+                                Spacer()
+                                Text("归档 " + DailyHealthDates.display(Date(timeIntervalSince1970: brief.archived_at), format: "HH:mm"))
+                                Image(systemName: "chevron.right")
+                            }.font(.caption2).foregroundStyle(DailyInk.muted)
+                            Text(brief.title).font(.subheadline.bold()).lineLimit(1)
+                            Text(brief.excerpt).font(.caption).lineLimit(2).foregroundStyle(DailyInk.secondary)
+                        }
+                    }.padding(12).background(.white, in: RoundedRectangle(cornerRadius: 18))
                 }.buttonStyle(.plain)
             case .bedtime(let bedtime):
-                NavigationLink(value: DailyRoute.advice) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Label("作息建议 · Mac", systemImage: "moon").font(.caption)
-                        Text("参考入睡时段 \(bedtime)").font(.headline)
-                        Text("根据近期睡眠记录计算，可结合实际安排调整。").font(.subheadline).foregroundStyle(.secondary)
-                    }.dailyCard()
-                }.buttonStyle(.plain)
+                adviceLink(.advice, title: "参考入睡 \(bedtime)", workout: false)
             case .workout(let id):
-                NavigationLink(value: DailyRoute.workout(id)) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Label("训练小结 · Mac", systemImage: "figure.run").font(.caption)
-                        Text("当日训练分析已更新").font(.headline)
-                        Text("查看心率区间和近期负荷，结合体感安排接下来的活动。").font(.subheadline).foregroundStyle(.secondary)
-                    }.dailyCard()
-                }.buttonStyle(.plain)
+                adviceLink(.workout(id), title: workoutTitle(id), workout: true)
             case nil: EmptyView()
             }
         }
     }
-    private var recordsSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            sectionTitle(today ? "今日记录" : "当日记录", subtitle: "本机 Apple 健康")
+
+    private func matchedWorkout(_ id: String) -> DailyWorkoutAnalysis? {
+        guard model.selectedGroups.contains(.heart), let uuid = UUID(uuidString: id) else { return nil }
+        return day?.workouts.first { UUID(uuidString: $0.external_uuid) == uuid }
+    }
+
+    private func workoutTitle(_ id: String) -> String {
+        guard let workout = matchedWorkout(id) else { return "查看训练详情" }
+        guard let event = data.local?.events.first(where: { $0.id == id && $0.group == .activity }),
+              !event.title.isEmpty else { return workout.updateCaption }
+        let duration = event.durationMinutes.map { " \(display($0.rounded())) 分钟" } ?? ""
+        return event.title + duration + " · " + workout.updateCaption
+    }
+
+    private func adviceLink(_ route: DailyRoute, title: String, workout: Bool) -> some View {
+        NavigationLink(value: route) {
+            HStack(spacing: 7) {
+                Image(systemName: workout ? "figure.run" : "moon.fill")
+                    .font(.system(size: 13, weight: .medium)).foregroundStyle(workout ? BridgeStyle.selected : .black)
+                    .accessibilityHidden(true)
+                    .frame(width: 26, height: 26).background(workout ? .black : DailyInk.subtle, in: Circle())
+                Text(title).font(.caption.weight(.semibold)).lineLimit(large ? nil : 1).minimumScaleFactor(0.8)
+                Spacer(minLength: 0)
+                Text(workout ? "训练分析 ›" : "Mac 作息 ›").font(.caption2).foregroundStyle(DailyInk.secondary)
+                    .fixedSize(horizontal: !large, vertical: true)
+            }.padding(.horizontal, 12).padding(.vertical, 8)
+                .background(.white, in: RoundedRectangle(cornerRadius: 22))
+        }.buttonStyle(.plain)
+    }
+
+    private var dayName: String { today ? "今日" : "当日" }
+    private var weekName: String { today ? "本周" : "该周" }
+    private var readTime: String? { data.local.map { DailyHealthDates.display($0.readAt, format: "HH:mm") } }
+
+    private var recordsLedgerCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle(dayName + "完整记录", subtitle: "本机 Apple 健康" + (readTime.map { " · " + $0 } ?? ""))
             if data.loading && data.local == nil { ProgressView("正在读取可见记录…").padding(.vertical, 12) }
             if data.localFailed { Label("读取暂未完成，下拉重试", systemImage: "exclamationmark.circle").font(.footnote) }
             VStack(spacing: 0) {
@@ -254,56 +294,225 @@ struct DailyHealthView: View {
                     NavigationLink(value: DailyRoute.records(group)) {
                         HStack(spacing: 12) {
                             Image(systemName: group.systemImage).frame(width: 30).font(.title3)
-                            VStack(alignment: .leading, spacing: 5) {
+                            VStack(alignment: .leading, spacing: 4) {
                                 Text(group.displayName).font(.subheadline.weight(.semibold))
-                                Text(groupSummary(group)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                Text(groupSummary(group)).font(.caption).foregroundStyle(DailyInk.secondary)
                             }
                             Spacer(minLength: 0)
                             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-                        }.padding(.vertical, 17)
+                        }.padding(.vertical, 12)
                     }.buttonStyle(.plain).accessibilityIdentifier("daily-group-\(group.rawValue)")
-                    if group != HealthDataGroup.displayOrder.filter({ model.selectedGroups.contains($0) }).last { Divider() }
+                    Divider()
                 }
-            }.padding(.horizontal, 18).background(.white, in: RoundedRectangle(cornerRadius: 22))
-            if model.selectedGroups.isEmpty { Text("可从读取范围选择需要查看的数据。").font(.footnote).foregroundStyle(.secondary) }
-            if let local = data.local { Text("本机读取于 \(DailyHealthDates.display(local.readAt, format: "HH:mm"))").font(.caption2).foregroundStyle(.secondary) }
-            NavigationLink(value: DailyRoute.timeline) { Label("查看当日时间线", systemImage: "clock").font(.footnote) }
-                .accessibilityIdentifier("daily-timeline")
-        }
+                if model.selectedGroups.isEmpty { Text("可从读取范围选择需要查看的数据。").font(.footnote).foregroundStyle(.secondary) }
+                NavigationLink(value: DailyRoute.timeline) {
+                    Label("查看当日时间线", systemImage: "clock").font(.footnote).frame(maxWidth: .infinity, minHeight: 46)
+                }.accessibilityIdentifier("daily-timeline")
+            }.padding(.horizontal, 16).background(.white, in: RoundedRectangle(cornerRadius: 18))
+        }.padding(.top, 10)
     }
+
     private func groupSummary(_ group: HealthDataGroup) -> String {
-        guard let local = data.local else { return "等待可见记录" }
+        guard let local = data.local, !data.localFailed else { return localRead.notice(group) ?? "等待可见记录" }
         if local.restrictedGroups.contains(group) { return "部分历史记录受系统读取范围限制" }
         if local.failedGroups.contains(group) { return "部分数据读取失败，可下拉重试" }
+        if group == .sleep, let minutes = localRead.value(.sleep, "sleep_minutes") { return "实际睡眠 " + DailyFormatters.duration(minutes) }
         let visible = local.metrics[group, default: []].filter { $0.value != nil }.prefix(2)
         return visible.isEmpty ? "暂无可见记录" : visible.map { "\($0.title) \(display($0.value)) \($0.unit)" }.joined(separator: " · ")
     }
 
-    @ViewBuilder private var trendsCard: some View {
-        if let day, !day.trends.isEmpty {
-            VStack(alignment: .leading, spacing: 14) {
-                sectionTitle("健康趋势", subtitle: "Mac 分析")
-                NavigationLink(value: DailyRoute.trends) {
-                    VStack(alignment: .leading, spacing: 14) {
-                        HStack { Text(trendSummary(day.trends)).font(.headline); Spacer(); Image(systemName: "chevron.right").font(.caption) }
-                        Text("近 30 天与此前 90 天相比").font(.caption).foregroundStyle(.secondary)
-                        ForEach(Array(day.trends.prefix(2))) { trend in
-                            HStack { Text(trend.label); Spacer(); Text(trend.directionLabel).foregroundStyle(.secondary) }.font(.subheadline)
-                        }
-                    }.dailyCard()
-                }.buttonStyle(.plain).accessibilityIdentifier("daily-trends")
+    private var localRead: DailyLocalPresentation {
+        DailyLocalPresentation(records: data.local, loading: data.loading, failed: data.localFailed)
+    }
+
+    private var sourceFooterLink: some View {
+        NavigationLink(value: DailyRoute.source) {
+            Label("记录和分析来自哪里？", systemImage: "info.circle")
+                .font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+        }.padding(.vertical, 8)
+    }
+
+    @ViewBuilder private var trendsBentoSection: some View {
+        if let day {
+            VStack(alignment: .leading, spacing: 10) {
+                let aligned = model.selectedGroups.isSuperset(of: HealthDataGroup.coreGroups)
+                adaptiveRow {
+                    Text("健康趋势").font(.headline)
+                    if !day.trends.isEmpty {
+                        if !large { Spacer(minLength: 0) }
+                        NavigationLink(value: DailyRoute.trends) {
+                            TrendSummary(trends: day.trends, chevron: true)
+                        }.buttonStyle(.plain).accessibilityIdentifier("daily-trends")
+                    }
+                }
+                if day.trends.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(aligned ? "当前本机读取范围与 Mac 分析范围未完全对齐，综合趋势已按隐私规则收起" :
+                            "开启活动、睡眠、心率与身体四项读取范围后可查看六维健康趋势")
+                        adaptiveRow {
+                            Button("读取范围") { rangePresented = true }
+                            if aligned { Button("Mac 分析授权") { accessPresented = true } }
+                        }.buttonStyle(.bordered)
+                    }.font(.subheadline).dailyCard()
+                } else {
+                    let main = ["sleep_rhythm", "daily_activity", "resting_cardiovascular", "aerobic_fitness"]
+                    let slow = ["strength_maintenance", "body_composition"]
+                    let primary = main.compactMap { key in day.trends.first { $0.key == key } }
+                    let secondary = slow.compactMap { key in day.trends.first { $0.key == key } }
+                    matrix(primary) { trend in
+                        NavigationLink(value: DailyRoute.trend(trend.key)) {
+                            DailyBentoTrendTile(trend: trend, tile: tile(trend), hidden: scoresHidden)
+                        }.buttonStyle(.plain).accessibilityIdentifier("daily-trend-card-\(trend.key)")
+                    }
+                    if !secondary.isEmpty {
+                        VStack(spacing: 0) {
+                            ForEach(secondary) { trend in
+                                if trend.key != secondary.first?.key { Divider() }
+                                NavigationLink(value: DailyRoute.trend(trend.key)) {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Label(trend.label, systemImage: trend.icon).font(.subheadline.weight(.semibold))
+                                            Text(slowSummary(trend)).font(.caption2).foregroundStyle(DailyInk.secondary)
+                                                .minimumScaleFactor(0.9)
+                                        }
+                                        Spacer(minLength: 0)
+                                        DirectionPill(trend: trend)
+                                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(DailyInk.muted)
+                                    }.padding(.vertical, 11)
+                                }.buttonStyle(.plain).accessibilityIdentifier("daily-trend-card-\(trend.key)")
+                            }
+                        }.padding(.horizontal, 14).background(.white, in: RoundedRectangle(cornerRadius: 18))
+                    }
+                    Text((readTime.map { "本机实况读取于 \($0) · " } ?? "") + macTime(day))
+                        .font(.caption2).foregroundStyle(DailyInk.muted).frame(maxWidth: .infinity)
+                }
+            }.padding(.top, 6)
+        }
+    }
+
+    private func slowSummary(_ trend: DailyTrend) -> String {
+        let current: String
+        if trend.key == "strength_maintenance" {
+            if let count = day?.week?.current.strength_count {
+                current = scoresHidden ? "\(weekName)已记录 \(display(count)) 次" : "\(weekName) \(display(count))/\(display(strengthGoal)) 次"
+            } else { current = weekName + "暂无记录" }
+        } else {
+            current = localRead.weightSummary(day: dayName)
+        }
+        return scoresHidden ? current : current + " · " + trend.footer
+    }
+
+    private var sleepFactor: DailyFactor? { day?.readiness?.factors.first { $0.key == "sleep" } }
+    private var restingFactor: DailyFactor? {
+        day?.readiness?.factors.first { ["resting_hr", "resting_heart_rate_bpm"].contains($0.key) }
+    }
+    private var nightFactor: DailyFactor? {
+        day?.readiness?.factors.first { ["night_hrv", "night_hrv_ms"].contains($0.key) }
+    }
+
+    private func tile(_ trend: DailyTrend) -> DailyTile {
+        switch trend.key {
+        case "sleep_rhythm":
+            if let notice = localRead.notice(.sleep) { return .unavailable(notice) }
+            let minutes = localRead.value(.sleep, "sleep_minutes")
+            let gauge = sleepFactor?.gauge(local: minutes.map { $0 / 60 })
+            return DailyTile(parts: minutes.map(DailyFormatters.durationParts) ?? [("—", "")],
+                             caption: dayName + "实际睡眠", context: minutes == nil ? dayName + "暂无睡眠" : "基线校准中",
+                             baseline: gauge)
+        case "resting_cardiovascular":
+            if let notice = localRead.notice(.heart) { return .unavailable(notice) }
+            let bpm = localRead.value(.heart, "resting_heart_rate_bpm")
+            if bpm == nil, let hrv = localRead.value(.heart, "hrv_ms") {
+                return DailyTile(parts: [(display(hrv), "ms")], caption: "全天 HRV", context: "全天 HRV")
+            }
+            return DailyTile(parts: [(display(bpm), bpm == nil ? "" : "次/分")], caption: dayName + "静息心率",
+                             context: bpm == nil ? dayName + "暂无静息心率" : "基线校准中", baseline: restingFactor?.gauge(local: bpm))
+        case "daily_activity":
+            if let notice = localRead.notice(.activity) { return .unavailable(notice) }
+            let steps = localRead.value(.activity, "steps")
+            let reference = trend.activityStepReference(target: day?.week?.steps_target)
+            let goal = DailyGoalProgress(value: steps, target: reference?.value)
+            return DailyTile(parts: [(display(steps?.rounded()), steps == nil ? "" : "步")], caption: dayName + "步数",
+                             context: steps == nil ? dayName + "暂无步数" : (reference?.label ?? "暂无步数目标"),
+                             goal: goal)
+        default:
+            if let minutes = day?.week?.current.zone_minutes {
+                return DailyTile(parts: [(display(minutes), "分钟")], caption: weekName + "有氧累计",
+                                 context: (today ? "周目标 " : "该周 ") + display(aerobicGoal),
+                                 goal: DailyGoalProgress(value: minutes, target: aerobicGoal))
+            }
+            let activityNotice = localRead.notice(.activity)
+            let heartNotice = localRead.notice(.heart)
+            if activityNotice == nil, let exercise = localRead.value(.activity, "exercise_minutes"), exercise > 0 {
+                return DailyTile(parts: [(display(exercise), "分钟")], caption: dayName + "锻炼时长", context: dayName + "锻炼时长")
+            }
+            if heartNotice == nil, let vo2 = localRead.value(.heart, "vo2_max_ml_kg_min") {
+                return DailyTile(parts: [(display(vo2), "ml/kg/min")], caption: dayName + "有氧适能",
+                                 context: dayName + "有氧适能")
+            }
+            if let notice = activityNotice ?? heartNotice { return .unavailable(notice) }
+            return DailyTile(parts: [("—", "")], caption: weekName + "有氧累计", context: weekName + "暂无有氧记录")
+        }
+    }
+
+    private func adaptiveRow<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        return layout { content() }
+    }
+
+    private func matrix<Item: Identifiable, Cell: View>(_ items: [Item], @ViewBuilder cell: @escaping (Item) -> Cell) -> some View {
+        let columns = large ? 1 : 2
+        return Grid(horizontalSpacing: 10, verticalSpacing: 10) {
+            ForEach(Array(stride(from: 0, to: items.count, by: columns)), id: \.self) { start in
+                GridRow {
+                    ForEach(items.dropFirst(start).prefix(columns)) { item in cell(item) }
+                }
             }
         }
     }
-    @ViewBuilder private var weekCard: some View {
+
+    @ViewBuilder private var weekCompactCard: some View {
         if let week = day?.week {
-            VStack(alignment: .leading, spacing: 14) {
-                sectionTitle(today ? "本周进度" : "该周进度", subtitle: "Mac 分析")
+            let goals = weekGoals(week.current)
+            if !goals.isEmpty {
                 NavigationLink(value: DailyRoute.week) {
-                    VStack(alignment: .leading, spacing: 16) { Text("每周目标").font(.headline); weekProgress(week.current) }.dailyCard()
-                }.buttonStyle(.plain).accessibilityIdentifier("daily-week")
+                    VStack(alignment: .leading, spacing: 10) {
+                        sectionTitle(weekName + "进度", subtitle: "Mac 分析 ›")
+                        matrix(goals) { goal in
+                            goalCell(goal).padding(.vertical, 4)
+                        }.padding(14).background(.white, in: RoundedRectangle(cornerRadius: 18))
+                    }
+                }.buttonStyle(.plain).accessibilityIdentifier("daily-week").padding(.top, 10)
             }
         }
+    }
+
+    private func weekGoals(_ totals: DailyWeekTotals) -> [DailyWeekGoal] {
+        let groups = model.selectedGroups
+        var goals: [DailyWeekGoal] = []
+        if groups.contains(.sleep) { goals.append(.init(name: "睡眠达标", value: totals.sleep_nights, target: sleepGoal, unit: "天")) }
+        if groups.contains(.activity) {
+            goals.append(.init(name: "步数达标", value: totals.step_days, target: stepsGoal, unit: "天"))
+            if groups.contains(.heart) { goals.append(.init(name: "有氧运动", value: totals.zone_minutes, target: aerobicGoal, unit: "分钟")) }
+            goals.append(.init(name: "力量训练", value: totals.strength_count, target: strengthGoal, unit: "次"))
+        }
+        return goals
+    }
+
+    private func goalCell(_ goal: DailyWeekGoal) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            adaptiveRow {
+                Text(goal.name).foregroundStyle(DailyInk.secondary)
+                if !large { Spacer(minLength: 0) }
+                if let value = goal.value {
+                    Text(display(value) + (scoresHidden ? "" : " / " + display(goal.target)) + " " + goal.unit)
+                        .fontWeight(.semibold)
+                } else { Text("—") }
+            }.font(.caption).minimumScaleFactor(0.85)
+            if !scoresHidden, let progress = DailyGoalProgress(value: goal.value, target: goal.target) {
+                GoalProgressTrack(progress: progress)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder private func destination(_ route: DailyRoute) -> some View {
@@ -329,15 +538,15 @@ struct DailyHealthView: View {
     private var readinessDetails: some View {
         VStack(alignment: .leading, spacing: 24) {
             Text(day?.readiness?.action_label ?? readinessMessage).font(.largeTitle.weight(.semibold))
-            Text(day.map(macTime) ?? availabilityMessage).font(.footnote).foregroundStyle(.secondary)
+            Text(day.flatMap { $0.readiness == nil ? nil : macTime($0) } ?? availabilityMessage).font(.footnote).foregroundStyle(.secondary)
             if let readiness = day?.readiness {
                 if let score = readiness.score, !scoresHidden { Text("\(display(score)) / 10").font(.system(size: 44, weight: .semibold)) }
                 if !scoresHidden {
                     sectionTitle("主要影响因素")
                     ForEach(readiness.factors) { factor in
                         VStack(alignment: .leading, spacing: 10) {
-                            HStack { Text(factor.label).font(.headline); Spacer(); Text("\(display(factor.value)) \(factor.unit ?? "")") }
-                            HStack { Text("平时 \(display(factor.baseline)) \(factor.unit ?? "")"); Spacer(); Text(factor.bandLabel) }.font(.caption).foregroundStyle(.secondary)
+                            HStack { Text(factor.label).font(.headline); Spacer(); Text("\(display(factor.displayValue)) \(factor.displayUnit)") }
+                            HStack { Text("平时 \(display(factor.displayBaseline)) \(factor.displayUnit)"); Spacer(); Text(factor.detailBand) }.font(.caption).foregroundStyle(.secondary)
                             Text("近 28 天内有效基线 \(display(factor.days)) 天").font(.caption2).foregroundStyle(.secondary)
                         }.dailyCard()
                     }
@@ -364,9 +573,9 @@ struct DailyHealthView: View {
             if !scoresHidden {
                 ForEach(day?.briefs ?? []) { brief in
                     VStack(alignment: .leading, spacing: 14) {
-                        Text(brief.slot == "morning_outlook" ? "晨间展望" : "晚间复盘").font(.caption).foregroundStyle(.secondary)
+                        Text(brief.heading).font(.caption).foregroundStyle(.secondary)
                         Text(brief.title).font(.title2.weight(.semibold))
-                        Text(brief.summary)
+                        Text(brief.excerpt)
                         Text("归档于 \(DailyHealthDates.display(Date(timeIntervalSince1970: brief.archived_at), format: "M月d日 HH:mm"))").font(.caption2).foregroundStyle(.secondary)
                     }.dailyCard()
                 }
@@ -429,7 +638,7 @@ struct DailyHealthView: View {
                     sectionTitle("Mac 睡眠分析")
                     if let value = sleep.efficiency, !scoresHidden { valueRow("睡眠效率", "\(display(value)) %") }
                     if let value = sleep.debt_hours, !scoresHidden { valueRow("近 7 天睡眠欠缺", "\(display(value)) 小时") }
-                    if let value = sleep.bedtime { valueRow("建议入睡窗", value) }
+                    if let value = sleep.bedtime, !scoresHidden { valueRow("建议入睡窗", value) }
                 }
             }
             if data.local?.restrictedGroups.contains(group) == true { Text("此日期的部分记录受 Apple 健康读取范围限制。").font(.footnote).foregroundStyle(.secondary) }
@@ -447,11 +656,9 @@ struct DailyHealthView: View {
                 if let duration = event.durationMinutes { valueRow("训练时长", "\(display(duration)) 分钟") }
                 if let energy = event.energyKcal { valueRow("活动能量", "\(display(energy)) 千卡") }
                 if let distance = event.distanceMeters { valueRow("训练距离", "\(display(distance)) 米") }
-                if model.selectedGroups.contains(.heart), let workout = day?.workouts.first(where: {
-                    UUID(uuidString: $0.external_uuid) == UUID(uuidString: id)
-                }), UUID(uuidString: id) != nil {
+                if let workout = matchedWorkout(id), workout.hasZones || (!scoresHidden && workout.hasLoad) {
                     sectionTitle("Mac 训练分析")
-                    if let zones = workout.zones {
+                    if workout.hasZones, let zones = workout.zones {
                         ForEach(Array(zones.enumerated()), id: \.offset) { index, minutes in
                             valueRow("心率区间 \(index + 1)", "\(display(minutes)) 分钟")
                         }
@@ -482,32 +689,127 @@ struct DailyHealthView: View {
         }
     }
     private var trendsDetails: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: 14) {
             Text("近 30 天与此前 90 天相比").font(.title2.weight(.semibold))
-            ForEach(day?.trends ?? []) { trend in
-                NavigationLink(value: DailyRoute.trend(trend.key)) {
-                    HStack { Text(trend.label).font(.headline); Spacer(); Text(trend.directionLabel).font(.subheadline).foregroundStyle(.secondary); Image(systemName: "chevron.right").font(.caption) }.dailyCard()
-                }.buttonStyle(.plain)
-            }
+            if let trends = day?.trends, !trends.isEmpty {
+                TrendSummary(trends: trends, chevron: false)
+                ForEach(trends) { trend in
+                    NavigationLink(value: DailyRoute.trend(trend.key)) {
+                        comparisonCard(trend, linked: true)
+                    }.buttonStyle(.plain)
+                }
+            } else { Text("当前暂无可见趋势") }
             Text("由 Mac 按所选日期计算。仅与自己的历史记录比较，缺失数据不计为零。").font(.footnote).foregroundStyle(.secondary)
         }
     }
-    private func trendDetails(_ trend: DailyTrend) -> some View {
-        VStack(alignment: .leading, spacing: 22) {
-            Text(trend.label).font(.title.weight(.semibold))
-            Text(trend.directionLabel).font(.headline)
-            if !scoresHidden {
-                valueRow("近 30 天", "\(display(trend.recent)) \(trend.unit ?? "")")
-                valueRow("此前 90 天", "\(display(trend.previous)) \(trend.unit ?? "")")
+
+    private func comparisonCard(_ trend: DailyTrend, linked: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label(trend.label, systemImage: trend.icon).font(.headline)
+                Spacer(minLength: 0)
+                DirectionPill(trend: trend)
+                if linked { Image(systemName: "chevron.right").font(.caption2) }
             }
-            Text("有效记录 · 近期 \(display(trend.recent_days)) 天，此前 \(display(trend.previous_days)) 天").font(.footnote).foregroundStyle(.secondary)
-            if let level = trend.level { Text(level).font(.subheadline) }
+            if !scoresHidden {
+                if let metric = trend.comparisonName { Text(metric).font(.caption).foregroundStyle(DailyInk.secondary) }
+                let widths = trend.comparisonWidths
+                comparisonRow("近 30 天", trend, trend.recent, width: widths?.recent, color: .black)
+                comparisonRow("此前 90 天", trend, trend.previous, width: widths?.previous, color: DailyInk.muted)
+            }
+            Text("有效记录 · 近期 \(display(trend.recent_days)) 天，此前 \(display(trend.previous_days)) 天")
+                .font(.caption).foregroundStyle(DailyInk.muted)
+            if !linked {
+                Text([trend.level, trend.direction == nil ? nil : trend.directionLabel].compactMap { $0 }.joined(separator: " · "))
+                    .font(.subheadline)
+            }
+        }.dailyCard()
+    }
+
+    private func comparisonRow(_ title: String, _ trend: DailyTrend, _ amount: Double?, width: Double?, color: Color) -> some View {
+        VStack(spacing: 6) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(amount == nil ? "—" : "\(trend.amount(amount)) \(trend.displayUnit)").fontWeight(.medium)
+            }.font(.subheadline)
+            if let width {
+                GeometryReader { proxy in
+                    Capsule().fill(color).frame(width: proxy.size.width * width)
+                }.frame(height: 6).background(DailyInk.track, in: Capsule()).accessibilityHidden(true)
+            }
         }
     }
+
+    private func trendDetails(_ trend: DailyTrend) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            comparisonCard(trend, linked: false)
+            if let group = trend.recordsGroup, model.selectedGroups.contains(group) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(dayName + "关联实况").font(.headline)
+                    relatedRecords(trend)
+                    NavigationLink(value: DailyRoute.records(group)) {
+                        HStack { Text("查看\(group.displayName)记录"); Spacer(); Image(systemName: "chevron.right") }
+                            .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+                    }.accessibilityIdentifier("daily-trend-records-\(group.rawValue)")
+                }.dailyCard()
+            }
+            if let day { Text(macTime(day)).font(.caption).foregroundStyle(DailyInk.muted) }
+        }
+    }
+
+    @ViewBuilder private func relatedRecords(_ trend: DailyTrend) -> some View {
+        switch trend.key {
+        case "sleep_rhythm":
+            valueRow("实际睡眠", localRead.notice(.sleep) ?? localRead.value(.sleep, "sleep_minutes").map(DailyFormatters.duration) ?? "—")
+            if !scoresHidden {
+                if let base = sleepFactor?.displayBaseline { valueRow("平时基线", "\(display(base)) 小时") }
+                if let debt = day?.sleep?.debt_hours { valueRow("近 7 天累计欠眠", "\(display(debt)) 小时") }
+                if let efficiency = day?.sleep?.efficiency { valueRow("睡眠效率", "\(display(efficiency))%") }
+                if let bedtime = day?.sleep?.bedtime { valueRow("参考入睡", bedtime) }
+            }
+        case "daily_activity":
+            metricRow("步数", localRead.value(.activity, "steps")?.rounded(), "步", group: .activity)
+            if !scoresHidden, let target = day?.week?.steps_target { metricRow("参考目标", target, "步") }
+            metricRow("活动能量", localRead.value(.activity, "active_energy_kcal"), "千卡", group: .activity)
+        case "resting_cardiovascular":
+            let bpm = localRead.value(.heart, "resting_heart_rate_bpm")
+            metricRow("静息心率", bpm, "次/分", group: .heart)
+            if !scoresHidden, localRead.notice(.heart) == nil, let gauge = restingFactor?.gauge(local: bpm) {
+                Text([gauge.reference, gauge.caption].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption)
+            }
+            if !scoresHidden, let night = nightFactor {
+                metricRow("夜间 HRV", night.value, "ms")
+                if let baseline = night.baseline {
+                    Text("平时 \(display(baseline)) ms · \(night.detailBand)").font(.caption)
+                }
+            }
+            metricRow("全天 HRV", localRead.value(.heart, "hrv_ms"), "ms", group: .heart)
+        case "aerobic_fitness":
+            metricRow(weekName + "有氧心率区间（Z2–Z5）累计", day?.week?.current.zone_minutes, "分钟")
+            metricRow(dayName + "锻炼", localRead.value(.activity, "exercise_minutes"), "分钟", group: .activity)
+            metricRow(dayName + " VO₂max", localRead.value(.heart, "vo2_max_ml_kg_min"), "ml/kg/min", group: .heart)
+            if !scoresHidden && trend.unit == "ml/kg/min" {
+                Text("双窗对比为 VO₂max（ml/kg/min），周累计按有氧心率区间的分钟数统计。")
+                    .font(.caption).foregroundStyle(DailyInk.secondary)
+            }
+        case "strength_maintenance":
+            metricRow(weekName + "力量训练", day?.week?.current.strength_count, "次")
+        case "body_composition":
+            metricRow(dayName + "本机体重", localRead.value(.body, "body_mass_kg"), "kg", group: .body)
+            metricRow(dayName + "本机体脂率", localRead.value(.body, "body_fat_percentage"), "%", group: .body)
+        default: EmptyView()
+        }
+    }
+
+    private func metricRow(_ label: String, _ value: Double?, _ unit: String, group: HealthDataGroup? = nil) -> some View {
+        valueRow(label, group.flatMap(localRead.notice) ?? value.map { "\(display($0)) \(unit)" } ?? "—")
+    }
+
     private var weekDetails: some View {
         VStack(alignment: .leading, spacing: 24) {
             if let week = day?.week {
-                sectionTitle("本周截至所选日")
+                sectionTitle(weekName + "截至所选日")
                 VStack(spacing: 20) { weekProgress(week.current) }.dailyCard()
                 sectionTitle("上一完整周")
                 VStack(spacing: 20) { weekProgress(week.previous) }.dailyCard()
@@ -522,8 +824,8 @@ struct DailyHealthView: View {
                         }.font(.subheadline).padding(.top, 16)
                     }.dailyCard()
                 }
-                if let sleep = week.sleep_target_minutes { Text("睡眠达标参考每晚 \(display(sleep)) 分钟").font(.caption).foregroundStyle(.secondary) }
-                if let steps = week.steps_target { Text("步数达标参考每日 \(display(steps)) 步").font(.caption).foregroundStyle(.secondary) }
+                if !scoresHidden, let sleep = week.sleep_target_minutes { Text("睡眠达标参考每晚 \(display(sleep)) 分钟").font(.caption).foregroundStyle(.secondary) }
+                if !scoresHidden, let steps = week.steps_target { Text("步数达标参考每日 \(display(steps)) 步").font(.caption).foregroundStyle(.secondary) }
                 ForEach(data.remote.projection?.week_rows ?? []) { row in
                     valueRow(row.local_date, "步数达标 \(display(row.step_days)) 天 · 有氧 \(display(row.zone_minutes)) 分钟")
                 }
@@ -543,19 +845,8 @@ struct DailyHealthView: View {
             Button("管理 Mac 分析授权") { accessPresented = true }.buttonStyle(BridgeButtonStyle(secondary: true))
         }
     }
-    @ViewBuilder private func weekProgress(_ totals: DailyWeekTotals) -> some View {
-        goal("睡眠达标", value: totals.sleep_nights, target: sleepGoal, unit: "天")
-        goal("步数达标", value: totals.step_days, target: stepsGoal, unit: "天")
-        goal("有氧运动", value: totals.zone_minutes, target: aerobicGoal, unit: "分钟")
-        goal("力量训练", value: totals.strength_count, target: strengthGoal, unit: "次")
-    }
-    @ViewBuilder private func goal(_ name: String, value: Double?, target: Double, unit: String) -> some View {
-        if let value {
-            VStack(spacing: 8) {
-                HStack { Text(name); Spacer(); Text(scoresHidden ? "\(display(value)) \(unit)" : "\(display(value)) / \(display(target)) \(unit)") }.font(.subheadline)
-                if !scoresHidden { ProgressView(value: min(value, target), total: target).tint(.black) }
-            }
-        }
+    private func weekProgress(_ totals: DailyWeekTotals) -> some View {
+        ForEach(weekGoals(totals)) { goal in goalCell(goal) }
     }
     private func valueRow(_ label: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline) { Text(label); Spacer(); Text(value).multilineTextAlignment(.trailing).foregroundStyle(.secondary) }.font(.subheadline).padding(.vertical, 8)
@@ -566,12 +857,6 @@ struct DailyHealthView: View {
     private func display(_ value: Double?) -> String { value.map(DailyHealthKitReader.number) ?? "—" }
     private func macTime(_ day: DailyAnalysisDay) -> String {
         day.input_as_of.map { "Mac 分析截至 " + DailyHealthDates.display(Date(timeIntervalSince1970: $0), format: "M月d日 HH:mm") } ?? "Mac 暂无可用输入记录"
-    }
-    private func trendSummary(_ trends: [DailyTrend]) -> String {
-        let improving = trends.filter { ["accelerating", "improving"].contains($0.direction ?? "") }.count
-        let steady = trends.filter { $0.direction == "steady" }.count
-        if improving + steady > 0 { return "\(improving) 项向好，\(steady) 项平稳" }
-        return "查看各维度的变化"
     }
     private func title(_ route: DailyRoute) -> String {
         switch route {
@@ -584,6 +869,241 @@ struct DailyHealthView: View {
         case .week: "每周进度"
         case .source: "数据来源"
         }
+    }
+}
+
+private enum DailyInk {
+    static let heroSecondary = Color(red: 0.29, green: 0.294, blue: 0.231)
+    static let secondary = Color(red: 0.333, green: 0.333, blue: 0.306)
+    static let muted = Color(red: 0.4, green: 0.4, blue: 0.369)
+    static let subtle = Color(red: 0.957, green: 0.957, blue: 0.933)
+    static let track = Color(red: 0.937, green: 0.937, blue: 0.914)
+    static let zone = Color(red: 0.875, green: 0.875, blue: 0.843)
+}
+
+private extension DailyTone {
+    var title: String {
+        switch self {
+        case .up: "向好"
+        case .steady: "平稳"
+        case .down: "回落"
+        case .neutral: "积累中"
+        }
+    }
+    var foreground: Color {
+        switch self {
+        case .up: Color(red: 30/255, green: 86/255, blue: 36/255)
+        case .down: Color(red: 140/255, green: 67/255, blue: 12/255)
+        case .steady, .neutral: DailyInk.secondary
+        }
+    }
+    var fill: Color {
+        switch self {
+        case .up: Color(red: 232/255, green: 243/255, blue: 229/255)
+        case .down: Color(red: 252/255, green: 238/255, blue: 224/255)
+        case .steady: DailyInk.track
+        case .neutral: DailyInk.subtle
+        }
+    }
+    var dot: Color {
+        switch self {
+        case .up: Color(red: 43/255, green: 114/255, blue: 50/255)
+        case .down: Color(red: 194/255, green: 94/255, blue: 20/255)
+        default: DailyInk.muted
+        }
+    }
+}
+
+private extension DailyBrief {
+    var heading: String { slot == "morning_outlook" ? "晨间展望 · 摘要" : "晚间复盘 · 摘要" }
+    var excerpt: String { summary.hasPrefix("摘要 ") ? String(summary.dropFirst(3)) : summary }
+}
+
+private extension DailyTrend {
+    var icon: String {
+        switch key {
+        case "sleep_rhythm": "moon"
+        case "daily_activity": "figure.walk"
+        case "resting_cardiovascular": "heart"
+        case "aerobic_fitness": "lungs"
+        case "strength_maintenance": "dumbbell"
+        default: "scalemass"
+        }
+    }
+    var comparisonName: String? {
+        if let bodyMetric { return bodyMetric }
+        return switch unit {
+        case "min": "睡眠节律偏差"
+        case "h/day": "日均站立时间"
+        case "ml/kg/min": "最大摄氧量 VO₂max"
+        case "min/day": "日均锻炼时间"
+        case "min/week": key == "strength_maintenance" ? "每周力量训练" : "每周有氧区间"
+        case "ms": "夜间 HRV"
+        case "bpm": "静息心率"
+        default: nil
+        }
+    }
+    var recordsGroup: HealthDataGroup? {
+        switch key {
+        case "sleep_rhythm": .sleep
+        case "daily_activity", "strength_maintenance", "aerobic_fitness": .activity
+        case "resting_cardiovascular": .heart
+        case "body_composition": .body
+        default: nil
+        }
+    }
+}
+
+private struct DirectionPill: View {
+    let trend: DailyTrend
+    var body: some View {
+        let tone = trend.tone
+        HStack(spacing: 2) {
+            if tone != .neutral {
+                Image(systemName: tone == .up ? "arrow.up.right" : tone == .down ? "arrow.down.right" : "arrow.right")
+                    .imageScale(.small).accessibilityHidden(true)
+            }
+            Text(tone == .neutral && trend.level?.contains("仅观察体重") == true ? "仅观察体重" : tone.title)
+        }.font(.caption2.weight(.semibold)).foregroundStyle(tone.foreground)
+            .padding(.horizontal, 6).padding(.vertical, 3).background(tone.fill, in: Capsule())
+    }
+}
+
+private struct TrendSummary: View {
+    let trends: [DailyTrend]
+    let chevron: Bool
+    var body: some View {
+        let counts = DailyFormatters.summary(trends)
+        HStack(spacing: 8) {
+            if counts.isEmpty { Text("长期趋势积累中") }
+            ForEach(counts, id: \.tone) { item in
+                HStack(spacing: 3) {
+                    Circle().fill(item.tone.dot).frame(width: 6, height: 6)
+                    Text("\(item.count) " + item.tone.title)
+                }
+            }
+            if chevron { Image(systemName: "chevron.right").imageScale(.small) }
+        }.font(.caption.weight(.medium)).minimumScaleFactor(0.8)
+            .padding(.horizontal, 12).padding(.vertical, 8).background(.white, in: Capsule())
+    }
+}
+
+private struct DailyWeekGoal: Identifiable {
+    let name: String
+    let value: Double?
+    let target: Double
+    let unit: String
+    var id: String { name }
+}
+
+private struct DailyTile {
+    let parts: [(String, String)]
+    let caption: String
+    let context: String
+    var baseline: DailyBaseline?
+    var goal: DailyGoalProgress?
+
+    static func unavailable(_ notice: String) -> DailyTile {
+        DailyTile(parts: [("—", "")], caption: notice, context: notice)
+    }
+
+    var right: String {
+        if let goal { return DailyFormatters.number((goal.ratio * 100).rounded()) + "%" }
+        return baseline?.caption ?? ""
+    }
+}
+
+private struct DailyBentoTrendTile: View {
+    let trend: DailyTrend
+    let tile: DailyTile
+    let hidden: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .caption2) private var footerSize = 10.0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 4) {
+                Image(systemName: trend.icon).accessibilityHidden(true)
+                Text(trend.label)
+                Spacer(minLength: 0)
+                DirectionPill(trend: trend)
+            }.font(.caption.weight(.semibold)).minimumScaleFactor(0.75)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            HStack(alignment: .firstTextBaseline, spacing: 1.5) {
+                ForEach(tile.parts.indices, id: \.self) { index in
+                    Text(tile.parts[index].0).font(.title2.bold()).tracking(-0.5)
+                        .padding(.leading, index == 0 ? 0 : 1.5)
+                    Text(tile.parts[index].1).font(.caption.weight(.semibold)).foregroundStyle(DailyInk.secondary)
+                }
+            }.minimumScaleFactor(0.75)
+            if hidden {
+                Text(tile.caption).font(.caption2).foregroundStyle(DailyInk.muted)
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(tile.baseline?.reference ?? tile.context)
+                    Spacer(minLength: 0)
+                    if !tile.right.isEmpty {
+                        Text(tile.right).fontWeight(.semibold).foregroundStyle(tile.baseline?.tone.foreground ?? DailyInk.secondary)
+                    }
+                }.font(.caption2.weight(.medium)).foregroundStyle(DailyInk.secondary).minimumScaleFactor(0.85)
+                if let baseline = tile.baseline {
+                    BaselineBandGauge(baseline: baseline)
+                } else if let progress = tile.goal {
+                    GoalProgressTrack(progress: progress)
+                }
+                Spacer(minLength: 0)
+                Text(trend.footer).font(.system(size: footerSize)).foregroundStyle(DailyInk.muted)
+                    .minimumScaleFactor(typeSize > .large ? 0.65 : 0.9)
+                    .lineLimit(1)
+            }
+        }.lineLimit(typeSize.isAccessibilitySize ? nil : 1).padding(12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(.white, in: RoundedRectangle(cornerRadius: 18))
+    }
+}
+
+private struct BaselineBandGauge: View {
+    let baseline: DailyBaseline
+
+    var body: some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            if baseline.calibrating {
+                HStack(spacing: 4) {
+                    ForEach(0..<3) { _ in Capsule().fill(DailyInk.track) }
+                }
+            } else {
+                ZStack {
+                    Capsule().fill(DailyInk.track).frame(height: 6)
+                    if let position = baseline.position {
+                        Capsule().fill(DailyInk.zone).frame(width: width * 0.32, height: 6)
+                        Circle().fill(baseline.tone == .steady ? .black : baseline.tone.dot)
+                            .frame(width: 9, height: 9).overlay(Circle().stroke(.white, lineWidth: 1))
+                            .offset(x: width * (position - 0.5)).zIndex(1)
+                    }
+                    Rectangle().fill(DailyInk.muted).frame(width: 1, height: 10)
+                }.frame(height: 6)
+            }
+        }.frame(height: 6).accessibilityHidden(true)
+    }
+}
+
+private struct GoalProgressTrack: View {
+    let progress: DailyGoalProgress
+    var body: some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            if let cut = progress.cut {
+                ZStack(alignment: .leading) {
+                    DailyTone.up.dot
+                    Color.black.frame(width: width * cut)
+                    Color.white.frame(width: 2).offset(x: width * cut - 1)
+                }
+            } else {
+                Capsule().fill(progress.ratio < 1 ? .black : DailyTone.up.dot)
+                    .frame(width: width * min(1, progress.ratio))
+            }
+        }.frame(height: 6).background(DailyInk.track).clipShape(Capsule()).accessibilityHidden(true)
     }
 }
 

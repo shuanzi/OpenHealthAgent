@@ -314,3 +314,203 @@ final class DailyViewModel: ObservableObject {
         }
     }
 }
+
+// MARK: - Daily presentation (no derived scores or baseline estimates)
+
+enum DailyFormatters {
+    static func number(_ value: Double?) -> String {
+        guard let value, value.isFinite else { return "—" }
+        return value.formatted(.number.locale(Locale(identifier: "zh_CN")).precision(.fractionLength(0...1)))
+    }
+
+    static func durationParts(_ minutes: Double) -> [(String, String)] {
+        guard let total = Int(exactly: minutes.rounded()), total >= 0 else { return [("—", "")] }
+        var parts = [(String(total / 60), "小时")]
+        if total % 60 != 0 { parts.append((String(total % 60), "分")) }
+        return parts
+    }
+
+    static func duration(_ minutes: Double) -> String {
+        durationParts(minutes).map { $0.0 + $0.1 }.joined()
+    }
+
+    static func unit(_ raw: String?) -> String {
+        switch raw {
+        case "h": "小时"
+        case "min": "分钟"
+        case "count/day", "步": "步/天"
+        case "h/day": "小时/天"
+        case "min/day": "分/天"
+        case "min/week": "分/周"
+        case "bpm": "次/分"
+        default: raw ?? ""
+        }
+    }
+
+    static func summary(_ trends: [DailyTrend]) -> [(tone: DailyTone, count: Int)] {
+        let counts = Dictionary(grouping: trends, by: \.tone)
+        return [DailyTone.up, .steady, .down].compactMap { tone in
+            counts[tone].map { (tone, $0.count) }
+        }
+    }
+}
+
+enum DailyTone: Hashable {
+    case up, steady, down, neutral
+}
+
+extension DailyTrend {
+    var tone: DailyTone {
+        switch direction {
+        case "accelerating", "improving": .up
+        case "steady": .steady
+        case "softening", "declining": .down
+        default: .neutral
+        }
+    }
+
+    // Only the old fixture encoded sleep duration as 分钟. Production min is sleep consistency.
+    private var legacySleep: Bool { key == "sleep_rhythm" && unit == "分钟" }
+    var isSteps: Bool { unit == "count/day" || unit == "步" }
+    var displayUnit: String { legacySleep ? "小时" : DailyFormatters.unit(unit) }
+    func amount(_ value: Double?) -> String {
+        DailyFormatters.number(value.map {
+            if legacySleep { return $0 / 60 }
+            if isSteps { return $0.rounded() }
+            return $0
+        })
+    }
+    func activityStepReference(target: Double?) -> (label: String, value: Double)? {
+        if let target, target > 0, target.isFinite {
+            return ("目标 " + DailyFormatters.number(target.rounded()), target)
+        }
+        guard isSteps, let recent, recent > 0, recent.isFinite else { return nil }
+        return ("30天均 " + DailyFormatters.number(recent.rounded()), recent)
+    }
+    // Both body composition modes use kg. Only the lean-mass comparison has a direction.
+    var bodyMetric: String? {
+        guard key == "body_composition" else { return nil }
+        return direction == nil ? "体重" : "去脂体重"
+    }
+    var footer: String {
+        guard let recent, let previous, recent.isFinite, previous.isFinite, !displayUnit.isEmpty else {
+            return "近期 \(DailyFormatters.number(recent_days ?? 0)) 天 · 积累中"
+        }
+        let suffix = displayUnit == "小时" ? "h" : " " + displayUnit
+        return "30天\(bodyMetric ?? "") \(amount(recent))←\(amount(previous))\(suffix)"
+    }
+    var comparisonWidths: (recent: Double, previous: Double)? {
+        guard let r = recent, let p = previous, r.isFinite, p.isFinite, max(r, p) > 0 else { return nil }
+        let scale = max(r, p)
+        return (max(0, r) / scale, max(0, p) / scale)
+    }
+}
+
+struct DailyGoalProgress {
+    let ratio: Double
+    var cut: Double? {
+        ratio >= 1.05 ? min(0.88, max(0.64, 1 / min(ratio, 1.5))) : nil
+    }
+    init?(value: Double?, target: Double?) {
+        guard let value, let target, value >= 0, target > 0, target.isFinite, (value / target).isFinite else { return nil }
+        ratio = value / target
+    }
+}
+
+struct DailyBaseline {
+    let reference: String
+    var caption = ""
+    var position: Double?
+    var tone: DailyTone = .neutral
+    var calibrating = false
+}
+
+extension DailyFactor {
+    private var reverse: Bool {
+        ["resting_hr", "resting_heart_rate_bpm", "respiratory_rate", "respiratory_rate_bpm"].contains(key)
+    }
+    private var minutes: Bool { key == "sleep" && (unit == "分钟" || unit == "min") }
+    var displayUnit: String { minutes ? "小时" : DailyFormatters.unit(unit) }
+    var displayValue: Double? { value.map { minutes ? $0 / 60 : $0 } }
+    var displayBaseline: Double? { baseline.map { minutes ? $0 / 60 : $0 } }
+    var detailBand: String {
+        if band == "favorable", reverse {
+            guard let value, let baseline, value < baseline else { return "综合占优" }
+            return "低于平时 · 状态占优"
+        }
+        return bandLabel
+    }
+
+    // Local sleep is supplied in hours. A missing resting rate must never be replaced by HRV here.
+    func gauge(local: Double?) -> DailyBaseline? {
+        guard let local, local.isFinite else { return nil }
+        guard let band, let value = displayValue, value.isFinite, let base = displayBaseline, base.isFinite else {
+            let coverage = days.flatMap { $0 < 7 ? " \(DailyFormatters.number($0))/7 天" : nil } ?? "中"
+            return DailyBaseline(reference: "基线校准" + coverage, calibrating: true)
+        }
+        let reference = "平时 " + DailyFormatters.number(base) + (key == "sleep" ? "h" : "")
+        let tolerance = key == "sleep" ? 0.15 : 1.0
+        guard abs(local - value) <= tolerance + 1e-10 else {
+            return DailyBaseline(reference: reference, caption: "待 Mac 更新")
+        }
+        let favorable = band == "favorable"
+        let off = band == "slightly_off" || band == "notably_off"
+        let delta = reverse ? base - value : value - base
+        if favorable && delta < 0 || off && delta > 0 {
+            if favorable { return DailyBaseline(reference: reference, caption: "综合占优", tone: .up) }
+            if key == "sleep" { return DailyBaseline(reference: reference, caption: "效率偏低", tone: .down) }
+            return DailyBaseline(reference: reference, caption: "综合评估")
+        }
+        if favorable {
+            return DailyBaseline(reference: reference, caption: reverse ? "状态占优" : "高于基线",
+                                 position: reverse ? 0.22 : 0.78, tone: .up)
+        }
+        if off {
+            let mild = band == "slightly_off"
+            return DailyBaseline(reference: reference, caption: mild ? "轻度偏离" : "偏离",
+                                 position: reverse ? (mild ? 0.76 : 0.88) : (mild ? 0.24 : 0.12), tone: .down)
+        }
+        guard band == "typical" else { return nil }
+        return DailyBaseline(reference: reference, caption: "基线内",
+                             position: value == base ? 0.50 : (value < base ? 0.44 : 0.56), tone: .steady)
+    }
+}
+
+extension DailyWorkoutAnalysis {
+    var hasZones: Bool { zones?.contains(where: { $0 != nil }) == true }
+    var hasLoad: Bool { load != nil || acwr != nil }
+
+    var updateCaption: String {
+        switch (hasZones, hasLoad) {
+        case (true, true): "心率区间与负荷已更新"
+        case (true, false): "心率区间已更新"
+        case (false, true): "训练负荷已更新"
+        case (false, false): "训练记录已关联"
+        }
+    }
+}
+
+struct DailyLocalPresentation {
+    let records: DailyLocalRecords?
+    let loading: Bool
+    let failed: Bool
+
+    // A cached Mac day can arrive before HealthKit. Only a completed group can confirm a missing value.
+    func notice(_ group: HealthDataGroup) -> String? {
+        if failed { return "读取未完成" }
+        guard let records else { return loading ? "读取中…" : "读取未完成" }
+        if records.failedGroups.contains(group) { return "读取未完成" }
+        if records.restrictedGroups.contains(group) { return "受读取范围限制" }
+        return nil
+    }
+
+    func value(_ group: HealthDataGroup, _ id: String) -> Double? {
+        records?.metrics[group]?.first { $0.id == id }?.value
+    }
+
+    func weightSummary(day: String) -> String {
+        if let notice = notice(.body) { return notice }
+        guard let weight = value(.body, "body_mass_kg") else { return day + "未测" }
+        return day + "体重 " + DailyFormatters.number(weight) + " kg"
+    }
+}

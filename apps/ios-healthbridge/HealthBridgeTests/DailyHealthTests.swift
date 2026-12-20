@@ -323,8 +323,18 @@ final class DailyHealthTests: XCTestCase {
         let date = DailyHealthDates.key(Date())
         let visible = await model.readDailyRemote(date: date, hideScores: false, refresh: false)
         XCTAssertNotNil(visible.day(date)?.readiness?.score)
+        let day = try XCTUnwrap(visible.day(date))
+        XCTAssertEqual(Set(day.trends.map(\.key)), ["sleep_rhythm", "daily_activity", "resting_cardiovascular",
+                                                   "aerobic_fitness", "strength_maintenance", "body_composition"])
+        XCTAssertEqual(Set(day.readiness?.factors.map(\.key) ?? []), ["sleep", "resting_hr", "night_hrv"])
+        XCTAssertTrue(day.trends.allSatisfy { $0.recent != nil && $0.previous != nil && $0.unit != nil })
         let hidden = await model.readDailyRemote(date: date, hideScores: true, refresh: false)
         XCTAssertNil(hidden.day(date)?.readiness?.score)
+        let hiddenDay = try XCTUnwrap(hidden.day(date))
+        XCTAssertEqual(hiddenDay.trends.count, 6)
+        XCTAssertTrue(hiddenDay.trends.allSatisfy { $0.recent == nil && $0.previous == nil })
+        XCTAssertNil(hiddenDay.sleep?.efficiency)
+        XCTAssertNil(hiddenDay.sleep?.debt_hours)
         XCTAssertTrue(hidden.day(date)?.readiness?.factors.isEmpty == true)
         XCTAssertTrue(hidden.day(date)?.readiness?.series.isEmpty == true)
         XCTAssertTrue(hidden.day(date)?.briefs.isEmpty == true)
@@ -414,5 +424,146 @@ extension DailyHealthTests {
         let spring = sleepRecords([(.asleepCore, -60, -10), (.asleepREM, -10, 360), (.asleepCore, 1320, 1380)],
                                   zone: "America/Los_Angeles", month: 3, date: 8)
         XCTAssertEqual(spring.metrics[.sleep]?.first?.value, 420)
+    }
+}
+
+extension DailyHealthTests {
+    private func trend(_ key: String, _ unit: String, _ recent: Double?, _ previous: Double?,
+                       direction: String? = nil) -> DailyTrend {
+        DailyTrend(key: key, label: key, level: nil, direction: direction, recent: recent,
+                   previous: previous, unit: unit, recent_days: 4, previous_days: 10)
+    }
+
+    func testDailyDurationAndTrendUnits() {
+        XCTAssertEqual(DailyFormatters.duration(317), "5小时17分")
+        XCTAssertEqual(DailyFormatters.duration(420), "7小时")
+        XCTAssertEqual(DailyFormatters.duration(0), "0小时")
+        XCTAssertEqual(trend("sleep_rhythm", "分钟", 408, 432).footer, "30天 6.8←7.2h")
+        XCTAssertEqual(trend("sleep_rhythm", "min", 30, 40).footer, "30天 30←40 分钟")
+        XCTAssertEqual(trend("sleep_rhythm", "h", 6.8, 7.2).footer, "30天 6.8←7.2h")
+        XCTAssertEqual(trend("daily_activity", "count/day", 8120, 7200).footer, "30天 8,120←7,200 步/天")
+        XCTAssertEqual(trend("daily_activity", "count/day", 11944.8, 12988.2).footer, "30天 11,945←12,988 步/天")
+        XCTAssertEqual(trend("daily_activity", "步", 8120.4, 7200.6).footer, "30天 8,120←7,201 步/天")
+        XCTAssertEqual(trend("daily_activity", "h/day", 10.4, 8.2).footer, "30天 10.4←8.2 小时/天")
+        let stepsTrend = trend("daily_activity", "count/day", 11944.8, 12988)
+        XCTAssertEqual(stepsTrend.activityStepReference(target: 8000)?.label, "目标 8,000")
+        XCTAssertEqual(stepsTrend.activityStepReference(target: 8000)?.value, 8000)
+        XCTAssertEqual(stepsTrend.activityStepReference(target: nil)?.label, "30天均 11,945")
+        XCTAssertEqual(stepsTrend.activityStepReference(target: nil)?.value, 11944.8)
+        XCTAssertNil(trend("daily_activity", "count/day", nil, 12988).activityStepReference(target: nil))
+        XCTAssertNil(trend("daily_activity", "h/day", 10.4, 8.2).activityStepReference(target: nil))
+        for (unit, label) in [("bpm", "次/分"), ("次/分", "次/分"), ("ms", "ms"), ("min/week", "分/周"),
+                              ("min/day", "分/天"), ("ml/kg/min", "ml/kg/min"), ("kg", "kg")] {
+            XCTAssertEqual(trend("x", unit, 44, 41).footer, "30天 44←41 \(label)")
+        }
+        XCTAssertEqual(trend("sleep_rhythm", "h", 7, nil).footer, "近期 4 天 · 积累中")
+        XCTAssertEqual(trend("sleep_rhythm", "h", nil, 7).footer, "近期 4 天 · 积累中")
+    }
+
+    func testTrendSummaryExcludesMissingDirections() {
+        let directions: [String?] = ["accelerating", "improving", "steady", "softening", "declining", nil, nil]
+        let trends = directions.map { trend("x", "kg", nil, nil, direction: $0) }
+        let counts = DailyFormatters.summary(trends)
+        XCTAssertEqual(counts.map(\.count), [2, 1, 2])
+        XCTAssertTrue(DailyFormatters.summary(Array(trends.suffix(2))).isEmpty)
+    }
+
+    func testBaselineConsistencyBeforeDrawing() throws {
+        for unit in ["分钟", "min"] {
+            let sleep = DailyFactor(key: "sleep", label: "", value: 360, unit: unit, days: 12, baseline: 426, band: "notably_off")
+            let valid = try XCTUnwrap(sleep.gauge(local: 6.15))
+            XCTAssertEqual(valid.position, 0.12)
+            XCTAssertEqual(valid.reference, "平时 7.1h")
+            XCTAssertNil(sleep.gauge(local: nil))
+            let stale = try XCTUnwrap(sleep.gauge(local: 6.16))
+            XCTAssertNil(stale.position)
+            XCTAssertEqual(stale.caption, "待 Mac 更新")
+        }
+        let partial = DailyFactor(key: "sleep", label: "", value: 7, unit: "h", days: 4, baseline: nil, band: nil)
+        XCTAssertEqual(partial.gauge(local: 7)?.reference, "基线校准 4/7 天")
+        XCTAssertTrue(partial.gauge(local: 7)?.calibrating == true)
+        let mixed = DailyFactor(key: "sleep", label: "", value: 8, unit: "h", days: 12, baseline: 7, band: "slightly_off")
+        XCTAssertNil(mixed.gauge(local: 8)?.position)
+        XCTAssertEqual(mixed.gauge(local: 8)?.caption, "效率偏低")
+        let short = DailyFactor(key: "sleep", label: "", value: 6, unit: "h", days: 12, baseline: 7, band: "favorable")
+        XCTAssertEqual(short.gauge(local: 6)?.caption, "综合占优")
+        for key in ["resting_hr", "resting_heart_rate_bpm", "respiratory_rate", "respiratory_rate_bpm"] {
+            let heart = DailyFactor(key: key, label: "", value: 60, unit: "bpm", days: 28, baseline: 63, band: "favorable")
+            XCTAssertNil(heart.gauge(local: nil))
+            XCTAssertEqual(heart.gauge(local: 61)?.position, 0.22)
+            XCTAssertEqual(heart.gauge(local: 61)?.caption, "状态占优")
+            XCTAssertEqual(heart.detailBand, "低于平时 · 状态占优")
+            XCTAssertEqual(heart.gauge(local: 62)?.caption, "待 Mac 更新")
+            XCTAssertNil(heart.gauge(local: 62)?.position)
+        }
+    }
+
+    func testGoalTrackAndDualWindowBounds() throws {
+        XCTAssertNil(DailyGoalProgress(value: 1, target: 0))
+        XCTAssertEqual(DailyGoalProgress(value: 0, target: 100)?.ratio, 0)
+        XCTAssertEqual(DailyGoalProgress(value: 46, target: 100)?.ratio, 0.46)
+        XCTAssertNil(DailyGoalProgress(value: 100, target: 100)?.cut)
+        XCTAssertNil(DailyGoalProgress(value: 104, target: 100)?.cut)
+        XCTAssertEqual(DailyGoalProgress(value: 105, target: 100)?.cut, 0.88)
+        XCTAssertEqual(DailyGoalProgress(value: 125, target: 100)?.cut, 0.8)
+        XCTAssertEqual(DailyGoalProgress(value: 400, target: 100)?.cut, 1 / 1.5)
+        for (r, p) in [(0.0, 0.0), (-1, -2), (.nan, 1), (2, .infinity)] {
+            XCTAssertNil(trend("x", "ms", r, p).comparisonWidths)
+        }
+        let widths = try XCTUnwrap(trend("x", "ms", -1, 10).comparisonWidths)
+        XCTAssertEqual(widths.recent, 0)
+        XCTAssertEqual(widths.previous, 1)
+    }
+}
+
+extension DailyHealthTests {
+    func testWorkoutCaptionReflectsOnlyAvailableAnalysis() {
+        func caption(_ zones: [Double?]?, load: Double? = nil, acwr: Double? = nil) -> String {
+            DailyWorkoutAnalysis(external_uuid: UUID().uuidString, zones: zones, load: load, acwr: acwr).updateCaption
+        }
+        XCTAssertEqual(caption([nil, 0], load: 12), "心率区间与负荷已更新")
+        XCTAssertEqual(caption([12], acwr: 1.2), "心率区间与负荷已更新")
+        XCTAssertEqual(caption([nil, 12]), "心率区间已更新")
+        XCTAssertEqual(caption(nil, load: 0), "训练负荷已更新")
+        XCTAssertEqual(caption([nil, nil], acwr: 0.8), "训练负荷已更新")
+        XCTAssertEqual(caption(nil), "训练记录已关联")
+        XCTAssertEqual(caption([nil, nil]), "训练记录已关联")
+        XCTAssertEqual(caption([]), "训练记录已关联")
+    }
+
+    func testBodyCompositionSeparatesLocalWeightAndMacWindowMetric() {
+        // Weight is unchanged at 75 kg. The two lean mass windows use 20% and 25% body fat.
+        let lean = trend("body_composition", "kg", 60, 56.2, direction: "improving")
+        let weight = trend("body_composition", "kg", 75, 75)
+        XCTAssertEqual(lean.bodyMetric, "去脂体重")
+        XCTAssertEqual(weight.bodyMetric, "体重")
+        XCTAssertEqual(lean.footer, "30天去脂体重 60←56.2 kg")
+        XCTAssertEqual(weight.footer, "30天体重 75←75 kg")
+        var records = DailyLocalRecords(date: Date(), readAt: Date())
+        records.metrics[.body] = [.init(id: "body_mass_kg", title: "体重", value: 75, unit: "kg")]
+        let local = DailyLocalPresentation(records: records, loading: false, failed: false)
+        XCTAssertEqual(local.weightSummary(day: "今日") + " · " + lean.footer, "今日体重 75 kg · 30天去脂体重 60←56.2 kg")
+    }
+
+    func testLocalReadStatusBeforeReportingMissingMeasurements() {
+        let loading = DailyLocalPresentation(records: nil, loading: true, failed: false)
+        let failed = DailyLocalPresentation(records: nil, loading: false, failed: true)
+        XCTAssertEqual(loading.weightSummary(day: "今日"), "读取中…")
+        XCTAssertEqual(failed.weightSummary(day: "今日"), "读取未完成")
+        var records = DailyLocalRecords(date: Date(), readAt: Date())
+        let complete = DailyLocalPresentation(records: records, loading: false, failed: false)
+        XCTAssertEqual(complete.weightSummary(day: "当日"), "当日未测")
+        records.restrictedGroups = [.heart, .body]
+        records.failedGroups = [.sleep, .activity]
+        let partial = DailyLocalPresentation(records: records, loading: false, failed: false)
+        for group in [HealthDataGroup.sleep, .activity, .heart, .body] {
+            XCTAssertEqual(loading.notice(group), "读取中…")
+            XCTAssertEqual(failed.notice(group), "读取未完成")
+            XCTAssertEqual(partial.notice(group), [.sleep, .activity].contains(group) ? "读取未完成" : "受读取范围限制")
+            XCTAssertNil(complete.notice(group))
+        }
+        XCTAssertEqual(partial.weightSummary(day: "今日"), "受读取范围限制")
+        XCTAssertNil(partial.notice(.optionalEnhanced))
+        XCTAssertEqual(DailyLocalPresentation(records: records, loading: false, failed: true).notice(.heart), "读取未完成")
     }
 }

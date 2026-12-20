@@ -146,6 +146,17 @@ final class HealthBridgeUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["daily-title"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["daily-readiness"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["合成数据 · 仅用于演示"].waitForExistence(timeout: 5))
+        let sleep = app.buttons["daily-trend-card-sleep_rhythm"]
+        let steps = app.buttons["daily-trend-card-daily_activity"]
+        let week = app.buttons["daily-week"]
+        let bedtime = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "参考入睡")).firstMatch
+        XCTAssertTrue(bedtime.waitForExistence(timeout: 5))
+        XCTAssertTrue(sleep.label.contains("平时"), sleep.label)
+        XCTAssertTrue(steps.label.contains("目标 8,000"), steps.label)
+        XCTAssertTrue(steps.label.contains("%"), steps.label)
+        XCTAssertTrue(steps.label.contains("30天"), steps.label)
+        XCTAssertTrue(week.label.contains("/ 5 天"), week.label)
+        XCTAssertTrue(week.label.contains("/ 150 分钟"), week.label)
         capture("每日健康-首页", app)
         app.buttons["daily-readiness"].tap()
         XCTAssertTrue(app.staticTexts["主要影响因素"].waitForExistence(timeout: 5))
@@ -153,6 +164,28 @@ final class HealthBridgeUITests: XCTestCase {
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.buttons["daily-options"].tap()
         app.buttons["隐藏评分"].tap()
+        let hidden = NSPredicate(format: "label CONTAINS %@", "今日实际睡眠")
+        expectation(for: hidden, evaluatedWith: sleep)
+        waitForExpectations(timeout: 5)
+        let duration = sleep.label.filter { !$0.isWhitespace && $0 != "," && $0 != "，" }
+        XCTAssertTrue(duration.contains("7小时22分"), sleep.label)
+        XCTAssertTrue(sleep.label.contains("回落"), sleep.label)
+        XCTAssertTrue(steps.label.contains("8,120"), steps.label)
+        XCTAssertTrue(steps.label.contains("向好"), steps.label)
+        XCTAssertFalse(bedtime.exists)
+        for key in ["sleep_rhythm", "daily_activity", "resting_cardiovascular", "aerobic_fitness",
+                    "strength_maintenance", "body_composition"] {
+            let card = app.buttons["daily-trend-card-\(key)"]
+            XCTAssertTrue(card.exists)
+            let label = card.label
+            for text in ["平时", "目标", "%", "30天", "←", "积累中", "基线"] {
+                XCTAssertFalse(label.contains(text), label)
+            }
+        }
+        let totals = week.label
+        for text in ["3 天", "4 天", "137 分钟", "1 次"] { XCTAssertTrue(totals.contains(text), totals) }
+        XCTAssertFalse(totals.contains("/"), totals)
+        capture("每日健康-隐藏评分", app)
         app.buttons["daily-readiness"].tap()
         XCTAssertTrue(app.staticTexts["已隐藏数值评分和依据。你仍可查看状态与本机健康记录。"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["主要影响因素"].exists)
@@ -164,6 +197,44 @@ final class HealthBridgeUITests: XCTestCase {
         reveal(timeline, in: app)
         timeline.tap()
         XCTAssertTrue(app.staticTexts["仅列出有明确时间的本机记录"].waitForExistence(timeout: 5))
+    }
+
+    func testDailyBentoShowsFourCardsAndOpensSleepRecords() {
+        let app = launch(state: "daily-ready")
+        app.buttons["tab-data"].tap()
+        let sleep = app.buttons["daily-trend-card-sleep_rhythm"]
+        waitForHittable(sleep)
+        let bottom = app.buttons["tab-data"].frame.minY
+        XCTAssertEqual(sleep.frame.maxY, app.buttons["daily-trend-card-daily_activity"].frame.maxY, accuracy: 1)
+        XCTAssertEqual(app.buttons["daily-trend-card-resting_cardiovascular"].frame.maxY,
+                       app.buttons["daily-trend-card-aerobic_fitness"].frame.maxY, accuracy: 1)
+        for key in ["sleep_rhythm", "daily_activity", "resting_cardiovascular", "aerobic_fitness"] {
+            let card = app.buttons["daily-trend-card-\(key)"]
+            XCTAssertTrue(card.isHittable)
+            if app.frame.height >= 844 { XCTAssertLessThanOrEqual(card.frame.maxY, bottom) }
+        }
+        XCTAssertTrue(app.buttons["daily-trends"].isHittable)
+        capture("每日健康-趋势首屏", app)
+        sleep.tap()
+        XCTAssertTrue(app.staticTexts["今日关联实况"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["睡眠效率"].exists)
+        capture("每日健康-睡眠趋势", app)
+        let records = app.buttons["daily-trend-records-sleep"]
+        reveal(records, in: app)
+        records.tap()
+        XCTAssertTrue(app.staticTexts["可见睡眠分期"].waitForExistence(timeout: 5))
+    }
+
+    func testDailyBentoAccessibilityStacksCards() {
+        let app = launch(state: "daily-ready", largestType: true)
+        app.buttons["tab-data"].tap()
+        let sleep = app.buttons["daily-trend-card-sleep_rhythm"]
+        XCTAssertTrue(sleep.waitForExistence(timeout: 5))
+        let activity = app.buttons["daily-trend-card-daily_activity"]
+        XCTAssertGreaterThanOrEqual(activity.frame.minY, sleep.frame.maxY)
+        XCTAssertGreaterThan(sleep.frame.width, app.frame.width * 0.8)
+        reveal(activity, in: app)
+        capture("每日健康-辅助字号", app)
     }
 
     func testDailyWaitingKeepsLocalRecordsAvailable() {

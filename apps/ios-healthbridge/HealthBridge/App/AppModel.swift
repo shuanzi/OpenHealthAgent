@@ -2909,17 +2909,38 @@ extension AppModel {
         let now = Date().timeIntervalSince1970
         let scope: [String: Any] = ["groups": groups.map(\.rawValue).sorted(), "days": 60, "briefs": false, "hide_scores": hideScores]
         let factors: [[String: Any]] = numbers ? [
-            ["key": "sleep", "label": "睡眠表现", "value": 442, "unit": "分钟", "days": 28, "baseline": 439, "band": "typical"],
-            ["key": "resting_heart_rate_bpm", "label": "静息心率", "value": 56, "unit": "次/分", "days": 28, "baseline": 57, "band": "typical"],
-            ["key": "night_hrv_ms", "label": "夜间 HRV", "value": 49, "unit": "ms", "days": 26, "baseline": 48, "band": "typical"]
+            ["key": "sleep", "label": "睡眠表现", "value": 7.4, "unit": "h", "days": 28, "baseline": 7.1, "band": "typical"],
+            ["key": "resting_hr", "label": "静息心率", "value": 56, "unit": "bpm", "days": 28, "baseline": 57, "band": "typical"],
+            ["key": "night_hrv", "label": "夜间 HRV", "value": 49, "unit": "ms", "days": 26, "baseline": 48, "band": "typical"]
         ] : []
         let readiness: Any = ready ? ["status": "ready", "action_label": "状态平稳", "action_tier": "steady", "overall_baseline_tier": "established", "score": numbers ? 7.1 as Any : null, "factors": factors, "series": numbers ? [["date": date, "score": 7.1]] : []] as [String: Any] : null
-        let trends: [[String: Any]] = full ? [
-            ["key": "daily_activity", "label": "日常活动", "level": "保持平稳", "direction": "improving", "recent": numbers ? 8120 as Any : null, "previous": numbers ? 7200 as Any : null, "unit": "步", "recent_days": 30, "previous_days": 90],
-            ["key": "sleep_rhythm", "label": "睡眠与作息", "level": "保持平稳", "direction": "steady", "recent": numbers ? 442 as Any : null, "previous": numbers ? 438 as Any : null, "unit": "分钟", "recent_days": 28, "previous_days": 81]
+        func trend(_ key: String, _ label: String, _ direction: String?, _ recent: Double,
+                   _ previous: Double, _ unit: String) -> [String: Any] {
+            let level: String
+            switch direction {
+            case "accelerating", "improving": level = "稳步提升"
+            case "steady": level = "保持良好"
+            case "softening", "declining": level = "有提升空间"
+            default: level = "仅观察体重变化"
+            }
+            return ["key": key, "label": label, "level": level,
+             "direction": direction as Any? ?? null, "recent": numbers ? recent as Any : null,
+             "previous": numbers ? previous as Any : null, "unit": unit, "recent_days": 28, "previous_days": 81]
+        }
+        let trends = full ? [
+            trend("sleep_rhythm", "睡眠节律", "softening", 6.8, 7.2, "h"),
+            trend("daily_activity", "日常活动", "improving", 8120, 7200, "count/day"),
+            trend("aerobic_fitness", "有氧心肺", "improving", 42.8, 41.9, "ml/kg/min"),
+            trend("strength_maintenance", "力量维持", "accelerating", 65, 40, "min/week"),
+            trend("resting_cardiovascular", "静息心血管", "steady", 63, 64, "bpm"),
+            trend("body_composition", "身体成分", nil, 71.2, 71.8, "kg")
         ] : []
+        let sleep: Any = groups.contains(.sleep) ? [
+            "efficiency": numbers ? 92 as Any : null, "debt_hours": numbers ? 2.4 as Any : null,
+            "bedtime": "00:00–00:30"
+        ] as [String: Any] : null
         let totals: [String: Any] = ["sleep_nights": groups.contains(.sleep) ? 3 as Any : null, "step_days": groups.contains(.activity) ? 4 as Any : null, "zone_minutes": groups.contains(.activity) && groups.contains(.heart) ? 137 as Any : null, "strength_count": groups.contains(.activity) ? 1 as Any : null]
-        let day: [String: Any] = ["local_date": date, "generated_at": now, "input_as_of": now - 900, "readiness": readiness, "sleep": null, "trends": trends, "workouts": [], "week": ["current": totals, "previous": totals, "sleep_target_minutes": 450, "steps_target": 8000], "briefs": []]
+        let day: [String: Any] = ["local_date": date, "generated_at": now, "input_as_of": now - 900, "readiness": readiness, "sleep": sleep, "trends": trends, "workouts": [], "week": ["current": totals, "previous": totals, "sleep_target_minutes": groups.contains(.sleep) ? 450 as Any : null, "steps_target": groups.contains(.activity) ? 8000 as Any : null], "briefs": []]
         let object: [String: Any] = ["schema": "daily_projection_v1", "member_id": "synthetic", "as_of_date": date, "timezone": TimeZone.current.identifier, "algorithm_version": "synthetic", "hide_scores_mode": hideScores, "scope": scope, "history_status": "available", "days": [day], "week_rows": []]
         do {
             let data = try JSONSerialization.data(withJSONObject: object)
