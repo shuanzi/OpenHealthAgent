@@ -11,10 +11,10 @@ class PublicProtocol(H11Protocol):
     def connection_made(self, transport):
         super().connection_made(transport)
         self.header = bytearray()
-        self.deadline = self.loop.call_later(self.header_seconds, transport.abort)
+        self._header_timer = self.loop.call_later(self.header_seconds, transport.abort)
 
     def connection_lost(self, exc):
-        self.deadline.cancel()
+        self._header_timer.cancel()
         super().connection_lost(exc)
 
     def data_received(self, data):
@@ -27,7 +27,7 @@ class PublicProtocol(H11Protocol):
             if len(self.header) == self.max_header:
                 self.transport.abort()
             return
-        self.deadline.cancel()
+        self._header_timer.cancel()
         header_chunk = bytes(self.header)
         self.header = None
         super().data_received(header_chunk)
