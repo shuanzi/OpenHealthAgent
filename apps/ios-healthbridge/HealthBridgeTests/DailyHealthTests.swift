@@ -442,8 +442,16 @@ extension DailyHealthTests {
         XCTAssertEqual(trend("sleep_rhythm", "min", 30, 40).footer, "30天 30←40 分钟")
         XCTAssertEqual(trend("sleep_rhythm", "h", 6.8, 7.2).footer, "30天 6.8←7.2h")
         XCTAssertEqual(trend("daily_activity", "count/day", 8120, 7200).footer, "30天 8,120←7,200 步/天")
-        XCTAssertEqual(trend("daily_activity", "步", 8120, 7200).footer, "30天 8,120←7,200 步/天")
-        XCTAssertEqual(trend("daily_activity", "h/day", 10, 8).footer, "30天 10←8 小时/天")
+        XCTAssertEqual(trend("daily_activity", "count/day", 11944.8, 12988.2).footer, "30天 11,945←12,988 步/天")
+        XCTAssertEqual(trend("daily_activity", "步", 8120.4, 7200.6).footer, "30天 8,120←7,201 步/天")
+        XCTAssertEqual(trend("daily_activity", "h/day", 10.4, 8.2).footer, "30天 10.4←8.2 小时/天")
+        let stepsTrend = trend("daily_activity", "count/day", 11944.8, 12988)
+        XCTAssertEqual(stepsTrend.activityStepReference(target: 8000)?.label, "目标 8,000")
+        XCTAssertEqual(stepsTrend.activityStepReference(target: 8000)?.value, 8000)
+        XCTAssertEqual(stepsTrend.activityStepReference(target: nil)?.label, "30天均 11,945")
+        XCTAssertEqual(stepsTrend.activityStepReference(target: nil)?.value, 11944.8)
+        XCTAssertNil(trend("daily_activity", "count/day", nil, 12988).activityStepReference(target: nil))
+        XCTAssertNil(trend("daily_activity", "h/day", 10.4, 8.2).activityStepReference(target: nil))
         for (unit, label) in [("bpm", "次/分"), ("次/分", "次/分"), ("ms", "ms"), ("min/week", "分/周"),
                               ("min/day", "分/天"), ("ml/kg/min", "ml/kg/min"), ("kg", "kg")] {
             XCTAssertEqual(trend("x", unit, 44, 41).footer, "30天 44←41 \(label)")

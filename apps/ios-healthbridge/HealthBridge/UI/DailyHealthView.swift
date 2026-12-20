@@ -430,10 +430,10 @@ struct DailyHealthView: View {
         case "daily_activity":
             if let notice = localRead.notice(.activity) { return .unavailable(notice) }
             let steps = localRead.value(.activity, "steps")
-            let target = day?.week?.steps_target
-            let goal = DailyGoalProgress(value: steps, target: target)
+            let reference = trend.activityStepReference(target: day?.week?.steps_target)
+            let goal = DailyGoalProgress(value: steps, target: reference?.value)
             return DailyTile(parts: [(display(steps?.rounded()), steps == nil ? "" : "步")], caption: dayName + "步数",
-                             context: steps == nil ? dayName + "暂无步数" : (goal == nil ? "暂无步数目标" : "目标 " + display(target)),
+                             context: steps == nil ? dayName + "暂无步数" : (reference?.label ?? "暂无步数目标"),
                              goal: goal)
         default:
             if let minutes = day?.week?.current.zone_minutes {
@@ -444,11 +444,11 @@ struct DailyHealthView: View {
             let activityNotice = localRead.notice(.activity)
             let heartNotice = localRead.notice(.heart)
             if activityNotice == nil, let exercise = localRead.value(.activity, "exercise_minutes"), exercise > 0 {
-                return DailyTile(parts: [(display(exercise), "分钟")], caption: dayName + "锻炼", context: dayName + "锻炼", local: true)
+                return DailyTile(parts: [(display(exercise), "分钟")], caption: dayName + "锻炼时长", context: dayName + "锻炼时长")
             }
             if heartNotice == nil, let vo2 = localRead.value(.heart, "vo2_max_ml_kg_min") {
                 return DailyTile(parts: [(display(vo2), "ml/kg/min")], caption: dayName + "有氧适能",
-                                 context: dayName + "有氧适能", local: true)
+                                 context: dayName + "有氧适能")
             }
             if let notice = activityNotice ?? heartNotice { return .unavailable(notice) }
             return DailyTile(parts: [("—", "")], caption: weekName + "有氧累计", context: weekName + "暂无有氧记录")
@@ -1002,7 +1002,6 @@ private struct DailyTile {
     let context: String
     var baseline: DailyBaseline?
     var goal: DailyGoalProgress?
-    var local = false
 
     static func unavailable(_ notice: String) -> DailyTile {
         DailyTile(parts: [("—", "")], caption: notice, context: notice)
@@ -1010,7 +1009,7 @@ private struct DailyTile {
 
     var right: String {
         if let goal { return DailyFormatters.number((goal.ratio * 100).rounded()) + "%" }
-        return baseline?.caption ?? (local ? "本机" : "")
+        return baseline?.caption ?? ""
     }
 }
 

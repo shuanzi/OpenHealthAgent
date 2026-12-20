@@ -371,9 +371,21 @@ extension DailyTrend {
 
     // Only the old fixture encoded sleep duration as 分钟. Production min is sleep consistency.
     private var legacySleep: Bool { key == "sleep_rhythm" && unit == "分钟" }
+    var isSteps: Bool { unit == "count/day" || unit == "步" }
     var displayUnit: String { legacySleep ? "小时" : DailyFormatters.unit(unit) }
     func amount(_ value: Double?) -> String {
-        DailyFormatters.number(value.map { legacySleep ? $0 / 60 : $0 })
+        DailyFormatters.number(value.map {
+            if legacySleep { return $0 / 60 }
+            if isSteps { return $0.rounded() }
+            return $0
+        })
+    }
+    func activityStepReference(target: Double?) -> (label: String, value: Double)? {
+        if let target, target > 0, target.isFinite {
+            return ("目标 " + DailyFormatters.number(target.rounded()), target)
+        }
+        guard isSteps, let recent, recent > 0, recent.isFinite else { return nil }
+        return ("30天均 " + DailyFormatters.number(recent.rounded()), recent)
     }
     // Both body composition modes use kg. Only the lean-mass comparison has a direction.
     var bodyMetric: String? {
