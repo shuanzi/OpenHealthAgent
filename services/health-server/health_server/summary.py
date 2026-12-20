@@ -3,6 +3,7 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from contextlib import nullcontext
+from dataclasses import dataclass
 import hashlib
 import json
 import re
@@ -71,6 +72,14 @@ HEALTHKIT_BEHAVIOR_METRICS = {
 }
 BEHAVIOR_LOG_COLUMNS = ("log_id", "local_date", "tag_key", "occurred", "value_text",
                         "logged_time_local", "source", "created_at", "updated_at")
+
+
+@dataclass
+class _PreparedContext:
+    context: dict
+    daily: dict[str, dict]
+    weekly: list[dict]
+    baselines: list[dict]
 
 
 class SummaryRepository:
@@ -325,40 +334,50 @@ class SummaryRepository:
         })
 
     def _rebuild_daily_summaries(self, dates, generated_at, *, refresh_dependencies=False):
+        with self._connect() as connection:
+            built = self._compute_daily_summaries(
+                connection, dates, generated_at, refresh_dependencies=refresh_dependencies
+            )
+            self._save_daily_summaries(connection, built)
+            return built
+
+    def _compute_daily_summaries(self, connection, dates, generated_at, *, refresh_dependencies=False):
         if not dates:
             return {}
-        with self._connect() as connection:
-            member = self._member(connection)
-            if refresh_dependencies:
-                dates = self._dates_with_dependent_summaries(connection, member, dates)
-            preferences = self._member_preferences(connection)
-            start_date = (_parse_date(min(dates)) - timedelta(days=29)).isoformat()
-            nights, observations = self._insight_observations(connection, start_date, max(dates))
-            built_by_day = self._daily_snapshots(connection, dates, nights=nights)
-            for local_date, built in built_by_day.items():
-                built["summary"].update(self._daily_insights(local_date, nights, observations, preferences))
-                built.update(source_window={"local_date": local_date},
-                             generated_at=generated_at, version=INSIGHTS_SUMMARY_VERSION)
-            connection.executemany(
-                """
-                INSERT INTO health_daily_summary(
-                  member_id, local_date, summary_json, source_window_json,
-                  data_quality_json, generated_at, version
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(member_id,local_date) DO UPDATE SET
-                  summary_json = excluded.summary_json,
-                  source_window_json = excluded.source_window_json,
-                  data_quality_json = excluded.data_quality_json,
-                  generated_at = excluded.generated_at,
-                  version = excluded.version
-                """,
-                ((member, local_date, _stable_json(built["summary"]),
-                  _stable_json(built["source_window"]), _stable_json(built["data_quality"]),
-                  generated_at, INSIGHTS_SUMMARY_VERSION)
-                 for local_date, built in built_by_day.items()),
-            )
+        member = self._member(connection)
+        if refresh_dependencies:
+            dates = self._dates_with_dependent_summaries(connection, member, dates)
+        preferences = self._member_preferences(connection)
+        start_date = (_parse_date(min(dates)) - timedelta(days=29)).isoformat()
+        nights, observations = self._insight_observations(connection, start_date, max(dates))
+        built_by_day = self._daily_snapshots(connection, dates, nights=nights)
+        for local_date, built in built_by_day.items():
+            built["summary"].update(self._daily_insights(local_date, nights, observations, preferences))
+            built.update(source_window={"local_date": local_date},
+                         generated_at=generated_at, version=INSIGHTS_SUMMARY_VERSION)
         return built_by_day
+
+    def _save_daily_summaries(self, connection, built_by_day):
+        member = self._member(connection)
+        connection.executemany(
+            """
+            INSERT INTO health_daily_summary(
+              member_id, local_date, summary_json, source_window_json,
+              data_quality_json, generated_at, version
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(member_id,local_date) DO UPDATE SET
+              summary_json = excluded.summary_json,
+              source_window_json = excluded.source_window_json,
+              data_quality_json = excluded.data_quality_json,
+              generated_at = excluded.generated_at,
+              version = excluded.version
+            """,
+            ((member, local_date, _stable_json(built["summary"]),
+              _stable_json(built["source_window"]), _stable_json(built["data_quality"]),
+              built["generated_at"], built["version"])
+             for local_date, built in built_by_day.items()),
+        )
 
     def _dates_with_dependent_summaries(self, connection, member, dates):
         # Ingest tracks days in the start offset. A clock change at midnight
@@ -386,7 +405,12 @@ class SummaryRepository:
     def rebuild_weekly_summary(
         self, week_id: str, now: Optional[str] = None, *, daily_snapshot=None
     ) -> Dict[str, Any]:
-        generated_at = now or utc_now_iso()
+        built = self._compute_weekly_summary(week_id, now or utc_now_iso(), daily_snapshot)
+        with self._connect() as connection:
+            self._save_weekly_summary(connection, built)
+        return built
+
+    def _compute_weekly_summary(self, week_id, generated_at, daily_snapshot):
         start_date = _week_start(week_id)
         dates = [_date_to_text(start_date + timedelta(days=offset)) for offset in range(7)]
         daily_summaries = self._period_summaries(dates, generated_at, daily_snapshot)
@@ -419,30 +443,6 @@ class SummaryRepository:
         }
         _, data_quality = _observed_days_and_quality(daily_summaries, len(dates))
         source_window = {"dates": dates}
-        with self._connect() as connection:
-            connection.execute(
-                """
-                INSERT INTO health_weekly_summary(
-                  member_id, week_id, summary_json, source_window_json,
-                  data_quality_json, generated_at, version
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(member_id,week_id) DO UPDATE SET
-                  summary_json = excluded.summary_json,
-                  source_window_json = excluded.source_window_json,
-                  data_quality_json = excluded.data_quality_json,
-                  generated_at = excluded.generated_at,
-                  version = excluded.version
-                """,
-                (
-                    self._member(connection), week_id,
-                    _stable_json(summary),
-                    _stable_json(source_window),
-                    _stable_json(data_quality),
-                    generated_at,
-                    SUMMARY_VERSION,
-                ),
-            )
         return {
             "summary": summary,
             "source_window": source_window,
@@ -450,6 +450,32 @@ class SummaryRepository:
             "generated_at": generated_at,
             "version": SUMMARY_VERSION,
         }
+
+    def _save_weekly_summary(self, connection, built):
+        summary = built["summary"]
+        connection.execute(
+            """
+            INSERT INTO health_weekly_summary(
+              member_id, week_id, summary_json, source_window_json,
+              data_quality_json, generated_at, version
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(member_id,week_id) DO UPDATE SET
+              summary_json = excluded.summary_json,
+              source_window_json = excluded.source_window_json,
+              data_quality_json = excluded.data_quality_json,
+              generated_at = excluded.generated_at,
+              version = excluded.version
+            """,
+            (
+                self._member(connection), summary["week_id"],
+                _stable_json(summary),
+                _stable_json(built["source_window"]),
+                _stable_json(built["data_quality"]),
+                built["generated_at"],
+                built["version"],
+            ),
+        )
 
     def rebuild_baseline(
         self,
@@ -459,7 +485,12 @@ class SummaryRepository:
         now: Optional[str] = None,
         *, daily_snapshot=None,
     ) -> Dict[str, Any]:
-        generated_at = now or utc_now_iso()
+        built = self._compute_baseline(metric, start_date, end_date, now or utc_now_iso(), daily_snapshot)
+        with self._connect() as connection:
+            self._save_baseline(connection, built)
+        return built
+
+    def _compute_baseline(self, metric, start_date, end_date, generated_at, daily_snapshot):
         dates = _date_range(start_date, end_date)
         robust = None
         if metric in BASELINE_RULES and (metric != "sleep_duration_h" or len(dates) == 28):
@@ -488,32 +519,6 @@ class SummaryRepository:
                              ("status", "p50", "p25", "p75", "iqr", "robust_sigma", "sigma_floor", "observed_days")})
             version = INSIGHTS_SUMMARY_VERSION
         data_quality = {"missing_days": len(dates) - len(values)}
-        baseline_id = "%s:%s:%s" % (metric, start_date, end_date)
-        with self._connect() as connection:
-            connection.execute(
-                """
-                INSERT INTO health_baseline(
-                  member_id, id, metric_type, window_start_date, window_end_date,
-                  baseline_json, data_quality_json, generated_at, version
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(member_id,metric_type,window_start_date,window_end_date) DO UPDATE SET
-                  baseline_json = excluded.baseline_json,
-                  data_quality_json = excluded.data_quality_json,
-                  generated_at = excluded.generated_at,
-                  version = excluded.version
-                """,
-                (
-                    self._member(connection), baseline_id,
-                    metric,
-                    start_date,
-                    end_date,
-                    _stable_json(baseline),
-                    _stable_json(data_quality),
-                    generated_at,
-                    version,
-                ),
-            )
         return {
             "baseline": baseline,
             "data_quality": data_quality,
@@ -521,11 +526,50 @@ class SummaryRepository:
             "version": version,
         }
 
+    def _save_baseline(self, connection, built):
+        baseline = built["baseline"]
+        metric = baseline["metric"]
+        start_date = baseline["window"]["start_date"]
+        end_date = baseline["window"]["end_date"]
+        baseline_id = "%s:%s:%s" % (metric, start_date, end_date)
+        connection.execute(
+            """
+            INSERT INTO health_baseline(
+              member_id, id, metric_type, window_start_date, window_end_date,
+              baseline_json, data_quality_json, generated_at, version
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(member_id,metric_type,window_start_date,window_end_date) DO UPDATE SET
+              baseline_json = excluded.baseline_json,
+              data_quality_json = excluded.data_quality_json,
+              generated_at = excluded.generated_at,
+              version = excluded.version
+            """,
+            (
+                self._member(connection), baseline_id,
+                metric,
+                start_date,
+                end_date,
+                _stable_json(baseline),
+                _stable_json(built["data_quality"]),
+                built["generated_at"],
+                built["version"],
+            ),
+        )
+
     def _context_personal_baselines(
         self, dates: Sequence[str], generated_at: str, daily_snapshot
     ) -> List[Dict[str, Any]]:
-        baseline_dates = list(dates[:-1])
-        if not baseline_dates:
+        if len(dates) < 2:
+            return []
+        return [
+            self._compute_baseline(metric, dates[0], dates[-2], generated_at, daily_snapshot)
+            for metric in PERSONAL_BASELINE_METRICS
+        ]
+
+    @staticmethod
+    def _project_personal_baselines(rebuilt_baselines):
+        if not rebuilt_baselines:
             return [
                 {
                     "metric": metric,
@@ -539,14 +583,7 @@ class SummaryRepository:
             ]
 
         baselines = []
-        for metric in PERSONAL_BASELINE_METRICS:
-            rebuilt = self.rebuild_baseline(
-                metric,
-                baseline_dates[0],
-                baseline_dates[-1],
-                now=generated_at,
-                daily_snapshot=daily_snapshot,
-            )
+        for rebuilt in rebuilt_baselines:
             baseline = rebuilt["baseline"]
             baselines.append(
                 {
@@ -569,7 +606,7 @@ class SummaryRepository:
     ) -> Dict[str, Any]:
         if scope != "summary":
             raise ValueError("scope must be summary")
-        return self._build_context(days, now or utc_now_iso(), write_files, affected_dates=[])
+        return self._build_context(days, now, write_files, affected_dates=[])
 
     def rebuild_after_ingest(
         self,
@@ -578,11 +615,44 @@ class SummaryRepository:
         now: Optional[str] = None,
     ) -> Dict[str, Any]:
         dates = sorted({day for day in affected_dates if day})
-        return self._build_context(context_days, now or utc_now_iso(), True, affected_dates=dates)
+        return self._build_context(context_days, now, True, affected_dates=dates)
 
-    def _build_context(self, days, generated_at, write_files, *, affected_dates):
+    def _build_context(self, days, now, write_files, *, affected_dates):
         if days < 1 or days > 90:
             raise ValueError("days must be between 1 and 90")
+        with self._connect() as db:
+            source = SummaryRepository(self.db_path, self.inbox_dir, member_id=self.member_id, connection=db)
+            # On one connection data_version changes when another writer commits.
+            # Let ingest proceed while computing, then exclude writers through file
+            # publication. Recompute at most once, inside the write transaction.
+            version = None if db.in_transaction else db.execute("PRAGMA data_version").fetchone()
+            prepared = source._prepare_context(days, now or utc_now_iso(), affected_dates)
+            if version is not None:
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("PRAGMA data_version").fetchone() != version:
+                    prepared = source._prepare_context(days, now or utc_now_iso(), affected_dates)
+
+            self._save_daily_summaries(db, prepared.daily)
+            for baseline in prepared.baselines:
+                self._save_baseline(db, baseline)
+            for week in prepared.weekly:
+                self._save_weekly_summary(db, week)
+            if write_files:
+                export_dates = {item["date"] for item in prepared.context["daily_metrics"]}
+                export_dates.update(affected_dates)
+                try:
+                    self._write_inbox_files(
+                        prepared.context, [prepared.daily[day] for day in sorted(export_dates)], prepared.weekly
+                    )
+                except OSError:
+                    # An unavailable Inbox doesn't invalidate the database summaries.
+                    # Never commit a caller's transaction on its behalf.
+                    if self.connection is None:
+                        db.commit()
+                    raise
+            return prepared.context
+
+    def _prepare_context(self, days, generated_at, affected_dates):
         end_date = self._latest_observed_date()
         if end_date is None:
             end_date = _date_to_text(datetime.now(timezone.utc).date())
@@ -591,14 +661,18 @@ class SummaryRepository:
 
         # Determine affected weeks before extending the snapshot to the requested
         # period. A correction may be outside it, or may remove the last fact.
-        rebuilt = self._rebuild_daily_summaries(affected_dates, generated_at, refresh_dependencies=True)
+        rebuilt = self._compute_daily_summaries(
+            self.connection, affected_dates, generated_at, refresh_dependencies=True
+        )
         week_ids = set(_affected_weeks(affected_dates, rebuilt))
-        snapshot = _daily_reader(rebuilt, lambda missing: self._rebuild_daily_summaries(missing, generated_at))
+        snapshot = _daily_reader(
+            rebuilt, lambda missing: self._compute_daily_summaries(self.connection, missing, generated_at)
+        )
         active_daily_summaries, data_quality = _observed_days_and_quality(snapshot(dates), days)
         personal_baselines = self._context_personal_baselines(dates, generated_at, snapshot)
         week_ids.update(_iso_week_id(_parse_date(item["summary"]["date"])) for item in active_daily_summaries)
         weekly_summaries = [
-            self.rebuild_weekly_summary(week_id, now=generated_at, daily_snapshot=snapshot)
+            self._compute_weekly_summary(week_id, generated_at, snapshot)
             for week_id in sorted(week_ids)
         ]
         context = {
@@ -614,17 +688,13 @@ class SummaryRepository:
                 _context_daily_metrics(item["summary"])
                 for item in active_daily_summaries
             ],
-            "personal_baselines": personal_baselines,
+            "personal_baselines": self._project_personal_baselines(personal_baselines),
             "recent_workouts": _flatten_recent_workouts(active_daily_summaries),
             "data_quality": data_quality,
             "insights": [],
         }
         context["context_id"] = _context_id(context)
-        if write_files:
-            export_dates = {item["summary"]["date"] for item in active_daily_summaries}
-            export_dates.update(affected_dates)
-            self._write_inbox_files(context, snapshot(sorted(export_dates)), weekly_summaries)
-        return context
+        return _PreparedContext(context, rebuilt, weekly_summaries, personal_baselines)
 
     def _data_quality(self, metrics: Dict[str, Any]) -> Dict[str, Any]:
         reasons = []

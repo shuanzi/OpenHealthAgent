@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
@@ -235,6 +237,67 @@ def test_ingest_rebuild_keeps_full_week_outside_context_and_refreshes_correction
             assert db.total_changes - before == 8  # Seven stored dates, one weekly summary.
             raw, = db.execute("SELECT summary_json FROM health_weekly_summary WHERE week_id='2026-W25'").fetchone()
             assert json.loads(raw)["totals"] == {"steps": 14000 + value}
+
+
+@pytest.mark.parametrize("operation, mean, total", [("upsert", 900, 920), ("delete", None, 20)])
+def test_context_overlapping_ingest_keeps_new_summaries(tmp_path, monkeypatch, operation, mean, total):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    monday = dict(payload["samples"][0], value=100)
+    tuesday = dict(monday, external_uuid="tuesday", value=20,
+                   start_time="2026-06-23T07:00:00+08:00", end_time="2026-06-23T08:00:00+08:00")
+    payload.update(samples=[monday, tuesday], workouts=[], sleep_segments=[],
+                   sent_at="2026-06-23T09:00:00+08:00")
+    assert post_ingest(client, payload).status_code == 202
+
+    paused, resume = Event(), Event()
+    original = SummaryRepository._context_personal_baselines
+
+    def pause_first_reader(self, *args, **kwargs):
+        if not paused.is_set():
+            paused.set()
+            assert resume.wait(timeout=10)
+        return original(self, *args, **kwargs)
+
+    def check_published():
+        with connect(config.db_path) as db:
+            baseline, = db.execute(
+                "SELECT baseline_json FROM health_baseline WHERE metric_type='steps' "
+                "AND window_start_date='2026-06-17' AND window_end_date='2026-06-22'"
+            ).fetchone()
+            weekly, = db.execute(
+                "SELECT summary_json FROM health_weekly_summary WHERE week_id='2026-W26'"
+            ).fetchone()
+            daily, = db.execute(
+                "SELECT summary_json FROM health_daily_summary WHERE local_date='2026-06-22'"
+            ).fetchone()
+        assert json.loads(baseline)["mean"] == mean
+        assert json.loads(weekly)["totals"]["steps"] == total
+        assert json.loads(daily)["metrics"].get("steps") == mean
+        for path, steps in (("weekly/2026-W26.md", total), ("daily/2026-06-22.md", mean)):
+            lines = (config.inbox_dir / path).read_text().splitlines()
+            expected = [] if steps is None else [f"- steps: {steps:.1f}"]
+            assert [line for line in lines if line.startswith("- steps:")] == expected
+        latest = json.loads((config.inbox_dir / "latest-health-context.json").read_text())
+        assert latest["personal_baselines"][0]["mean"] == mean
+        assert [day["steps"] for day in latest["daily_metrics"]] == ([20] if mean is None else [mean, 20])
+        return latest
+
+    monkeypatch.setattr(SummaryRepository, "_context_personal_baselines", pause_first_reader)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(get_context, client)
+        try:
+            assert paused.wait(timeout=10)
+            change = dict(payload, batch_id="change", sent_at="2026-06-23T10:00:00+08:00",
+                          samples=[dict(monday, operation=operation, value=900)])
+            assert post_ingest(client, change, timestamp=NOW + 1).status_code == 202
+            check_published()
+        finally:
+            resume.set()
+        response = pending.result(timeout=10)
+    assert response.status_code == 200
+    assert response.json() == check_published()
 
 
 def test_openclaw_context_is_aggregated_redacted_and_audited(tmp_path):
@@ -569,6 +632,8 @@ def test_ingest_stays_accepted_when_summary_rebuild_fails(tmp_path):
     payload = load_fixture()
 
     first = post_ingest(client, payload, timestamp=NOW)
+    # A broken Inbox must not roll back successfully rebuilt database rows.
+    assert fetch_all(config.db_path, "SELECT 1 FROM health_weekly_summary WHERE week_id='2026-W26'")
     retry = post_ingest(client, payload, timestamp=NOW + 1)
     config.inbox_dir.unlink()
     recovered = post_ingest(client, payload, timestamp=NOW + 2)
