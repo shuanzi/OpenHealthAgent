@@ -93,3 +93,9 @@ make docs-check
 ```
 
 See the [Makefile](Makefile) for additional checks. `make test` requires Node.js. On a Mac with Xcode installed, it targets the iPhone 15 Pro simulator on iOS 17.2 by default. Run the Mac and RelaySecurity Swift tests separately. Tests against encrypted storage also require SQLCipher dependencies.
+
+## License
+
+OpenHealthAgent is licensed under the [Apache License 2.0](LICENSE). Third-party dependencies retain their own licenses. The software license grants no right to access or use personal health data.
+
+Copyright 2026 OpenHealthAgent contributors
