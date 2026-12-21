@@ -64,6 +64,13 @@ def cipher_driver():
         raise ConfigError('SQLCipher driver unavailable') from None
 
 
+class EncryptedWarehouseConnection:
+    """Identifies managed warehouse connections even when borrowed with just a path.
+
+    The SQLCipher driver alone can also open unencrypted SQLite databases.
+    """
+
+
 def open_connection(config, *, readonly=False, creating=False, timeout=5):
     config.validate()
     root_for(config)
@@ -75,7 +82,7 @@ def open_connection(config, *, readonly=False, creating=False, timeout=5):
         raise ConfigError("warehouse is not writable")
     driver = cipher_driver()
 
-    class Connection(driver.Connection):
+    class Connection(driver.Connection, EncryptedWarehouseConnection):
         def __exit__(self, *args):
             try:
                 return super().__exit__(*args)

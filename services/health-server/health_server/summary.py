@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Sequence
 from uuid import NAMESPACE_URL, uuid5
 
 from .secure_auth import is_secure
+from .secure_storage import EncryptedWarehouseConnection
 from .database import connect, utc_now_iso
 from .family_schema import P1_METRIC_UNITS, WRIST_TEMPERATURE_RANGE_C, primary_member
 from .inbox import directory_lock, inbox_staging
@@ -690,13 +691,14 @@ class SummaryRepository:
                 return prepared.context
 
             member = self._member(db)
-            # A borrowed SQLCipher connection may come with just a path. Only
-            # the plain SQLite driver can opt into the local file export.
-            secure = is_secure(self.db_path) or not isinstance(db, sqlite3.Connection)
-            publish = write_files and not secure
+            # Only a managed encrypted warehouse finishes a refresh at COMMIT.
+            # An unknown wrapper can build a context but must leave file work pending.
+            database_only = isinstance(db, EncryptedWarehouseConnection)
+            publish = (write_files and not database_only and not is_secure(self.db_path)
+                       and isinstance(db, sqlite3.Connection))
 
             def prepare():
-                pending = _pending_dates(db, member) if publish or secure else set()
+                pending = _pending_dates(db, member) if publish or database_only else set()
                 dates = sorted(pending.union(affected_dates))
                 return dates, source._prepare_context(days, now or utc_now_iso(), dates)
 
@@ -710,7 +712,7 @@ class SummaryRepository:
                 self._save_context(db, prepared)
                 if publish:
                     generation = _reserve_publication(db, member, dates)
-                elif secure and dates:
+                elif database_only and dates:
                     db.execute("UPDATE summary_refresh SET pending_dates_json='[]' WHERE member_id=?", (member,))
 
             if not publish:

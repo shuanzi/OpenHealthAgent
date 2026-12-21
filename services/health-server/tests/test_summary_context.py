@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import multiprocessing
+import os
 import sqlite3
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import closing
@@ -451,6 +452,66 @@ def test_restart_removes_only_abandoned_inbox_staging(tmp_path):
     assert_published_steps(config, None, None)
 
 
+@pytest.mark.parametrize("marked", [False, True], ids=["inaccessible-unrelated", "read-only-staging"])
+def test_cleanup_permission_error_does_not_block_historical_deletion(tmp_path, monkeypatch, caplog, marked):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    batch, deletion = step_batches("delete", historical=True)
+    assert post_ingest(client, batch).status_code == 202
+    candidate = config.inbox_dir / ".summary-private-name"
+    candidate.mkdir()
+    marker = candidate / ".openhealth-summary"
+    output = candidate / "2026-06-22.md"
+    if marked:
+        marker.touch()
+        output.write_text("unavailable")
+    if os.geteuid() == 0:
+        # Root bypasses permission bits in some test containers.
+        method = "unlink" if marked else "stat"
+        original = getattr(Path, method)
+
+        def denied(path, *args, **kwargs):
+            if path == (output if marked else marker):
+                raise PermissionError(str(path))
+            return original(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, method, denied)
+    candidate.chmod(0o500 if marked else 0o000)
+    try:
+        assert post_ingest(client, deletion, NOW + 1).status_code == 202
+        assert_published_steps(config, None, None)
+        for _ in range(2):
+            assert get_context(TestClient(create_app(config))).status_code == 200
+        assert fetch_all(config.db_path, "SELECT pending_dates_json FROM summary_refresh") == [("[]",)]
+        assert any(r.name == "health_server.inbox" and "PermissionError" in r.message for r in caplog.records)
+        assert candidate.name not in caplog.text
+    finally:
+        candidate.chmod(0o700)
+    assert candidate.is_dir()
+    if marked:
+        assert output.read_text() == "unavailable"
+
+
+def test_current_publication_permission_error_keeps_pending_dates(tmp_path, monkeypatch):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    batch, deletion = step_batches("delete", historical=True)
+    assert post_ingest(client, batch).status_code == 202
+    IngestRepository(config).ingest_batch(deletion)
+
+    def denied(*args):
+        raise PermissionError("current publication")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", denied)
+        with pytest.raises(PermissionError, match="current publication"):
+            SummaryRepository(config, config.inbox_dir).build_context()
+    pending, = fetch_all(config.db_path, "SELECT pending_dates_json FROM summary_refresh")[0]
+    assert "2026-06-22" in json.loads(pending)
+    assert get_context(client).status_code == 200
+    assert_published_steps(config, None, None)
+
+
 @pytest.mark.parametrize("dual, journal", [(False, "DELETE"), (True, "WAL")])
 def test_ingest_does_not_wait_for_another_publishers_replace(tmp_path, monkeypatch, dual, journal):
     config = make_config(tmp_path)
@@ -501,6 +562,33 @@ def test_ingest_does_not_wait_for_another_publishers_replace(tmp_path, monkeypat
     assert latest["daily_metrics"] == [{"date": "2026-06-23", "steps": 20}]
     assert fetch_all(config.db_path, "SELECT pending_dates_json FROM summary_refresh") == [("[]",)]
     assert not list(config.inbox_dir.glob(".summary-*"))
+
+
+@pytest.mark.parametrize("options", [{}, {"write_files": False}], ids=["default", "no-files"])
+def test_unrecognized_borrowed_connection_preserves_file_work(tmp_path, options):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    batch, deletion = step_batches("delete", historical=True)
+    assert post_ingest(client, batch).status_code == 202
+    IngestRepository(config).ingest_batch(deletion)
+    query = "SELECT generation, pending_dates_json FROM summary_refresh"
+    before = fetch_all(config.db_path, query)
+    assert "2026-06-22" in json.loads(before[0][1])
+    files = {p: p.read_bytes() for p in config.inbox_dir.rglob("*") if p.is_file()}
+
+    class ForwardingConnection:
+        def __getattr__(self, name):
+            return getattr(db, name)
+
+    with connect(config) as db:
+        repo = SummaryRepository(config, config.inbox_dir, connection=ForwardingConnection())
+        assert repo.build_context(**options)["daily_metrics"] == [{"date": "2026-07-09", "steps": 20}]
+        assert not db.in_transaction
+    assert fetch_all(config.db_path, query) == before
+    assert {p: p.read_bytes() for p in config.inbox_dir.rglob("*") if p.is_file()} == files
+    assert get_context(client).status_code == 200
+    assert_published_steps(config, None, None)
+    assert fetch_all(config.db_path, "SELECT pending_dates_json FROM summary_refresh") == [("[]",)]
 
 
 @pytest.mark.parametrize("options", [{"isolation_level": None}, {"autocommit": True}])

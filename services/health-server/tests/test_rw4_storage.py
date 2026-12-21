@@ -5,6 +5,7 @@ import secrets
 import sqlite3
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -228,6 +229,24 @@ def test_reenrollment_requires_new_key_and_preserves_revoked_token(secure):
     PersistentReplayGuard(replacement).check_and_record('synthetic-device',1000,'c'*64,1000,300)
     with pytest.raises(AuthenticationError):
         PersistentReplayGuard(secure).check_and_record('synthetic-device',1001,'d'*64,1001,300)
+
+
+def test_unkeyed_cipher_driver_cannot_acknowledge_plaintext_inbox(tmp_path):
+    from health_server.database import ROOT
+    from health_server.ingest import IngestRepository
+    from health_server.secure_storage import cipher_driver
+    from health_server.summary import SummaryRepository
+
+    batch = json.loads((ROOT / "fixtures/ingest_batch_sample.json").read_text())
+    config = HealthServerConfig(tmp_path / "plain.db", "test", "plaintext", True,
+                                {batch["device_id"]: "synthetic-secret"}, inbox_dir=tmp_path / "inbox")
+    initialize_database(config)
+    accepted = IngestRepository(config).ingest_batch(batch)
+    with closing(cipher_driver().connect(str(config.db_path))) as db:
+        SummaryRepository(config.db_path, config.inbox_dir, connection=db).build_context()
+        pending, = db.execute("SELECT pending_dates_json FROM summary_refresh").fetchone()
+        assert json.loads(pending) == accepted.affected_dates
+    assert not config.inbox_dir.exists()
 
 
 @pytest.mark.parametrize("use_path", [False, True], ids=["config", "path"])

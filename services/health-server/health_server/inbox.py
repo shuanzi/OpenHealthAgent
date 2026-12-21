@@ -6,6 +6,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import stat
 from tempfile import mkdtemp
 from threading import Lock, Thread
 
@@ -46,16 +47,20 @@ def _discard_staging(path):
 
 def _remove_abandoned(root):
     for path in root.glob(".summary-*"):
-        marker = path / _MARKER
-        if path.is_symlink() or marker.is_symlink() or not marker.is_file():
-            continue
         try:
+            marker = path / _MARKER
+            if not stat.S_ISDIR(path.lstat().st_mode) or not stat.S_ISREG(marker.lstat().st_mode):
+                continue
             with directory_lock(path, wait=False) as locked:
-                if locked and marker.is_file():
+                if locked and stat.S_ISREG(marker.lstat().st_mode):
                     _discard_staging(path)
         except FileNotFoundError:
-            # The publisher or another cleaner already removed this directory.
+            # Unmarked directory, or another process already removed it.
             continue
+        except OSError as exc:
+            # Only recovery of an old directory is best-effort. Errors from
+            # staging or replacing the current publication must still propagate.
+            logger.warning("skipping inaccessible Inbox staging directory: %s", type(exc).__name__)
 
 
 @contextmanager
