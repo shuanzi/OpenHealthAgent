@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from threading import Event
 
@@ -10,8 +11,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from health_server.app import create_app
+from health_server.cloud_apps import RailwayApps
 from health_server.config import HealthServerConfig
-from health_server.database import connect
+from health_server.database import connect, initialize_database
 from health_server.ingest import IngestRepository
 from health_server.security import sign_request
 from health_server.summary import SummaryRepository
@@ -239,20 +241,62 @@ def test_ingest_rebuild_keeps_full_week_outside_context_and_refreshes_correction
             assert json.loads(raw)["totals"] == {"steps": 14000 + value}
 
 
-@pytest.mark.parametrize("operation, mean, total", [("upsert", 900, 920), ("delete", None, 20)])
-def test_context_overlapping_ingest_keeps_new_summaries(tmp_path, monkeypatch, operation, mean, total):
-    config = make_config(tmp_path)
-    client = TestClient(create_app(config))
+def step_batches(operation, *, historical=False):
     payload = load_fixture()
-    monday = dict(payload["samples"][0], value=100)
-    tuesday = dict(monday, external_uuid="tuesday", value=20,
-                   start_time="2026-06-23T07:00:00+08:00", end_time="2026-06-23T08:00:00+08:00")
-    payload.update(samples=[monday, tuesday], workouts=[], sleep_segments=[],
-                   sent_at="2026-06-23T09:00:00+08:00")
+    first = dict(payload["samples"][0], value=100)
+    day = "2026-07-09" if historical else "2026-06-23"
+    last = dict(first, external_uuid="last", value=20,
+                start_time=f"{day}T07:00:00+08:00", end_time=f"{day}T08:00:00+08:00")
+    payload.update(samples=[first, last], workouts=[], sleep_segments=[], sent_at=f"{day}T09:00:00+08:00")
+    change = dict(payload, batch_id="change", sent_at=f"{day}T10:00:00+08:00",
+                  samples=[dict(first, operation=operation, value=900)])
+    return payload, change
+
+
+def stored_step_summaries(config):
+    with connect(config) as db:
+        daily, = db.execute(
+            "SELECT summary_json FROM health_daily_summary WHERE local_date='2026-06-22'"
+        ).fetchone()
+        weekly, = db.execute(
+            "SELECT summary_json FROM health_weekly_summary WHERE week_id='2026-W26'"
+        ).fetchone()
+    return json.loads(daily)["metrics"].get("steps"), json.loads(weekly)["totals"].get("steps")
+
+
+def assert_published_steps(config, monday, total):
+    assert stored_step_summaries(config) == (monday, total)
+    for path, steps in (("daily/2026-06-22.md", monday), ("weekly/2026-W26.md", total)):
+        lines = (config.inbox_dir / path).read_text().splitlines()
+        expected = [] if steps is None else [f"- steps: {steps:.1f}"]
+        assert [line for line in lines if line.startswith("- steps:")] == expected
+
+
+@pytest.mark.parametrize("pause_at, journal, dual", [
+    ("_context_personal_baselines", "DELETE", False),
+    ("_write_inbox_files", "DELETE", False),
+    ("_write_inbox_files", "WAL", False),
+    ("_write_inbox_files", "DELETE", True),
+])
+@pytest.mark.parametrize("operation, mean, total", [("upsert", 900, 920), ("delete", None, 20)])
+def test_context_overlapping_ingest_keeps_new_summaries(
+    tmp_path, monkeypatch, operation, mean, total, pause_at, journal, dual,
+):
+    config = make_config(tmp_path)
+    if dual:
+        initialize_database(config)
+        apps = RailwayApps(config, lambda: True)
+        client, reader = TestClient(apps.public), TestClient(apps.private)
+    else:
+        client = reader = TestClient(create_app(config))
+    with connect(config) as db:
+        assert db.execute(f"PRAGMA journal_mode={journal}").fetchone()[0] == journal.lower()
+    monkeypatch.setattr("health_server.ingest.connect", lambda path: connect(path, timeout=0.25))
+    payload, change = step_batches(operation)
     assert post_ingest(client, payload).status_code == 202
 
     paused, resume = Event(), Event()
-    original = SummaryRepository._context_personal_baselines
+    original = getattr(SummaryRepository, pause_at)
 
     def pause_first_reader(self, *args, **kwargs):
         if not paused.is_set():
@@ -266,38 +310,135 @@ def test_context_overlapping_ingest_keeps_new_summaries(tmp_path, monkeypatch, o
                 "SELECT baseline_json FROM health_baseline WHERE metric_type='steps' "
                 "AND window_start_date='2026-06-17' AND window_end_date='2026-06-22'"
             ).fetchone()
-            weekly, = db.execute(
-                "SELECT summary_json FROM health_weekly_summary WHERE week_id='2026-W26'"
-            ).fetchone()
-            daily, = db.execute(
-                "SELECT summary_json FROM health_daily_summary WHERE local_date='2026-06-22'"
-            ).fetchone()
         assert json.loads(baseline)["mean"] == mean
-        assert json.loads(weekly)["totals"]["steps"] == total
-        assert json.loads(daily)["metrics"].get("steps") == mean
-        for path, steps in (("weekly/2026-W26.md", total), ("daily/2026-06-22.md", mean)):
-            lines = (config.inbox_dir / path).read_text().splitlines()
-            expected = [] if steps is None else [f"- steps: {steps:.1f}"]
-            assert [line for line in lines if line.startswith("- steps:")] == expected
+        assert_published_steps(config, mean, total)
         latest = json.loads((config.inbox_dir / "latest-health-context.json").read_text())
         assert latest["personal_baselines"][0]["mean"] == mean
         assert [day["steps"] for day in latest["daily_metrics"]] == ([20] if mean is None else [mean, 20])
         return latest
 
-    monkeypatch.setattr(SummaryRepository, "_context_personal_baselines", pause_first_reader)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        pending = pool.submit(get_context, client)
+    monkeypatch.setattr(SummaryRepository, pause_at, pause_first_reader)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = pool.submit(get_context, reader)
         try:
             assert paused.wait(timeout=10)
-            change = dict(payload, batch_id="change", sent_at="2026-06-23T10:00:00+08:00",
-                          samples=[dict(monday, operation=operation, value=900)])
-            assert post_ingest(client, change, timestamp=NOW + 1).status_code == 202
-            check_published()
+            upload = pool.submit(post_ingest, client, change, NOW + 1)
+            assert upload.result(timeout=3).status_code == 202
+            after_upload = check_published()
         finally:
             resume.set()
         response = pending.result(timeout=10)
     assert response.status_code == 200
-    assert response.json() == check_published()
+    published = check_published()
+    if pause_at == "_context_personal_baselines":
+        assert response.json() == published
+    else:
+        # A superseded writer must leave the newer publication in place.
+        assert published == after_upload
+        assert response.json()["context_id"] == published["context_id"]
+    assert not list(config.inbox_dir.glob(".summary-*"))
+
+
+@pytest.mark.parametrize("historical", [False, True], ids=["current-correction", "delete-last-day-of-old-week"])
+def test_failed_summary_commit_keeps_inbox_and_recovers_after_restart(tmp_path, monkeypatch, historical):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    batch, change = step_batches("delete" if historical else "upsert", historical=historical)
+    assert post_ingest(client, batch).status_code == 202
+    old_files = {p: p.read_bytes() for p in config.inbox_dir.rglob("*") if p.is_file()}
+    rebuild = SummaryRepository.rebuild_after_ingest
+    failures = []
+
+    def hold_reader_after_ingest(self, *args, **kwargs):
+        # A real DELETE-journal reader permits BEGIN IMMEDIATE but prevents COMMIT.
+        with connect(config) as reader:
+            reader.execute("BEGIN")
+            assert reader.execute("SELECT status FROM ingest_batches WHERE id='change'").fetchone() == ("accepted",)
+            try:
+                return rebuild(self, *args, **kwargs)
+            except sqlite3.OperationalError as error:
+                failures.append(error.sqlite_errorcode)
+                raise
+
+    with monkeypatch.context() as patch:
+        patch.setattr("health_server.summary.connect", lambda path: connect(path, timeout=0.05))
+        patch.setattr(SummaryRepository, "rebuild_after_ingest", hold_reader_after_ingest)
+        response = post_ingest(client, change, NOW + 1)
+    assert response.status_code == 202
+    assert failures == [sqlite3.SQLITE_BUSY]
+    deleted, value = fetch_all(config.db_path, "SELECT is_deleted, value FROM health_samples WHERE external_uuid=?",
+                               (change["samples"][0]["external_uuid"],))[0]
+    assert deleted == int(historical)
+    if not historical:
+        assert value == 900
+    assert {p: p.read_bytes() for p in config.inbox_dir.rglob("*") if p.is_file()} == old_files
+
+    assert stored_step_summaries(config) == (100, 100 if historical else 120)
+    recovered = get_context(TestClient(create_app(config)))
+    assert recovered.status_code == 200
+    assert_published_steps(config, None if historical else 900, None if historical else 920)
+    assert recovered.json()["personal_baselines"][0]["mean"] == (None if historical else 900)
+    assert json.loads((config.inbox_dir / "latest-health-context.json").read_text()) == recovered.json()
+
+
+def test_older_publication_cannot_clear_a_newer_historical_change(tmp_path, monkeypatch):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    batch, change = step_batches("delete", historical=True)
+    publish = SummaryRepository._publish_inbox
+
+    def ingest_before_ack(self, *args):
+        result = publish(self, *args)
+        # Simulate a second upload committing its facts, then exiting before rebuild.
+        IngestRepository(config).ingest_batch(change)
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SummaryRepository, "_publish_inbox", ingest_before_ack)
+        assert post_ingest(client, batch).status_code == 202
+    assert_published_steps(config, 100, 100)
+    assert get_context(client).status_code == 200
+    assert_published_steps(config, None, None)
+    pending, = fetch_all(config.db_path, "SELECT pending_dates_json FROM summary_refresh")[0]
+    assert json.loads(pending) == []
+
+
+@pytest.mark.parametrize("options", [{"isolation_level": None}, {"autocommit": True}])
+def test_borrowed_autocommit_connection_releases_writer_on_success_and_error(step_history, options):
+    config = step_history
+    with closing(sqlite3.connect(config.db_path, **options)) as db, connect(config, timeout=0) as contender:
+        repo = SummaryRepository(config.db_path, config.inbox_dir, connection=db)
+        original = repo.build_context()
+        latest = config.inbox_dir / "latest-health-context.json"
+        assert json.loads(latest.read_text()) == original
+        assert not db.in_transaction
+        contender.execute("BEGIN IMMEDIATE")
+        contender.execute("UPDATE health_samples SET value=1")
+        contender.commit()
+        db.execute("CREATE TEMP TRIGGER fail_week BEFORE UPDATE ON health_weekly_summary "
+                   "BEGIN SELECT RAISE(ABORT, 'week failed'); END")
+        with pytest.raises(sqlite3.IntegrityError, match="week failed"):
+            repo.build_context()
+        assert not db.in_transaction
+        contender.execute("BEGIN IMMEDIATE")
+        daily, = contender.execute(
+            "SELECT summary_json FROM health_daily_summary WHERE local_date='2026-06-21'"
+        ).fetchone()
+        assert json.loads(daily)["metrics"]["steps"] == 10000
+        assert json.loads(latest.read_text()) == original
+
+
+def test_borrowed_transaction_never_publishes_uncommitted_summaries(step_history):
+    config = step_history
+    with connect(config) as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("UPDATE health_samples SET value=1")
+        repo = SummaryRepository(config.db_path, config.inbox_dir, connection=db)
+        assert repo.build_context()["daily_metrics"][-1]["steps"] == 1
+        assert db.in_transaction
+        db.rollback()
+    assert not config.inbox_dir.exists()
+    assert fetch_all(config.db_path, "SELECT count(*) FROM health_daily_summary") == [(0,)]
 
 
 def test_openclaw_context_is_aggregated_redacted_and_audited(tmp_path):

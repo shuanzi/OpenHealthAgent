@@ -398,6 +398,11 @@ class IngestRepository:
                     self._member(connection), device_id, batch_id,
                 ),
             )
+            if affected_dates and not external_transaction:
+                # The Mac owner already schedules rebuilds in its own transaction.
+                from .summary import mark_summary_dirty
+
+                mark_summary_dirty(connection, self._member(connection), affected_dates)
             if self.publish_outbox:
                 self._write_outbox_events(
                     connection,
