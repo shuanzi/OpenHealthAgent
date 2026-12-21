@@ -140,6 +140,34 @@ final class HealthBridgeUITests: XCTestCase {
         return String(decoding: try JSONSerialization.data(withJSONObject: outer, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self)
     }
 
+    func testDailyFooterLinksStayAboveTabBar() {
+        let app = launch(state: "daily-ready")
+        let daily = app.buttons["tab-data"]
+        daily.tap()
+        waitForHittable(app.buttons["daily-readiness"])
+        let timeline = app.buttons["daily-timeline"]
+        let source = app.buttons["记录和分析来自哪里？"]
+        app.swipeUp(velocity: .fast)
+        capture("每日健康-底部入口", app)
+        for link in [timeline, source] {
+            XCTAssertTrue(link.exists)
+            XCTAssertLessThanOrEqual(link.frame.maxY, daily.frame.minY, link.label)
+            XCTAssertTrue(link.isHittable)
+        }
+
+        // 两侧下半部曾被「同步」和「设置」遮住，默认 tap() 会避开遮挡。
+        for x in [0.15, 0.85] {
+            timeline.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.75)).tap()
+            let detail = app.navigationBars["当日时间线"]
+            XCTAssertTrue(detail.waitForExistence(timeout: 5))
+            XCTAssertTrue(daily.isSelected)
+            detail.buttons.element(boundBy: 0).tap()
+        }
+        source.tap()
+        XCTAssertTrue(app.navigationBars["数据来源"].waitForExistence(timeout: 5))
+        XCTAssertTrue(daily.isSelected)
+    }
+
     func testDailyHealthDateDetailsAndHideScores() {
         let app = launch(state: "daily-ready")
         app.buttons["tab-data"].tap()

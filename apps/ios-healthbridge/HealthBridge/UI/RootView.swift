@@ -76,7 +76,7 @@ private struct CoreTabsView: View {
     @State private var readingRange = false
 
     var body: some View {
-        ZStack {
+        VStack(spacing: 0) {
             switch tab {
             case .sync:
                 SyncStatusView(model: model) {
@@ -89,8 +89,7 @@ private struct CoreTabsView: View {
                 else { HealthDataView(model: model) }
             case .settings: SettingsView(model: model)
             }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+
             HStack(spacing: 0) {
                 ForEach(CoreTab.allCases, id: \.self) { item in
                     let title = model.supportsDailyPage && item == .data ? "每日" : item.rawValue
