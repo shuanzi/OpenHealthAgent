@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from statistics import median
@@ -31,6 +32,8 @@ from .insights_engine import (
     evaluate_baseline_observation,
     evaluate_vitals_cluster,
     night_sample_window,
+    prior_days,
+    shift_day,
     sleep_clusters,
     summarize_sleep_night,
     _merge_intervals,
@@ -228,8 +231,8 @@ class SummaryRepository:
             (member,),
         ).fetchall():
             if metric in BASELINE_RULES:
-                left = _parse_date(start) - timedelta(days=1)
-                right = _parse_date(end) + timedelta(days=1)
+                left = shift_day(_parse_date(start), -1)
+                right = shift_day(_parse_date(end), 1)
                 if any(left <= affected <= right for affected in changed):
                     self.rebuild_baseline(metric, start, end, now=now, daily_snapshot=snapshot)
                 continue
@@ -321,15 +324,15 @@ class SummaryRepository:
         """Compute a member's current insights directly from facts in the read snapshot."""
         with self._connect() as connection:
             preferences = self._member_preferences(connection)
-            start_date = (_parse_date(local_date) - timedelta(days=29)).isoformat()
+            start_date = shift_day(_parse_date(local_date), -29).isoformat()
             nights, observations = self._insight_observations(connection, start_date, local_date)
             return self._daily_insights(local_date, nights, observations, preferences)
 
     def _daily_insights(self, local_date, nights, observations, preferences):
         today = observations.get(local_date, {})
         day = _parse_date(local_date)
-        prior_date = (day - timedelta(days=1)).isoformat()
-        historical_dates = _date_range((day - timedelta(days=29)).isoformat(), prior_date)
+        historical_dates = prior_days(day, 29)
+        prior_date = historical_dates[-1] if historical_dates else None
         history = {metric: {key: observations[key].get(metric) for key in historical_dates if key in observations}
                    for metric in BASELINE_RULES}
         prior = observations.get(prior_date, {})
@@ -391,7 +394,7 @@ class SummaryRepository:
         if refresh_dependencies:
             dates = self._dates_with_dependent_summaries(connection, member, dates)
         preferences = self._member_preferences(connection)
-        start_date = (_parse_date(min(dates)) - timedelta(days=29)).isoformat()
+        start_date = shift_day(_parse_date(min(dates)), -29).isoformat()
         nights, observations = self._insight_observations(connection, start_date, max(dates))
         built_by_day = self._daily_snapshots(connection, dates, nights=nights)
         for local_date, built in built_by_day.items():
@@ -434,14 +437,14 @@ class SummaryRepository:
         # Samples around midnight can belong to the preceding or following
         # night. Its tier can also affect the next day after the rolling baseline.
         # An evening stage can also move into the next morning before that 30-day dependency.
-        first, last = changed[0] - timedelta(days=1), changed[-1] + timedelta(days=31)
+        first, last = shift_day(changed[0], -1), shift_day(changed[-1], 31)
         existing = connection.execute(
             'SELECT local_date FROM health_daily_summary WHERE member_id=? AND local_date BETWEEN ? AND ?',
             (member, first.isoformat(), last.isoformat()),
         )
         for (key,) in existing:
             day = _parse_date(key)
-            if bisect_left(changed, day - timedelta(days=31)) < bisect_right(changed, day + timedelta(days=1)):
+            if bisect_left(changed, shift_day(day, -31)) < bisect_right(changed, shift_day(day, 1)):
                 refresh_dates.add(key)
         return sorted(refresh_dates)
 
@@ -455,7 +458,7 @@ class SummaryRepository:
 
     def _compute_weekly_summary(self, week_id, generated_at, daily_snapshot):
         start_date = _week_start(week_id)
-        dates = [_date_to_text(start_date + timedelta(days=offset)) for offset in range(7)]
+        dates = _date_range(start_date.isoformat(), shift_day(start_date, 6).isoformat())
         daily_summaries = self._period_summaries(dates, generated_at, daily_snapshot)
         totals: Dict[str, float] = {}
         averages: Dict[str, float] = {}
@@ -672,7 +675,9 @@ class SummaryRepository:
                 return prepared.context
 
             member = self._member(db)
-            secure = is_secure(self.db_path)
+            # A borrowed SQLCipher connection may come with just a path. Only
+            # the plain SQLite driver can opt into the local file export.
+            secure = is_secure(self.db_path) or not isinstance(db, sqlite3.Connection)
             publish = write_files and not secure
 
             def prepare():
@@ -695,11 +700,13 @@ class SummaryRepository:
 
             if not publish:
                 return prepared.context
-            if not self._publish_inbox(db, member, generation, prepared, dates):
-                # A newer writer won during file I/O. Return a consistent, current
-                # response without republishing over that writer's chosen window.
-                with _transaction(db, read_only=True):
-                    return source._prepare_context(days, now or utc_now_iso(), []).context
+            with self._publication_reader(db) as reader:
+                if not self._publish_inbox(reader, member, generation, prepared, dates):
+                    # Preserve the winner's window on disk and answer this request
+                    # from a single fresh snapshot, including historical deletions.
+                    current = SummaryRepository(self.db_path, self.inbox_dir, member_id=member, connection=reader)
+                    with _transaction(reader, read_only=True):
+                        return current._prepare_context(days, now or utc_now_iso(), []).context
             if dates:
                 with _transaction(db):
                     db.execute(
@@ -707,6 +714,16 @@ class SummaryRepository:
                         (member, generation),
                     )
             return prepared.context
+
+    def _publication_reader(self, db):
+        if self.connection is None:
+            return nullcontext(db)
+        # Even after COMMIT an unfinished SELECT on a borrowed connection can
+        # pin its old WAL snapshot. Reopen the actual main database for reads.
+        path, = db.execute("SELECT file FROM pragma_database_list WHERE name='main'").fetchone()
+        if not path:
+            raise ValueError("Inbox publication requires a file-backed database")
+        return connect(Path(path), readonly=True)
 
     def _save_context(self, db, prepared):
         self._save_daily_summaries(db, prepared.daily)
@@ -719,7 +736,7 @@ class SummaryRepository:
         end_date = self._latest_observed_date()
         if end_date is None:
             end_date = _date_to_text(datetime.now(timezone.utc).date())
-        start = _parse_date(end_date) - timedelta(days=days - 1)
+        start = shift_day(_parse_date(end_date), 1 - days)
         dates = _date_range(start.isoformat(), end_date)
 
         # Determine affected weeks before extending the snapshot to the requested
@@ -986,7 +1003,7 @@ def _affected_weeks(dates, rebuilt):
     # A late segment or deletion can transfer sleep across Sunday/Monday.
     # Only refresh adjacent weeks when their dependent day was materialized.
     days = {_parse_date(stamp) for stamp in dates}
-    neighbors = {d + timedelta(days=delta) for d in days for delta in (-1, 1)}
+    neighbors = {shift_day(d, delta) for d in days for delta in (-1, 1)}
     days.update(d for d in neighbors if d.isoformat() in rebuilt)
     return sorted({_iso_week_id(d) for d in days})
 
@@ -1038,10 +1055,10 @@ def _sleep_rows(db, member, start_date=None, end_date=None):
     bounds, args = [], [member]
     if start_date:
         bounds.append("end_time_utc>=?")
-        args.append(date.fromordinal(max(1, _parse_date(start_date).toordinal() - 2)).isoformat())
+        args.append(shift_day(_parse_date(start_date), -2).isoformat())
     if end_date:
         bounds.append("end_time_utc<?")
-        args.append(date.fromordinal(min(date.max.toordinal(), _parse_date(end_date).toordinal() + 3)).isoformat() + "~")
+        args.append(shift_day(_parse_date(end_date), 3).isoformat() + "~")
     return db.execute(
         "SELECT stage, start_time_utc, end_time_utc, local_date, metadata_json, id "
         "FROM health_sleep_segments WHERE member_id=? AND is_deleted=0" +

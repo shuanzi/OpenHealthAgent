@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 import sqlite3
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 from threading import Event
@@ -401,6 +402,88 @@ def test_older_publication_cannot_clear_a_newer_historical_change(tmp_path, monk
     assert_published_steps(config, None, None)
     pending, = fetch_all(config.db_path, "SELECT pending_dates_json FROM summary_refresh")[0]
     assert json.loads(pending) == []
+
+
+def _post_in_another_process(config, batch):
+    return post_ingest(TestClient(create_app(config)), batch, NOW + 1).status_code
+
+
+@pytest.mark.parametrize("options", [{"isolation_level": None}, {"autocommit": True}])
+def test_unfinished_wal_cursor_cannot_republish_deleted_history(tmp_path, monkeypatch, options):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    batch, deletion = step_batches("delete", historical=True)
+    assert post_ingest(client, batch).status_code == 202
+    latest = config.inbox_dir / "latest-health-context.json"
+    stage = SummaryRepository._write_inbox_files
+
+    def delete_after_staging(self, *args):
+        files = stage(self, *args)
+        with ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn")) as pool:
+            assert pool.submit(_post_in_another_process, config, deletion).result(timeout=15) == 202
+        assert_published_steps(config, None, None)
+        return files
+
+    monkeypatch.setattr(SummaryRepository, "_write_inbox_files", delete_after_staging)
+    with closing(sqlite3.connect(config.db_path, **options)) as db:
+        assert db.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        cursor = db.execute("SELECT value FROM health_samples ORDER BY local_date")
+        assert cursor.fetchone() == (100,) and not db.in_transaction
+        context = SummaryRepository(config.db_path, config.inbox_dir, connection=db).build_context(days=90)
+        assert cursor.fetchone() == (20,) and not db.in_transaction
+    assert_published_steps(config, None, None)
+    assert context["period"]["days"] == 90
+    assert context["personal_baselines"][0]["mean"] is None
+    assert context["daily_metrics"] == [{"date": "2026-07-09", "steps": 20}]
+    published = json.loads(latest.read_text())
+    assert published["period"]["days"] == 7
+    assert published["daily_metrics"] == context["daily_metrics"]
+
+
+def test_early_pending_date_does_not_block_correction_or_deletion_after_restart(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    batch, change = step_batches("upsert")
+    assert post_ingest(client, batch).status_code == 202
+    sample = dict(batch["samples"][0], external_uuid="early",
+                  start_time="0001-01-15T09:00:00+08:00", end_time="0001-01-15T10:00:00+08:00")
+    early = dict(batch, batch_id="early", samples=[sample])
+    # Leave the accepted date in the persistent queue, as on an interrupted rebuild.
+    IngestRepository(config).ingest_batch(early)
+    assert post_ingest(client, change, NOW + 1).status_code == 202
+    assert_published_steps(config, 900, 920)
+    old_day = config.inbox_dir / "daily/0001-01-15.md"
+    assert "- steps: 100.0" in old_day.read_text()
+    deletion = dict(change, batch_id="remove-early", samples=[dict(sample, operation="delete")])
+    assert post_ingest(client, deletion, NOW + 2).status_code == 202
+    assert get_context(TestClient(create_app(config))).status_code == 200
+    assert "- steps:" not in old_day.read_text()
+    assert_published_steps(config, 900, 920)
+    assert fetch_all(config.db_path, "SELECT pending_dates_json FROM summary_refresh") == [("[]",)]
+
+
+@pytest.mark.parametrize("day", ["0001-01-01", "9999-12-31"])
+def test_context_clips_calendar_windows_without_repeating_boundary_days(tmp_path, day):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    batch, _ = step_batches("upsert")
+    sample = dict(batch["samples"][0], start_time=f"{day}T09:00:00Z", end_time=f"{day}T10:00:00Z")
+    assert post_ingest(client, dict(batch, samples=[sample])).status_code == 202
+    context = get_context(client, "days=90").json()
+    assert context["daily_metrics"] == [{"date": day, "steps": 100}]
+    assert context["personal_baselines"][0]["count"] == 0
+    weekly, = fetch_all(config.db_path, "SELECT summary_json FROM health_weekly_summary")[0]
+    assert json.loads(weekly)["totals"]["steps"] == 100
+
+
+def test_unrepresentable_utc_time_is_rejected_before_ingest(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    batch, _ = step_batches("upsert")
+    sample = dict(batch["samples"][0], start_time="0001-01-01T00:00:00+08:00",
+                  end_time="0001-01-01T09:00:00+08:00")
+    assert post_ingest(client, dict(batch, samples=[sample])).status_code == 400
+    assert fetch_all(config.db_path, "SELECT * FROM summary_refresh") == []
 
 
 @pytest.mark.parametrize("options", [{"isolation_level": None}, {"autocommit": True}])

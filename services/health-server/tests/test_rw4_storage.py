@@ -230,6 +230,27 @@ def test_reenrollment_requires_new_key_and_preserves_revoked_token(secure):
         PersistentReplayGuard(secure).check_and_record('synthetic-device',1001,'d'*64,1001,300)
 
 
+@pytest.mark.parametrize("use_path", [False, True], ids=["config", "path"])
+def test_borrowed_cipher_connection_never_exports_pending_history(secure, use_path):
+    from health_server.database import ROOT
+    from health_server.ingest import IngestRepository
+    from health_server.summary import SummaryRepository
+
+    batch = json.loads((ROOT / "fixtures/ingest_batch_sample.json").read_text())
+    first = batch["samples"][0]
+    last = dict(first, external_uuid="latest", start_time="2026-07-09T09:00:00+08:00",
+                end_time="2026-07-09T10:00:00+08:00")
+    batch.update(device_id="synthetic-device", samples=[first, last], workouts=[], sleep_segments=[])
+    IngestRepository(secure).ingest_batch(batch)
+    with connect(secure) as db:
+        repo = SummaryRepository(secure.db_path if use_path else secure, secure.inbox_dir, connection=db)
+        assert repo.build_context()["daily_metrics"][0]["date"] == "2026-07-09"
+        assert not db.in_transaction
+        assert db.execute("SELECT pending_dates_json FROM summary_refresh").fetchone() == ("[]",)
+        assert db.execute("SELECT 1 FROM health_daily_summary WHERE local_date='2026-06-22'").fetchone()
+    assert not any(secure.inbox_dir.rglob("*"))
+
+
 def test_secure_private_reader_revocation_and_fail_closed_readiness(secure, monkeypatch):
     import time
     from fastapi.testclient import TestClient
