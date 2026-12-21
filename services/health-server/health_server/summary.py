@@ -2,11 +2,13 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+from functools import partial
 import hashlib
 import json
 import re
+import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from statistics import median
@@ -14,8 +16,10 @@ from typing import Any, Dict, List, Optional, Sequence
 from uuid import NAMESPACE_URL, uuid5
 
 from .secure_auth import is_secure
+from .secure_storage import EncryptedWarehouseConnection
 from .database import connect, utc_now_iso
 from .family_schema import P1_METRIC_UNITS, WRIST_TEMPERATURE_RANGE_C, primary_member
+from .inbox import directory_lock, inbox_staging
 from .insights_engine import (
     BASELINE_RULES,
     TRUE_SLEEP_STAGES,
@@ -28,6 +32,8 @@ from .insights_engine import (
     evaluate_baseline_observation,
     evaluate_vitals_cluster,
     night_sample_window,
+    prior_days,
+    shift_day,
     sleep_clusters,
     summarize_sleep_night,
     _merge_intervals,
@@ -82,7 +88,61 @@ class _PreparedContext:
     baselines: list[dict]
 
 
+def _pending_dates(db, member):
+    row = db.execute("SELECT pending_dates_json FROM summary_refresh WHERE member_id=?", (member,)).fetchone()
+    return set(json.loads(row[0])) if row else set()
+
+
+def _reserve_publication(db, member, dates):
+    return db.execute(
+        """INSERT INTO summary_refresh(member_id, generation, pending_dates_json) VALUES (?, 1, ?)
+           ON CONFLICT(member_id) DO UPDATE SET generation=generation+1,
+               pending_dates_json=excluded.pending_dates_json
+           RETURNING generation""",
+        (member, json.dumps(dates)),
+    ).fetchone()[0]
+
+
+def mark_summary_dirty(db, member, dates):
+    """Invalidate in-flight exports in the same transaction as the new facts."""
+    _reserve_publication(db, member, sorted(_pending_dates(db, member).union(dates)))
+
+
+def _is_current(db, member, generation):
+    return db.execute(
+        "SELECT 1 FROM summary_refresh WHERE member_id=? AND generation=?", (member, generation)
+    ).fetchone() is not None
+
+
+def _acknowledge_publication(db, member, generation):
+    with _transaction(db):
+        db.execute(
+            "UPDATE summary_refresh SET pending_dates_json='[]' WHERE member_id=? AND generation=?",
+            (member, generation),
+        )
+
+
+@contextmanager
+def _transaction(db, *, read_only=False):
+    # Explicit SQL also closes transactions on Python's autocommit=True connections,
+    # where Connection.commit() and rollback() are no-ops.
+    db.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
+    try:
+        yield
+        db.execute("COMMIT")
+    except BaseException:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise
+
+
 class SummaryRepository:
+    """A supplied connection stays open. An active transaction belongs to its caller.
+
+    Context rebuilds in a caller's transaction update its rows only. To publish
+    Inbox files, refresh after commit outside that transaction.
+    """
+
     def __init__(self, db_path: Path, inbox_dir: Path, *, member_id=None, connection=None) -> None:
         self.db_path = db_path
         self.inbox_dir = Path(inbox_dir)
@@ -185,8 +245,8 @@ class SummaryRepository:
             (member,),
         ).fetchall():
             if metric in BASELINE_RULES:
-                left = _parse_date(start) - timedelta(days=1)
-                right = _parse_date(end) + timedelta(days=1)
+                left = shift_day(_parse_date(start), -1)
+                right = shift_day(_parse_date(end), 1)
                 if any(left <= affected <= right for affected in changed):
                     self.rebuild_baseline(metric, start, end, now=now, daily_snapshot=snapshot)
                 continue
@@ -278,15 +338,15 @@ class SummaryRepository:
         """Compute a member's current insights directly from facts in the read snapshot."""
         with self._connect() as connection:
             preferences = self._member_preferences(connection)
-            start_date = (_parse_date(local_date) - timedelta(days=29)).isoformat()
+            start_date = shift_day(_parse_date(local_date), -29).isoformat()
             nights, observations = self._insight_observations(connection, start_date, local_date)
             return self._daily_insights(local_date, nights, observations, preferences)
 
     def _daily_insights(self, local_date, nights, observations, preferences):
         today = observations.get(local_date, {})
         day = _parse_date(local_date)
-        prior_date = (day - timedelta(days=1)).isoformat()
-        historical_dates = _date_range((day - timedelta(days=29)).isoformat(), prior_date)
+        historical_dates = prior_days(day, 29)
+        prior_date = historical_dates[-1] if historical_dates else None
         history = {metric: {key: observations[key].get(metric) for key in historical_dates if key in observations}
                    for metric in BASELINE_RULES}
         prior = observations.get(prior_date, {})
@@ -348,7 +408,7 @@ class SummaryRepository:
         if refresh_dependencies:
             dates = self._dates_with_dependent_summaries(connection, member, dates)
         preferences = self._member_preferences(connection)
-        start_date = (_parse_date(min(dates)) - timedelta(days=29)).isoformat()
+        start_date = shift_day(_parse_date(min(dates)), -29).isoformat()
         nights, observations = self._insight_observations(connection, start_date, max(dates))
         built_by_day = self._daily_snapshots(connection, dates, nights=nights)
         for local_date, built in built_by_day.items():
@@ -391,14 +451,14 @@ class SummaryRepository:
         # Samples around midnight can belong to the preceding or following
         # night. Its tier can also affect the next day after the rolling baseline.
         # An evening stage can also move into the next morning before that 30-day dependency.
-        first, last = changed[0] - timedelta(days=1), changed[-1] + timedelta(days=31)
+        first, last = shift_day(changed[0], -1), shift_day(changed[-1], 31)
         existing = connection.execute(
             'SELECT local_date FROM health_daily_summary WHERE member_id=? AND local_date BETWEEN ? AND ?',
             (member, first.isoformat(), last.isoformat()),
         )
         for (key,) in existing:
             day = _parse_date(key)
-            if bisect_left(changed, day - timedelta(days=31)) < bisect_right(changed, day + timedelta(days=1)):
+            if bisect_left(changed, shift_day(day, -31)) < bisect_right(changed, shift_day(day, 1)):
                 refresh_dates.add(key)
         return sorted(refresh_dates)
 
@@ -412,7 +472,7 @@ class SummaryRepository:
 
     def _compute_weekly_summary(self, week_id, generated_at, daily_snapshot):
         start_date = _week_start(week_id)
-        dates = [_date_to_text(start_date + timedelta(days=offset)) for offset in range(7)]
+        dates = _date_range(start_date.isoformat(), shift_day(start_date, 6).isoformat())
         daily_summaries = self._period_summaries(dates, generated_at, daily_snapshot)
         totals: Dict[str, float] = {}
         averages: Dict[str, float] = {}
@@ -613,50 +673,83 @@ class SummaryRepository:
         affected_dates: Sequence[str],
         context_days: int = 7,
         now: Optional[str] = None,
+        *,
+        defer=None,
     ) -> Dict[str, Any]:
         dates = sorted({day for day in affected_dates if day})
-        return self._build_context(context_days, now, True, affected_dates=dates)
+        return self._build_context(context_days, now, True, affected_dates=dates, defer=defer)
 
-    def _build_context(self, days, now, write_files, *, affected_dates):
+    def _build_context(self, days, now, write_files, *, affected_dates, defer=None):
         if days < 1 or days > 90:
             raise ValueError("days must be between 1 and 90")
         with self._connect() as db:
             source = SummaryRepository(self.db_path, self.inbox_dir, member_id=self.member_id, connection=db)
-            # On one connection data_version changes when another writer commits.
-            # Let ingest proceed while computing, then exclude writers through file
-            # publication. Recompute at most once, inside the write transaction.
-            version = None if db.in_transaction else db.execute("PRAGMA data_version").fetchone()
-            prepared = source._prepare_context(days, now or utc_now_iso(), affected_dates)
-            if version is not None:
-                db.execute("BEGIN IMMEDIATE")
-                if db.execute("PRAGMA data_version").fetchone() != version:
-                    prepared = source._prepare_context(days, now or utc_now_iso(), affected_dates)
+            if db.in_transaction:
+                # The caller may still roll back. Only a post-commit refresh may export.
+                prepared = source._prepare_context(days, now or utc_now_iso(), affected_dates)
+                self._save_context(db, prepared)
+                return prepared.context
 
-            self._save_daily_summaries(db, prepared.daily)
-            for baseline in prepared.baselines:
-                self._save_baseline(db, baseline)
-            for week in prepared.weekly:
-                self._save_weekly_summary(db, week)
-            if write_files:
-                export_dates = {item["date"] for item in prepared.context["daily_metrics"]}
-                export_dates.update(affected_dates)
-                try:
-                    self._write_inbox_files(
-                        prepared.context, [prepared.daily[day] for day in sorted(export_dates)], prepared.weekly
-                    )
-                except OSError:
-                    # An unavailable Inbox doesn't invalidate the database summaries.
-                    # Never commit a caller's transaction on its behalf.
-                    if self.connection is None:
-                        db.commit()
-                    raise
+            member = self._member(db)
+            # Only a managed encrypted warehouse finishes a refresh at COMMIT.
+            # An unknown wrapper can build a context but must leave file work pending.
+            database_only = isinstance(db, EncryptedWarehouseConnection)
+            publish = (write_files and not database_only and not is_secure(self.db_path)
+                       and isinstance(db, sqlite3.Connection))
+
+            def prepare():
+                pending = _pending_dates(db, member) if publish or database_only else set()
+                dates = sorted(pending.union(affected_dates))
+                return dates, source._prepare_context(days, now or utc_now_iso(), dates)
+
+            # Let ingest proceed while computing. If another connection committed,
+            # recompute once under the writer lock, including its pending dates.
+            version = db.execute("PRAGMA data_version").fetchone()
+            dates, prepared = prepare()
+            with _transaction(db):
+                if db.execute("PRAGMA data_version").fetchone() != version:
+                    dates, prepared = prepare()
+                self._save_context(db, prepared)
+                if publish:
+                    generation = _reserve_publication(db, member, dates)
+                elif database_only and dates:
+                    db.execute("UPDATE summary_refresh SET pending_dates_json='[]' WHERE member_id=?", (member,))
+
+            if not publish:
+                return prepared.context
+            with self._publication_reader(db) as reader:
+                if not self._publish_inbox(reader, member, generation, prepared, dates, defer):
+                    # Preserve the winner's window on disk and answer this request
+                    # from a single fresh snapshot, including historical deletions.
+                    current = SummaryRepository(self.db_path, self.inbox_dir, member_id=member, connection=reader)
+                    with _transaction(reader, read_only=True):
+                        return current._prepare_context(days, now or utc_now_iso(), []).context
+            if dates:
+                _acknowledge_publication(db, member, generation)
             return prepared.context
+
+    def _publication_reader(self, db):
+        if self.connection is None:
+            return nullcontext(db)
+        # Even after COMMIT an unfinished SELECT on a borrowed connection can
+        # pin its old WAL snapshot. Reopen the actual main database for reads.
+        path, = db.execute("SELECT file FROM pragma_database_list WHERE name='main'").fetchone()
+        if not path:
+            raise ValueError("Inbox publication requires a file-backed database")
+        return connect(Path(path), readonly=True)
+
+    def _save_context(self, db, prepared):
+        self._save_daily_summaries(db, prepared.daily)
+        for baseline in prepared.baselines:
+            self._save_baseline(db, baseline)
+        for week in prepared.weekly:
+            self._save_weekly_summary(db, week)
 
     def _prepare_context(self, days, generated_at, affected_dates):
         end_date = self._latest_observed_date()
         if end_date is None:
             end_date = _date_to_text(datetime.now(timezone.utc).date())
-        start = _parse_date(end_date) - timedelta(days=days - 1)
+        start = shift_day(_parse_date(end_date), 1 - days)
         dates = _date_range(start.isoformat(), end_date)
 
         # Determine affected weeks before extending the snapshot to the requested
@@ -724,35 +817,50 @@ class SummaryRepository:
             dates.extend(day for day, _ in attributed_sleep_rows(connection, self._member(connection)))
         return max(dates) if dates else None
 
-    def _write_inbox_files(
-        self,
-        context: Dict[str, Any],
-        daily_summaries: Sequence[Dict[str, Any]],
-        weekly_summaries: Sequence[Dict[str, Any]],
-    ) -> None:
-        if is_secure(self.db_path):
-            return
-        self.inbox_dir.mkdir(parents=True, exist_ok=True)
-        (self.inbox_dir / "latest-health-context.json").write_text(
-            _stable_json(context, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        daily_dir = self.inbox_dir / "daily"
-        weekly_dir = self.inbox_dir / "weekly"
-        daily_dir.mkdir(parents=True, exist_ok=True)
-        weekly_dir.mkdir(parents=True, exist_ok=True)
-        for item in daily_summaries:
+    def _retry_inbox(self, member, generation, prepared, dates):
+        # The upload thread has returned and closed its own connection.
+        with connect(self.db_path) as db:
+            if _is_current(db, member, generation) and self._publish_inbox(db, member, generation, prepared, dates):
+                if dates:
+                    _acknowledge_publication(db, member, generation)
+
+    def _publish_inbox(self, db, member, generation, prepared, dates, defer=None):
+        with inbox_staging(self.inbox_dir) as staging:
+            files = self._write_inbox_files(staging, prepared, dates)
+            # Only mobile uploads can defer. No SQLite transaction spans I/O.
+            with directory_lock(self.inbox_dir, wait=defer is None) as locked:
+                if not locked:
+                    defer(generation, partial(self._retry_inbox, member, generation, prepared, dates))
+                    return False
+                if not _is_current(db, member, generation):
+                    return False
+                for staged, destination in files:
+                    staged.replace(destination)
+        # An upload can commit while a filesystem replacement is stalled.
+        return _is_current(db, member, generation)
+
+    def _write_inbox_files(self, staging, prepared, dates):
+        files = []
+
+        def stage(relative, content):
+            destination = self.inbox_dir / relative
+            staged = staging / destination.name
+            staged.write_text(content, encoding="utf-8")
+            staged.chmod(0o600)
+            files.append((staged, destination))
+
+        for folder in ("daily", "weekly"):
+            (self.inbox_dir / folder).mkdir(mode=0o700, exist_ok=True)
+        export_dates = {item["date"] for item in prepared.context["daily_metrics"]}
+        for day in sorted(export_dates.union(dates)):
+            item = prepared.daily[day]
+            stage(f"daily/{day}.md", _daily_markdown(item["summary"], item["data_quality"]))
+        for item in prepared.weekly:
             summary = item["summary"]
-            (daily_dir / ("%s.md" % summary["date"])).write_text(
-                _daily_markdown(summary, item["data_quality"]),
-                encoding="utf-8",
-            )
-        for item in weekly_summaries:
-            summary = item["summary"]
-            (weekly_dir / ("%s.md" % summary["week_id"])).write_text(
-                _weekly_markdown(summary, item["data_quality"]),
-                encoding="utf-8",
-            )
+            stage(f"weekly/{summary['week_id']}.md", _weekly_markdown(summary, item["data_quality"]))
+        # Readers see the new context only after its Markdown files are in place.
+        stage("latest-health-context.json", _stable_json(prepared.context, indent=2) + "\n")
+        return files
 
 
 def _date_batches(dates):
@@ -911,7 +1019,7 @@ def _affected_weeks(dates, rebuilt):
     # A late segment or deletion can transfer sleep across Sunday/Monday.
     # Only refresh adjacent weeks when their dependent day was materialized.
     days = {_parse_date(stamp) for stamp in dates}
-    neighbors = {d + timedelta(days=delta) for d in days for delta in (-1, 1)}
+    neighbors = {shift_day(d, delta) for d in days for delta in (-1, 1)}
     days.update(d for d in neighbors if d.isoformat() in rebuilt)
     return sorted({_iso_week_id(d) for d in days})
 
@@ -963,10 +1071,10 @@ def _sleep_rows(db, member, start_date=None, end_date=None):
     bounds, args = [], [member]
     if start_date:
         bounds.append("end_time_utc>=?")
-        args.append(date.fromordinal(max(1, _parse_date(start_date).toordinal() - 2)).isoformat())
+        args.append(shift_day(_parse_date(start_date), -2).isoformat())
     if end_date:
         bounds.append("end_time_utc<?")
-        args.append(date.fromordinal(min(date.max.toordinal(), _parse_date(end_date).toordinal() + 3)).isoformat() + "~")
+        args.append(shift_day(_parse_date(end_date), 3).isoformat() + "~")
     return db.execute(
         "SELECT stage, start_time_utc, end_time_utc, local_date, metadata_json, id "
         "FROM health_sleep_segments WHERE member_id=? AND is_deleted=0" +

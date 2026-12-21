@@ -63,6 +63,15 @@ def initialize_database(config: HealthServerConfig) -> None:
         connection.execute("BEGIN EXCLUSIVE")
         _ensure_schema_migrations(connection)
         migrate_v3(connection)
+        # The mobile endpoint commits facts before it attempts the rebuild.
+        # Keep only dates and a per-member publication sequence across retries.
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS summary_refresh (
+                member_id TEXT PRIMARY KEY REFERENCES family_members(member_id),
+                generation INTEGER NOT NULL,
+                pending_dates_json TEXT NOT NULL
+            )"""
+        )
         connection.execute(
             """
             INSERT INTO schema_version(version, applied_at)

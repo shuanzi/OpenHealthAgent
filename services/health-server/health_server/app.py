@@ -16,6 +16,7 @@ from .config import HealthServerConfig
 from .database import initialize_database, DATABASE_ERRORS
 from .secure_auth import credential_active
 from .diagnostics import build_diagnostics
+from .inbox import DeferredInbox
 from .ingest import IngestConflictError, IngestRepository, IngestValidationError
 from .openclaw import (
     OpenClawConflictError,
@@ -55,6 +56,8 @@ def _install_local_routes(app: FastAPI) -> None:
 
 
 def install_mobile_routes(app: FastAPI) -> None:
+    deferred_inbox = DeferredInbox()
+
     @app.post("/api/v1/mobile/ingest-batch")
     async def ingest_batch(request: Request):
         body = await request.body()
@@ -88,7 +91,7 @@ def install_mobile_routes(app: FastAPI) -> None:
                 SummaryRepository(
                     app.state.config,
                     app.state.config.inbox_dir,
-                ).rebuild_after_ingest(result.affected_dates)
+                ).rebuild_after_ingest(result.affected_dates, defer=deferred_inbox.submit)
         except Exception as exc:
             # Summaries and Inbox files are rebuildable after the ingest commit.
             logger.warning(

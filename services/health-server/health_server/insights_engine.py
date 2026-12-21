@@ -41,6 +41,17 @@ def _date(value: date | str) -> date:
     return date.fromisoformat(value) if isinstance(value, str) else value
 
 
+def shift_day(day: date, offset: int) -> date:
+    """Clip a window endpoint to the representable calendar."""
+    return date.fromordinal(max(1, min(date.max.toordinal(), day.toordinal() + offset)))
+
+
+def prior_days(day: date, count: int) -> list[str]:
+    """Return up to count days, excluding day even at the calendar boundary."""
+    end = day.toordinal()
+    return [date.fromordinal(i).isoformat() for i in range(max(1, end - count), end)]
+
+
 def _time(value: datetime | str) -> datetime:
     stamp = datetime.fromisoformat(value) if isinstance(value, str) else value
     return stamp.astimezone(timezone.utc) if stamp.tzinfo is not None else stamp.replace(tzinfo=timezone.utc)
@@ -171,7 +182,9 @@ def night_sample_window(sleep: SleepNight) -> tuple[datetime, datetime] | None:
     if sleep.main_window is None:
         return None
     start, end = sleep.main_window
-    return start - SLEEP_WINDOW_MARGIN, end + SLEEP_WINDOW_MARGIN
+    lower = datetime.min.replace(tzinfo=start.tzinfo)
+    upper = datetime.max.replace(tzinfo=end.tzinfo)
+    return start - min(start - lower, SLEEP_WINDOW_MARGIN), end + min(upper - end, SLEEP_WINDOW_MARGIN)
 
 
 def _window_values(samples: Iterable[Row], window, metric_type: str) -> list[float]:
@@ -208,14 +221,13 @@ def compute_night_hrv(sleep: SleepNight | Iterable[Row], hrv_samples: Iterable[R
 def compute_robust_baseline(metric: str, local_date: date | str, observations: Mapping[str, Any]) -> dict:
     """Use inclusive linear quartiles and the 28 days before local_date."""
     day = _date(local_date)
-    start = day - timedelta(days=28)
-    end = day - timedelta(days=1)
-    values = [value for key in _days(start, end) if (value := _value(observations.get(key))) is not None]
+    history = prior_days(day, 28)
+    values = [value for key in history if (value := _value(observations.get(key))) is not None]
     sigma_floor, direction = BASELINE_RULES[metric]
     result = {
         "metric": metric, "status": "calibrating", "observed_days": len(values),
         "coverage": {"observed_days": len(values), "window_days": 28, "minimum_days": 7},
-        "window": {"start_date": start.isoformat(), "end_date": end.isoformat()},
+        "window": {"start_date": history[0] if history else None, "end_date": history[-1] if history else None},
         "p50": None, "p25": None, "p75": None, "iqr": None, "robust_sigma": None,
         "sigma_floor": sigma_floor, "direction": direction,
     }
@@ -405,7 +417,7 @@ def compute_sleep_dimensions(
     """Apply local-date windows to precomputed nights from summarize_sleep_night."""
     day = _date(local_date)
     today = sleep_by_date.get(day.isoformat(), SleepNight())
-    previous = [sleep_by_date[key] for key in _days(day - timedelta(days=28), day - timedelta(days=1))
+    previous = [sleep_by_date[key] for key in prior_days(day, 28)
                 if key in sleep_by_date and sleep_by_date[key].duration_h is not None]
     if sleep_target_min is not None and sleep_target_min > 0:
         target_h, target_basis = sleep_target_min / 60, "member_preference"
@@ -414,12 +426,12 @@ def compute_sleep_dimensions(
     else:
         target_h, target_basis = 7.5, "default"
 
-    week = [sleep_by_date[key].duration_h for key in _days(day - timedelta(days=6), day)
+    week = [sleep_by_date[key].duration_h for key in _days(shift_day(day, -6), day)
             if key in sleep_by_date and sleep_by_date[key].duration_h is not None]
     debt = 0.0 if week else None
     for duration in week:
         debt = max(0.0, debt + max(-SLEEP_DEBT_DAILY_CREDIT_CAP_H, target_h - duration))
-    recent = [sleep_by_date[key] for key in _days(day - timedelta(days=13), day)
+    recent = [sleep_by_date[key] for key in _days(shift_day(day, -13), day)
               if key in sleep_by_date and sleep_by_date[key].main_window is not None]
     onset_mad, wake_mad, wake_center = _clock_consistency(recent)
     consistency_mad = (onset_mad + wake_mad) / 2 if wake_center is not None else None

@@ -240,28 +240,23 @@ def affected_local_dates(start_time: str, end_time: str) -> List[str]:
     end = _parse_datetime(end_time)
     if end < start:
         raise IngestValidationError("end_time must be greater than or equal to start_time")
-    current = start.date()
-    final = end.astimezone(start.tzinfo).date()
-    dates: List[str] = []
-    while current <= final:
-        dates.append(current.isoformat())
-        current += timedelta(days=1)
-    return dates
+    return _local_dates(start, end, start.tzinfo)
+
+
+def _local_dates(start, end, zone):
+    try:
+        first = start.astimezone(zone).date()
+        last = end.astimezone(zone).date()
+    except OverflowError:
+        raise IngestValidationError("local date out of range") from None
+    return [(first + timedelta(days=i)).isoformat() for i in range((last - first).days + 1)]
 
 
 def _stored_affected_local_dates(
     start_time_utc: str, end_time_utc: str, timezone_label: Optional[str]
 ) -> List[str]:
     tzinfo = _parse_timezone_label(timezone_label)
-    start = _parse_datetime(start_time_utc).astimezone(tzinfo)
-    end = _parse_datetime(end_time_utc).astimezone(tzinfo)
-    current = start.date()
-    final = end.date()
-    dates: List[str] = []
-    while current <= final:
-        dates.append(current.isoformat())
-        current += timedelta(days=1)
-    return dates
+    return _local_dates(_parse_datetime(start_time_utc), _parse_datetime(end_time_utc), tzinfo)
 
 
 class IngestRepository:
@@ -398,6 +393,11 @@ class IngestRepository:
                     self._member(connection), device_id, batch_id,
                 ),
             )
+            if affected_dates and not external_transaction:
+                # The Mac owner already schedules rebuilds in its own transaction.
+                from .summary import mark_summary_dirty
+
+                mark_summary_dirty(connection, self._member(connection), affected_dates)
             if self.publish_outbox:
                 self._write_outbox_events(
                     connection,
@@ -1194,7 +1194,10 @@ def _canonicalize_time_fields(canonical: Dict[str, Any]) -> None:
 
 
 def _to_utc_iso(value: datetime) -> str:
-    return value.astimezone(timezone.utc).isoformat()
+    try:
+        return value.astimezone(timezone.utc).isoformat()
+    except OverflowError:
+        raise IngestValidationError("UTC date out of range") from None
 
 
 def _timezone_label(value: datetime) -> str:

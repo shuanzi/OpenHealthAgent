@@ -1,4 +1,4 @@
-from contextlib import closing
+from contextlib import closing, nullcontext
 from threading import Lock
 
 from fastapi import FastAPI
@@ -23,7 +23,9 @@ class RailwayApps:
             for _ in range(2)
         )
         guard = PersistentReplayGuard(config) if config.secure_storage else ReplayGuard()
-        summary_lock = Lock()
+        # Plaintext Inbox publishers order their own short replacement step.
+        # Holding the listener lock across staging would also delay mobile uploads.
+        summary_lock = Lock() if config.secure_storage else nullcontext()
         for app in (public, private):
             app.state.config = config
             app.state.replay_guard = guard
