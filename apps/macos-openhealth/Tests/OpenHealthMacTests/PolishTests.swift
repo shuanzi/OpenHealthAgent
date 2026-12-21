@@ -443,49 +443,62 @@ final class PolishPresentationTests: XCTestCase {
         XCTAssertEqual(workout.displayType, WorkoutTypeLabel.text(for: workout.workoutType))
     }
 
-    func testSubunitChartScaleAndNaturalZeroFormatting() throws {
-        let points = try WireJSON.decode([TrendPoint].self, from: Fixtures.data(
-            #"[{"local_date":"2026-11-28","state":"positive","value":0.004,"min_value":0.001,"max_value":0.008,"sample_count":2},{"local_date":"2026-11-29","state":"natural_zero","value":0,"sample_count":1}]"#
-        ))
-        let series = ChartSeries.points(from: points)
-        XCTAssertEqual(ChartSeries.yDomain(for: series).upperBound, 0.0096, accuracy: 0.000001)
-        XCTAssertEqual(ChartSeries.yDomain(for: Array(series.suffix(1))).upperBound, 1)
-        XCTAssertEqual(ChartSeries.yDomain(for: []).upperBound, 1)
+    func testChartScaleIncludesExtremaAndZeroForSmallValues() throws {
+        let positive = #"{"local_date":"2026-11-25","state":"positive","value":0.004,"min_value":0.001,"max_value":0.008,"sample_count":2}"#
+        let zero = #"{"local_date":"2026-11-26","state":"natural_zero","value":0,"sample_count":1}"#
+        let negativeRange = #"{"local_date":"2026-11-27","state":"positive","value":-0.004,"min_value":-0.03,"max_value":-0.001,"sample_count":2}"#
+        let other = #"{"local_date":"2026-11-28","state":"positive","value":0.02,"sample_count":1}"#
+        let negative = #"{"local_date":"2026-11-29","state":"positive","value":-0.004,"sample_count":1}"#
+        let missing = #"{"local_date":"2026-11-30","state":"missing","sample_count":0}"#
+
+        func domain(_ rows: String...) throws -> ClosedRange<Double> {
+            let data = Fixtures.data("[" + rows.joined(separator: ",") + "]")
+            let wire = try WireJSON.decode([TrendPoint].self, from: data)
+            return ChartSeries.yDomain(for: ChartSeries.points(from: wire))
+        }
+        XCTAssertEqual(try domain(positive, zero).upperBound, 0.0096, accuracy: 0.000001)
+        let mixed = try domain(negativeRange, other)
+        XCTAssertEqual(mixed.lowerBound, -0.036, accuracy: 0.000001)
+        XCTAssertEqual(mixed.upperBound, 0.024, accuracy: 0.000001)
+        XCTAssertEqual(try domain(negativeRange).upperBound, 0)
+        let belowZero = try domain(negative, missing)
+        XCTAssertEqual(belowZero.lowerBound, -0.0048, accuracy: 0.000001)
+        XCTAssertEqual(belowZero.upperBound, 0)
+        XCTAssertEqual(try domain(), 0...1)
+        XCTAssertEqual(try domain(zero), 0...1)
+        XCTAssertEqual(try domain(missing), 0...1)
         XCTAssertEqual(ChartSeries.barWidth(plotWidth: 600, pointCount: 1), 36)
         XCTAssertEqual(ChartSeries.barWidth(plotWidth: 200, pointCount: 20), 5.2, accuracy: 0.0001)
         XCTAssertEqual(DesktopDisplay.number(0.004), "< 0.01")
-        XCTAssertEqual(DesktopDisplay.number(0), "0")
-    }
-
-    func testNegativeRangeExtremaAndSmallNegativeValues() throws {
-        let points = try WireJSON.decode([TrendPoint].self, from: Fixtures.data(
-            #"[{"local_date":"2026-11-28","state":"positive","value":-0.004,"min_value":-0.03,"max_value":-0.001,"sample_count":2},{"local_date":"2026-11-29","state":"positive","value":0.02,"sample_count":1}]"#
-        ))
-        let series = ChartSeries.points(from: points)
-        let mixed = ChartSeries.yDomain(for: series)
-        XCTAssertEqual(mixed.lowerBound, -0.036, accuracy: 0.000001)
-        XCTAssertEqual(mixed.upperBound, 0.024, accuracy: 0.000001)
-        XCTAssertEqual(ChartSeries.yDomain(for: Array(series.prefix(1))).upperBound, 0)
-        XCTAssertEqual(ChartSeries.yDomain(for: []), 0...1)
         XCTAssertEqual(DesktopDisplay.number(-0.004), "> -0.01")
+        XCTAssertEqual(DesktopDisplay.number(0), "0")
         XCTAssertEqual(DesktopDisplay.number(-0.0), "0")
     }
 
-    func testPureSmallNegativeSeriesUsesZeroCeilingAndLeavesRoomBelowTheValue() throws {
-        let wire = try WireJSON.decode([TrendPoint].self, from: Fixtures.data(
-            #"[{"local_date":"2026-11-28","state":"positive","value":-0.004,"sample_count":1},{"local_date":"2026-11-29","state":"missing","sample_count":0}]"#
-        ))
-        let series = ChartSeries.points(from: wire)
-        let negative = ChartSeries.yDomain(for: series)
-        XCTAssertEqual(negative.lowerBound, -0.0048, accuracy: 0.000001)
-        XCTAssertEqual(negative.upperBound, 0)
-        XCTAssertEqual(ChartSeries.yDomain(for: Array(series.suffix(1))), 0...1)
+    func testChartOrdersLeapDayAndBreaksAtInvalidOrDuplicateDates() {
+        let dates = ["2024-03-01", "2024-02-28", "2024-02-29", "2024-03-02", "2024-03-02",
+                     "2024-03-32", "2024-04-01", "2024-04-02"]
+        let wire = dates.enumerated().map { index, date in
+            TrendPoint(localDate: date, state: .positive, value: Double(index), minValue: nil, maxValue: nil,
+                       sampleCount: 1, confidence: nil)
+        }
+        let chart = ChartPresentation(points: ChartSeries.points(from: wire))
+        XCTAssertEqual(chart.points.map(\.localDate), dates.sorted())
+        XCTAssertEqual(chart.points.map(\.lineSegment), [0, 0, 0, 0, 1, 2, 3, 3])
+        XCTAssertEqual(chart.axisDates, ["2024-02-28", "2024-03-01", "2024-03-02", "2024-04-01", "2024-04-02"])
+        XCTAssertEqual(chart.byDate["2024-03-02"]?.metric.value, 4)
+        XCTAssertTrue(chart.summary.contains("8 条样本"))
     }
 
     func testFirstAndLastDaysAndProlepticCalendar() {
         XCTAssertNil(LocalDay.adding(-1, to: "0001-01-01"))
         XCTAssertNil(LocalDay.adding(1, to: "9999-12-31"))
-        XCTAssertNil(LocalDay.adding(1, to: "2026-02-30"))
+        for invalid in ["2026-02-30", "1900-02-29", "1500-02-29", "0000-12-31", "10000-01-01", "2024-13-01",
+                        "2024-00-01", "2024-01-00", "2024-1-01", "+123-01-01", "2024-+1-01", "2024-01-０１", "2024-01-01\n"] {
+            XCTAssertNil(LocalDay.adding(1, to: invalid), invalid)
+        }
+        XCTAssertEqual(LocalDay.adding(1, to: "2000-02-28"), "2000-02-29")
+        XCTAssertEqual(LocalDay.adding(1, to: "1900-02-28"), "1900-03-01")
         XCTAssertEqual(LocalDay.adding(1, to: "0001-01-01"), "0001-01-02")
         XCTAssertEqual(LocalDay.adding(1, to: "1582-10-09"), "1582-10-10")
         XCTAssertEqual(LocalDay.distance("1582-10-04", "1582-10-15"), 11)

@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
+import pytest
 from fastapi.testclient import TestClient
 
 from health_server.app import create_app
 from health_server.config import HealthServerConfig
+from health_server.database import connect
 from health_server.ingest import IngestRepository
 from health_server.security import sign_request
 from health_server.summary import SummaryRepository
@@ -124,34 +128,28 @@ def test_daily_and_weekly_summary_builders_are_deterministic_for_fixture(tmp_pat
     assert weekly["summary"]["averages"]["sleep_duration_h"] == 7.17
 
 
-def test_baseline_builder_uses_requested_window(tmp_path):
+@pytest.fixture
+def step_history(tmp_path):
     config = make_config(tmp_path)
     create_app(config)
-    repository = SummaryRepository(config.db_path, config.inbox_dir)
-    for local_date, steps in [
-        ("2026-06-19", 6000),
-        ("2026-06-20", 8000),
-        ("2026-06-21", 10000),
-    ]:
-        payload = load_fixture()
-        payload["batch_id"] = "batch-%s" % local_date
-        payload["sent_at"] = "%sT08:10:00+08:00" % local_date
-        payload["samples"] = [
-            {
-                "external_uuid": "sample-steps-%s" % local_date,
-                "metric_type": "steps",
-                "original_type": "HKQuantityTypeIdentifierStepCount",
-                "operation": "upsert",
-                "value": steps,
-                "unit": "count",
-                "start_time": "%sT07:00:00+08:00" % local_date,
-                "end_time": "%sT08:00:00+08:00" % local_date,
-            }
-        ]
-        payload["workouts"] = []
-        payload["sleep_segments"] = []
-        IngestRepository(config.db_path).ingest_batch(payload)
-        repository.rebuild_daily_summary(local_date, now="2026-06-23T00:00:00+00:00")
+    steps_sample = load_fixture()["samples"][0]
+    for day, steps in [("2026-06-19", 6000), ("2026-06-20", 8000), ("2026-06-21", 10000)]:
+        ingest_fixture(
+            config,
+            batch_id=f"steps-{day}",
+            sent_at=f"{day}T08:10:00+08:00",
+            samples=[dict(steps_sample, external_uuid=f"steps-{day}", value=steps,
+                          start_time=f"{day}T07:00:00+08:00", end_time=f"{day}T08:00:00+08:00")],
+            workouts=[],
+            sleep_segments=[],
+        )
+    return config
+
+
+def test_baseline_builder_uses_requested_window(step_history):
+    repository = SummaryRepository(step_history.db_path, step_history.inbox_dir)
+    for day in ("2026-06-19", "2026-06-20", "2026-06-21"):
+        repository.rebuild_daily_summary(day, now="2026-06-23T00:00:00+00:00")
 
     baseline = repository.rebuild_baseline(
         "steps",
@@ -171,34 +169,8 @@ def test_baseline_builder_uses_requested_window(tmp_path):
     assert baseline["data_quality"]["missing_days"] == 0
 
 
-def test_openclaw_context_includes_personal_baselines_excluding_latest_day(tmp_path):
-    config = make_config(tmp_path)
-    create_app(config)
-    repository = SummaryRepository(config.db_path, config.inbox_dir)
-    for local_date, steps in [
-        ("2026-06-19", 6000),
-        ("2026-06-20", 8000),
-        ("2026-06-21", 10000),
-    ]:
-        payload = load_fixture()
-        payload["batch_id"] = "context-baseline-%s" % local_date
-        payload["sent_at"] = "%sT08:10:00+08:00" % local_date
-        payload["samples"] = [
-            {
-                "external_uuid": "context-baseline-steps-%s" % local_date,
-                "metric_type": "steps",
-                "original_type": "HKQuantityTypeIdentifierStepCount",
-                "operation": "upsert",
-                "value": steps,
-                "unit": "count",
-                "start_time": "%sT07:00:00+08:00" % local_date,
-                "end_time": "%sT08:00:00+08:00" % local_date,
-            }
-        ]
-        payload["workouts"] = []
-        payload["sleep_segments"] = []
-        IngestRepository(config.db_path).ingest_batch(payload)
-
+def test_openclaw_context_includes_personal_baselines_excluding_latest_day(step_history):
+    repository = SummaryRepository(step_history.db_path, step_history.inbox_dir)
     context = repository.build_context(
         days=3,
         now="2026-06-22T00:00:00+00:00",
@@ -233,6 +205,99 @@ def test_openclaw_context_includes_personal_baselines_excluding_latest_day(tmp_p
     ]
     assert context["daily_metrics"][-1]["date"] == "2026-06-21"
     assert context["personal_baselines"][0]["mean"] != 10000
+
+
+def test_context_reuses_daily_summaries_for_baselines_and_full_weeks(step_history):
+    # Both windows end on Sunday. The same active week needs no extra boundary dates.
+    reads = []
+    with connect(step_history.db_path) as db:
+        repo = SummaryRepository(step_history.db_path, step_history.inbox_dir, connection=db)
+        for days in (7, 84):
+            statements = []
+            db.set_trace_callback(statements.append)
+            context = repo.build_context(days=days, write_files=False)
+            db.set_trace_callback(None)
+            assert context["personal_baselines"][0]["mean"] == 7000
+            assert context["data_quality"]["observed_days"] == 3
+            reads.append(sum("HEALTH_SAMPLES" in sql.upper() for sql in statements))
+            writes = sum("INSERT INTO HEALTH_DAILY_SUMMARY" in sql.upper() for sql in statements)
+            assert writes == days
+    assert reads[1] <= reads[0]
+
+
+def test_ingest_rebuild_keeps_full_week_outside_context_and_refreshes_corrections(step_history):
+    # Saturday is outside a one-day context, but still contributes to the same ISO week.
+    with connect(step_history.db_path) as db:
+        repo = SummaryRepository(step_history.db_path, step_history.inbox_dir, connection=db)
+        for value in (10000, 0):
+            db.execute("UPDATE health_samples SET value=? WHERE local_date='2026-06-21'", (value,))
+            before = db.total_changes
+            context = repo.rebuild_after_ingest(["2026-06-21"], context_days=1)
+            assert context["daily_metrics"] == [{"date": "2026-06-21", "steps": value}]
+            assert db.total_changes - before == 8  # Seven stored dates, one weekly summary.
+            raw, = db.execute("SELECT summary_json FROM health_weekly_summary WHERE week_id='2026-W25'").fetchone()
+            assert json.loads(raw)["totals"] == {"steps": 14000 + value}
+
+
+@pytest.mark.parametrize("operation, mean, total", [("upsert", 900, 920), ("delete", None, 20)])
+def test_context_overlapping_ingest_keeps_new_summaries(tmp_path, monkeypatch, operation, mean, total):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    payload = load_fixture()
+    monday = dict(payload["samples"][0], value=100)
+    tuesday = dict(monday, external_uuid="tuesday", value=20,
+                   start_time="2026-06-23T07:00:00+08:00", end_time="2026-06-23T08:00:00+08:00")
+    payload.update(samples=[monday, tuesday], workouts=[], sleep_segments=[],
+                   sent_at="2026-06-23T09:00:00+08:00")
+    assert post_ingest(client, payload).status_code == 202
+
+    paused, resume = Event(), Event()
+    original = SummaryRepository._context_personal_baselines
+
+    def pause_first_reader(self, *args, **kwargs):
+        if not paused.is_set():
+            paused.set()
+            assert resume.wait(timeout=10)
+        return original(self, *args, **kwargs)
+
+    def check_published():
+        with connect(config.db_path) as db:
+            baseline, = db.execute(
+                "SELECT baseline_json FROM health_baseline WHERE metric_type='steps' "
+                "AND window_start_date='2026-06-17' AND window_end_date='2026-06-22'"
+            ).fetchone()
+            weekly, = db.execute(
+                "SELECT summary_json FROM health_weekly_summary WHERE week_id='2026-W26'"
+            ).fetchone()
+            daily, = db.execute(
+                "SELECT summary_json FROM health_daily_summary WHERE local_date='2026-06-22'"
+            ).fetchone()
+        assert json.loads(baseline)["mean"] == mean
+        assert json.loads(weekly)["totals"]["steps"] == total
+        assert json.loads(daily)["metrics"].get("steps") == mean
+        for path, steps in (("weekly/2026-W26.md", total), ("daily/2026-06-22.md", mean)):
+            lines = (config.inbox_dir / path).read_text().splitlines()
+            expected = [] if steps is None else [f"- steps: {steps:.1f}"]
+            assert [line for line in lines if line.startswith("- steps:")] == expected
+        latest = json.loads((config.inbox_dir / "latest-health-context.json").read_text())
+        assert latest["personal_baselines"][0]["mean"] == mean
+        assert [day["steps"] for day in latest["daily_metrics"]] == ([20] if mean is None else [mean, 20])
+        return latest
+
+    monkeypatch.setattr(SummaryRepository, "_context_personal_baselines", pause_first_reader)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(get_context, client)
+        try:
+            assert paused.wait(timeout=10)
+            change = dict(payload, batch_id="change", sent_at="2026-06-23T10:00:00+08:00",
+                          samples=[dict(monday, operation=operation, value=900)])
+            assert post_ingest(client, change, timestamp=NOW + 1).status_code == 202
+            check_published()
+        finally:
+            resume.set()
+        response = pending.result(timeout=10)
+    assert response.status_code == 200
+    assert response.json() == check_published()
 
 
 def test_openclaw_context_is_aggregated_redacted_and_audited(tmp_path):
@@ -298,311 +363,92 @@ def test_openclaw_context_is_aggregated_redacted_and_audited(tmp_path):
     assert "sample_steps_001" not in audit_rows[0][4]
 
 
-def test_context_marks_missing_days_as_low_confidence(tmp_path):
-    config = make_config(tmp_path)
-    client = TestClient(create_app(config))
-    payload = load_fixture()
-    payload["batch_id"] = "batch-complete-day-with-missing-window-day"
-    payload["samples"].append(
-        {
-            "external_uuid": "sample-hrv-complete-day",
-            "metric_type": "hrv_ms",
-            "original_type": "HKQuantityTypeIdentifierHeartRateVariabilitySDNN",
-            "operation": "upsert",
-            "value": 40,
-            "unit": "ms",
-            "start_time": "2026-06-22T06:10:00+08:00",
-            "end_time": "2026-06-22T06:15:00+08:00",
-        }
-    )
-    IngestRepository(config.db_path).ingest_batch(payload)
-
-    response = get_context(client, query="days=2")
-
-    assert response.status_code == 200
-    data_quality = response.json()["data_quality"]
-    assert data_quality["authorization_status"] == "complete"
-    assert data_quality["partial_authorization"] is False
-    assert data_quality["observed_days"] == 1
-    assert data_quality["missing_days"] == 1
-    assert data_quality["low_confidence_reasons"] == ["missing days in period"]
-
-
-def test_weekly_summary_marks_sparse_period_without_changing_authorization(tmp_path):
-    config = make_config(tmp_path)
-    create_app(config)
-    payload = load_fixture()
-    payload["batch_id"] = "batch-complete-day-with-sparse-week"
-    payload["samples"].append(
-        {
-            "external_uuid": "sample-hrv-complete-sparse-week",
-            "metric_type": "hrv_ms",
-            "original_type": "HKQuantityTypeIdentifierHeartRateVariabilitySDNN",
-            "operation": "upsert",
-            "value": 40,
-            "unit": "ms",
-            "start_time": "2026-06-22T06:10:00+08:00",
-            "end_time": "2026-06-22T06:15:00+08:00",
-        }
-    )
-    IngestRepository(config.db_path).ingest_batch(payload)
-    repository = SummaryRepository(config.db_path, config.inbox_dir)
-
-    weekly = repository.rebuild_weekly_summary(
-        "2026-W26",
-        now="2026-06-23T00:00:00+00:00",
-    )
-    repository.build_context(days=7, now="2026-06-23T00:00:00+00:00")
-
-    assert weekly["data_quality"] == {
-        "authorization_status": "complete",
-        "partial_authorization": False,
-        "observed_days": 1,
-        "missing_days": 6,
-        "low_confidence_reasons": ["missing days in period"],
+def quantity_sample(metric, identifier, value, unit, start="07:00", end="08:00"):
+    return {
+        "external_uuid": f"sample-{metric}-{start}",
+        "metric_type": metric,
+        "original_type": f"HKQuantityTypeIdentifier{identifier}",
+        "operation": "upsert",
+        "value": value,
+        "unit": unit,
+        "start_time": f"2026-06-22T{start}:00+08:00",
+        "end_time": f"2026-06-22T{end}:00+08:00",
     }
-    weekly_file = config.inbox_dir / "weekly" / "2026-W26.md"
-    assert weekly_file.read_text().count("missing days in period") == 1
 
 
-def test_openclaw_context_includes_available_hrv_metric(tmp_path):
+def hrv_sample():
+    return quantity_sample("hrv_ms", "HeartRateVariabilitySDNN", 42, "ms", "06:10", "06:15")
+
+
+def test_complete_day_in_sparse_context_and_week(tmp_path):
     config = make_config(tmp_path)
     client = TestClient(create_app(config))
-    payload = load_fixture()
-    payload["batch_id"] = "batch-with-hrv"
-    payload["samples"].append(
-        {
-            "external_uuid": "sample-hrv-001",
-            "metric_type": "hrv_ms",
-            "original_type": "HKQuantityTypeIdentifierHeartRateVariabilitySDNN",
-            "operation": "upsert",
-            "value": 42,
-            "unit": "ms",
-            "start_time": "2026-06-22T06:10:00+08:00",
-            "end_time": "2026-06-22T06:15:00+08:00",
-            "source_name": "Apple Watch",
-            "source_device": "Apple Watch",
-        }
-    )
-    IngestRepository(config.db_path).ingest_batch(payload)
+    ingest_fixture(config, samples=[*load_fixture()["samples"], hrv_sample()])
 
     response = get_context(client, query="days=1")
-
     assert response.status_code == 200
     body = response.json()
     assert body["daily_metrics"][0]["hrv_ms"] == 42.0
     assert "missing hrv_ms" not in body["data_quality"]["low_confidence_reasons"]
 
-
-def test_daily_summary_includes_activity_samples_without_steps(tmp_path):
-    config = make_config(tmp_path)
-    client = TestClient(create_app(config))
-    payload = load_fixture()
-    payload["batch_id"] = "batch-activity-only"
-    payload["samples"] = [
-        {
-            "external_uuid": "sample-active-energy-001",
-            "metric_type": "active_energy_kcal",
-            "original_type": "HKQuantityTypeIdentifierActiveEnergyBurned",
-            "operation": "upsert",
-            "value": 210,
-            "unit": "kcal",
-            "start_time": "2026-06-22T07:00:00+08:00",
-            "end_time": "2026-06-22T08:00:00+08:00",
-        },
-        {
-            "external_uuid": "sample-exercise-minutes-001",
-            "metric_type": "exercise_minutes",
-            "original_type": "HKQuantityTypeIdentifierAppleExerciseTime",
-            "operation": "upsert",
-            "value": 30,
-            "unit": "min",
-            "start_time": "2026-06-22T07:00:00+08:00",
-            "end_time": "2026-06-22T08:00:00+08:00",
-        },
-        {
-            "external_uuid": "sample-distance-001",
-            "metric_type": "walking_running_distance_m",
-            "original_type": "HKQuantityTypeIdentifierDistanceWalkingRunning",
-            "operation": "upsert",
-            "value": 2500,
-            "unit": "m",
-            "start_time": "2026-06-22T07:00:00+08:00",
-            "end_time": "2026-06-22T08:00:00+08:00",
-        },
-    ]
-    payload["workouts"] = []
-    payload["sleep_segments"] = []
-    IngestRepository(config.db_path).ingest_batch(payload)
-
-    response = get_context(client, query="days=1")
-
+    response = get_context(client, query="days=2")
     assert response.status_code == 200
-    body = response.json()
-    assert body["data_quality"]["observed_days"] == 1
-    assert body["daily_metrics"] == [
-        {
-            "date": "2026-06-22",
-            "active_energy_kcal": 210.0,
-            "exercise_minutes": 30.0,
-            "walking_running_distance_km": 2.5,
-        }
-    ]
-    assert "no health data in period" not in body["data_quality"]["low_confidence_reasons"]
-
-
-def test_context_includes_remaining_core_sample_metrics(tmp_path):
-    config = make_config(tmp_path)
-    client = TestClient(create_app(config))
-    payload = load_fixture()
-    payload["batch_id"] = "batch-remaining-core-metrics"
-    payload["samples"] = [
-        {
-            "external_uuid": "sample-stand-hours-001",
-            "metric_type": "stand_hours",
-            "original_type": "HKQuantityTypeIdentifierAppleStandTime",
-            "operation": "upsert",
-            "value": 2,
-            "unit": "h",
-            "start_time": "2026-06-22T07:00:00+08:00",
-            "end_time": "2026-06-22T09:00:00+08:00",
-        },
-        {
-            "external_uuid": "sample-heart-rate-001",
-            "metric_type": "heart_rate_bpm",
-            "original_type": "HKQuantityTypeIdentifierHeartRate",
-            "operation": "upsert",
-            "value": 80,
-            "unit": "bpm",
-            "start_time": "2026-06-22T07:00:00+08:00",
-            "end_time": "2026-06-22T07:01:00+08:00",
-        },
-        {
-            "external_uuid": "sample-walking-hr-001",
-            "metric_type": "walking_heart_rate_avg_bpm",
-            "original_type": "HKQuantityTypeIdentifierWalkingHeartRateAverage",
-            "operation": "upsert",
-            "value": 92,
-            "unit": "bpm",
-            "start_time": "2026-06-22T07:00:00+08:00",
-            "end_time": "2026-06-22T08:00:00+08:00",
-        },
-        {
-            "external_uuid": "sample-vo2-001",
-            "metric_type": "vo2_max_ml_kg_min",
-            "original_type": "HKQuantityTypeIdentifierVO2Max",
-            "operation": "upsert",
-            "value": 38,
-            "unit": "ml/kg/min",
-            "start_time": "2026-06-22T07:00:00+08:00",
-            "end_time": "2026-06-22T07:10:00+08:00",
-        },
-        {
-            "external_uuid": "sample-body-mass-001",
-            "metric_type": "body_mass_kg",
-            "original_type": "HKQuantityTypeIdentifierBodyMass",
-            "operation": "upsert",
-            "value": 72,
-            "unit": "kg",
-            "start_time": "2026-06-22T07:00:00+08:00",
-            "end_time": "2026-06-22T07:01:00+08:00",
-        },
-        {
-            "external_uuid": "sample-bmi-001",
-            "metric_type": "bmi",
-            "original_type": "HKQuantityTypeIdentifierBodyMassIndex",
-            "operation": "upsert",
-            "value": 22.5,
-            "unit": "count",
-            "start_time": "2026-06-22T07:00:00+08:00",
-            "end_time": "2026-06-22T07:01:00+08:00",
-        },
-        {
-            "external_uuid": "sample-body-fat-001",
-            "metric_type": "body_fat_percentage",
-            "original_type": "HKQuantityTypeIdentifierBodyFatPercentage",
-            "operation": "upsert",
-            "value": 18,
-            "unit": "%",
-            "start_time": "2026-06-22T07:00:00+08:00",
-            "end_time": "2026-06-22T07:01:00+08:00",
-        },
-    ]
-    payload["workouts"] = []
-    payload["sleep_segments"] = []
-    IngestRepository(config.db_path).ingest_batch(payload)
-
-    response = get_context(client, query="days=1")
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["data_quality"]["observed_days"] == 1
-    assert body["daily_metrics"] == [
-        {
-            "date": "2026-06-22",
-            "stand_hours": 2.0,
-            "heart_rate_avg_bpm": 80.0,
-            "walking_heart_rate_avg_bpm": 92.0,
-            "vo2_max_ml_kg_min": 38.0,
-            "body_mass_kg": 72.0,
-            "bmi": 22.5,
-            "body_fat_percentage": 18.0,
-        }
-    ]
-    assert "no health data in period" not in body["data_quality"]["low_confidence_reasons"]
-
-def test_weekly_summary_totals_include_activity_samples_without_steps(tmp_path):
-    config = make_config(tmp_path)
-    create_app(config)
-    payload = load_fixture()
-    payload["batch_id"] = "batch-weekly-activity-only"
-    payload["samples"] = [
-        {
-            "external_uuid": "sample-weekly-active-energy-001",
-            "metric_type": "active_energy_kcal",
-            "original_type": "HKQuantityTypeIdentifierActiveEnergyBurned",
-            "operation": "upsert",
-            "value": 210,
-            "unit": "kcal",
-            "start_time": "2026-06-22T07:00:00+08:00",
-            "end_time": "2026-06-22T08:00:00+08:00",
-        },
-        {
-            "external_uuid": "sample-weekly-exercise-minutes-001",
-            "metric_type": "exercise_minutes",
-            "original_type": "HKQuantityTypeIdentifierAppleExerciseTime",
-            "operation": "upsert",
-            "value": 30,
-            "unit": "min",
-            "start_time": "2026-06-22T07:00:00+08:00",
-            "end_time": "2026-06-22T08:00:00+08:00",
-        },
-        {
-            "external_uuid": "sample-weekly-distance-001",
-            "metric_type": "walking_running_distance_m",
-            "original_type": "HKQuantityTypeIdentifierDistanceWalkingRunning",
-            "operation": "upsert",
-            "value": 2500,
-            "unit": "m",
-            "start_time": "2026-06-22T07:00:00+08:00",
-            "end_time": "2026-06-22T08:00:00+08:00",
-        },
-    ]
-    payload["workouts"] = []
-    payload["sleep_segments"] = []
-    IngestRepository(config.db_path).ingest_batch(payload)
-    repository = SummaryRepository(config.db_path, config.inbox_dir)
-
-    weekly = repository.rebuild_weekly_summary(
-        "2026-W26",
-        now="2026-06-23T00:00:00+00:00",
-    )
-
-    assert weekly["summary"]["totals"] == {
-        "active_energy_kcal": 210.0,
-        "exercise_minutes": 30.0,
-        "walking_running_distance_km": 2.5,
+    quality = response.json()["data_quality"]
+    assert quality == {
+        "authorization_status": "complete",
+        "partial_authorization": False,
+        "observed_days": 1,
+        "missing_days": 1,
+        "low_confidence_reasons": ["missing days in period"],
     }
+    weekly = SummaryRepository(config.db_path, config.inbox_dir).rebuild_weekly_summary("2026-W26")
+    assert weekly["data_quality"] == dict(quality, missing_days=6)
+    weekly_file = config.inbox_dir / "weekly" / "2026-W26.md"
+    assert weekly_file.read_text().count("missing days in period") == 1
+
+
+@pytest.mark.parametrize("samples, totals, averages", [
+    pytest.param(
+        [
+            quantity_sample("active_energy_kcal", "ActiveEnergyBurned", 90, "kcal", end="07:30"),
+            quantity_sample("active_energy_kcal", "ActiveEnergyBurned", 120, "kcal", start="07:30"),
+            quantity_sample("exercise_minutes", "AppleExerciseTime", 30, "min"),
+            quantity_sample("walking_running_distance_m", "DistanceWalkingRunning", 2500, "m"),
+        ],
+        {"active_energy_kcal": 210.0, "exercise_minutes": 30.0, "walking_running_distance_km": 2.5},
+        {},
+        id="activity-without-steps",
+    ),
+    pytest.param(
+        [
+            quantity_sample("stand_hours", "AppleStandTime", 2, "h", end="09:00"),
+            quantity_sample("heart_rate_bpm", "HeartRate", 70, "bpm", end="07:01"),
+            quantity_sample("heart_rate_bpm", "HeartRate", 90, "bpm", "07:01", "07:02"),
+            quantity_sample("walking_heart_rate_avg_bpm", "WalkingHeartRateAverage", 92, "bpm"),
+            quantity_sample("vo2_max_ml_kg_min", "VO2Max", 38, "ml/kg/min", end="07:10"),
+            quantity_sample("body_mass_kg", "BodyMass", 72, "kg", end="07:01"),
+            quantity_sample("bmi", "BodyMassIndex", 22.5, "count", end="07:01"),
+            quantity_sample("body_fat_percentage", "BodyFatPercentage", 18, "%", end="07:01"),
+        ],
+        {"stand_hours": 2.0},
+        {"heart_rate_avg_bpm": 80.0, "walking_heart_rate_avg_bpm": 92.0, "vo2_max_ml_kg_min": 38.0,
+         "body_mass_kg": 72.0, "bmi": 22.5, "body_fat_percentage": 18.0},
+        id="heart-and-body",
+    ),
+])
+def test_daily_and_weekly_sample_metrics_without_steps(tmp_path, samples, totals, averages):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    ingest_fixture(config, samples=samples, workouts=[], sleep_segments=[])
+    response = get_context(client, query="days=1")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["data_quality"]["observed_days"] == 1
+    assert body["daily_metrics"] == [{"date": "2026-06-22", **totals, **averages}]
+    assert "no health data in period" not in body["data_quality"]["low_confidence_reasons"]
+    weekly = SummaryRepository(config.db_path, config.inbox_dir).rebuild_weekly_summary("2026-W26")
+    assert weekly["summary"]["totals"] == totals
+    assert weekly["summary"]["averages"] == averages
 
 
 def test_file_inbox_outputs_are_rebuilt_without_sensitive_fields(tmp_path):
@@ -629,179 +475,112 @@ def test_file_inbox_outputs_are_rebuilt_without_sensitive_fields(tmp_path):
     assert "# Weekly Health Summary - 2026-W26" in weekly.read_text()
 
 
-def test_partial_authorization_reports_low_confidence_reasons(tmp_path):
+@pytest.mark.parametrize("include_steps, reasons", [
+    pytest.param(True, ["missing sleep_duration_h", "missing resting_hr", "missing hrv_ms", "missing workouts"],
+                 id="steps-only"),
+    pytest.param(False, ["missing steps"], id="all-but-steps"),
+])
+def test_partial_authorization_reports_low_confidence_reasons(tmp_path, include_steps, reasons):
     config = make_config(tmp_path)
     client = TestClient(create_app(config))
-    payload = load_fixture()
-    payload["batch_id"] = "batch-partial-authorization"
-    payload["samples"] = [payload["samples"][0]]
-    payload["workouts"] = []
-    payload["sleep_segments"] = []
-    IngestRepository(config.db_path).ingest_batch(payload)
+    samples = load_fixture()["samples"]
+    if include_steps:
+        ingest_fixture(config, samples=[samples[0]], workouts=[], sleep_segments=[])
+    else:
+        ingest_fixture(config, samples=[sample for sample in samples if sample["metric_type"] != "steps"] + [hrv_sample()])
 
     response = get_context(client, query="days=1")
-
     assert response.status_code == 200
     data_quality = response.json()["data_quality"]
     assert data_quality["authorization_status"] == "partial"
     assert data_quality["partial_authorization"] is True
-    assert data_quality["low_confidence_reasons"] == [
-        "missing sleep_duration_h",
-        "missing resting_hr",
-        "missing hrv_ms",
-        "missing workouts",
-    ]
-
-
-def test_missing_steps_marks_partial_authorization(tmp_path):
-    config = make_config(tmp_path)
-    client = TestClient(create_app(config))
-    payload = load_fixture()
-    payload["batch_id"] = "batch-missing-steps-only"
-    payload["samples"] = [
-        sample for sample in payload["samples"] if sample["metric_type"] != "steps"
-    ]
-    payload["samples"].append(
-        {
-            "external_uuid": "sample-hrv-missing-steps-test",
-            "metric_type": "hrv_ms",
-            "original_type": "HKQuantityTypeIdentifierHeartRateVariabilitySDNN",
-            "operation": "upsert",
-            "value": 40,
-            "unit": "ms",
-            "start_time": "2026-06-22T06:10:00+08:00",
-            "end_time": "2026-06-22T06:15:00+08:00",
-        }
-    )
-    IngestRepository(config.db_path).ingest_batch(payload)
-
-    response = get_context(client, query="days=1")
-
-    assert response.status_code == 200
-    data_quality = response.json()["data_quality"]
-    assert data_quality["authorization_status"] == "partial"
-    assert data_quality["partial_authorization"] is True
-    assert data_quality["low_confidence_reasons"] == ["missing steps"]
+    assert data_quality["low_confidence_reasons"] == reasons
 
 
 def test_context_rebuilds_after_delayed_sleep_correction(tmp_path):
     config = make_config(tmp_path)
     client = TestClient(create_app(config))
-    first = load_fixture()
-    first["batch_id"] = "batch-sleep-short"
-    first["samples"] = []
-    first["workouts"] = []
-    first["sleep_segments"] = [
-        dict(
-            first["sleep_segments"][0],
-            external_uuid="sleep-delayed-correction",
-            start_time="2026-06-21T23:40:00+08:00",
-            end_time="2026-06-22T05:40:00+08:00",
+    segment = load_fixture()["sleep_segments"][0]
+    for end, expected_hours in [("05:40", 6.0), ("07:40", 8.0)]:
+        ingest_fixture(
+            config, batch_id=f"sleep-{expected_hours:g}", samples=[], workouts=[],
+            sleep_segments=[dict(segment, end_time=f"2026-06-22T{end}:00+08:00")],
         )
-    ]
-    second = load_fixture()
-    second["batch_id"] = "batch-sleep-corrected"
-    second["samples"] = []
-    second["workouts"] = []
-    second["sleep_segments"] = [
-        dict(
-            first["sleep_segments"][0],
-            start_time="2026-06-21T23:40:00+08:00",
-            end_time="2026-06-22T07:40:00+08:00",
-        )
-    ]
-
-    IngestRepository(config.db_path).ingest_batch(first)
-    initial = get_context(client, query="days=1").json()
-    IngestRepository(config.db_path).ingest_batch(second)
-    corrected = get_context(client, query="days=1").json()
-
-    assert initial["daily_metrics"][0]["sleep_duration_h"] == 6.0
-    assert corrected["daily_metrics"][0]["sleep_duration_h"] == 8.0
+        response = get_context(client, query="days=1")
+        assert response.status_code == 200
+        assert response.json()["daily_metrics"][0]["sleep_duration_h"] == expected_hours
 
 
 def test_sleep_duration_excludes_in_bed_and_merges_true_sleep_stages(tmp_path):
     config = make_config(tmp_path)
     create_app(config)
-    payload = load_fixture()
-    payload["batch_id"] = "batch-sleep-stages-with-in-bed"
-    payload["samples"] = []
-    payload["workouts"] = []
-    payload["sleep_segments"] = [
-        {
-            "external_uuid": "sleep-in-bed",
-            "stage": "in_bed",
-            "operation": "upsert",
-            "start_time": "2026-06-21T23:00:00+08:00",
-            "end_time": "2026-06-22T07:00:00+08:00",
-            "source_name": "Apple Watch",
-        },
-        {
-            "external_uuid": "sleep-core",
-            "stage": "core",
-            "operation": "upsert",
-            "start_time": "2026-06-21T23:30:00+08:00",
-            "end_time": "2026-06-22T02:30:00+08:00",
-            "source_name": "Apple Watch",
-        },
-        {
-            "external_uuid": "sleep-deep",
-            "stage": "deep",
-            "operation": "upsert",
-            "start_time": "2026-06-22T02:00:00+08:00",
-            "end_time": "2026-06-22T04:00:00+08:00",
-            "source_name": "Apple Watch",
-        },
-        {
-            "external_uuid": "sleep-awake",
-            "stage": "awake",
-            "operation": "upsert",
-            "start_time": "2026-06-22T04:00:00+08:00",
-            "end_time": "2026-06-22T04:30:00+08:00",
-            "source_name": "Apple Watch",
-        },
-        {
-            "external_uuid": "sleep-rem",
-            "stage": "rem",
-            "operation": "upsert",
-            "start_time": "2026-06-22T04:30:00+08:00",
-            "end_time": "2026-06-22T06:00:00+08:00",
-            "source_name": "Apple Watch",
-        },
+    stages = [
+        ("in_bed", "21T23:00", "22T07:00"),
+        ("core", "21T23:30", "22T02:30"),
+        ("deep", "22T02:00", "22T04:00"),
+        ("awake", "22T04:00", "22T04:30"),
+        ("rem", "22T04:30", "22T06:00"),
     ]
-    IngestRepository(config.db_path).ingest_batch(payload)
-    repository = SummaryRepository(config.db_path, config.inbox_dir)
-
-    daily = repository.rebuild_daily_summary("2026-06-22")
-
+    template = load_fixture()["sleep_segments"][0]
+    ingest_fixture(config, samples=[], workouts=[], sleep_segments=[
+        dict(template, external_uuid=f"sleep-{stage}", stage=stage,
+             start_time=f"2026-06-{start}:00+08:00", end_time=f"2026-06-{end}:00+08:00")
+        for stage, start, end in stages
+    ])
+    daily = SummaryRepository(config.db_path, config.inbox_dir).rebuild_daily_summary("2026-06-22")
     assert daily["summary"]["metrics"]["sleep_duration_h"] == 6.0
 
 
-def test_ingest_scheduled_rebuild_refreshes_inbox_after_workout_correction(tmp_path):
+def test_night_observations_preserve_utc_boundaries_and_exclude_daytime(tmp_path):
     config = make_config(tmp_path)
-    client = TestClient(create_app(config))
-    first = load_fixture()
-    first["batch_id"] = "batch-workout-short"
-    first["samples"] = []
-    first["sleep_segments"] = []
-    first["workouts"] = [
-        dict(
-            first["workouts"][0],
-            external_uuid="workout-delayed-correction",
-            duration_sec=2520,
+    create_app(config)
+    # Two separate nights, one with no samples. Historical rows use both UTC suffixes.
+    with connect(config.db_path) as db:
+        db.executemany(
+            "INSERT INTO health_sleep_segments(id,external_uuid,stage,start_time_utc,end_time_utc,"
+            "local_date,device_id,created_at,updated_at) VALUES (?,?,'deep',?,?,?,'test','now','now')",
+            [(day, day, day + "T00:15:00.500Z", day + "T06:45:00Z", day)
+             for day in ("2026-06-01", "2026-06-22")],
         )
-    ]
-    second = load_fixture()
-    second["batch_id"] = "batch-workout-corrected"
-    second["samples"] = []
-    second["sleep_segments"] = []
-    second["workouts"] = [
-        dict(
-            first["workouts"][0],
-            duration_sec=3600,
+        samples = [
+            ("00:00:00.499999Z", 10),
+            ("00:00:00.500+00:00", 40),
+            ("07:00:00Z", 60),
+            ("07:00:00.000001+00:00", 90),
+            ("12:00:00Z", 100),
+        ]
+        db.executemany(
+            "INSERT INTO health_samples(id,external_uuid,metric_type,original_type,value,unit,"
+            "start_time_utc,end_time_utc,local_date,device_id,created_at,updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,'2026-06-01','test','now','now')",
+            [(metric + time, time, metric, metric, value, unit, "2026-06-01T" + time, "2026-06-01T" + time)
+             for metric, unit in (("hrv_ms", "ms"), ("oxygen_saturation_pct", "%"))
+             for time, value in samples],
         )
+    repo = SummaryRepository(config.db_path, config.inbox_dir)
+    _, observed = repo.get_insight_observations("2026-06-01", "2026-06-22")
+    first = observed["2026-06-01"]
+    assert first["night_hrv_ms"]["sample_count"] == 2
+    assert first["night_hrv_ms"]["value"] == first["oxygen_saturation_pct"] == 50
+    assert observed["2026-06-22"]["night_hrv_ms"]["state"] == "missing"
+    assert repo.rebuild_daily_summary("2026-06-01")["summary"]["metrics"]["hrv_ms"] == 60
+
+
+@pytest.fixture
+def workout_correction():
+    payload = load_fixture()
+    workout = payload["workouts"][0]
+    return [
+        dict(payload, batch_id=f"workout-{seconds}", samples=[], sleep_segments=[],
+             workouts=[dict(workout, duration_sec=seconds)])
+        for seconds in (2520, 3600)
     ]
 
+
+def test_ingest_scheduled_rebuild_refreshes_inbox_after_workout_correction(tmp_path, workout_correction):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    first, second = workout_correction
     assert post_ingest(client, first, timestamp=NOW).status_code == 202
     latest = config.inbox_dir / "latest-health-context.json"
     assert latest.is_file()
@@ -813,20 +592,10 @@ def test_ingest_scheduled_rebuild_refreshes_inbox_after_workout_correction(tmp_p
     assert refreshed["daily_metrics"][0]["workout_duration_min"] == 60.0
 
 
-def test_ingest_rebuild_refreshes_affected_files_outside_latest_context_window(tmp_path):
+def test_ingest_rebuild_refreshes_affected_files_outside_latest_context_window(tmp_path, workout_correction):
     config = make_config(tmp_path)
     client = TestClient(create_app(config))
-    old = load_fixture()
-    old["batch_id"] = "batch-old-workout-short"
-    old["samples"] = []
-    old["sleep_segments"] = []
-    old["workouts"] = [
-        dict(
-            old["workouts"][0],
-            external_uuid="old-workout-delayed-correction",
-            duration_sec=2520,
-        )
-    ]
+    old, corrected = workout_correction
     newer = load_fixture()
     newer["batch_id"] = "batch-newer-observed-date"
     newer["sent_at"] = "2026-07-09T08:10:00+08:00"
@@ -840,16 +609,6 @@ def test_ingest_rebuild_refreshes_affected_files_outside_latest_context_window(t
     ]
     newer["workouts"] = []
     newer["sleep_segments"] = []
-    corrected = load_fixture()
-    corrected["batch_id"] = "batch-old-workout-corrected"
-    corrected["samples"] = []
-    corrected["sleep_segments"] = []
-    corrected["workouts"] = [
-        dict(
-            old["workouts"][0],
-            duration_sec=3600,
-        )
-    ]
 
     assert post_ingest(client, old, timestamp=NOW).status_code == 202
     assert post_ingest(client, newer, timestamp=NOW + 1).status_code == 202
@@ -861,6 +620,9 @@ def test_ingest_rebuild_refreshes_affected_files_outside_latest_context_window(t
 
     assert "workout_duration_min: 60.0" in daily.read_text()
     assert "workout_duration_min: 60.0" in weekly.read_text()
+    latest = json.loads((config.inbox_dir / "latest-health-context.json").read_text())
+    assert latest["period"]["end_date"] == "2026-07-09"
+    assert latest["recent_workouts"] == []
 
 
 def test_ingest_stays_accepted_when_summary_rebuild_fails(tmp_path):
@@ -870,6 +632,8 @@ def test_ingest_stays_accepted_when_summary_rebuild_fails(tmp_path):
     payload = load_fixture()
 
     first = post_ingest(client, payload, timestamp=NOW)
+    # A broken Inbox must not roll back successfully rebuilt database rows.
+    assert fetch_all(config.db_path, "SELECT 1 FROM health_weekly_summary WHERE week_id='2026-W26'")
     retry = post_ingest(client, payload, timestamp=NOW + 1)
     config.inbox_dir.unlink()
     recovered = post_ingest(client, payload, timestamp=NOW + 2)

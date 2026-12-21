@@ -4382,12 +4382,20 @@ final class RelayAppTests: XCTestCase {
 
         _ = try await f.controller.prepareFamily(invitation: f.familyInvitation(expiresAt: Date() + 600))
         try await f.controller.activateFamily()
-        try await seedRelayQueue(f, to: 61, now: Date() - 61)
-        let replacement = relayIssueModel(f, source: PersonalHealthFake())
-        await replacement.pollRelayReceipts(now: Date() - 61)
+        let now = Date() - 120
+        try await seedRelayQueue(f, to: 61, now: now)
+        // Reopening also schedules a foreground read. Keep it from adding a 62nd batch
+        // after the sleeper has drained the last upload and exhausted the request quota.
+        let replacement = relayIssueModel(f, source: PayloadHealthStoreFake(records: [:]))
+        await replacement.pollRelayReceipts(now: now)
+        let consumed = try XCTUnwrap(replacement.sessionProgress.pacedUploadUntil)
         XCTAssertEqual(replacement.nextForegroundPollInterval(), 0)
-        // The probe above consumes its deadline; publish a fresh expired value for the mounted task.
-        await replacement.pollRelayReceipts(now: Date() - 60.5)
+        // Publish a distinct expired deadline without depending on the time spent seeding the queue.
+        await replacement.pollRelayReceipts(now: now + 1)
+        let due = try XCTUnwrap(replacement.sessionProgress.pacedUploadUntil)
+        XCTAssertNotEqual(due, consumed)
+        XCTAssertLessThan(due, Date())
+        XCTAssertEqual(replacement.syncState.relayPendingUpload, 1)
         var available = false
         var builds = 0
         let host = ProtectedAppHost(stateName: nil, build: {
@@ -4398,7 +4406,9 @@ final class RelayAppTests: XCTestCase {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let previous = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
-        window.rootViewController = UIHostingController(rootView: RelayWakeHostProbe(host: host))
+        let mounted = expectation(description: "polling view mounted before reopening storage")
+        let probe = RelayWakeHostProbe(host: host).onAppear { mounted.fulfill() }
+        window.rootViewController = UIHostingController(rootView: probe)
         window.makeKeyAndVisible()
         defer {
             host.setRelayForegroundActive(false)
@@ -4406,13 +4416,15 @@ final class RelayAppTests: XCTestCase {
             window.rootViewController = nil
             previous?.makeKey()
         }
-        await Task.yield()
+        await fulfillment(of: [mounted], timeout: 2)
+        XCTAssertFalse(host.model.isAvailable)
         clock.advance(by: 61)
         available = true
         host.reopenProtectedStores()
         await waitForPendingUploadDrain(replacement)
         XCTAssertTrue(host.model === replacement)
         XCTAssertEqual(replacement.syncState.relayPendingUpload, 0)
+        XCTAssertEqual(replacement.syncState.relayAwaitingMac, 61)
     }
 
     func testWindowlessShortcutReceivesNotificationStopEvenBeforeSystemBooleanChanges() async throws {

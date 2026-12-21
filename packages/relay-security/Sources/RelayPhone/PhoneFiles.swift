@@ -36,28 +36,35 @@ struct PhoneFiles {
         }
     }
 
-    func size(of name: String) throws -> Int {
-        do {
-            let attrs = try fm.attributesOfItem(atPath: root.appendingPathComponent(name).path)
-            guard attrs[.type] as? FileAttributeType == .typeRegular,
-                  let size = attrs[.size] as? Int, size >= 0 else {
-                throw PhoneOutboxError.storageUnavailable
-            }
-            return size
-        } catch {
+    // Queue scans only need type and byte count. lstat checks the entry itself, including links.
+    private func metadata(_ url: URL) throws -> stat {
+        var info = stat()
+        guard Darwin.lstat(url.path, &info) == 0 else {
+            if errno == ENOENT { throw CocoaError(.fileReadNoSuchFile) }
             throw PhoneOutboxError.storageUnavailable
         }
+        return info
+    }
+
+    private func regularFileSize(_ url: URL) throws -> Int {
+        let info = try metadata(url)
+        guard info.st_mode & S_IFMT == S_IFREG, let size = Int(exactly: info.st_size), size >= 0 else {
+            throw PhoneOutboxError.storageUnavailable
+        }
+        return size
+    }
+
+    func size(of name: String) throws -> Int {
+        do { return try regularFileSize(root.appendingPathComponent(name)) }
+        catch { throw PhoneOutboxError.storageUnavailable }
     }
 
     func read(_ name: String, limit: Int) throws -> Data? {
         let url = root.appendingPathComponent(name)
         do {
             try requireDirectory()
-            let attrs = try fm.attributesOfItem(atPath: url.path)
-            guard attrs[.type] as? FileAttributeType == .typeRegular,
-                  let size = attrs[.size] as? Int, (1...limit).contains(size) else {
-                throw PhoneOutboxError.storageUnavailable
-            }
+            let size = try regularFileSize(url)
+            guard (1...limit).contains(size) else { throw PhoneOutboxError.storageUnavailable }
             let data = try Data(contentsOf: url)
             guard data.count == size else { throw PhoneOutboxError.storageUnavailable }
             return data
@@ -131,8 +138,7 @@ struct PhoneFiles {
     }
 
     private func requireDirectory() throws {
-        guard root.isFileURL,
-              try fm.attributesOfItem(atPath: root.path)[.type] as? FileAttributeType == .typeDirectory else {
+        guard root.isFileURL, try metadata(root).st_mode & S_IFMT == S_IFDIR else {
             throw PhoneOutboxError.storageUnavailable
         }
     }

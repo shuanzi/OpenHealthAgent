@@ -1377,6 +1377,36 @@ final class PhoneOutboxTests: XCTestCase {
         XCTAssertEqual(oldRequests[0].httpBody, resumedRequests[1].httpBody)
     }
 
+    func testQueueFilesDistinguishMissingFilesFromInvalidSizesAndLinks() async throws {
+        let root = try makeFixture().root
+        let files = PhoneFiles(root: root)
+        let fm = FileManager.default
+        XCTAssertEqual(try files.names(), [])
+        XCTAssertNil(try files.read("record", limit: 3))
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        XCTAssertNil(try files.read("record", limit: 3))
+        await expect(.storageUnavailable) { try files.size(of: "record") }
+
+        let record = root.appendingPathComponent("record")
+        let data = Data([1, 2, 3])
+        try data.write(to: record)
+        XCTAssertEqual(try files.size(of: "record"), data.count)
+        XCTAssertEqual(try files.read("record", limit: data.count), data)
+        await expect(.storageUnavailable) { try files.read("record", limit: 2) }
+        try fm.createSymbolicLink(at: root.appendingPathComponent("link"), withDestinationURL: record)
+        try fm.createDirectory(at: root.appendingPathComponent("folder"), withIntermediateDirectories: false)
+        for name in ["link", "folder"] {
+            await expect(.storageUnavailable) { try files.read(name, limit: 4096) }
+            await expect(.storageUnavailable) { try files.size(of: name) }
+        }
+        let linkedRoot = root.appendingPathComponent("linked-root")
+        try fm.createSymbolicLink(at: linkedRoot, withDestinationURL: root)
+        await expect(.storageUnavailable) { try PhoneFiles(root: linkedRoot).read("record", limit: 3) }
+        try Data().write(to: record)
+        XCTAssertEqual(try files.size(of: "record"), 0)
+        await expect(.storageUnavailable) { try files.read("record", limit: 3) }
+    }
+
     private func makeFixture(resultEnabled: Bool = false) throws -> Fixture {
         let fixture = try Fixture(resultEnabled: resultEnabled)
         addTeardownBlock {
