@@ -4,22 +4,21 @@ from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
-import fcntl
+from functools import partial
 import hashlib
 import json
-import os
 import re
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from statistics import median
-from tempfile import TemporaryDirectory
 from typing import Any, Dict, List, Optional, Sequence
 from uuid import NAMESPACE_URL, uuid5
 
 from .secure_auth import is_secure
 from .database import connect, utc_now_iso
 from .family_schema import P1_METRIC_UNITS, WRIST_TEMPERATURE_RANGE_C, primary_member
+from .inbox import directory_lock, inbox_staging
 from .insights_engine import (
     BASELINE_RULES,
     TRUE_SLEEP_STAGES,
@@ -106,6 +105,20 @@ def _reserve_publication(db, member, dates):
 def mark_summary_dirty(db, member, dates):
     """Invalidate in-flight exports in the same transaction as the new facts."""
     _reserve_publication(db, member, sorted(_pending_dates(db, member).union(dates)))
+
+
+def _is_current(db, member, generation):
+    return db.execute(
+        "SELECT 1 FROM summary_refresh WHERE member_id=? AND generation=?", (member, generation)
+    ).fetchone() is not None
+
+
+def _acknowledge_publication(db, member, generation):
+    with _transaction(db):
+        db.execute(
+            "UPDATE summary_refresh SET pending_dates_json='[]' WHERE member_id=? AND generation=?",
+            (member, generation),
+        )
 
 
 @contextmanager
@@ -659,11 +672,13 @@ class SummaryRepository:
         affected_dates: Sequence[str],
         context_days: int = 7,
         now: Optional[str] = None,
+        *,
+        defer=None,
     ) -> Dict[str, Any]:
         dates = sorted({day for day in affected_dates if day})
-        return self._build_context(context_days, now, True, affected_dates=dates)
+        return self._build_context(context_days, now, True, affected_dates=dates, defer=defer)
 
-    def _build_context(self, days, now, write_files, *, affected_dates):
+    def _build_context(self, days, now, write_files, *, affected_dates, defer=None):
         if days < 1 or days > 90:
             raise ValueError("days must be between 1 and 90")
         with self._connect() as db:
@@ -701,18 +716,14 @@ class SummaryRepository:
             if not publish:
                 return prepared.context
             with self._publication_reader(db) as reader:
-                if not self._publish_inbox(reader, member, generation, prepared, dates):
+                if not self._publish_inbox(reader, member, generation, prepared, dates, defer):
                     # Preserve the winner's window on disk and answer this request
                     # from a single fresh snapshot, including historical deletions.
                     current = SummaryRepository(self.db_path, self.inbox_dir, member_id=member, connection=reader)
                     with _transaction(reader, read_only=True):
                         return current._prepare_context(days, now or utc_now_iso(), []).context
             if dates:
-                with _transaction(db):
-                    db.execute(
-                        "UPDATE summary_refresh SET pending_dates_json='[]' WHERE member_id=? AND generation=?",
-                        (member, generation),
-                    )
+                _acknowledge_publication(db, member, generation)
             return prepared.context
 
     def _publication_reader(self, db):
@@ -804,24 +815,27 @@ class SummaryRepository:
             dates.extend(day for day, _ in attributed_sleep_rows(connection, self._member(connection)))
         return max(dates) if dates else None
 
-    def _publish_inbox(self, db, member, generation, prepared, dates):
-        self.inbox_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with TemporaryDirectory(dir=self.inbox_dir, prefix=".summary-") as tmp:
-            files = self._write_inbox_files(Path(tmp), prepared, dates)
-            # Serialize only the final check and replacements across processes.
-            # No SQLite transaction spans file writes or waits for this lock.
-            directory = os.open(self.inbox_dir, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                fcntl.flock(directory, fcntl.LOCK_EX)
-                if not db.execute(
-                    "SELECT 1 FROM summary_refresh WHERE member_id=? AND generation=?", (member, generation)
-                ).fetchone():
+    def _retry_inbox(self, member, generation, prepared, dates):
+        # The upload thread has returned and closed its own connection.
+        with connect(self.db_path) as db:
+            if _is_current(db, member, generation) and self._publish_inbox(db, member, generation, prepared, dates):
+                if dates:
+                    _acknowledge_publication(db, member, generation)
+
+    def _publish_inbox(self, db, member, generation, prepared, dates, defer=None):
+        with inbox_staging(self.inbox_dir) as staging:
+            files = self._write_inbox_files(staging, prepared, dates)
+            # Only mobile uploads can defer. No SQLite transaction spans I/O.
+            with directory_lock(self.inbox_dir, wait=defer is None) as locked:
+                if not locked:
+                    defer(generation, partial(self._retry_inbox, member, generation, prepared, dates))
+                    return False
+                if not _is_current(db, member, generation):
                     return False
                 for staged, destination in files:
                     staged.replace(destination)
-                return True
-            finally:
-                os.close(directory)
+        # An upload can commit while a filesystem replacement is stalled.
+        return _is_current(db, member, generation)
 
     def _write_inbox_files(self, staging, prepared, dates):
         files = []

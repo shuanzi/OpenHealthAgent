@@ -15,6 +15,7 @@ from health_server.app import create_app
 from health_server.cloud_apps import RailwayApps
 from health_server.config import HealthServerConfig
 from health_server.database import connect, initialize_database
+from health_server.inbox import DeferredInbox
 from health_server.ingest import IngestRepository
 from health_server.security import sign_request
 from health_server.summary import SummaryRepository
@@ -406,6 +407,100 @@ def test_older_publication_cannot_clear_a_newer_historical_change(tmp_path, monk
 
 def _post_in_another_process(config, batch):
     return post_ingest(TestClient(create_app(config)), batch, NOW + 1).status_code
+
+
+def _hold_staged_context(config, staged):
+    repo = SummaryRepository(config, config.inbox_dir)
+    write = repo._write_inbox_files
+
+    def hold(*args):
+        write(*args)
+        staged.set()
+        Event().wait(timeout=20)
+        raise AssertionError("expected the publisher to be terminated")
+
+    repo._write_inbox_files = hold
+    repo.build_context(days=90)
+
+
+def test_restart_removes_only_abandoned_inbox_staging(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config))
+    batch, deletion = step_batches("delete", historical=True)
+    assert post_ingest(client, batch).status_code == 202
+    unrelated = config.inbox_dir / ".summary-unrelated"
+    unrelated.mkdir()
+    (unrelated / "notes").touch()
+    spawn = multiprocessing.get_context("spawn")
+    staged = spawn.Event()
+    publisher = spawn.Process(target=_hold_staged_context, args=(config, staged))
+    publisher.start()
+    try:
+        assert staged.wait(timeout=10)
+        old, = config.inbox_dir.glob(".summary-*/2026-06-22.md")
+        assert post_ingest(client, deletion, NOW + 1).status_code == 202
+        assert_published_steps(config, None, None)
+        assert "- steps: 100.0" in old.read_text()
+    finally:
+        publisher.kill()
+        publisher.join(timeout=5)
+    assert not publisher.is_alive()
+    assert get_context(TestClient(create_app(config))).status_code == 200
+    assert not old.parent.exists()
+    assert (unrelated / "notes").is_file()
+    assert_published_steps(config, None, None)
+
+
+@pytest.mark.parametrize("dual, journal", [(False, "DELETE"), (True, "WAL")])
+def test_ingest_does_not_wait_for_another_publishers_replace(tmp_path, monkeypatch, dual, journal):
+    config = make_config(tmp_path)
+    if dual:
+        initialize_database(config)
+        apps = RailwayApps(config, lambda: True)
+        client, reader = TestClient(apps.public), TestClient(apps.private)
+    else:
+        client = reader = TestClient(create_app(config))
+    with connect(config) as db:
+        assert db.execute(f"PRAGMA journal_mode={journal}").fetchone()[0] == journal.lower()
+    batch, correction = step_batches("upsert")
+    assert post_ingest(client, batch).status_code == 202
+    paused, resume, drained = Event(), Event(), Event()
+    replace = Path.replace
+    drain = DeferredInbox._drain
+
+    def hold_first_replace(path, target):
+        if not paused.is_set():
+            paused.set()
+            assert resume.wait(timeout=10)
+        return replace(path, target)
+
+    def notify_finished(self):
+        drain(self)
+        drained.set()
+
+    monkeypatch.setattr(Path, "replace", hold_first_replace)
+    monkeypatch.setattr(DeferredInbox, "_drain", notify_finished)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = pool.submit(get_context, reader, "days=90")
+        try:
+            assert paused.wait(timeout=5)
+            response = pool.submit(post_ingest, client, correction, NOW + 1).result(timeout=3)
+            assert response.status_code == 202
+            assert stored_step_summaries(config) == (900, 920)
+            deletion = dict(correction, batch_id="delete", sent_at="2026-06-23T11:00:00+08:00",
+                            samples=[dict(correction["samples"][0], operation="delete")])
+            assert pool.submit(post_ingest, client, deletion, NOW + 2).result(timeout=3).status_code == 202
+            assert stored_step_summaries(config) == (None, 20)
+        finally:
+            resume.set()
+        assert pending.result(timeout=5).json()["personal_baselines"][0]["mean"] is None
+        assert drained.wait(timeout=5)
+    assert_published_steps(config, None, 20)
+    latest = json.loads((config.inbox_dir / "latest-health-context.json").read_text())
+    assert latest["period"]["days"] == 7
+    assert latest["daily_metrics"] == [{"date": "2026-06-23", "steps": 20}]
+    assert fetch_all(config.db_path, "SELECT pending_dates_json FROM summary_refresh") == [("[]",)]
+    assert not list(config.inbox_dir.glob(".summary-*"))
 
 
 @pytest.mark.parametrize("options", [{"isolation_level": None}, {"autocommit": True}])
