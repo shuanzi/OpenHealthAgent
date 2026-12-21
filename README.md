@@ -91,3 +91,9 @@ make docs-check
 ```
 
 更多检查见 [Makefile](Makefile)。`make test` 需要 Node.js，在安装了 Xcode 的 Mac 上默认使用 iPhone 15 Pro / iOS 17.2 模拟器。Mac 和 RelaySecurity 的 Swift 测试需单独运行，真实加密存储测试还需安装 SQLCipher 依赖。
+
+## 开源许可证
+
+OpenHealthAgent 采用 [Apache License 2.0](LICENSE)。第三方依赖沿用各自的许可证。软件许可不授予任何人访问或使用个人健康数据的权利。
+
+Copyright 2026 OpenHealthAgent contributors
