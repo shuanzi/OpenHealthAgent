@@ -301,15 +301,21 @@ struct DailyHealthView: View {
                             }
                             Spacer(minLength: 0)
                             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-                        }.padding(.vertical, 12)
+                        }
+                        .padding(.vertical, 12)
+                        .padding(.horizontal, 16)
+                        .contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityIdentifier("daily-group-\(group.rawValue)")
-                    Divider()
+                    Divider().padding(.horizontal, 16)
                 }
-                if model.selectedGroups.isEmpty { Text("可从读取范围选择需要查看的数据。").font(.footnote).foregroundStyle(.secondary) }
+                if model.selectedGroups.isEmpty {
+                    Text("可从读取范围选择需要查看的数据。").font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 16)
+                }
                 NavigationLink(value: DailyRoute.timeline) {
                     Label("查看当日时间线", systemImage: "clock").font(.footnote).frame(maxWidth: .infinity, minHeight: 46)
+                        .padding(.horizontal, 16).contentShape(Rectangle())
                 }.accessibilityIdentifier("daily-timeline")
-            }.padding(.horizontal, 16).background(.white, in: RoundedRectangle(cornerRadius: 18))
+            }.background(.white, in: RoundedRectangle(cornerRadius: 18))
         }.padding(.top, 10)
     }
 
