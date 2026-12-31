@@ -22,7 +22,8 @@ from .ingest import _parse_timezone_label
 from .insights_engine import (
     BASELINE_RULES, VELOCITY_LABELS, VELOCITY_THRESHOLDS, VITAL_METRICS,
     apply_hide_scores_projection, compute_acwr_7d_28d, compute_experiment_impacts, compute_longevity_summary,
-    compute_robust_baseline, compute_sleep_dimensions, compute_workout_hr_zones,
+    compute_night_hrv, compute_robust_baseline, compute_sleep_dimensions, compute_workout_hr_zones,
+    night_sample_window, summarize_sleep_night,
 )
 from .mac_family_admin import (
     EXPERIMENT_COLUMNS, EXPERIMENT_STATUSES, member_details,
@@ -242,8 +243,9 @@ class MacDesktopRead:
     def now(self):
         return iso(self.warehouse.clock())
 
-    def summary_repository(self, db):
-        member = db.execute('SELECT desktop_member()').fetchone()[0]
+    def summary_repository(self, db, member=None):
+        if member is None:
+            member = db.execute('SELECT desktop_member()').fetchone()[0]
         return SummaryRepository(self.warehouse.db_path, self.warehouse.config.root,
                                  member_id=member, connection=db)
 
@@ -337,7 +339,7 @@ class MacDesktopRead:
         return {row[0]: dict(local_date=row[0], state=state(number(row[1])), value=number(row[1]),
                             min_value=number(row[2]), max_value=number(row[3]), sample_count=row[4]) for row in rows}
 
-    def _aggregate_metrics(self, db, metrics, start, end):
+    def _aggregate_metrics(self, db, metrics, start, end, *, last_day_only=()):
         # Each group keeps SQLite's original per-metric SUM/AVG semantics.
         metrics = tuple(metrics)
         if not metrics:
@@ -349,7 +351,7 @@ class MacDesktopRead:
                 f'MIN({value}),MAX({value}),COUNT({value}) FROM health_samples '
                 'WHERE member_id=desktop_member() AND metric_type=? AND is_deleted=0 '
                 'AND local_date BETWEEN ? AND ? GROUP BY local_date')
-            args.extend((metric, metric, start, end))
+            args.extend((metric, metric, end if metric in last_day_only else start, end))
         # Equality per branch retains the existing metric/date index seeks,
         # instead of scanning every metric in a broad date window.
         rows = db.execute(' UNION ALL '.join(queries) + ' ORDER BY metric_type,local_date', args)
@@ -451,7 +453,7 @@ class MacDesktopRead:
                     has_ingested_data=count > 0, last_ingested_at=iso(stamp), signing_profiles=[],
                     cloud_model_enabled=False, checked_at=self.now)
 
-    def catalog(self, db, params):
+    def catalog(self, db, params, repo):
         items = []
         optional = query_flag(params, 'include_optional')
         specs = METRICS + (OPTIONAL_METRICS if optional else ())
@@ -475,7 +477,10 @@ class MacDesktopRead:
                               latest_value=value, latest_local_date=latest, has_any_samples=latest is not None))
         if optional:
             metric, domain, name, unit, raw, _ = NIGHT_HRV
-            point = next(iter(self.night_hrv_points(db, {}, 1).values()), None)
+            point = None
+            if 'hrv_ms' in latest_dates:
+                points, _ = self.night_hrv_points(db, {}, 1, repo=repo, has_hrv=True)
+                point = next(iter(points.values()), None)
             items.append(dict(metric_type=metric, domain=domain, display_name=name, normalized_unit=unit,
                               raw_unit=raw, raw_unit_note='主睡眠窗口内有效 HRV 样本的中位数。',
                               aggregation_label='夜间中位数', latest_state=point['state'] if point else 'missing',
@@ -483,51 +488,120 @@ class MacDesktopRead:
                               latest_local_date=point['local_date'] if point else None, has_any_samples=point is not None))
         return dict(items=items)
 
-    def night_hrv_points(self, db, params, limit, dates=None):
-        repo = self.summary_repository(db)
+    def _night_hrv_values(self, db, nights):
+        windows = {d: window for d, night in nights.items()
+                   if (window := night_sample_window(night)) is not None}
+        # Only HRV is needed here. Use the same bounded UTC seeks as workouts
+        # without reading respiratory rate, wrist temperature or oxygen.
+        samples = self._window_samples(db, windows.values(), ('hrv_ms',))
+        return {
+            d: compute_night_hrv(nights[d], (
+                dict(start_time_utc=stamp, value=value) for stamp, _, _, _, value in samples[window]
+            ))
+            for d, window in windows.items() if samples[window]
+        }
 
-        def collect(start, end):
-            _, observations = repo.get_insight_observations(max(start, '0001-01-02'), end)
+    def night_hrv_points(self, db, params, limit, dates=None, *, repo, include_baseline=False, has_hrv=False):
+        def collect(nights):
             return {
                 stamp: dict(local_date=stamp, value=hrv['value'], state=hrv['state'],
                             sample_count=hrv['sample_count'], min_value=None, max_value=None,
                             confidence=hrv['confidence'])
-                for stamp, metrics in observations.items()
-                if (hrv := metrics.get('night_hrv_ms')) and hrv['value'] is not None
+                for stamp, hrv in self._night_hrv_values(db, nights).items()
+                if hrv['value'] is not None
             }
 
-        if dates is not None:
-            return collect(dates[0], dates[-1])
-        # Walk attributed sleep days, so sparse HRV can still surface years
-        # after the last recorded HRV sample without emitting missing days.
-        clause, args = self.date_filter(params, 'd')
-        if not db.execute("SELECT 1 FROM health_samples WHERE member_id=desktop_member() "
-                          "AND metric_type='hrv_ms' AND is_deleted=0 AND value IS NOT NULL LIMIT 1").fetchone():
-            return {}
-        cursor = db.execute(
-            "SELECT DISTINCT d FROM (SELECT desktop_sleep_date(id,local_date,metadata_json) d "
-            "FROM health_sleep_segments WHERE member_id=desktop_member() AND is_deleted=0 "
-            "AND stage IN ('asleep','core','deep','rem')) WHERE 1=1"+clause+" ORDER BY d DESC", args,
-        )
-        points = {}
-        while len(points) < limit and (batch := cursor.fetchmany(90)):
-            values = collect(batch[-1][0], batch[0][0])
-            points.update((stamp, values[stamp]) for (stamp,) in batch if stamp in values)
-        return dict(list(points.items())[:limit])
+        # Day one can set a batch boundary and contribute to the baseline.
+        # Clamp only the point query, after choosing the full batch.
+        first_point_day = '0001-01-02'
 
-    def trend(self, db, metric, params):
+        def collect_point_window(days):
+            if days[-1] < first_point_day:
+                return {}
+            return collect(repo._sleep_nights(db, max(days[0], first_point_day), days[-1]))
+
+        if dates is not None:
+            return collect_point_window(dates), None
+
+        if not has_hrv and not db.execute(
+            "SELECT 1 FROM health_samples WHERE member_id=desktop_member() "
+            "AND metric_type='hrv_ms' AND is_deleted=0 AND value IS NOT NULL LIMIT 1"
+        ).fetchone():
+            return {}, None
+
+        # Open ranges need wake days across the whole history. Group once,
+        # retaining only stages that determine the main sleep window.
+        groups = defaultdict(list)
+        needs_window = False
+        for stamp, row in attributed_sleep_rows(db, repo.member_id):
+            if row['stage'] in TRUE_SLEEP_STAGES:
+                groups[stamp].append(row)
+                # A local end day can differ from UTC by one day. Beyond
+                # that, the repository's adjacent-day SQL bounds can clip
+                # a cluster and change its wake day or its HRV window.
+                utc_day = row['end_time_utc'].date().toordinal()
+                try:
+                    wake_day = date.fromisoformat(stamp).toordinal()
+                    end_day = date.fromisoformat(row.get('end_date')).toordinal()
+                except (TypeError, ValueError):
+                    needs_window = True
+                    continue
+                if abs(wake_day - utc_day) > 1 or abs(end_day - utc_day) > 1:
+                    needs_window = True
+
+        def collect_days(days, *, for_points):
+            return collect({d: summarize_sleep_night(groups[d]) for d in days
+                            if not for_points or d >= first_point_day})
+
+        all_days = sorted(groups)
+        lower = bisect_left(all_days, params['from']) if 'from' in params else 0
+        right = bisect_right(all_days, params.get('to', date.max.isoformat()))
+        points = {}
+        # Keep the original 90-day batches when bounds affect attribution.
+        size = 7 if limit == 1 and not include_baseline and not needs_window else 90
+        while len(points) < limit and right > lower:
+            left = max(lower, right - size)
+            batch = all_days[left:right]
+            values = collect_point_window(batch) if needs_window else collect_days(batch, for_points=True)
+            right = left
+            size = min(90, size * 4)
+            for stamp in reversed(batch):
+                if stamp in values:
+                    points[stamp] = values[stamp]
+                    if len(points) == limit:
+                        break
+        if not include_baseline or not points or needs_window:
+            return points, None
+
+        # Earlier batches contributed every observed point. Keep the tail
+        # of the last batch too, then read only still-unvisited history.
+        anchor = next(iter(points))
+        start = days_before(anchor, 28)
+        # The last batch may have consumed day one without collecting it.
+        if right == 0 and all_days[0] < first_point_day:
+            right = 1
+        first = bisect_left(all_days, start, hi=right)
+        history = points | values
+        if first < right:
+            history.update(collect_days(all_days[first:right], for_points=False))
+        return points, {d: p['value'] for d, p in history.items() if start <= d < anchor}
+
+    def trend(self, db, metric, params, *, repo=None):
         clause, args = self.date_filter(params, 'd')
         baseline_requested = query_flag(params, 'include_baseline')
         limit = limit_value(params, 30, 365)
         is_derived = metric == NIGHT_HRV[0]
-        values = None
+        if repo is None and (is_derived or baseline_requested):
+            repo = self.summary_repository(db)
+        values = history = None
         if 'from' in params and 'to' in params:
             end = params['to']
             start = max(params['from'], date.fromordinal(max(1, date.fromisoformat(end).toordinal() - limit + 1)).isoformat())
             dates = [(date.fromisoformat(start) + timedelta(days=offset)).isoformat()
                      for offset in range((date.fromisoformat(end) - date.fromisoformat(start)).days + 1)]
         elif is_derived:
-            values = self.night_hrv_points(db, params, limit)
+            values, history = self.night_hrv_points(db, params, limit, repo=repo,
+                                                    include_baseline=baseline_requested)
             dates = sorted(values)
         else:
             # An infrequently measured metric must remain visible even if other
@@ -536,7 +610,11 @@ class MacDesktopRead:
                      'WHERE member_id=desktop_member() AND metric_type=? AND is_deleted=0) WHERE 1=1' + clause +
                      ' ORDER BY d DESC LIMIT ?', [metric] + args + [limit])][::-1]
         if dates and values is None:
-            values = self.night_hrv_points(db, params, limit, dates) if is_derived else self._aggregates(db, metric, dates[0], dates[-1])
+            if is_derived:
+                values, history = self.night_hrv_points(db, params, limit, dates, repo=repo,
+                                                        include_baseline=baseline_requested)
+            else:
+                values = self._aggregates(db, metric, dates[0], dates[-1])
         missing = dict(state='missing', value=None, min_value=None, max_value=None, sample_count=0)
         if is_derived:
             missing['confidence'] = 'none'
@@ -546,9 +624,13 @@ class MacDesktopRead:
             anchor = dates[-1] if dates else params.get('to') or member_today(self.warehouse).isoformat()
             band = None
             if metric in BASELINE_RULES and date.fromisoformat(anchor).toordinal() > 28:
-                repo = self.summary_repository(db)
-                _, observations = repo.get_insight_observations(days_before(anchor, 28), days_before(anchor, 1))
-                band = compute_robust_baseline(metric, anchor, {stamp: values.get(metric) for stamp, values in observations.items()})
+                if history is None and is_derived:
+                    nights = repo._sleep_nights(db, days_before(anchor, 28), days_before(anchor, 1))
+                    history = self._night_hrv_values(db, nights)
+                elif history is None:
+                    _, observations = repo.get_insight_observations(days_before(anchor, 28), days_before(anchor, 1))
+                    history = {stamp: entry.get(metric) for stamp, entry in observations.items()}
+                band = compute_robust_baseline(metric, anchor, history)
             result['baseline_band'] = band
         return result
 
@@ -669,6 +751,10 @@ class MacDesktopRead:
         metrics = ['heart_rate_bpm'] if preferences.get('max_hr_override') is not None or preferences.get('age_years') is not None else []
         if include_effort:
             metrics.append('workout_effort_score')
+        return self._window_samples(db, windows, metrics)
+
+    @staticmethod
+    def _window_samples(db, windows, metrics):
         if not metrics or not windows:
             return {}
         bounds = {window: tuple(datetime.fromisoformat(iso(stamp)) for stamp in window) for window in windows}
@@ -749,41 +835,49 @@ class MacDesktopRead:
         anchor = max(stamp, '0001-01-28')
         return dict(compute_acwr_7d_28d(anchor, loads), local_date=stamp)
 
-    def insight_metrics(self, db, start, end, metric_types, *, observation_window=None):
-        repo = self.summary_repository(db)
-        derived = {'night_hrv_ms', 'sleep_duration_h', 'sleep_efficiency_pct'}
-        if derived.intersection(metric_types):
-            if observation_window is None:
-                nights, observations = repo.get_insight_observations(max(start, '0001-01-02'), end)
-            else:
-                nights, observed = observation_window
-                observations = {stamp: dict(values) for stamp, values in observed.items() if start <= stamp <= end}
-        else:
-            nights, observations = {}, {}
-        aggregates = self._aggregate_metrics(db, [metric for metric in metric_types if metric in SAMPLE_METRIC_MAP], start, end)
+    @staticmethod
+    def _add_daily_values(observations, aggregates):
         for metric, values in aggregates.items():
             for stamp, record in values.items():
                 observations.setdefault(stamp, {})[metric] = record['value']
+
+    def insight_metrics(self, db, start, end, metric_types):
+        derived = {'night_hrv_ms', 'sleep_duration_h', 'sleep_efficiency_pct'}
+        if derived.intersection(metric_types):
+            nights, observations = self.summary_repository(db).get_insight_observations(max(start, '0001-01-02'), end)
+        else:
+            nights, observations = {}, {}
+        aggregates = self._aggregate_metrics(db, [metric for metric in metric_types if metric in SAMPLE_METRIC_MAP], start, end)
+        self._add_daily_values(observations, aggregates)
         return nights, observations
 
-    def longevity_at(self, db, stamp, preferences, workouts, aerobic, *, observation_window=None):
-        metrics = LONGEVITY_METRICS + ('night_hrv_ms',)
+    @staticmethod
+    def _longevity_metrics(preferences):
         if preferences['elder_mobility_enabled']:
-            metrics += ('walking_steadiness_pct', 'walking_speed_mps')
-        nights, observations = self.insight_metrics(db, days_before(stamp, 119), stamp, metrics,
-                                                    observation_window=observation_window)
+            return LONGEVITY_METRICS + ('walking_steadiness_pct', 'walking_speed_mps')
+        return LONGEVITY_METRICS
+
+    def longevity_at(self, stamp, preferences, workouts, aerobic, observation_window, aggregates):
+        nights, observations = observation_window
+        self._add_daily_values(observations, aggregates)
         for stamp_key, minutes in aerobic.items():
             observations.setdefault(stamp_key, {})['aerobic_zone_minutes'] = minutes
         args = {key: preferences[key] for key in ('elder_mobility_enabled','health_age_opt_in','age_years','sleep_target_min','step_target')}
         return compute_longevity_summary(stamp, observations, sleep_by_date=nights, workouts_by_date=workouts, **args)
 
-    def longevity(self, db, params):
+    def longevity(self, db, params, repo, preferences):
         stamp = day(params['date']) if 'date' in params else member_today(self.warehouse).isoformat()
         if date.fromisoformat(stamp).toordinal() <= 119:
             raise DesktopRequestError()
-        preferences = preferences_view(self.summary_repository(db).get_member_preferences())
-        workouts, _, aerobic = self.training_history(db, days_before(stamp, 119), stamp, preferences)
-        return self.longevity_at(db, stamp, preferences, workouts, aerobic)
+        start = days_before(stamp, 119)
+        workouts, _, aerobic = self.training_history(db, start, stamp, preferences)
+        nights = repo._sleep_nights(db, max('0001-01-02', start), stamp)
+        observations = {d: {'night_hrv_ms': hrv} for d, hrv in self._night_hrv_values(db, nights).items()}
+        metrics = self._longevity_metrics(preferences) + ('resting_heart_rate_bpm',)
+        aggregates = self._aggregate_metrics(db, metrics, start, stamp)
+        # Resting HR previously shared the insight window's lower bound.
+        aggregates['resting_heart_rate_bpm'].pop('0001-01-01', None)
+        return self.longevity_at(stamp, preferences, workouts, aerobic, (nights, observations), aggregates)
 
     def memory_selection(self, db, params):
         if not self.warehouse.config.family:
@@ -825,9 +919,10 @@ class MacDesktopRead:
         active = db.execute("SELECT COUNT(*) FROM member_experiments WHERE member_id=desktop_member() AND status='active'").fetchone()[0]
         return dict(items=items, recent_logs=recent_logs, active_experiment_count=active)
 
-    def daily(self, db, stamp):
-        metrics = {metric: self._aggregates(db, metric, stamp, stamp).get(stamp, {}).get('value')
-                   for metric in ('steps', 'resting_heart_rate_bpm')}
+    def daily(self, db, stamp, *, metrics=None):
+        if metrics is None:
+            metrics = {metric: self._aggregates(db, metric, stamp, stamp).get(stamp, {}).get('value')
+                       for metric in ('steps', 'resting_heart_rate_bpm')}
         sleep = self._sleep_summary(self._sleep_rows(db, stamp, stamp))
         workouts = db.execute('SELECT COUNT(*),SUM(duration_sec) FROM health_workouts WHERE member_id=desktop_member() AND local_date=? AND is_deleted=0', (stamp,)).fetchone()
         metrics['sleep_hours'] = sleep['asleep_total_minutes'] / 60 if sleep['asleep_total_minutes'] is not None else None
@@ -899,17 +994,41 @@ class MacDesktopRead:
                               generated_at=self.now, version=VERSION))
         return dict(items=items, **paging)
 
-    def overview(self, db, params):
+    def overview(self, db, params, repo, preferences):
         stamp = day(params['date']) if 'date' in params else self.latest(db)
-        metrics, sleep, workouts = self.daily(db, stamp) if stamp else ({item[0]: None for item in METRICS} | {'sleep_hours': None, 'workout_count': None}, self._sleep_summary([]), (0, None))
+        anchor = stamp or member_today(self.warehouse).isoformat()
+        ordinal = date.fromisoformat(anchor).toordinal()
+        nights, observations = {}, {}
+        if ordinal > 30:
+            start = max('0001-01-02', days_before(anchor, 119 if ordinal > 119 else 29))
+            nights, observations = repo.get_insight_observations(start, anchor)
+
+        # Steps serve the daily KPI, seven-day mean and longevity. Only the
+        # anchor needs heart-rate extrema. Resting HR is already in insights.
+        keys = self._longevity_metrics(preferences) if ordinal > 119 else ('steps',)
+        if stamp:
+            keys += ('heart_rate_bpm',)
+            if ordinal <= 30:
+                keys += ('resting_heart_rate_bpm',)
+        aggregates = self._aggregate_metrics(db, keys, days_before(anchor, 119 if ordinal > 119 else 6),
+                                             anchor, last_day_only=('heart_rate_bpm', 'resting_heart_rate_bpm'))
         seven_day_avg = None
         heart_min = heart_max = None
         if stamp:
             first = (date.fromisoformat(stamp) - timedelta(days=6)).isoformat()
-            values = [item['value'] for item in self._aggregates(db, 'steps', first, stamp).values() if item['value'] is not None]
-            if values:seven_day_avg = sum(values) / len(values)
-            heart = self._aggregates(db, 'heart_rate_bpm', stamp, stamp).get(stamp, {})
+            steps = aggregates['steps']
+            values = [item['value'] for d, item in steps.items() if d >= first and item['value'] is not None]
+            if values:
+                seven_day_avg = sum(values) / len(values)
+            heart = aggregates.pop('heart_rate_bpm').get(stamp, {})
             heart_min, heart_max = heart.get('min_value'), heart.get('max_value')
+            rest = (observations.get(stamp, {}).get('resting_heart_rate_bpm') if ordinal > 30
+                    else aggregates['resting_heart_rate_bpm'].get(stamp, {}).get('value'))
+            metrics, sleep, workouts = self.daily(db, stamp, metrics=dict(
+                steps=steps.get(stamp, {}).get('value'), resting_heart_rate_bpm=number(rest)))
+        else:
+            metrics = dict(steps=None, resting_heart_rate_bpm=None, sleep_hours=None, workout_count=None)
+            sleep, workouts = self._sleep_summary([]), (0, None)
         rest = metrics['resting_heart_rate_bpm']
         heart_value = rest if rest is not None else heart_max
         counts, last = self.counts(db)
@@ -921,17 +1040,9 @@ class MacDesktopRead:
             description = '步数暂无记录' if metrics['steps'] is None else f"已记录 {metrics['steps']:g} 步"
             brief = dict(local_date=stamp, provenance='local_deterministic', headline='本机健康记录', summary_paragraphs=[description + '。数据仅来自本机已入库记录。'],
                          generated_at=self.now, summary_version=VERSION, cloud_audit_ref=None, model_label=None, non_medical_disclaimer=DISCLAIMER)
-        repo = self.summary_repository(db)
-        preferences = preferences_view(repo.get_member_preferences())
-        anchor = stamp or member_today(self.warehouse).isoformat()
         readiness = baseline = teaser = None
         loads = {}
-        ordinal = date.fromisoformat(anchor).toordinal()
-        observation_window = None
         if ordinal > 30:
-            start = max('0001-01-02', days_before(anchor, 119 if ordinal > 119 else 29))
-            observation_window = repo.get_insight_observations(start, anchor)
-            nights, observations = observation_window
             insight_start = days_before(anchor, 29)
             insights = repo._daily_insights(anchor,
                 {stamp: night for stamp, night in nights.items() if stamp >= insight_start},
@@ -943,8 +1054,8 @@ class MacDesktopRead:
                             vitals_cluster=insights['vitals_cluster'], derived_insights=insights['derived_insights'])
         if ordinal > 119:
             workouts_by_date, loads, aerobic = self.training_history(db, days_before(anchor, 119), anchor, preferences)
-            longevity = self.longevity_at(db, anchor, preferences, workouts_by_date, aerobic,
-                                          observation_window=observation_window)
+            longevity = self.longevity_at(anchor, preferences, workouts_by_date, aerobic,
+                                          (nights, observations), aggregates)
             teaser = self.longevity_teaser(longevity)
         return dict(local_date=stamp, brief=brief, kpis=dict(
             steps=dict(state=state(metrics['steps']), value=metrics['steps'], unit='count', seven_day_avg=seven_day_avg),
@@ -1102,6 +1213,8 @@ class MacDesktopRead:
             '/local/v2/weekly-review-trends': ('week_id',),
             '/local/v2/sync/pipeline': ('cursor', 'limit'), '/local/v2/audit/events': ('cursor', 'limit', 'member_id'),
         }
+        # Bind the reader and preferences to this query's selected member and snapshot.
+        repo = self.summary_repository(db, selected)
         parts = route.split('/')
         if len(parts) == 6 and parts[:4] == ['', 'local', 'v2', 'metrics']:
             metric, action = parts[4:]
@@ -1109,34 +1222,39 @@ class MacDesktopRead:
                 raise DesktopRequestError()
             accepted = ('from', 'to', 'limit', 'include_baseline') if action == 'trend' else ('from', 'to', 'cursor', 'limit', 'include_deleted')
             if set(params) - set(accepted):raise DesktopRequestError()
-            result = self.trend(db, metric, params) if action == 'trend' else self.samples(db, metric, params, route)
-            return self.project_insights(db, result)
+            result = self.trend(db, metric, params, repo=repo) if action == 'trend' else self.samples(db, metric, params, route)
+            return self.project_insights(db, result, repo.get_member_preferences())
         if route not in allowed:return None
         if set(params) - set(allowed[route]):raise DesktopRequestError()
+        preferences = None
+        if route in ('/local/v2/overview', '/local/v2/longevity', '/local/v2/weekly-review-trends'):
+            preferences = preferences_view(repo.get_member_preferences())
         handlers = {'/local/v2/status': lambda: self.status(db),
-                    '/local/v2/members': lambda: {'items':members(db)}, '/local/v2/records': lambda: self.records(db,params,route), '/local/v2/overview': lambda: self.overview(db, params),
-                    '/local/v2/days': lambda: self.days(db, params, route), '/local/v2/metrics/catalog': lambda: self.catalog(db, params),
+                    '/local/v2/members': lambda: {'items':members(db)}, '/local/v2/records': lambda: self.records(db,params,route), '/local/v2/overview': lambda: self.overview(db, params, repo, preferences),
+                    '/local/v2/days': lambda: self.days(db, params, route), '/local/v2/metrics/catalog': lambda: self.catalog(db, params, repo),
                     '/local/v2/sleep/segments': lambda: self.sleep(db, params), '/local/v2/workouts': lambda: self.workouts(db, params, route),
-                    '/local/v2/longevity': lambda: self.longevity(db, params), '/local/v2/experiments': lambda: self.experiments(db, params),
-                    '/local/v2/weekly-review-trends': lambda: self.weekly_review_trends(db, params),
+                    '/local/v2/longevity': lambda: self.longevity(db, params, repo, preferences), '/local/v2/experiments': lambda: self.experiments(db, params),
+                    '/local/v2/weekly-review-trends': lambda: self.weekly_review_trends(db, params, repo, preferences),
                     '/local/v2/sync/pipeline': lambda: self.pipeline(db, params, route), '/local/v2/audit/events': lambda: self.audit(db, params, route, member_filtered=member is not None)}
         result = handlers[route]()
         if route in ('/local/v2/overview', '/local/v2/sleep/segments', '/local/v2/workouts',
                      '/local/v2/longevity', '/local/v2/experiments', '/local/v2/records', '/local/v2/metrics/catalog',
                      '/local/v2/weekly-review-trends'):
-            return self.project_insights(db, result)
+            if preferences is None:
+                preferences = repo.get_member_preferences()
+            return self.project_insights(db, result, preferences)
         return result
 
-    def weekly_review_trends(self, db, params):
+    def weekly_review_trends(self, db, params, repo, preferences):
         period = resolve_review_period(member_today(self.warehouse), params.get('week_id'))
         start = (period.end - timedelta(days=83)).isoformat()
         _, daily = read_weekly_observations(db, self, start, period.anchor_end.isoformat(),
                                               ('steps', 'exercise_minutes', 'resting_heart_rate_bpm'), {'hrv_ms'})
-        preferences = self.summary_repository(db).get_member_preferences()
-        member = db.execute('SELECT desktop_member()').fetchone()[0]
-        return desktop_weekly_trends(period, daily, member_id=member, timezone=self.warehouse.config.timezone,
+        return desktop_weekly_trends(period, daily, member_id=repo.member_id, timezone=self.warehouse.config.timezone,
                                      hide_scores_mode=bool(preferences.get('hide_scores_mode')))
 
-    def project_insights(self, db, result):
-        hidden = bool(self.summary_repository(db).get_member_preferences().get('hide_scores_mode'))
+    def project_insights(self, db, result, preferences=None):
+        if preferences is None:
+            preferences = self.summary_repository(db).get_member_preferences()
+        hidden = bool(preferences.get('hide_scores_mode'))
         return apply_hide_scores_projection(result, hidden)
